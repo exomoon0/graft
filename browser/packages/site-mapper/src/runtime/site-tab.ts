@@ -1,6 +1,8 @@
 // Which tab an ability's page work runs in: the caller's tab when it is on the ability's origin,
 // else the user's open tab of that origin (the active one first), else one background tab opened
-// on the site. A tab on another origin is never used. The code sets `__tab` in the cell.
+// on the site. A tab on another origin is never used. The code sets `__tab` in the cell. The
+// caller's tab is bound with attachTab: replay is an explicit share of that tab, so its writes
+// are opt-in sharing, never an ambient take-over of another session's tab.
 
 const CONTROL_ROLES = [
   "button",
@@ -45,7 +47,7 @@ const __isLiveTab = async (t) => {
 };
 const __store = (globalThis.__abilityTabs ??= {});
 let __tab;
-${callerTab === undefined ? "" : `try { const __caller = await browser.tab(${JSON.stringify(callerTab)}); if (await __isLiveTab(__caller) && await __onOrigin(__caller)) __tab = __caller; } catch { __tab = undefined; }`}
+${callerTab === undefined ? "" : `try { const __caller = await browser.attachTab(${JSON.stringify(callerTab)}); if (await __isLiveTab(__caller) && await __onOrigin(__caller)) __tab = __caller; } catch { __tab = undefined; }`}
 if (!__tab && __store[__origin]) {
   const __stored = __store[__origin];
   if (await __isLiveTab(__stored) && await __onOrigin(__stored)) __tab = __stored;

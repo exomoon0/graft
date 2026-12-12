@@ -21,16 +21,23 @@ import {
   type WaitingOnUser,
   type BrowserCodeCellInput,
 } from "./browser-code-cells.js";
+import { DomainPacer, hostOfUrl } from "./domain-pacing.js";
 import type { SiteScriptService } from "./site-script-service.js";
 import { CdpService } from "./cdp-service.js";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
 import { HealthPings, type HealthReport } from "./health-ping.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
 import {
+  activeOwnerChats,
+  broadcastRelease,
+  browserWaitMs,
+  contextStale,
+  CROSS_SESSION_HINT,
   drivableTab,
+  foreignAgentOwner,
   listBrowserTabs,
+  namedOpenStep,
   safeUrl,
-  normalizedUrl,
   targetIdentity,
   sameTarget,
 } from "./browser-control-values.js";
@@ -52,6 +59,8 @@ export class BrowserControlService {
   /** graft run --browser: chat id → the one browser (clientInstanceId) the chat may use. */
   private readonly pins = new Map<string, string>();
   private claimGeneration = 0;
+  private readonly pacer = new DomainPacer();
+  private readonly lastActive = new Map<string, number>();
   private scripts: SiteScriptService | undefined;
   private readonly scriptClients = new Set<string>();
   private readonly actionClients = new Map<string, boolean>();
@@ -83,6 +92,15 @@ export class BrowserControlService {
   /** Browser-code cells that have not finished. `graft update` waits for these. */
   activeCellCount(): number {
     return this.cells.activeCount();
+  }
+  setDomainPaceMs(ms: number): number {
+    return this.pacer.setPaceMs(ms);
+  }
+  private activeOwners(): Set<string> {
+    return activeOwnerChats(this.cells.activeChats(), this.lastActive, Date.now());
+  }
+  private foreignOwner(target: BrowserTargetKey, requester: string): string | undefined {
+    return foreignAgentOwner(this.associations, this.activeOwners(), target, requester);
   }
   /** Chats whose open cell waits on the user (a hand-off), with what it asked. */
   waitingChats(): Map<string, WaitingOnUser> {
@@ -192,8 +210,7 @@ export class BrowserControlService {
     if (!this.connected(target.clientInstanceId)) return "offline";
     const tab = this.inventories.findTarget(target);
     if (!tab || !drivableTab(tab)) return "lost";
-    if (!safeUrl(capturedUrl) || normalizedUrl(tab.url) !== normalizedUrl(capturedUrl))
-      return "stale";
+    if (contextStale(tab.url, capturedUrl)) return "stale";
     this.setAssociation(chatId, target, "borrowed", "user-context");
     return "attached";
   }
@@ -264,6 +281,7 @@ export class BrowserControlService {
     raw: unknown,
     signal?: AbortSignal,
   ): Promise<string> {
+    this.lastActive.set(chatId, Date.now());
     const special = this.executeSpecial(chatId, toolCallId, raw, signal);
     if (special) return special;
     if (signal?.aborted) return JSON.stringify({ error: "CANCELLED" });
@@ -382,20 +400,14 @@ export class BrowserControlService {
   }
   /** After a stop (or a daemon restart), close the tabs a finished run no longer needs. */
   tidyChat(chatId: string): void {
-    for (const socket of this.executors.values())
-      if (socket.readyState === WebSocket.OPEN)
-        socket.send(JSON.stringify({ kind: "browser.release", chatId, reset: false, tidy: true }));
+    broadcastRelease(this.executors.values(), { chatId, reset: false, tidy: true });
   }
   /**
    * A routine check ended (or timed out): close every tab it opened. Its cell's own `finally`
    * may never run after a timeout, so the cleanup happens here, outside the cell.
    */
   closeChatTabs(chatId: string): void {
-    for (const socket of this.executors.values())
-      if (socket.readyState === WebSocket.OPEN)
-        socket.send(
-          JSON.stringify({ kind: "browser.release", chatId, reset: false, closeAll: true }),
-        );
+    broadcastRelease(this.executors.values(), { chatId, reset: false, closeAll: true });
   }
   /** One daemon start: tidying is safe only for runs this process never had. */
   tidyOnStartup(clientInstanceId: string, socket: WebSocket): void {
@@ -532,11 +544,13 @@ export class BrowserControlService {
   private release(chatId: string, reset = false, tidy = false): void {
     for (const pending of this.pending.values())
       if (pending.chatId === chatId) pending.finish(undefined, "RUN_RESET");
-    for (const socket of this.executors.values())
-      if (socket.readyState === WebSocket.OPEN)
-        socket.send(
-          JSON.stringify({ kind: "browser.release", chatId, reset, ...(tidy ? { tidy } : {}) }),
-        );
+    // Session exit/timeout (reset): forget ownership/pacing too; the extension closes its tabs.
+    if (reset) {
+      this.associations.delete(chatId);
+      this.lastActive.delete(chatId);
+      this.pacer.forget(chatId);
+    }
+    broadcastRelease(this.executors.values(), { chatId, reset, ...(tidy ? { tidy } : {}) });
   }
   private async executeStep(
     chatId: string,
@@ -573,13 +587,13 @@ export class BrowserControlService {
     if (!socket || socket.readyState !== WebSocket.OPEN) return { code: "BROWSER_OFFLINE" };
     if (!this.allowedFor(chatId, [step.clientInstanceId]).length)
       return { code: "BROWSER_OFFLINE", detail: "This chat runs only in its own browser." };
-    const title = step.ownerTitle ?? this.ownerTitles?.(chatId);
-    const space = step.space ?? this.spaceForChat?.(chatId);
-    const named = {
-      ...step,
-      ...(title ? { ownerTitle: title } : {}),
-      ...(space ? { space } : {}),
-    };
+    const named = namedOpenStep<Extract<BrowserStep, { op: "openTab" }>>(
+      step,
+      step.ownerTitle ?? this.ownerTitles?.(chatId),
+      step.space ?? this.spaceForChat?.(chatId),
+    );
+    // A fresh tab per open is the isolation default; pacing spaces other sessions' opens apart.
+    await this.pacer.acquire(hostOfUrl(step.url), chatId);
     const opened = await this.dispatch(socket, chatId, toolCallId, operationId, named, timeoutMs);
     if (opened.result?.kind === "tab")
       this.setAssociation(chatId, opened.result.tab.target, "agent-created", "agent-open");
@@ -592,6 +606,8 @@ export class BrowserControlService {
     const tab = this.inventories?.findTarget(step.target);
     if (!this.connected(step.target.clientInstanceId)) return { code: "BROWSER_OFFLINE" };
     if (!tab || !drivableTab(tab)) return { code: "TARGET_LOST" };
+    // Explicit attach is the opt-in share: same tab, ownership stays with its opener, this
+    // chat borrows it (ambient first-step borrowing below still refuses foreign tabs).
     this.setAssociation(chatId, step.target, "borrowed", "user-picker");
     return { result: { kind: "tab", tab } };
   }
@@ -622,9 +638,12 @@ export class BrowserControlService {
     if (outdated) return outdated;
     const tab = this.inventories?.findTarget(step.target);
     if (!tab || !drivableTab(tab)) return { code: "TARGET_LOST" };
-    // Any open tab is the agent's to use: the first step in one borrows it, as attachTab did.
-    if (!this.getAssociation(chatId, step.target))
+    // A user tab is borrowable on its first step; another active session's tab is refused.
+    if (!this.getAssociation(chatId, step.target)) {
+      if (this.foreignOwner(step.target, chatId))
+        return { code: "CLAIM_CONFLICT", detail: CROSS_SESSION_HINT };
       this.setAssociation(chatId, step.target, "borrowed", "user-picker");
+    }
     const socket = this.executors.get(step.target.clientInstanceId);
     if (!socket || socket.readyState !== WebSocket.OPEN) return { code: "BROWSER_OFFLINE" };
     // Polling an event subscription only reads its buffer, so it neither takes nor waits for the
@@ -776,12 +795,4 @@ export class BrowserControlService {
   }
 }
 
-/** A browser that dropped in the last minute may be reconnecting; otherwise fail fast. */
-export const RECONNECT_GRACE_MS = 60_000;
-export const NO_BROWSER_WAIT_MS = 4_000;
-
-export function browserWaitMs(lastDrop: number | undefined, now = Date.now()): number {
-  return lastDrop !== undefined && now - lastDrop < RECONNECT_GRACE_MS
-    ? RECONNECT_GRACE_MS - (now - lastDrop)
-    : NO_BROWSER_WAIT_MS;
-}
+export { browserWaitMs, NO_BROWSER_WAIT_MS, RECONNECT_GRACE_MS } from "./browser-control-values.js";

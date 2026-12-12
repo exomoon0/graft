@@ -17,6 +17,7 @@ import {
 } from "./native-browser-tab-cleanup.js";
 import { drivablePage, sameTarget } from "./native-browser-common.js";
 import { controlOf } from "./native-browser-control.js";
+import { shareTabWith, tabOwnerChat, tabSharedWith } from "./native-browser-tab-ownership.js";
 import { handoffFor } from "./native-browser-handoff-state.js";
 import { debuggerBlocked } from "./native-browser-attach-block.js";
 import { ensureSpacesRestored, labelOf } from "./native-browser-spaces.js";
@@ -87,11 +88,31 @@ async function refreshActiveTabs(): Promise<void> {
   );
 }
 
-// A tab the user already has open, picked from browser.tabs(): the runtime host checked the
-// target is listed; it is borrowed, not owned, so it is not grouped or bound to the session.
-export function attachTab(target: BrowserTargetKey): BrowserExecutorResult {
+/**
+ * The refusal for reaching ambiently into another active session's agent-opened tab. A chat
+ * that took the tab explicitly (attachTab, an ability replay's caller tab) is exempt: it was
+ * named on purpose, and its writes queue per tab like the owner's.
+ */
+export function assertNotForeignTab(tabId: number, chatId: string): void {
+  const holder = browserSessionHolder(tabId);
+  if (
+    holder &&
+    holder !== chatId &&
+    tabOwnerChat(tabId) === holder &&
+    !tabSharedWith(tabId, chatId)
+  )
+    throw new Error(
+      "CLAIM_CONFLICT: that tab belongs to another active session; open your own instead: browser.openTab(url, {newTab: true}). For a different account: graft browsers launch <name>, then --browser <name>.",
+    );
+}
+
+// Attach is the explicit opt-in sharing primitive: it gives this chat that same tab (no
+// copy), ownership stays with whoever opened it, and this chat is recorded as an explicit
+// share so its steps queue per tab alongside the owner's. Ambient reuse never goes through here.
+export function attachTab(target: BrowserTargetKey, chatId?: string): BrowserExecutorResult {
   const tab = currentInventoryTabs().find((known) => sameTarget(known.target, target));
   if (!tab || !drivablePage(tab.url)) throw new Error("TARGET_LOST");
+  if (chatId !== undefined) shareTabWith(tab.target.tabId, chatId);
   borrowAgentTab(tab.target.tabId);
   return BrowserExecutorResultSchema.parse({ kind: "tab", tab });
 }

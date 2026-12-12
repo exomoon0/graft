@@ -144,7 +144,7 @@ async function __pnWallNote(target) {
   try {
     var wall = await Promise.race([__pnWall(browser.page(target)), new Promise((done) => setTimeout(() => done(null), 1500))]);
     var line = wall ? wallLine(wall) : '';
-    if (line) console.log('[wall] ' + line + '; page.wall() has the details');
+    if (line) console.log('[wall] ' + line + '; page.wall() has the details' + (wall && wall.kind === 'login' ? '; a different account needs its own profile: graft browsers launch <name>, then --browser <name>' : ''));
   } catch (ignored) {}
 }
 function __pnNoted(wall, result) {

@@ -1,10 +1,13 @@
 import { has, type Args } from "browserkit/dist/args.js";
 import { out, printJson } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
+import { dataDirectory } from "./client.js";
+import { ProfileManager, validateProfileName, type ProfileEntry } from "./profile-manager.js";
 import type { DaemonHost } from "./host.js";
 
 // Each Chrome profile running Graft is one browser. Naming one ("eval") lets
-// `graft run --browser eval` keep its chats in that profile only.
+// `graft run --browser eval` keep its chats in that profile only. A managed profile
+// (create/launch/stop) is a named --user-data-dir Chrome this command starts and stops.
 
 interface Browser {
   clientInstanceId: string;
@@ -19,12 +22,79 @@ export function formatBrowser(browser: Browser): string {
   return `${browser.clientInstanceId.slice(0, 8)}  ${name.padEnd(12)}  ${browser.tabs} tabs${sites ? `  ${sites}` : ""}`;
 }
 
+export function formatProfile(entry: ProfileEntry): string {
+  const pid = entry.pid !== undefined ? String(entry.pid) : "-";
+  const id = entry.clientInstanceId ? `  ${entry.clientInstanceId.slice(0, 8)}` : "";
+  return `${entry.name.padEnd(16)} ${entry.status.padEnd(7)} pid ${pid}  port ${entry.port}${id}`;
+}
+
+function manager(): ProfileManager {
+  return new ProfileManager({ dataDir: dataDirectory() });
+}
+
+async function managedList(args: Args): Promise<number> {
+  const list = await manager().list();
+  if (has(args, "json")) printJson({ profiles: list });
+  else if (list.length) for (const entry of list) out(formatProfile(entry));
+  else out("No managed profiles. Create one: graft browsers create <name>.");
+  return 0;
+}
+
+async function managedOne(action: string, target: string | undefined, args: Args): Promise<number> {
+  const profiles = manager();
+  const name = validateProfileName(target);
+  if (action === "create") {
+    const entry = await profiles.create(name);
+    out(
+      has(args, "json")
+        ? JSON.stringify(entry)
+        : `Profile ${entry.name} ready (${entry.userDataDir}). Launch it: graft browsers launch ${entry.name}.`,
+    );
+    return 0;
+  }
+  if (action === "stop") {
+    const stopped = await profiles.stop(name);
+    out(
+      has(args, "json")
+        ? JSON.stringify(stopped)
+        : stopped.wasRunning
+          ? `Stopped profile ${name}.`
+          : `Profile ${name} is not running.`,
+    );
+    return 0;
+  }
+  const port = args.flags.port !== undefined ? Number(args.flags.port) : undefined;
+  const entry = await profiles.launch(name, { headless: has(args, "headless"), port });
+  out(
+    has(args, "json")
+      ? JSON.stringify(entry)
+      : entry.reused
+        ? `Profile ${name} is already running (pid ${entry.pid}, port ${entry.port}); reusing it.`
+        : `Launched profile ${name} (pid ${entry.pid}, port ${entry.port}). Use it with --browser ${name}.`,
+  );
+  return 0;
+}
+
+const MANAGED_ACTIONS = new Set(["list", "create", "launch", "open", "stop"]);
+
 async function browsers(host: DaemonHost, args: Args): Promise<number> {
   const [action, target, name] = args.positional;
+  if (action === "list") return managedList(args);
+  if (action && MANAGED_ACTIONS.has(action)) return managedOne(action, target, args);
   if (action && action !== "name")
     throw new Error("Usage: graft browsers [name <id|name> <new name>]");
   if (action === "name" && (!target || name === undefined))
     throw new Error('Usage: graft browsers name <id|name> <new name>   ("" clears it)');
+  return connectedList(host, args, action, target, name);
+}
+
+async function connectedList(
+  host: DaemonHost,
+  args: Args,
+  action: string | undefined,
+  target: string | undefined,
+  name: string | undefined,
+): Promise<number> {
   const reply = await host.browsers(
     action === "name" ? { browser: String(target), name: String(name) } : undefined,
   );
@@ -41,13 +111,22 @@ export function browsersCommands(host: DaemonHost): Command[] {
     {
       name: "browsers",
       group: "Graft",
-      summary: "list the connected Chrome profiles, or name one",
+      summary: "list the connected Chrome profiles, or manage named ones",
       help: `Usage: graft browsers [--json]
+       graft browsers list [--json]
+       graft browsers create <name>
+       graft browsers launch|open <name> [--headless] [--port <n>] [--json]
+       graft browsers stop <name>
        graft browsers name <id|name> <new name>
 
 Lists each connected Chrome profile running Graft: its id, its name, and the sites open in it.
 A name (for example "eval") lets \`graft run --browser eval\` keep chats in that profile only.
-<id> may be the first characters shown. An empty name ("") clears it.`,
+<id> may be the first characters shown. An empty name ("") clears it.
+
+Managed profiles are named Chrome instances with their own cookies/login, started with the
+Graft extension loaded. Same account, parallel work: one profile, separate --session values.
+Different accounts on one site: graft browsers create <name>, graft browsers launch <name>,
+then --browser <name>. Launching a running profile reuses it; stop ends only that profile.`,
       run: (args) => browsers(host, args),
     },
   ];

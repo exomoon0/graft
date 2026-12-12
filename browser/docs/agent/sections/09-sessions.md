@@ -2,8 +2,13 @@
 
 `--session <name>` keeps variables, tabs and files together (default `cli`, and `mcp` for the MCP
 server). Files land in the session's workspace ({{workspace}}); `browserkit journal <session>`
-shows what it ran. Every agent can read, act in, navigate and close every tab, its own, the user's
-or another session's; actions in one tab queue, reads run in parallel.
+shows what it ran. The user's tabs are any agent's to borrow and a finished session's kept tabs can
+be attached, but another active session's tab is not yours to take ambiently: your openTab opens
+your own tab on that site, while `browser.attachTab(tab)` shares that same tab explicitly (no
+copy; ownership stays with its opener). Same account in parallel: separate `--session` values.
+Different accounts on one site
+need a named profile per account (`--browser <name>`); see `help('spaces')`. Actions in one tab
+queue, reads run in parallel.
 
 - **Spaces:** `browser.openTab(url, {space: "window"})` keeps a session's tabs in one background
   window; `browser.session.finish({keep: ["p2"]})` hands the kept tabs to the user. Tabs carry

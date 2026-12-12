@@ -29,6 +29,7 @@ import {
   tidyChatTabs,
   touchAgentTab,
 } from "./native-browser-tab-cleanup.js";
+import { forgetChatShares } from "./native-browser-tab-ownership.js";
 import type { BrowserExecutorRequest } from "@browserkit/protocol";
 import { onEngineInstall } from "./native-engine-install.js";
 import {
@@ -267,6 +268,8 @@ async function runWithBrowserDebugger<T>(
 
 export async function releaseBrowserSessions(chatId?: string, reset = false): Promise<void> {
   releaseBrowserEvents(chatId);
+  // A finished session's explicit shares end with it; a nameless release ends every share.
+  if (chatId) forgetChatShares(chatId);
   if (reset || !chatId)
     for (const [tabId, owner] of cancelled)
       if (!chatId || owner === chatId) cancelled.delete(tabId);

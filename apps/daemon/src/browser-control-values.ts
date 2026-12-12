@@ -37,3 +37,76 @@ export function targetIdentity(target: BrowserTargetKey): string {
 export function sameTarget(left: BrowserTargetKey, right: BrowserTargetKey): boolean {
   return targetIdentity(left) === targetIdentity(right);
 }
+
+/** A browser that dropped in the last minute may be reconnecting; otherwise fail fast. */
+export const RECONNECT_GRACE_MS = 60_000;
+export const NO_BROWSER_WAIT_MS = 4_000;
+
+export function browserWaitMs(lastDrop: number | undefined, now = Date.now()): number {
+  return lastDrop !== undefined && now - lastDrop < RECONNECT_GRACE_MS
+    ? RECONNECT_GRACE_MS - (now - lastDrop)
+    : NO_BROWSER_WAIT_MS;
+}
+
+/** Sends one browser.release body to every open executor socket. */
+export function broadcastRelease(
+  sockets: Iterable<WebSocket>,
+  body: Record<string, unknown>,
+): void {
+  for (const socket of sockets)
+    if (socket.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify({ kind: "browser.release", ...body }));
+}
+
+/** Whether a captured context URL still names this tab's page: attached, or stale (it moved). */
+export function contextStale(tabUrl: string, capturedUrl: string): boolean {
+  return !safeUrl(capturedUrl) || normalizedUrl(tabUrl) !== normalizedUrl(capturedUrl);
+}
+
+/** The openTab step with its owner title and space filled in, when the chat defaults give them. */
+export function namedOpenStep<
+  T extends { ownerTitle?: string | undefined; space?: "window" | "tabs" | undefined },
+>(step: T, title: string | undefined, space: "window" | "tabs" | undefined): T {
+  return { ...step, ...(title ? { ownerTitle: title } : {}), ...(space ? { space } : {}) };
+}
+
+/** The crisp refusal when one active session reaches for another's agent-opened tab. */
+export const CROSS_SESSION_HINT =
+  "That tab belongs to another active session. Open your own instead: browser.openTab(url, {newTab: true}). For a different account: graft browsers launch <name>, then --browser <name>.";
+
+/** A chat with no execute for this long no longer blocks its kept tabs from other sessions. */
+export const OWNER_ACTIVE_MS = 5 * 60_000;
+
+export interface TabAssociation {
+  ownership: "borrowed" | "agent-created";
+}
+
+/** Chats that still own their tabs: a cell in flight, or seen within the activity window. */
+export function activeOwnerChats(
+  inFlight: ReadonlySet<string>,
+  lastActive: ReadonlyMap<string, number>,
+  now: number,
+): Set<string> {
+  const active = new Set(inFlight);
+  for (const [chatId, at] of lastActive) if (now - at <= OWNER_ACTIVE_MS) active.add(chatId);
+  return active;
+}
+
+/**
+ * The other active session that opened this tab, when it did. A user tab (borrowed by anyone)
+ * and a finished session's tab are not claimed here.
+ */
+export function foreignAgentOwner(
+  associations: ReadonlyMap<string, ReadonlyMap<string, TabAssociation>>,
+  active: ReadonlySet<string>,
+  target: BrowserTargetKey,
+  requester: string,
+): string | undefined {
+  const key = targetIdentity(target);
+  for (const [owner, byTarget] of associations) {
+    if (owner === requester) continue;
+    const association = byTarget.get(key);
+    if (association?.ownership === "agent-created" && active.has(owner)) return owner;
+  }
+  return undefined;
+}

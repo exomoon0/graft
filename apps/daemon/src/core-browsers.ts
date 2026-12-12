@@ -40,6 +40,18 @@ export async function chatBrowserName(
   return id ? (await readBrowserNames(directory))[id] : undefined;
 }
 
+/** Names in the CLI's managed-profile state (profiles.json), when the file is there. */
+export async function managedProfileNames(directory: string): Promise<string[]> {
+  try {
+    const parsed = JSON.parse(await readFile(join(directory, "profiles.json"), "utf8")) as {
+      profiles?: Record<string, unknown>;
+    };
+    return Object.keys(parsed.profiles ?? {});
+  } catch {
+    return [];
+  }
+}
+
 async function writeBrowserNames(directory: string, names: Names): Promise<void> {
   const path = join(directory, FILE);
   await writeFile(path + ".tmp", JSON.stringify(names, null, 2));
@@ -173,6 +185,10 @@ export async function pin(
     if (!named || Date.now() >= deadline) {
       const known = browsers.map((item) => item.name).filter(Boolean);
       const hint = known.length ? ` Connected: ${known.join(", ")}.` : "";
+      if ((await managedProfileNames(directory)).includes(name))
+        throw new Error(
+          `No connected browser is named ${name}.${hint} Start it first: graft browsers launch ${name}, then retry with --browser ${name}.`,
+        );
       throw new Error(`No connected browser is named ${name}.${hint} See graft browsers.`);
     }
     await new Promise((resolve) => setTimeout(resolve, PIN_POLL_MS));

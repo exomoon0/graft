@@ -29,10 +29,15 @@ const { trackAgentTab, borrowAgentTab, closeChatTab } =
   await import("../dist/native-browser-tab-cleanup.js");
 const {
   closedTabsNote,
+  forgetChatShares,
+  forgetTabOwnership,
   isOwnedTab,
   noteChatClosedTab,
   noteClosedTab,
   resetTabOwnership,
+  shareTabWith,
+  tabSharedWith,
+  tabOwnerChat,
   trackedOwnershipCount,
   tabOwnership,
   takeClosedTabs,
@@ -132,6 +137,22 @@ test("notes older than since stay for a later reader", () => {
   noteChatClosedTab("chat-e", 12, "closed at the end of the run");
   assert.deepEqual(takeClosedTabs("chat-e", Date.now() + 1000), []);
   assert.equal(takeClosedTabs("chat-e", 0).length, 1, "the filtered note was kept");
+});
+
+test("explicit shares name their chats and end with the session or the tab", () => {
+  resetTabOwnership();
+  trackAgentTab(21, "chat-owner");
+  assert.equal(tabSharedWith(21, "chat-replay"), false, "no share until one is recorded");
+  shareTabWith(21, "chat-replay");
+  shareTabWith(21, "chat-other");
+  assert.equal(tabSharedWith(21, "chat-replay"), true);
+  assert.equal(tabSharedWith(21, "chat-owner"), false, "the owner needs no share record");
+  assert.equal(tabOwnerChat(21), "chat-owner", "sharing never moves ownership");
+  forgetChatShares("chat-replay");
+  assert.equal(tabSharedWith(21, "chat-replay"), false, "a finished session's share ends");
+  assert.equal(tabSharedWith(21, "chat-other"), true, "other shares stay");
+  forgetTabOwnership(21);
+  assert.equal(tabSharedWith(21, "chat-other"), false, "a closed tab keeps no shares");
 });
 
 test("ownership is dropped when a tab closes", async () => {

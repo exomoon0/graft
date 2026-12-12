@@ -49,7 +49,7 @@ function __resolveProfile(alias, profiles) {
   var hits = exact.length ? exact : profiles.filter((p) => String(p.id || '').toLowerCase().startsWith(wanted));
   var known = profiles.map((p) => p.name).join(', ') || 'none connected';
   if (hits.length === 1) return hits[0];
-  if (!hits.length) throw Error('UNKNOWN_BROWSER: no profile matches "' + alias + '"; connected: ' + known);
+  if (!hits.length) throw Error('UNKNOWN_BROWSER: no profile matches "' + alias + '"; connected: ' + known + '; launch it first: graft browsers launch ' + alias + ', then retry with --browser ' + alias);
   throw Error('AMBIGUOUS_BROWSER: "' + alias + '" matches ' + hits.map((p) => p.name).join(', ') + '; use a longer name or the id');
 }
 async function __pickClient(options, last) {

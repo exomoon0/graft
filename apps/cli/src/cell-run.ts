@@ -1,6 +1,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type GraftClient, dataDirectory } from "./client.js";
+import { withBrowserHint } from "./hints.js";
 
 // Running one browser cell through the daemon and keeping it in the CLI journal. Light on purpose:
 // `graft repl` loads only this and the client (see repl-fast.ts).
@@ -48,7 +49,8 @@ export function cellErrorMessage(result: BrowserCell): string {
     return "Several browsers are connected. Pick one with --browser <name> (see graft browsers).";
   if (code === "BROWSER_OFFLINE")
     return "Graft's browser is not connected. Open Chrome with Graft loaded, then retry.";
-  return result.detail ? `${code}: ${result.detail}` : code;
+  const message = result.detail ? `${code}: ${result.detail}` : code;
+  return withBrowserHint(message);
 }
 
 async function record(session: string, result: BrowserCell, durationMs: number): Promise<void> {

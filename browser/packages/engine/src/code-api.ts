@@ -265,11 +265,11 @@ var browser = Object.freeze({
       if (left > 0) __openingOrigin.set(originKey, left); else __openingOrigin.delete(originKey);
     }
   },
-  // A tab kept for later: an open tab on the URL is reused (and attached to this session), else a
-  // new one opens and is kept. Kept tabs survive the run's tidy-up, so a later session finds them.
+  // A tab kept for later: an open tab on the URL is reused (and attached to this session) unless
+  // another active session holds it, else a new one opens and is kept. Kept tabs survive tidy-up.
   keepPage: async (url, options = {}) => {
     var wanted = String(url);
-    var tabs = await browser.tabs();
+    var tabs = (await browser.tabs()).filter(tab => !tab.heldByOther);
     var match = tabs.find(tab => tab.url === wanted) || tabs.find(tab => tab.url.split('#')[0] === wanted.split('#')[0]);
     if (match) {
       var kept = await browser.attachTab(match.target);

@@ -158,6 +158,11 @@ export class BrowserCodeCells {
     return this.cells.size;
   }
 
+  /** Chats with a cell still in flight: their tabs are active, not spare. */
+  activeChats(): Set<string> {
+    return new Set([...this.cells.values()].map((cell) => cell.chatId));
+  }
+
   /** What each chat's open cell is waiting on the user for, by chat. */
   waitingChats(): Map<string, WaitingOnUser> {
     const waiting = new Map<string, WaitingOnUser>();

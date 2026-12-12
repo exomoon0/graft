@@ -60,6 +60,32 @@ export function isOwnedTab(tabId: number, chatId?: string): boolean {
 
 export function forgetTabOwnership(tabId: number): void {
   ownership.delete(tabId);
+  sharedWith.delete(tabId);
+}
+
+/**
+ * Explicit shares: chats that took this tab on purpose (attachTab, an ability replay binding
+ * its caller's tab). Sharing never moves ownership — the opener still owns the tab and its
+ * tidy-up — it only lets the named chat drive the same tab. Ambient paths never add a share.
+ */
+const sharedWith = new Map<number, Set<string>>();
+
+export function shareTabWith(tabId: number, chatId: string): void {
+  let chats = sharedWith.get(tabId);
+  if (!chats) sharedWith.set(tabId, (chats = new Set()));
+  chats.add(chatId);
+}
+
+export function tabSharedWith(tabId: number, chatId: string): boolean {
+  return sharedWith.get(tabId)?.has(chatId) ?? false;
+}
+
+/** A finished session's explicit shares end with it; other chats' shares stay. */
+export function forgetChatShares(chatId: string): void {
+  for (const [tabId, chats] of sharedWith) {
+    chats.delete(chatId);
+    if (!chats.size) sharedWith.delete(tabId);
+  }
 }
 
 /** How many tabs carry an ownership entry (a closed tab must not keep one). */
@@ -119,4 +145,5 @@ export function closedTabsNote(chatId: string | undefined, since = 0): string {
 export function resetTabOwnership(): void {
   ownership.clear();
   closed.clear();
+  sharedWith.clear();
 }
