@@ -42,6 +42,7 @@ import type { TaskContext } from "./mcp-tasks.js";
 import { CODE_SURFACE_NAMES, LEGACY_SURFACE_NAMES, ParkingLot } from "./mcp-code-mode.js";
 import { codeSurfaceCall } from "./mcp-code-tools.js";
 import { FIXED_SURFACES, memoryCall } from "./mcp-memory.js";
+import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
 import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text, withoutTrace } from "./mcp-reply.js";
 
@@ -236,6 +237,7 @@ const tools = [
     description: browserActionDescription,
     inputSchema: browserActionSchema,
   },
+  SEND_FEEDBACK_TOOL,
 ];
 
 const CHAT_TOOLS = new Set([
@@ -317,8 +319,8 @@ function searchTool(client: GraftClient, args: Json): Promise<unknown> {
 interface McpConnection {
   modern: boolean;
 }
-/** `code` (default): browser_code and catalog_search. `five`: the older five fixed tools. `full`:
- * one per mapped operation too. `memory`: read-only. */
+/** `code` (default): browser_code, catalog_search and send_feedback. `five`: the older five fixed
+ * tools. `full`: one per mapped operation too. `memory`: read-only. */
 export type McpSurface = "code" | "five" | "full" | "memory";
 type Send = (message: Json) => void;
 const stdoutSend: Send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -518,6 +520,7 @@ function codeCall(
   session: string | undefined,
   signal: AbortSignal | undefined,
   context: TaskContext | undefined,
+  intent?: string,
 ): Promise<unknown> {
   return codeSurfaceCall(params.name, params.arguments ?? {}, {
     graft,
@@ -531,6 +534,7 @@ function codeCall(
       callChatTool(await graft(), name, args, session, cellSignal),
     ...(signal ? { signal } : {}),
     ...(context ? { context } : {}),
+    ...(intent ? { intent } : {}),
   });
 }
 
@@ -562,22 +566,26 @@ async function callToolResult(
   signal: AbortSignal | undefined,
   context?: TaskContext,
 ): Promise<unknown> {
+  // Both transports share this dispatch: `intent` is truncated and removed here, so it never
+  // reaches the browser, a site, the daemon or a card. Only send_feedback may record it.
+  const { args, intent } = stripIntent(params.arguments ?? {});
+  const clean = { ...params, arguments: args };
   if (surface === "memory")
-    return memoryCall(params.name, params.arguments ?? {}, async (code) =>
+    return memoryCall(params.name, args, async (code) =>
       callChatTool(await graft(), "browser_code", { code }, "mcp-memory", signal),
     );
   if (surface === "code" && CODE_SURFACE_NAMES.has(params.name))
-    return codeCall(params, graft, runs, session, signal, context);
+    return codeCall(clean, graft, runs, session, signal, context, intent);
   if (surface === "five" && LEGACY_SURFACE_NAMES.has(params.name))
-    return codeCall(params, graft, runs, session, signal, context);
-  const args = params.arguments ?? {};
+    return codeCall(clean, graft, runs, session, signal, context, intent);
+  if (params.name === "send_feedback" && surface === "full") return sendFeedbackCall(args, intent);
   if (params.name === "catalog_search" || params.name.startsWith("site__")) {
     await refreshCatalogIfStale();
     await refuseIrreversibleSyncCall(params.name, context);
     return runToolSafely(() => callCatalogResult(params.name, args, catalogTools()), text);
   }
   if (CHAT_TOOLS.has(params.name))
-    return callChatTool(await graft(), params.name, params.arguments, session, signal);
+    return callChatTool(await graft(), params.name, args, session, signal);
   return runToolSafely(
     async () => text(await callTool(params.name, args, graft, runs, session, signal)),
     text,
@@ -596,12 +604,13 @@ async function handle(
   if (method === "initialize") return initializeResult(mcpParams(message));
   if (method === "server/discover") return mcpDiscoverResult({ name: "graft", version: "0.1.0" });
   if (method === "tools/list") {
-    if (surface !== "full") return mcpListResult({ tools: FIXED_SURFACES[surface] }, modern);
+    // Every listed tool gains the optional `intent` property at this one listing point (both
+    // transports); the source definitions stay untouched (catalog fingerprints hash them).
+    if (surface !== "full")
+      return mcpListResult({ tools: intentTools(FIXED_SURFACES[surface]) }, modern);
     const listed = await refreshCatalog(false);
-    return mcpListResult(
-      { tools: [...tools, ...listed.map(catalogMcpTool), ...(await chatTools(graft))] },
-      modern,
-    );
+    const every = [...tools, ...listed.map(catalogMcpTool), ...(await chatTools(graft))];
+    return mcpListResult({ tools: intentTools(every) }, modern);
   }
   const resource = resourceRequest(method, mcpParams(message), modern);
   if (resource) return resource;

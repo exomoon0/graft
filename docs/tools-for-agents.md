@@ -28,6 +28,8 @@ A write runs in the site's visible page tab, not a hidden API: the tool says why
 
 `catalog_search` takes `{query}` and returns the matching tools. When the catalog changes, the server sends `notifications/tools/list_changed`.
 
+Any tool call may carry an optional `intent` string (your purpose, in your words; capped at 200 chars). It is stripped before the call runs, never sent to a site or page, and never logged. To report a bug or friction, call `send_feedback {kind, summary, tool?, repro?}` (on the default and full surfaces): it appends one masked record to `mcp-feedback.jsonl` in Graft's data directory and sends nothing anywhere.
+
 `graft mcp <site>` is that one site, with short tool names.
 
 ## Watchers

@@ -10,6 +10,7 @@ import {
 } from "@browserkit/tools/site-to-api";
 import { siteMapper } from "@browserkit/tools/site-to-api/runtime";
 import { assertSiteAllowed } from "@browserkit/tools/web-gate";
+import { stripIntent, withIntent } from "./mcp-feedback.js";
 
 export type { CatalogTool };
 
@@ -92,14 +93,16 @@ export async function callCatalog(
   cached?: readonly CatalogTool[],
 ): Promise<unknown> {
   const tools = cached && cached.length ? cached : await loadCatalog();
+  // A caller's `intent` is dropped before any operation or ability sees the arguments.
+  const { args: clean } = stripIntent(args);
   if (name === "catalog_search") {
-    const query = typeof args.query === "string" ? args.query.trim() : "";
+    const query = typeof clean.query === "string" ? clean.query.trim() : "";
     if (!query) throw new Error("query is required");
     return searchCatalog([...tools], query).map((tool) => ({
       name: tool.name,
       description: tool.description,
       effect: tool.effect,
-      inputSchema: tool.inputSchema,
+      inputSchema: withIntent(tool.inputSchema),
     }));
   }
   const tool =
@@ -110,10 +113,10 @@ export async function callCatalog(
   // path too (confirmed task calls included). The card only ever adds a question.
   await assertSiteAllowed(tool.site);
   if (tool.kind === "ability") {
-    const run = await runAbility(tool.site, tool.id, args);
+    const run = await runAbility(tool.site, tool.id, clean);
     return { result: run.result, via: run.via };
   }
-  return (await siteMapper(tool.site)).call(tool.id, args);
+  return (await siteMapper(tool.site)).call(tool.id, clean);
 }
 
 /** Finds mapped operations and abilities by text; each match is also its own listed tool. */

@@ -1,4 +1,4 @@
-// The Code Mode default surface: browser_code and catalog_search, the older five behind --tools
+// The Code Mode default surface: browser_code, catalog_search and send_feedback, the older five behind --tools
 // five, its footprint gate, parking a cell on a hand-off and resuming it with browser_code
 // {resume}, per-client tokens, and the stdio surfaces (WebMCP still refused; Streamable HTTP
 // is covered by mcp-http.test.mjs).
@@ -29,7 +29,7 @@ import {
 } from "../dist/mcp-tokens.js";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const CODE = ["browser_code", "catalog_search"];
+const CODE = ["browser_code", "catalog_search", "send_feedback"];
 const FIVE = ["browser_code", "graft_find", "graft_call", "graft_resume", "graft_run"];
 const BUDGET = 3.5 * 1024;
 
@@ -56,7 +56,7 @@ function listTools(args) {
   });
 }
 
-test("default tools/list is exactly browser_code and catalog_search, within 3.5 KB", async () => {
+test("default tools/list is exactly browser_code, catalog_search and send_feedback, within 3.5 KB", async () => {
   const tools = await listTools([]);
   assert.deepEqual(
     tools.map((tool) => tool.name),
@@ -276,7 +276,9 @@ test("catalog_search works on the code surface (the default MCP surface)", async
   assert.equal(matches.length, 1);
   assert.equal(matches[0].name, "site__example_com__searchLamps");
   assert.equal(matches[0].effect, "read");
-  assert.deepEqual(matches[0].inputSchema, LAMP_TOOL.inputSchema);
+  assert.deepEqual(matches[0].inputSchema.properties.q, LAMP_TOOL.inputSchema.properties.q);
+  assert.equal(matches[0].inputSchema.properties.intent.type, "string");
+  assert.ok(!(matches[0].inputSchema.required ?? []).includes("intent"));
 });
 
 test("every tool advertised on the code and five surfaces is routable from codeSurfaceCall", async () => {

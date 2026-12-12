@@ -15,10 +15,11 @@ import {
   runParkableCell,
   type ParkingLot,
 } from "./mcp-code-mode.js";
+import { sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
 import type { Run } from "./mcp.js";
 
-// The handlers behind the code-surface tools: two by default (browser_code, catalog_search) and
-// the older five with --tools five.
+// The handlers behind the code-surface tools: browser_code and catalog_search by default, plus
+// the local send_feedback report, and the older five with --tools five.
 
 type Json = Record<string, unknown>;
 const RUN_HANDLE = "h_run_";
@@ -36,6 +37,8 @@ export interface CodeToolDeps {
   callChat: (name: string, args: Json, signal?: AbortSignal) => Promise<unknown>;
   signal?: AbortSignal;
   context?: TaskContext;
+  /** The caller's intent, already stripped from the arguments by the dispatch above us. */
+  intent?: string;
 }
 
 function text(value: unknown): Json {
@@ -52,13 +55,18 @@ export async function codeSurfaceCall(
   args: Json,
   deps: CodeToolDeps,
 ): Promise<unknown> {
+  // `intent` is stripped here too (the MCP dispatch already did), so it can never ride into a
+  // cell, a site call or a chat; send_feedback is the one handler that may record it.
+  const { args: clean, intent: own } = stripIntent(args);
+  const intent = own ?? deps.intent;
   try {
-    if (name === "browser_code") return await browserCode(args, deps);
-    if (name === "catalog_search") return await catalogSearch(args, deps);
-    if (name === "graft_find") return text(await find(args, deps));
-    if (name === "graft_call") return await call(args, deps);
-    if (name === "graft_resume") return await resume(args, deps);
-    if (name === "graft_run") return await run(args, deps);
+    if (name === "browser_code") return await browserCode(clean, deps);
+    if (name === "send_feedback") return await sendFeedbackCall(clean, intent);
+    if (name === "catalog_search") return await catalogSearch(clean, deps);
+    if (name === "graft_find") return text(await find(clean, deps));
+    if (name === "graft_call") return await call(clean, deps);
+    if (name === "graft_resume") return await resume(clean, deps);
+    if (name === "graft_run") return await run(clean, deps);
     return errorResult(new Error(`Unknown tool ${name}`));
   } catch (error) {
     return errorResult(error);
