@@ -116,6 +116,7 @@ test("the MCP server lists its tools without a running Graft", async () => {
       "graft_routine",
       "catalog_search",
       "browser_action",
+      "send_feedback",
     ],
   );
 });

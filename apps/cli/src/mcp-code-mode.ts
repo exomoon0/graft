@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CATALOG_SEARCH_TOOL } from "./catalog.js";
+import { SEND_FEEDBACK_TOOL } from "./mcp-feedback.js";
 
 // The default `graft mcp` surface: one primary tool and one discovery tool, whatever the number
 // of mapped sites.
@@ -37,8 +38,12 @@ export const BROWSER_CODE_TOOL = {
   },
 } as const;
 
-/** The default surface: the primary tool and the catalog search that finds what to call. */
-export const CODE_SURFACE_TOOLS = [BROWSER_CODE_TOOL, CATALOG_SEARCH_TOOL] as const;
+/** The default surface: the primary tool, the catalog search, and the local feedback report. */
+export const CODE_SURFACE_TOOLS = [
+  BROWSER_CODE_TOOL,
+  CATALOG_SEARCH_TOOL,
+  SEND_FEEDBACK_TOOL,
+] as const;
 
 /** What `graft mcp` served by default before Code Mode: kept whole behind `--tools five`. */
 export const LEGACY_SURFACE_TOOLS = [

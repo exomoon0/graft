@@ -4,6 +4,7 @@ import { EVENTS_EXTENSION, EventHub, nextEvent } from "./mcp-events.js";
 import { TASKS_EXTENSION, TaskManager, type TaskContext } from "./mcp-tasks.js";
 import type { CatalogTool } from "./catalog.js";
 import type { GraftClient } from "./client.js";
+import { stripIntent } from "./mcp-feedback.js";
 import { BrowserTapSource, cellRunner } from "./mcp-tap-browser.js";
 
 // The events/* and tasks/* methods of `graft mcp`, and the task runner behind them.
@@ -97,9 +98,14 @@ export function taskAugmentedCall(
   params: Json,
 ): Promise<Json> | undefined {
   if (!params.task || typeof params.task !== "object") return undefined;
+  // `intent` never enters a task: not the confirmation card's payload, not the stored record.
+  const args =
+    params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+      ? stripIntent(params.arguments as Json).args
+      : params.arguments;
   return extensions.tasks.create({
     name: params.name,
-    arguments: params.arguments,
+    arguments: args,
     task: params.task,
   });
 }

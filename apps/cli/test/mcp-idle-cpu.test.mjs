@@ -137,7 +137,7 @@ test("graft mcp idles near zero CPU with no daemon and a large registry", async 
   while (!replies.some((reply) => reply.id === 2)) await sleep(50);
   assert.deepEqual(
     replies.find((reply) => reply.id === 2).result.tools.map((tool) => tool.name),
-    ["browser_code", "catalog_search"],
+    ["browser_code", "catalog_search", "send_feedback"],
   );
   // Settle past startup, the first catalog priming scan and early garbage collection.
   const settled = 13_000 - (Date.now() - started);

@@ -419,6 +419,24 @@ function textResult(value: unknown, isError = false): Json {
   return { content: [{ type: "text", text }], isError };
 }
 
+/** Every listed tool also accepts the optional `intent` note the graft MCP server strips. */
+function withIntent(tool: Json): Json {
+  const schema = tool.inputSchema;
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return tool;
+  const properties = (schema as Json).properties;
+  const base =
+    properties !== null && typeof properties === "object" && !Array.isArray(properties)
+      ? (properties as Json)
+      : {};
+  if ("intent" in base) return tool;
+  const intent = {
+    type: "string",
+    maxLength: 200,
+    description: "Optional purpose in your words (local only, never sent to sites).",
+  };
+  return { ...tool, inputSchema: { ...(schema as Json), properties: { ...base, intent } } };
+}
+
 function initializeResult(params: Json, model: SiteModel | undefined): Json {
   return {
     protocolVersion:
@@ -473,12 +491,19 @@ export async function runMcpServer(site?: string, options: SiteMapperOptions = {
     if (message.method === "initialize") return initializeResult(params, model);
     if (message.method === "ping") return {};
     if (message.method === "tools/list")
-      return { tools: model ? siteTools(model, saved, abilities, await proven()) : GENERAL_TOOLS };
+      return {
+        tools: (model ? siteTools(model, saved, abilities, await proven()) : GENERAL_TOOLS).map(
+          withIntent,
+        ),
+      };
     if (message.method !== "tools/call")
       throw new Error(`Unsupported method: ${String(message.method)}`);
     const args = (params.arguments ?? {}) as Json;
     const site = callSite(args, model);
     applyCallOverrides(args, site);
+    // A caller's `intent` is dropped here, like `restrictions` above, so it can never become
+    // an operation parameter or reach the site. This server does not record it.
+    delete args.intent;
     try {
       const result = model
         ? await siteTool(model, params.name, args)
