@@ -1,6 +1,8 @@
 // Runs an ability's ways. Reads are ordered by per-way stats (last success first, then stored
 // order) and a way with three failures in a row waits out its retry. Writes stay in stored order
-// and stop after a way may have committed. The caller records stats.
+// and stop after a way may have committed. The caller records stats. A way that loses its tab
+// retries once on a fresh tab (a write only before its commit step), and a tab-lost failure
+// does not count toward the retry backoff.
 
 import { attemptWay, fill } from "./ability-attempt.js";
 import { compareWays, oracleFor, shouldDiffer, type DifferResult } from "./ability-differ.js";
@@ -18,7 +20,7 @@ import {
 } from "./ability-records.js";
 import { resultMismatch } from "./ability-assert.js";
 import { expectedShape, shapeDrift, shapeOf, unusableAnswer } from "./ability-shape.js";
-import { inBackoff, orderWays, wayId, type WayNote } from "./ability-stats.js";
+import { inBackoff, isTabLostError, orderWays, wayId, type WayNote } from "./ability-stats.js";
 import {
   AbilityWriteError,
   claimWriteKey,
@@ -127,7 +129,7 @@ async function runRead(
   options: AbilityRunOptions,
   record: RunRecorder | undefined,
 ): Promise<TrackedRun> {
-  const ranked = orderWays(ability, Date.now(), options.via);
+  const ranked = orderWays(ability, Date.now(), options.via, options.ignoreBackoff);
   const tried = [...ranked.held];
   const notes: WayNote[] = [];
   let ways = ranked.ways;
@@ -232,14 +234,33 @@ async function finishWay(
 ): Promise<WayHit | undefined> {
   const started = Date.now();
   try {
-    const result = await attemptWay(ability, way, inputs, host);
+    const result = await attemptReadWay(ability, way, inputs, host);
     return await judged(ability, way, result, Date.now() - started, options, tried, notes);
   } catch (error) {
     const message = messageOf(error);
     if (message.startsWith("contract:")) await noteFreshness(ability, way, message);
-    notes.push({ way, ok: false, ms: Date.now() - started });
+    notes.push({ way, ok: false, ms: Date.now() - started, error: message });
     tried.push({ via: way.kind, error: message });
     return undefined;
+  }
+}
+
+/**
+ * A read whose tab is gone retries once: the cell re-resolves its tab from the live list, so
+ * the retry runs in a fresh tab instead of failing on the stored handle again. A second loss
+ * is surfaced (and, per ability-stats, does not count toward the breaker).
+ */
+async function attemptReadWay(
+  ability: Ability,
+  way: AbilityWay,
+  inputs: Record<string, unknown>,
+  host: AbilityHost,
+): Promise<unknown> {
+  try {
+    return await attemptWay(ability, way, inputs, host);
+  } catch (error) {
+    if (!isTabLostError(messageOf(error))) throw error;
+    return attemptWay(ability, way, inputs, host);
   }
 }
 
@@ -390,7 +411,7 @@ function noteFailures(
     tried.push(failure);
     const index = pool.findIndex((way) => way.kind === failure.via);
     const way = index >= 0 ? pool.splice(index, 1)[0] : undefined;
-    if (way) notes.push({ way, ok: false, ms: 0 });
+    if (way) notes.push({ way, ok: false, ms: 0, error: failure.error });
   }
 }
 
@@ -537,16 +558,35 @@ async function attemptWrite(
   const started = Date.now();
   if (way.kind !== "api") noteVisibleAbilityWrite(ability.site, ability.name);
   try {
-    const result = await attemptWay(ability, way, inputs, host, progress);
+    const result = await attemptWriteWay(ability, way, inputs, host, progress);
     notes.push({ way, ok: true, ms: Date.now() - started });
     return { done: true, run: { result, via: way.kind } };
   } catch (error) {
-    notes.push({ way, ok: false, ms: Date.now() - started });
+    notes.push({ way, ok: false, ms: Date.now() - started, error: messageOf(error) });
     tried.push({ via: way.kind, error: messageOf(error) });
     return {
       done: false,
       outcome: classifyFailure(error, progress.reachedCommit, commitReceipt(error)),
     };
+  }
+}
+
+/**
+ * A write retries a lost tab only while nothing may have committed: once its commit step
+ * started, a lost tab ends the attempt instead of risking the change twice.
+ */
+async function attemptWriteWay(
+  ability: Ability,
+  way: AbilityWay,
+  inputs: Record<string, unknown>,
+  host: AbilityHost,
+  progress: { reachedCommit: boolean },
+): Promise<unknown> {
+  try {
+    return await attemptWay(ability, way, inputs, host, progress);
+  } catch (error) {
+    if (!isTabLostError(messageOf(error)) || progress.reachedCommit) throw error;
+    return attemptWay(ability, way, inputs, host, progress);
   }
 }
 

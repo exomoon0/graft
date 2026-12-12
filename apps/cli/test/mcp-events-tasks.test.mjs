@@ -59,6 +59,7 @@ function mcp(home) {
       SITE_TO_API_HOME: join(home, "site-to-api"),
       GRAFT_CATALOG_POLL_MS: "100000",
       GRAFT_EVENTS_POLL_MS: "50",
+      BROWSERKIT_HOME: join(home, "browserkit"),
     },
   });
   let buffer = "";
@@ -335,4 +336,52 @@ test("tasks: a watch task completes on the next event and can be cancelled", asy
   assert.equal(cancelled.status, "cancelled");
   const after = await client.request("tasks/result", { taskId: idle.task.taskId });
   assert.ok(after.error);
+});
+
+test("tasks: a synchronous irreversible call is refused without a card channel", async (t) => {
+  const { client } = await fixture(t);
+  await client.call("tools/list");
+  const settled = await client.request("tools/call", {
+    name: "site__127_0_0_1__placeOrder",
+    arguments: { q: "lamp" },
+  });
+  assert.match(
+    settled.error?.message ?? settled.result?.content?.[0]?.text ?? "",
+    /CONFIRMATION_REQUIRED: .*site__127_0_0_1__placeOrder.* was not run without confirmation/,
+  );
+  const { tasks } = await client.call("tasks/list");
+  assert.equal(tasks.length, 0, "the sync refusal must not create a task either");
+});
+
+test("tasks: a blocked site stays blocked after confirmation, and sync", async (t) => {
+  const { client, home } = await fixture(t);
+  await mkdir(join(home, "browserkit"), { recursive: true });
+  await writeFile(
+    join(home, "browserkit", "site-rules.json"),
+    JSON.stringify({ blocked: ["127.0.0.1"] }),
+  );
+  await client.call("tools/list");
+  const created = await client.call("tools/call", {
+    name: "site__127_0_0_1__placeOrder",
+    arguments: { q: "lamp" },
+    task: { ttl: 60000 },
+  });
+  const { taskId } = created.task;
+  await until(async () => {
+    const task = await client.call("tasks/get", { taskId });
+    return task.status === "input_required" && task;
+  }, "input_required");
+  const result = client.request("tasks/result", { taskId });
+  await client.call("tasks/input", { taskId, response: { confirm: true } });
+  const settled = await result;
+  assert.match(settled.error?.message ?? "", /SITE_BLOCKED: the user blocked 127\.0\.0\.1/);
+  const sync = await client.request("tools/call", {
+    name: "site__127_0_0_1__placeOrder",
+    arguments: { q: "lamp" },
+  });
+  const syncText =
+    sync.error?.message ?? sync.result?.content?.map((part) => part.text ?? "").join(" ");
+  assert.match(syncText, /SITE_BLOCKED|CONFIRMATION_REQUIRED/);
+  await new Promise((done) => setTimeout(done, 250));
+  client.close();
 });

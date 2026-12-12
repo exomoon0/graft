@@ -35,6 +35,8 @@ export interface WayNote {
   way: AbilityWay;
   ok: boolean;
   ms: number;
+  /** Why the way failed, when known. A tab-lost failure does not count toward the breaker. */
+  error?: string;
   /** The answer's shape, recorded when the way has no declared expectation. */
   shape?: { shape: Record<string, unknown>; list?: string };
   /** The shape that no longer matched; the way is marked unverified, never removed. */
@@ -60,11 +62,46 @@ export function inBackoff(stats: AbilityWayStats | undefined, now: number): bool
   return Date.parse(stats.retryAt) > now;
 }
 
-/** Last success first, then stored order. A way in backoff is held back unless the caller named its kind. */
-export function orderWays(ability: Ability, now = Date.now(), via?: AbilityVia): WayOrder {
+/** A failure caused by a tab that is gone, not by the way or the site. */
+export function isTabLostError(error: string | undefined): boolean {
+  return Boolean(error && /\bTARGET_LOST\b/.test(error));
+}
+
+/**
+ * Clears every way's breaker backoff (failure count and retry time) while keeping run counts,
+ * latency and learned shapes. This is the reset behind `abilities reset`: a breaker tripped
+ * before tab-lost failures stopped counting, or by anything else the user has checked, can be
+ * cleared without forgetting the ability.
+ */
+export function resetWayBackoffs(stats: AbilityStats): AbilityStats {
+  const ways = stats.ways
+    ? Object.fromEntries(
+        Object.entries(stats.ways).map(([id, way]) => {
+          const cleared: AbilityWayStats = { ...way, failures: 0 };
+          delete cleared.retryAt;
+          return [id, cleared];
+        }),
+      )
+    : undefined;
+  return { ...stats, failures: 0, ...(ways ? { ways } : {}) };
+}
+
+/**
+ * Last success first, then stored order. A way in backoff is held back unless the caller named
+ * its kind or asked to ignore backoff (`abilities test` does, so a test can prove a way again;
+ * a passing test then clears the backoff through the normal success recording).
+ */
+export function orderWays(
+  ability: Ability,
+  now = Date.now(),
+  via?: AbilityVia,
+  ignoreBackoff = false,
+): WayOrder {
   const held: WayOrder["held"] = [];
   const ready: { way: AbilityWay; index: number; ok: number; verified: number }[] = [];
-  ability.ways.forEach((way, index) => classifyWay(ability, way, index, now, via, held, ready));
+  ability.ways.forEach((way, index) =>
+    classifyWay(ability, way, index, now, via, ignoreBackoff, held, ready),
+  );
   ready.sort(
     (left, right) =>
       right.verified - left.verified || right.ok - left.ok || left.index - right.index,
@@ -78,11 +115,12 @@ function classifyWay(
   index: number,
   now: number,
   via: AbilityVia | undefined,
+  ignoreBackoff: boolean,
   held: WayOrder["held"],
   ready: { way: AbilityWay; index: number; ok: number; verified: number }[],
 ): void {
   const stats = ability.stats?.ways?.[wayId(way)];
-  if (inBackoff(stats, now) && way.kind !== via) {
+  if (!ignoreBackoff && inBackoff(stats, now) && way.kind !== via) {
     held.push({
       via: way.kind,
       error: `skipped until ${stats?.retryAt} after ${stats?.failures} failures`,
@@ -135,7 +173,7 @@ function nextWayStats(
   note: WayNote,
   at: string,
 ): AbilityWayStats {
-  const failures = note.ok ? 0 : (current?.failures ?? 0) + 1;
+  const failures = failureCount(current, note);
   const samples = note.ok
     ? [...(current?.samplesMs ?? []), note.ms].slice(-SAMPLES)
     : current?.samplesMs;
@@ -144,10 +182,24 @@ function nextWayStats(
     failures,
     ...okFields(note.ok, at, current?.lastOkAt),
     ...latencyFields(samples, current?.p50Ms),
-    ...retryFields(note.ok, failures, at),
+    ...retryFields(note.ok, failures, at, keptRetryAt(current, note)),
     ...shapeFields(note, current, at),
     ...verifyFields(note, at),
   };
+}
+
+/**
+ * A lost tab is a stale handle, not a way that stopped working: it neither counts toward the
+ * breaker nor extends an existing backoff. The tab is re-resolved on the next run.
+ */
+function failureCount(current: AbilityWayStats | undefined, note: WayNote): number {
+  if (note.ok) return 0;
+  if (isTabLostError(note.error)) return current?.failures ?? 0;
+  return (current?.failures ?? 0) + 1;
+}
+
+function keptRetryAt(current: AbilityWayStats | undefined, note: WayNote): string | undefined {
+  return !note.ok && isTabLostError(note.error) ? current?.retryAt : undefined;
 }
 
 /**
@@ -293,8 +345,15 @@ function latencyFields(
   return previous !== undefined ? { p50Ms: previous } : {};
 }
 
-function retryFields(ok: boolean, failures: number, at: string): { retryAt?: string } {
-  if (ok || failures < 3) return {};
+function retryFields(
+  ok: boolean,
+  failures: number,
+  at: string,
+  keptRetryAt?: string,
+): { retryAt?: string } {
+  if (ok) return {};
+  if (keptRetryAt) return { retryAt: keptRetryAt };
+  if (failures < 3) return {};
   return { retryAt: new Date(Date.parse(at) + retryDelay(failures)).toISOString() };
 }
 

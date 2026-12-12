@@ -152,3 +152,61 @@ test("a prohibited payload is never confirmable-away: no card, no execution", as
   assert.equal(asked, 0);
   assert.equal(ran, 0);
 });
+
+// Depth torture (G6): token masking and the sealed-secret scan both used to stop at a
+// depth cap and return the subtree unseen, so a payload nested past the cap leaked token
+// shapes on the card and a sealed handle past the scan depth could be confirmed+run.
+function nest(depth, leaf) {
+  let value = leaf;
+  for (let i = 0; i < depth; i += 1) value = { a: value };
+  return value;
+}
+
+test("masking holds past the old depth cap: deep subtrees are truncated, not leaked", () => {
+  const summary = confirmationPayloadSummary(nest(25, { note: "hf_abcdefghijklmnopqrstuvwxyz" }));
+  assert.ok(!summary.includes("hf_abcdefghijklmnopqrstuvwxyz"), "deep token must not leak");
+  assert.match(summary, /\[truncated\]/);
+});
+
+test("a sealed handle nested past the secret-scan depth is prohibited, never asked or run", async () => {
+  let asked = 0;
+  let ran = 0;
+  await assert.rejects(
+    runWithConfirmation(
+      { ...irreversible, payload: nest(45, { handle: "graft-sealed:abcdef123456" }) },
+      async () => {
+        asked += 1;
+        return { confirm: true };
+      },
+      async () => {
+        ran += 1;
+      },
+    ),
+    /CONFIRMATION_PROHIBITED: .* nested too deeply .* was not run and cannot be confirmed away|CONFIRMATION_PROHIBITED/,
+  );
+  assert.equal(asked, 0);
+  assert.equal(ran, 0);
+});
+
+test("a cyclic payload fails closed as prohibited instead of throwing or running", async () => {
+  const cyclic = { note: "lamp" };
+  cyclic.self = cyclic;
+  let ran = 0;
+  await assert.rejects(
+    runWithConfirmation(
+      { ...irreversible, payload: cyclic },
+      async () => ({ confirm: true }),
+      async () => {
+        ran += 1;
+      },
+    ),
+    /CONFIRMATION_PROHIBITED/,
+  );
+  assert.equal(ran, 0);
+});
+
+test("a deeply nested ordinary payload still summarizes without throwing", () => {
+  const summary = confirmationPayloadSummary(nest(30, { note: "lamp" }));
+  assert.equal(typeof summary, "string");
+  assert.ok(summary.length <= 501);
+});

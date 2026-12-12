@@ -21,6 +21,10 @@
       "types": "./dist/browser-crawl.d.ts",
       "import": "./dist/browser-crawl.js"
     },
+    "./web-gate": {
+      "types": "./dist/web-gate.d.ts",
+      "import": "./dist/web-gate.js"
+    },
     "./host": {
       "types": "./dist/host.d.ts",
       "import": "./dist/host.js"

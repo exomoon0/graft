@@ -177,6 +177,17 @@ export function pdfCommand(): Command {
     group: "Graft",
     summary: "inspect, fill, merge, split or rotate PDFs locally (AcroForm; XFA refused)",
     help: HELP,
-    run: (args) => runPdf(args),
+    // "values" is a boolean flag for other commands in the shared args parser
+    // (browserkit args BOOLEAN set), so the documented space form never
+    // reaches runPdf as a string; read it from argv here, like fetchCommand does.
+    run: (args) => {
+      if (typeof args.flags.values !== "string") {
+        const argv = process.argv.slice(process.argv.indexOf("pdf") + 1);
+        const at = argv.indexOf("--values");
+        const next = at >= 0 ? argv[at + 1] : undefined;
+        if (next !== undefined && !next.startsWith("--")) args.flags.values = next;
+      }
+      return runPdf(args);
+    },
   };
 }

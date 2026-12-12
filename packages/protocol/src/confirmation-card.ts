@@ -104,12 +104,40 @@ export function requiresConfirmation(input: {
  * SECRET_EGRESS policy; confirming them away would make the card a bypass of that policy.
  */
 export function confirmationProhibited(payload: unknown): string | null {
+  if (exceedsSecretScanDepth(payload))
+    return (
+      "SECRET_EGRESS: the confirmation card payload is nested too deeply to verify " +
+      "for sealed secrets or raw credentials."
+    );
   try {
     assertNoSealedSecrets(payload, "the confirmation card");
     return null;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+/**
+ * True when some leaf sits deeper than assertNoSealedSecrets scans (its depth accounting
+ * stops past 40, keys and values alike). Such a payload cannot be verified, so the card
+ * refuses it instead of waving it through unseen. Iterative and hard-stopped, so a cyclic
+ * value ends here too.
+ */
+function exceedsSecretScanDepth(payload: unknown): boolean {
+  const stack: Array<[unknown, number]> = [[payload, 0]];
+  while (stack.length) {
+    const [value, depth] = stack.pop() as [unknown, number];
+    if (typeof value === "string") {
+      if (depth > 40) return true;
+      continue;
+    }
+    if (!value || typeof value !== "object") continue;
+    if (depth > 40) return true;
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      stack.push([item, depth + 1], [key, depth + 1]);
+    }
+  }
+  return false;
 }
 
 // The five token shapes masked since #146 (browser engine token-patterns.ts), applied here
@@ -129,7 +157,10 @@ export function maskConfirmationPayload<T>(value: T, depth = 0): T {
     for (const pattern of TOKEN_SHAPES) out = out.replace(pattern, "[redacted]");
     return out as unknown as T;
   }
-  if (!value || typeof value !== "object" || depth > 20) return value;
+  if (!value || typeof value !== "object") return value;
+  // Past the depth cap the subtree is replaced, never returned raw: returning it unseen
+  // would leak token shapes nested deeper than the cap into the card summary.
+  if (depth > 20) return "[truncated]" as T;
   if (Array.isArray(value))
     return value.map((item) => maskConfirmationPayload(item, depth + 1)) as T;
   const out: Record<string, unknown> = {};

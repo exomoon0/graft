@@ -44,7 +44,13 @@ import {
   type AbilitySample,
   type ProbeResult,
 } from "./ability-save-test.js";
-import { liveWayStats, withRunStats, type AbilityWayStats, type WayNote } from "./ability-stats.js";
+import {
+  liveWayStats,
+  resetWayBackoffs,
+  withRunStats,
+  type AbilityWayStats,
+  type WayNote,
+} from "./ability-stats.js";
 import { join } from "node:path";
 import type { AbilityCheck } from "./ability-records.js";
 import type { ReadBack, WriteOutcome } from "./ability-writes.js";
@@ -283,6 +289,8 @@ export interface AbilityRunOptions {
   complete?: boolean;
   /** Also run a second way and compare. Reads do this on their own every eighth run. */
   differ?: boolean;
+  /** Run ways held in retry backoff anyway (`abilities test` sets this). */
+  ignoreBackoff?: boolean;
   /** Internal: called with the winning way's id, for the per-way test record. */
   onWay?: (way: string) => void;
 }
@@ -592,6 +600,18 @@ export async function createAbility(
   });
 }
 
+/** Clears a tripped way breaker without forgetting the ability (runs, latency, shapes stay). */
+export async function resetAbilityStats(site: string, name: string): Promise<Ability | undefined> {
+  const ability = await readAbility(site, name);
+  if (!ability || ability.createdBy === "builtin") return ability;
+  const stats = resetWayBackoffs(ability.stats ?? { runs: 0, failures: 0 });
+  const saved = await saveAbility(
+    { ...ability, stats, updatedAt: new Date().toISOString() },
+    { check: false },
+  );
+  return saved.ability;
+}
+
 /** Moves an ability to trash/; nothing is hard-deleted. */
 export async function trashAbility(
   site: string,
@@ -718,6 +738,7 @@ export async function testAbility(
   const report = await testAbilityCases(ability, async (inputs) => {
     const runOptions = {
       ...(options.host ? { host: options.host } : {}),
+      ignoreBackoff: true,
       onWay: (used: string) => {
         ways.add(used);
       },

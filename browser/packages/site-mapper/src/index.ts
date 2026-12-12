@@ -134,6 +134,7 @@ export {
   readSiteFacts,
   readSiteNotes,
   renderSiteNotes,
+  resetAbilityStats,
   runAbility,
   saveSiteNote,
   saveAbility,

@@ -534,6 +534,26 @@ function codeCall(
   });
 }
 
+/**
+ * A synchronous call has no channel to ask on, so it must never silently run an
+ * irreversible catalog tool: refuse it and point at the task-augmented form, which is
+ * the one that shows the confirmation card. Task calls arrive here with a context only
+ * after the card was confirmed, so they pass straight through.
+ */
+async function refuseIrreversibleSyncCall(
+  name: string,
+  context: TaskContext | undefined,
+): Promise<void> {
+  if (context) return;
+  const tool = catalogTools().find((item) => item.name === name);
+  if (tool?.effect === "irreversible")
+    throw new Error(
+      `CONFIRMATION_REQUIRED: ${name} is irreversible and was not run without ` +
+        `confirmation. Re-issue it as a task-augmented call (params.task) so it can be ` +
+        `confirmed first.`,
+    );
+}
+
 async function callToolResult(
   params: { name: string; arguments?: Json },
   graft: () => Promise<GraftClient>,
@@ -553,6 +573,7 @@ async function callToolResult(
   const args = params.arguments ?? {};
   if (params.name === "catalog_search" || params.name.startsWith("site__")) {
     await refreshCatalogIfStale();
+    await refuseIrreversibleSyncCall(params.name, context);
     return runToolSafely(() => callCatalogResult(params.name, args, catalogTools()), text);
   }
   if (CHAT_TOOLS.has(params.name))

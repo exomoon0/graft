@@ -22,7 +22,8 @@ export function abilitiesCommand(original: Command): Command {
   rename <site> <from> <to>  rename one
   forget <site> <name>       drop one
   versions <site> <name>     earlier saved content, newest first
-  restore <site> <name> <at> make an earlier version live again (same contract checks)`,
+  restore <site> <name> <at> make an earlier version live again (same contract checks)
+  reset <site> <name>   clear a way's breaker backoff (failure counts and retry times)`,
     run: (args) => dispatch(original, args),
   };
 }

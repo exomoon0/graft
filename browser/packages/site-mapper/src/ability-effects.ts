@@ -1,7 +1,7 @@
 // What a way changes on the site, as an inventory for the model and the UI: `explicit` writes
-// (a non-GET request, a commit step, a script that calls write) and `suspected` ones (a step
-// whose words or path name a delete, logout or submit). It is never a permission gate: nothing
-// reads this list before a run, and Graft still never asks.
+// (a non-GET request not classified as a read, a commit step, a script that calls write) and
+// `suspected` ones (a step whose words or path name a delete, logout or submit). It is never a
+// permission gate: nothing reads this list before a run, and Graft still never asks.
 
 import type {
   Ability,
@@ -10,6 +10,7 @@ import type {
   AbilityWayScript,
   AbilityWaySteps,
 } from "./abilities.js";
+import { operationEffect } from "./effect.js";
 import type { Operation, SiteModel } from "./types.js";
 
 export type AbilityWriteKind = "explicit" | "suspected";
@@ -37,6 +38,17 @@ const VISIT_MARKER =
 
 function visitMarker(path: string | undefined): boolean {
   return Boolean(path && VISIT_MARKER.test(path));
+}
+
+/**
+ * A non-safe-method operation whose proven effect is a read: the mapping classified it as a
+ * read (role or kind read, or an effect override) and no irreversible words override that.
+ * Only a non-safe method needs this exemption; a safe-method action (a state-changing GET)
+ * stays an explicit write.
+ */
+function provenReadPost(operation: Operation): boolean {
+  if (SAFE.has(operation.method.toUpperCase())) return false;
+  return operationEffect(operation) === "read";
 }
 
 /**
@@ -70,8 +82,11 @@ function collectApi(
   steps.forEach((step, stepIndex) => {
     const operation = model?.operations.find((item) => item.id === step.operation);
     // A non-GET is an explicit write even when the caller marked the ability read, and even
-    // when the model calls the operation auth rather than action.
+    // when the model calls the operation auth rather than action — unless the operation is
+    // classified as a read (a search or query POST, or an effect override), in which case
+    // the method alone does not make it a write.
     if (operation && (operation.role === "action" || !SAFE.has(operation.method.toUpperCase()))) {
+      if (provenReadPost(operation)) return;
       if (ability.kind !== "read" || !visitMarker(operation.path)) {
         out.push(operationWrite(operation, index, stepIndex));
       }

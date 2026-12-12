@@ -13,6 +13,7 @@ import {
   testAbility,
   trashAbility,
   migrateAllAbilities,
+  resetAbilityStats,
   type AbilityVia,
 } from "@browserkit/tools/site-to-api";
 import { flag, has, jsonValue, type Args } from "../args.js";
@@ -34,8 +35,9 @@ async function abilities(args: Args): Promise<number> {
   if (action === "delete") return remove(args);
   if (action === "versions") return versions(args);
   if (action === "restore") return restore(args);
+  if (action === "reset") return reset(args);
   throw new Error(
-    "Usage: browserkit abilities <list|show|run|test|build|delete|versions|restore|migrate>",
+    "Usage: browserkit abilities <list|show|run|test|build|delete|versions|restore|reset|migrate>",
   );
 }
 
@@ -246,6 +248,21 @@ async function restore(args: Args): Promise<number> {
   return 0;
 }
 
+async function reset(args: Args): Promise<number> {
+  const site = args.positional[1];
+  const name = args.positional[2];
+  if (!site || !name) throw new Error("Usage: browserkit abilities reset <site> <name>");
+  const resetAbility = await resetAbilityStats(siteName(site), name);
+  if (!resetAbility) throw new Error(`No ability ${JSON.stringify(name)} on ${siteName(site)}`);
+  if (has(args, "json")) printJson(resetAbility);
+  else
+    out(
+      `Reset ${resetAbility.name} on ${resetAbility.site}: breaker cleared ` +
+        `(runs ${resetAbility.stats.runs}, failures ${resetAbility.stats.failures})`,
+    );
+  return 0;
+}
+
 async function remove(args: Args): Promise<number> {
   const site = args.positional[1];
   const name = args.positional[2];
@@ -285,10 +302,11 @@ export const abilitiesCommand: Command = {
   name: "abilities",
   group: "Use a site",
   summary: "the named things a site can do (`actions` is the same command)",
-  help: `Usage: browserkit abilities <list|show|run|test|build|delete|versions|restore|migrate> [site] [name]
+  help: `Usage: browserkit abilities <list|show|run|test|build|delete|versions|restore|reset|migrate> [site] [name]
 
   list [site] [--json]          abilities, with kind, ways and description
-  show <site> <name> [--json]   full definition and run stats
+  show <site> <name> [--json]   full definition and run stats (a way's retry time is its breaker backoff)
+  reset <site> <name> [--json]  clear a way's breaker backoff (failure counts and retry times)
   run <site> <name> [--inputs '<json>'] [--via api|steps|script|page] [--json]
       [--key <k>]                 writes: the same key never applies twice within a day
       [--limit <n>] [--cursor <c>]  lists: one page, with next_cursor and has_more

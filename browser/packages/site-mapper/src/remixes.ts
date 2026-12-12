@@ -109,7 +109,8 @@ const defaultRunner: Runner = async (site, name, args) =>
 export async function runRemix(name: string, runner: Runner = defaultRunner): Promise<RemixRun> {
   const remix = await readRemix(name);
   if (!remix) throw new Error(`NOT_FOUND: no remix ${name} (graft remix list)`);
-  const one = (part: RemixPart): Promise<RemixPartResult> => runPart(part, runner);
+  const one = (part: RemixPart): Promise<RemixPartResult> =>
+    runPart(part, runner, remix.pattern !== "action");
   const parts: RemixPartResult[] = [];
   if (remix.pattern === "action") {
     // Steps in order; a failed step stops the rest.
@@ -122,16 +123,37 @@ export async function runRemix(name: string, runner: Runner = defaultRunner): Pr
   return { remix: remix.name, pattern: remix.pattern, parts, view: combine(remix.pattern, parts) };
 }
 
-async function runPart(part: RemixPart, runner: Runner): Promise<RemixPartResult> {
+async function runPart(
+  part: RemixPart,
+  runner: Runner,
+  retryLostTab: boolean,
+): Promise<RemixPartResult> {
   const label = part.label ?? `${siteName(part.site)} ${part.ability}`;
   try {
-    return {
-      label,
-      ok: true,
-      data: answerOf(await runner(part.site, part.ability, part.args ?? {})),
-    };
+    return { label, ok: true, data: answerOf(await runOnce(part, runner, retryLostTab, false)) };
   } catch (error) {
     return { label, ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * One part attempt, plus one retry when the part's tab was lost. Parallel parts share the
+ * session's tab store, so one part's tab release can close a tab a sibling is using; the
+ * retry re-resolves a fresh tab. An action remix never retries: a later step may already
+ * have committed, and steps stop at the first failure.
+ */
+async function runOnce(
+  part: RemixPart,
+  runner: Runner,
+  retryLostTab: boolean,
+  retried: boolean,
+): Promise<unknown> {
+  try {
+    return await runner(part.site, part.ability, part.args ?? {});
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!retryLostTab || retried || !/\bTARGET_LOST\b/.test(message)) throw error;
+    return runOnce(part, runner, retryLostTab, true);
   }
 }
 

@@ -126,7 +126,7 @@ export class PageTransport implements Transport {
 const __store = (globalThis.__siteToApiTabs ??= {});
 ${keyedTabCode(home, needs)}
 let __tab = __keyless ? undefined : __store[${origin}];
-if (__tab) { try { if ((await __tab.inspect(() => location.origin)) !== ${origin}) __tab = undefined; } catch { __tab = undefined; } }
+if (__tab) { try { if ((await __tab.inspect(() => location.origin)) !== ${origin}) __tab = undefined; } catch { __tab = undefined; } if (!__tab) delete __store[${origin}]; }
 if (!__tab && !__keyless) {
   // The user's own open tab of this origin first (the active one if several): no cold start, no new tab.
   try {

@@ -9,6 +9,7 @@ import {
   type CatalogTool,
 } from "@browserkit/tools/site-to-api";
 import { siteMapper } from "@browserkit/tools/site-to-api/runtime";
+import { assertSiteAllowed } from "@browserkit/tools/web-gate";
 
 export type { CatalogTool };
 
@@ -105,6 +106,9 @@ export async function callCatalog(
     tools.find((item) => item.name === name) ??
     (await loadCatalog()).find((item) => item.name === name);
   if (!tool) throw new Error(`Unknown tool ${name}`);
+  // Standing policy before any way runs: a site the user blocked stays blocked on this
+  // path too (confirmed task calls included). The card only ever adds a question.
+  await assertSiteAllowed(tool.site);
   if (tool.kind === "ability") {
     const run = await runAbility(tool.site, tool.id, args);
     return { result: run.result, via: run.via };
