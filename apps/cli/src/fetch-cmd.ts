@@ -22,11 +22,13 @@ Makes one request with your signed-in Chrome's cookies, for sites with no public
   -i, --include           print the status line and headers first (auth headers redacted)
   -f, --fail              exit 22 when the status is 400 or above
   -o, --output <path>     write the body to a file instead of stdout
+      --binary            write the raw body bytes to the -o file (PDFs, images); needs -o
   -q, --quiet             no receipt on stderr
       --timeout <ms>      request timeout in milliseconds (30000)`;
 
 export interface FetchOptions {
   url: string;
+  binary: boolean;
   method: string;
   headers: Record<string, string>;
   body?: string;
@@ -47,6 +49,10 @@ export interface FetchResponse {
   headers?: Record<string, string>;
   json?: unknown;
   text?: string;
+  base64?: string;
+  bytes?: number;
+  truncated?: boolean;
+  length?: number;
 }
 
 export interface FetchDeps {
@@ -58,7 +64,7 @@ export interface FetchDeps {
   stderr(text: string): void;
   now?: () => number;
   readFile?: (path: string) => Promise<string>;
-  writeFile?: (path: string, data: string) => Promise<void>;
+  writeFile?: (path: string, data: string | Buffer) => Promise<void>;
 }
 
 const VALUED: Record<string, string> = {
@@ -76,6 +82,7 @@ const VALUED: Record<string, string> = {
 };
 const SWITCHES: Record<string, string> = {
   "--page": "page",
+  "--binary": "binary",
   "-i": "include",
   "--include": "include",
   "-f": "fail",
@@ -169,8 +176,10 @@ export async function parseFetchArgs(
   const url = raw.positional[0] ?? "";
   if (!help && !url) throw new Error(FETCH_HELP);
   const body = await readBody(raw, read);
+  const binary = binaryFlag(switches, values);
   return {
     url,
+    binary,
     method: (values.method ?? (body !== undefined ? "POST" : "GET")).toUpperCase(),
     headers: raw.headers,
     ...(body !== undefined ? { body } : {}),
@@ -183,6 +192,20 @@ export async function parseFetchArgs(
     timeoutMs: readTimeout(values.timeout),
     help,
   };
+}
+
+/** --binary downloads raw bytes to a file; it needs --page off and an -o path to write to. */
+function binaryFlag(switches: Set<string>, values: Record<string, string>): boolean {
+  if (!switches.has("binary")) return false;
+  if (switches.has("page"))
+    throw new Error(
+      "--binary cannot be combined with --page: the page request returns decoded text; fetch without --page to download raw bytes",
+    );
+  if (!values.output)
+    throw new Error(
+      "--binary needs -o <path>: a binary body is written raw to a file, not decoded to stdout",
+    );
+  return true;
 }
 
 /** Only http and https: file:, javascript:, data: and the rest are refused before Chrome. */
@@ -207,7 +230,7 @@ export function fetchCell(options: FetchOptions): string {
   });
   const url = JSON.stringify(options.url);
   if (!options.page)
-    return `return await browser.fetch(${url}, { ...${init}, as: "text", timeoutMs: ${options.timeoutMs} });`;
+    return `return await browser.fetch(${url}, { ...${init}, as: "${options.binary ? "base64" : "text"}", timeoutMs: ${options.timeoutMs} });`;
   // Reuse a tab the user already has on that origin; open a quiet one only when there is none.
   return `const origin = new URL(${url}).origin;
 const open = (await browser.tabs()).find((tab) => { try { return new URL(tab.url).origin === origin; } catch { return false; } });
@@ -243,11 +266,53 @@ async function send(options: FetchOptions, deps: FetchDeps): Promise<FetchRespon
 }
 
 async function print(options: FetchOptions, response: FetchResponse, deps: FetchDeps) {
-  const body = bodyOf(response);
   const head = options.include ? formatHeaders(response) : "";
+  if (options.binary) {
+    const bytes = Buffer.from(response.base64 ?? "", "base64");
+    await (deps.writeFile ?? ((path: string, data: string | Buffer) => writeFile(path, data)))(
+      options.output as string,
+      bytes,
+    );
+    if (head) deps.stdout(head);
+    return;
+  }
+  const body = bodyOf(response);
   if (!options.output) return deps.stdout(head + body);
   await (deps.writeFile ?? ((path, data) => writeFile(path, data)))(options.output, body);
   if (head) deps.stdout(head);
+}
+
+/** A binary content type decoded as text is silently corrupted; say so instead of handing back garbage. */
+function binaryWarning(response: FetchResponse): string | null {
+  if (response.text === undefined) return null;
+  const type = (response.headers?.["content-type"] ?? "").toLowerCase();
+  const binary =
+    type.startsWith("image/") ||
+    type.startsWith("audio/") ||
+    type.startsWith("video/") ||
+    type.includes("application/pdf") ||
+    type.includes("octet-stream") ||
+    type.includes("application/zip");
+  return binary
+    ? `graft fetch: warning: ${type} is binary, so this body was decoded as text and may be corrupted. Retry with --binary -o <file> to download it raw.`
+    : null;
+}
+
+/** What is wrong (or merely risky) about this response, said on stderr. True when the run must fail. */
+function responseProblem(options: FetchOptions, response: FetchResponse, deps: FetchDeps): boolean {
+  if (options.binary && response.base64 === undefined) {
+    deps.stderr(
+      `graft fetch: the body (${response.bytes ?? "unknown"} bytes) is too large to download with --binary (16 MB limit)\n`,
+    );
+    return true;
+  }
+  if (response.truncated)
+    deps.stderr(
+      `graft fetch: warning: the body was truncated at ${response.length ?? "the engine cap"} characters; the file on disk is incomplete\n`,
+    );
+  const warning = binaryWarning(response);
+  if (warning) deps.stderr(`${warning}\n`);
+  return false;
 }
 
 /** Runs the command; returns the exit code (curl's 22 for --fail on an HTTP error). */
@@ -273,6 +338,7 @@ export async function runFetch(argv: string[], deps: FetchDeps): Promise<number>
     deps.stderr(`graft fetch: ${message(error)}\n`);
     return 1;
   }
+  if (responseProblem(options, response, deps)) return 1;
   await print(options, response, deps);
   if (!options.quiet) {
     const seconds = ((now() - started) / 1000).toFixed(1);

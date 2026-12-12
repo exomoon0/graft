@@ -12,7 +12,10 @@ import {
   showTextOperands,
   splitPdf,
 } from "../dist/pdf.js";
-import { runPdf } from "../dist/pdf-cmd.js";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pdfCommand, runPdf } from "../dist/pdf-cmd.js";
 
 async function formPdf({ xfa = false, pages = 1 } = {}) {
   const doc = await PDFDocument.create();
@@ -140,4 +143,35 @@ test("graft pdf fill writes <file>.filled.pdf", async () => {
     (f) => f.name === "agree",
   );
   assert.equal(agree.value, true);
+});
+
+test("graft pdf fill accepts the documented --values <json> space form", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "g4pdf-"));
+  const input = join(dir, "in.pdf");
+  const values = join(dir, "values.json");
+  await writeFile(input, await formPdf());
+  await writeFile(values, JSON.stringify({ name: "Space Form" }));
+  const argv = process.argv;
+  process.argv = [
+    "node",
+    "graft",
+    "pdf",
+    "fill",
+    input,
+    "--values",
+    "@" + values,
+    "--out",
+    join(dir, "out.pdf"),
+  ];
+  try {
+    const code = await pdfCommand().run({
+      positional: ["fill", input],
+      flags: { out: join(dir, "out.pdf") },
+    });
+    assert.equal(code, 0);
+  } finally {
+    process.argv = argv;
+  }
+  const filled = await inspectPdf(new Uint8Array(await readFile(join(dir, "out.pdf"))));
+  assert.equal(filled.fields.find((f) => f.name === "name").value, "Space Form");
 });

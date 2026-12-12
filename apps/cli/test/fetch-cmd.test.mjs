@@ -170,3 +170,52 @@ test("a failed cell exits non-zero with its message", async () => {
   assert.equal(await runFetch([URL_], deps), 1);
   assert.match(io.stderr, /PRIVATE_NETWORK/);
 });
+
+test("--binary needs -o and rejects --page, and writes raw bytes", async () => {
+  await assert.rejects(parseFetchArgs(["--binary", URL_]), /--binary needs -o/);
+  await assert.rejects(
+    parseFetchArgs(["--binary", "--page", "-o", "x.bin", URL_]),
+    /cannot be combined with --page/,
+  );
+  const options = await parseFetchArgs(["--binary", "-o", "x.bin", URL_]);
+  assert.equal(options.binary, true);
+  assert.match(fetchCell(options), /as: "base64"/);
+  const raw = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0xfe]);
+  const { io, deps } = harness({
+    status: 200,
+    headers: { "content-type": "application/pdf" },
+    base64: raw.toString("base64"),
+    bytes: raw.length,
+  });
+  const writes = [];
+  deps.writeFile = async (path, data) => writes.push([path, data]);
+  const code = await runFetch(["--binary", "-o", "x.pdf", URL_], deps);
+  assert.equal(code, 0);
+  assert.equal(writes[0][0], "x.pdf");
+  assert.deepEqual(Buffer.from(writes[0][1]), raw);
+  assert.equal(io.stdout, "");
+});
+
+test("a binary content type in text mode warns instead of silently corrupting", async () => {
+  const { io, deps } = harness({
+    status: 200,
+    headers: { "content-type": "image/png" },
+    text: "not really a png",
+  });
+  const code = await runFetch([URL_], deps);
+  assert.equal(code, 0);
+  assert.match(io.stderr, /decoded as text and may be corrupted.*--binary/);
+});
+
+test("a truncated body warns that the file is incomplete", async () => {
+  const { io, deps } = harness({
+    status: 200,
+    headers: { "content-type": "text/plain" },
+    text: "partial",
+    truncated: true,
+    length: 9000000,
+  });
+  const code = await runFetch([URL_], deps);
+  assert.equal(code, 0);
+  assert.match(io.stderr, /truncated at 9000000 characters/);
+});
