@@ -3,11 +3,24 @@
 // 5 s, which with a real registry cost a large share of a core around the clock. This spawns
 // the real server over a registry big enough to make one old-style poll cycle expensive,
 // settles past startup, then measures the child's own utime+stime over a 10 s idle window.
+//
+// The assertion is relative to same-window controls, not an absolute CPU budget. An absolute
+// "< 0.3 s over 10 s" budget flaked on shared runners: the settle is wall-clock, so under load
+// the first catalog priming scan and the skills watcher's initial check are still running when
+// it expires and their CPU lands in the measured window (measured at ~1.4 s under heavy
+// induced load, then exactly 0 in the next window), failing a healthy server at 0.31–0.61 s
+// while quiet machines and CI passed. So startup work is absorbed by a discarded idle window
+// plus a short quiet check before measuring, and the measured window is judged against an
+// idle control process (what a settled Node process burns) and a busy-loop control (what one
+// core can earn under the contention actually present). The 5 s-poll regression burns
+// 1.1–2.8 s per window here in every window — quiet or loaded — so it still fails both
+// relative checks by a wide margin.
+
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
@@ -29,6 +42,16 @@ async function cpuSeconds(pid) {
     const [seconds, fraction] = parts.slice(-2);
     return seconds + (fraction ?? 0) / 100;
   }
+}
+
+/** A same-runtime process that only waits on a timer: the settled-idle baseline. */
+function idleControlProcess() {
+  return spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
+}
+
+/** A process that burns its whole core: what one core earns under the present load. */
+function busyControlProcess() {
+  return spawn(process.execPath, ["-e", "for (;;) {}"], { stdio: "ignore" });
 }
 
 function operation(index, site) {
@@ -104,8 +127,10 @@ test("graft mcp idles near zero CPU with no daemon and a large registry", async 
     stdio: ["pipe", "pipe", "pipe"],
     env,
   });
+  const idleControl = idleControlProcess();
   t.after(async () => {
     child.kill("SIGKILL");
+    idleControl.kill("SIGKILL");
     await rm(home, { recursive: true, force: true });
   });
   const started = Date.now();
@@ -142,13 +167,43 @@ test("graft mcp idles near zero CPU with no daemon and a large registry", async 
   // Settle past startup, the first catalog priming scan and early garbage collection.
   const settled = 13_000 - (Date.now() - started);
   if (settled > 0) await sleep(settled);
+  // Absorb startup spillover the wall-clock settle cannot see: on a loaded machine the priming
+  // scan and the skills watcher's first check finish well past 13 s, and their CPU would land
+  // in the measured window. One discarded window, then a capped wait for a quiet slice; a
+  // server that resumed the old 5 s rescans never goes quiet, and the measured window below
+  // still catches it.
+  await sleep(10_000);
+  for (let waited = 0; waited < 20_000; waited += 2_000) {
+    const sliceStart = await cpuSeconds(child.pid);
+    await sleep(2_000);
+    if ((await cpuSeconds(child.pid)) - sliceStart < 0.05) break;
+  }
+  // Same-window controls: the idle process prices "settled" on this machine right now, and
+  // the busy process prices one core under the contention actually present (far under the
+  // 10 s wall window when the box is oversubscribed), so neither check needs an absolute
+  // machine-speed assumption.
+  const busyControl = busyControlProcess();
+  const idleBefore = await cpuSeconds(idleControl.pid);
+  const busyBefore = await cpuSeconds(busyControl.pid);
   const before = await cpuSeconds(child.pid);
   await sleep(10_000);
-  const after = await cpuSeconds(child.pid);
-  const idleCpu = after - before;
+  const idleCpu = (await cpuSeconds(child.pid)) - before;
+  const idleBaseline = (await cpuSeconds(idleControl.pid)) - idleBefore;
+  const busyCpu = (await cpuSeconds(busyControl.pid)) - busyBefore;
+  busyControl.kill("SIGKILL");
+  const excess = idleCpu - idleBaseline;
+  const atLoad = loadavg()[0].toFixed(2);
   assert.ok(
-    idleCpu < 0.3,
-    `idle CPU over 10 s was ${idleCpu.toFixed(3)} s (the 5 s rescans burned ~1.2 s here)`,
+    excess < 0.3,
+    `idle CPU over 10 s was ${idleCpu.toFixed(3)} s (${excess.toFixed(3)} s over the idle ` +
+      `control's ${idleBaseline.toFixed(3)} s, busy control earned ${busyCpu.toFixed(3)} s, ` +
+      `loadavg ${atLoad}; the 5 s rescans burn 1.1–2.8 s here)`,
+  );
+  assert.ok(
+    busyCpu < 0.5 || idleCpu / busyCpu < 0.05,
+    `idle CPU over 10 s was ${idleCpu.toFixed(3)} s, ${(100 * (idleCpu / busyCpu)).toFixed(1)}% ` +
+      `of the ${busyCpu.toFixed(3)} s a busy control earned in the same window ` +
+      `(loadavg ${atLoad}); the 5 s rescans burn 1.1–2.8 s here`,
   );
   assert.equal(child.exitCode, null, "the server is still running after the idle window");
   child.stdin.write(
