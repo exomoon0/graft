@@ -19,6 +19,9 @@ import {
 import { maskTokenPatterns, maskTokenPatternsInValue } from "./token-patterns.js";
 import { DROPPED_JOB_REASON, jobIdOf, missingJob } from "./code-job-record.js";
 import { agentTabSummary, reapChatPopups } from "./native-browser-tab-cleanup.js";
+import { cellTabIds, cellUsesTab } from "./code-runtime-cell.js";
+import { removeAgentCursor } from "./native-browser-cursor.js";
+import { engineDebug } from "./native-debug-log.js";
 
 export async function jobCall(cell: Cell, request: Record<string, unknown>): Promise<unknown> {
   const action = String(request.action ?? "status");
@@ -48,6 +51,7 @@ export async function jobCall(cell: Cell, request: Record<string, unknown>): Pro
       job.finishedAt = Date.now();
       job.done = true;
       clearJobTimer(job);
+      restJobCursors(job);
       await stopJob(job);
       await saveJobs();
     }
@@ -111,6 +115,23 @@ function storeJobItem(job: Job, request: Record<string, unknown>): void {
   void saveJobs();
 }
 
+/** A job's cursor, glow and pill leave its tabs when it settles, loses its realm or is
+ * cancelled; a tab a still-running job drives keeps its own. One tab's failure never skips others. */
+function restJobCursors(job: Job): void {
+  const others = [...jobs.values()].filter((other) => other !== job && other.status === "running");
+  for (const tabId of cellTabIds(job)) {
+    if (others.some((other) => cellUsesTab(other, tabId))) continue;
+    try {
+      void removeAgentCursor(tabId);
+    } catch (error) {
+      engineDebug("cursor", "rest-failed", {
+        tabId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
 /** A job that outlived its realm is lost, not running: say so and let a resume continue it. */
 function watchJob(job: Job): void {
   clearJobTimer(job);
@@ -131,6 +152,7 @@ function watchJob(job: Job): void {
       job.finishedAt = Date.now();
       job.error =
         "the job's realm stopped answering (browser or worker restarted); browser.job.resume continues from the last finished item";
+      restJobCursors(job);
       void saveJobs();
     }, budget),
   );
@@ -299,6 +321,7 @@ export function loseJob(message: Record<string, unknown>): void {
   job.error =
     typeof message.error === "string" && message.error ? message.error : DROPPED_JOB_REASON;
   clearJobTimer(job);
+  restJobCursors(job);
   void saveJobs();
 }
 
@@ -317,17 +340,21 @@ export function finishJob(message: Record<string, unknown>): void {
   if (error) job.error = error;
   else delete job.error;
   job.calls.clear();
+  restJobCursors(job);
   void saveJobs();
   void reapChatPopups(job.run.chatId);
 }
 
 export function cancelJobs(chatId: string): void {
+  const cancelled: Job[] = [];
   for (const job of jobs.values())
     if (job.run.chatId === chatId && job.status === "running") {
       job.status = "cancelled";
       job.finishedAt = Date.now();
       job.error = "Browser job cancelled";
       clearJobTimer(job);
+      cancelled.push(job);
     }
+  for (const job of cancelled) restJobCursors(job);
   void saveJobs();
 }

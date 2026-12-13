@@ -14,6 +14,8 @@ import {
   NEUTRAL_GLOW,
 } from "./cursor-mark.js";
 import { engineConfig } from "./engine-config.js";
+import { engineDebug } from "./native-debug-log.js";
+import { followReplacement } from "./native-browser-replaced.js";
 import { browserSessionTabs } from "./native-browser-session.js";
 import { onEngineInstall } from "./native-engine-install.js";
 export interface CursorUpdate {
@@ -88,6 +90,9 @@ interface Driving {
   transient?: boolean;
 }
 const driving = new Map<number, Driving>();
+/** Tabs whose glow was painted for live work. A later navigation may repaint only these, so a
+ * tab the run has let go of never grows a fresh glow host on its next load. */
+const glowTabs = new Set<number>();
 
 /** What a driven tab's cursor last showed (for tests and the resume paint). */
 export function drivingCursor(tabId: number): Driving | undefined {
@@ -160,6 +165,7 @@ onEngineInstall(() => {
   chrome.tabs.onRemoved.addListener((tabId) => {
     lastPositions.delete(tabId);
     driving.delete(tabId);
+    glowTabs.delete(tabId);
     epochs.delete(tabId);
   });
 });
@@ -228,9 +234,17 @@ export async function showAgentGlow(tabId: number, dim = false): Promise<void> {
   if (!(await engineConfig.agentGlow().catch(() => true))) return;
   const glowColor = await engineConfig.agentGlowColor().catch(() => NEUTRAL_GLOW);
   if (epoch !== cursorEpoch(tabId)) return;
+  glowTabs.add(tabId);
   // A driven tab that loaded a new page gets its cursor and pill back at once, not on the next step.
   const resume = dim ? undefined : resumeUpdate(tabId);
   updateAgentCursor({ tabId }, { glow: true, glowDim: dim, glowOnly: true, glowColor, ...resume });
+}
+
+/** The glow repaint for a navigation commit: only a tab live work already glowed, or still
+ * drives. After teardown a navigation paints nothing, instead of a fresh glow with no owner. */
+export function resumeAgentGlow(tabId: number, dim = false): void {
+  if (!glowTabs.has(tabId) && !driving.has(tabId)) return;
+  void showAgentGlow(tabId, dim);
 }
 
 export function dimAgentGlow(tabId: number, dim: boolean): void {
@@ -282,12 +296,12 @@ function updateAgentCursor(debuggee: chrome.debugger.Debuggee, update: CursorUpd
     .catch(() => false)
     .then((hidden) => {
       if (tabId !== undefined && epoch !== cursorEpoch(tabId)) return undefined;
-      return hidden || tabId === undefined ? undefined : paintIsolated(tabId, update);
+      return hidden || tabId === undefined ? undefined : paintIsolated(tabId, update, epoch);
     })
     .catch(() => undefined);
 }
 
-async function paintIsolated(tabId: number, update: CursorUpdate): Promise<void> {
+async function paintIsolated(tabId: number, update: CursorUpdate, epoch: number): Promise<void> {
   const target = { tabId, frameIds: [0] };
   const paint = () =>
     chrome.scripting.executeScript({
@@ -296,9 +310,13 @@ async function paintIsolated(tabId: number, update: CursorUpdate): Promise<void>
       func: callPainter,
       args: [update, CURSOR_TOKEN_CSS, CURSOR_MARK],
     });
+  // Teardown bumps the epoch: a paint still loading the painter file must not land afterwards
+  // and resurrect the host (cursor, glow and pill) on a tab the run has already let go of.
+  const stale = () => epoch !== cursorEpoch(tabId);
   const [first] = await paint();
-  if (first?.result === true) return;
+  if (first?.result === true || stale()) return;
   await chrome.scripting.executeScript({ target, world: "ISOLATED", files: [CURSOR_SCRIPT_FILE] });
+  if (stale()) return;
   await paint();
 }
 function callPainter(update: object, css: string, mark: object): boolean {
@@ -312,24 +330,45 @@ function callPainter(update: object, css: string, mark: object): boolean {
 /** Fade out and remove the cursor in a session's tabs (all tabs without a session), e.g. once
  * the agent's turn is over. */
 export async function clearAgentCursors(chatId?: string): Promise<void> {
-  await Promise.all(browserSessionTabs(chatId).map(removeAgentCursor));
+  const tabs = browserSessionTabs(chatId);
+  const settled = await Promise.allSettled(tabs.map(removeAgentCursor));
+  settled.forEach((outcome, index) => {
+    if (outcome.status === "rejected")
+      engineDebug("cursor", "clear-failed", {
+        tabId: tabs[index],
+        error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+      });
+  });
 }
 export async function removeAgentCursor(tabId: number): Promise<void> {
+  // A replacement tab (discard/prerender swap) carries the run now: rest both ids so the glow
+  // and cursor painted on the standing-in tab cannot outlive the run under the old id.
+  const targets = [...new Set([tabId, followReplacement(tabId)])];
   // A recording that asked for no cursor drops it. Otherwise a summoned cursor glides home.
-  const drop = recording.get(tabId)?.cursor === false;
-  epochs.set(tabId, cursorEpoch(tabId) + 1);
-  // The agent let go of this tab: a later page load there shows no cursor of the run.
-  driving.delete(tabId);
-  await Promise.resolve()
-    .then(() =>
-      chrome.scripting.executeScript({
-        target: { tabId },
-        world: "ISOLATED",
-        func: removeCursor,
-        args: [drop],
-      }),
-    )
-    .catch(() => undefined);
+  const drop = targets.some((id) => recording.get(id)?.cursor === false);
+  for (const id of targets) {
+    epochs.set(id, cursorEpoch(id) + 1);
+    // The agent let go of this tab: a later page load there shows no cursor of the run.
+    driving.delete(id);
+    glowTabs.delete(id);
+  }
+  await Promise.allSettled(
+    targets.map(async (id) => {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: id },
+          world: "ISOLATED",
+          func: removeCursor,
+          args: [drop],
+        });
+      } catch (error) {
+        engineDebug("cursor", "remove-failed", {
+          tabId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }),
+  );
 }
 function removeCursor(drop?: boolean): void {
   // Injected with chrome.scripting into the isolated world the painter runs in: no imports.

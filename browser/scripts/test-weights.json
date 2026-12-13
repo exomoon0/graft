@@ -16,6 +16,7 @@
   "combobox-select.e2e.test.mjs": 5.9,
   "cursor-forge.e2e.test.mjs": 4.1,
   "cursor-one.e2e.test.mjs": 3.8,
+  "cursor-teardown.e2e.test.mjs": 35.5,
   "dialogs.e2e.test.mjs": 30.3,
   "evaluate-timeout.e2e.test.mjs": 10.7,
   "file-input-click.e2e.test.mjs": 15.3,
