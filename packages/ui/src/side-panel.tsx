@@ -150,13 +150,7 @@ function PanelHeader({
 /** The selected chat's live state, in one crisp word. Nothing shows for an idle chat. */
 function ChatState({ props }: { props: SidePanelProps }): ReactElement | null {
   const chat = props.chats.find((item) => item.chatId === props.selectedChatId);
-  const word = !chat
-    ? ""
-    : chat.waiting
-        ? "Waiting for you"
-        : chat.running
-          ? "Working"
-          : "";
+  const word = !chat ? "" : chat.waiting ? "Waiting for you" : chat.running ? "Working" : "";
   if (!word) return null;
   const kind = chat?.waiting ? "waiting" : "working";
   return (
