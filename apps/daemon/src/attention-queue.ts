@@ -106,14 +106,7 @@ export class AttentionQueue {
     const changed = added.length > 0 || next.size !== this.#entries.size;
     const departed = [...this.#entries.keys()].filter((id) => !next.has(id));
     this.#entries = next;
-    for (const entry of added)
-      this.deps.waits?.open({
-        id: entry.id,
-        kind: "handoff",
-        subjectId: `tab:${entry.clientInstanceId}:${entry.tabId}`,
-        createdAt: Date.parse(entry.since),
-      });
-    for (const id of departed) void this.deps.waits?.signal(id, { via: "sync" });
+    this.#syncWaits(added, departed);
     if (changed) void this.#save();
     const fresh = added.filter((entry) => !this.#announced.has(entry.id));
     for (const entry of fresh) {
@@ -133,6 +126,18 @@ export class AttentionQueue {
       void this.deps.waits?.signal(id, { via: "drop" });
     }
     return had;
+  }
+
+  /** Mirrors queue membership into the unified wait table (open new, signal departed). */
+  #syncWaits(added: readonly AttentionEntry[], departed: readonly string[]): void {
+    for (const entry of added)
+      this.deps.waits?.open({
+        id: entry.id,
+        kind: "handoff",
+        subjectId: `tab:${entry.clientInstanceId}:${entry.tabId}`,
+        createdAt: Date.parse(entry.since),
+      });
+    for (const id of departed) void this.deps.waits?.signal(id, { via: "sync" });
   }
 
   #entry(id: string, tab: PendingTab): AttentionEntry {

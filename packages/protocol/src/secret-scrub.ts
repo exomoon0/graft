@@ -39,28 +39,37 @@ function redactCards(text: string): string {
       continue;
     }
     if (plainStart < i) out.push(text.slice(plainStart, i));
-    let end = i;
-    let digitCount = 0;
-    while (end < text.length) {
-      const ch = text[end];
-      if (isDigit(ch)) {
-        digitCount += 1;
-        end += 1;
-      } else if ((ch === " " || ch === "-") && isDigit(text[end + 1] ?? "")) {
-        end += 1;
-      } else break;
-    }
-    const run = text.slice(i, end);
-    out.push(
-      digitCount >= 13 && digitCount <= 19 && !isWordAt(text, end) && luhn(run.replace(/\D/g, ""))
-        ? REDACTED
-        : run,
-    );
-    i = end;
-    plainStart = end;
+    const run = scanDigitRun(text, i);
+    out.push(isCardRun(text, run) ? REDACTED : text.slice(i, run.end));
+    i = run.end;
+    plainStart = run.end;
   }
   if (plainStart < text.length) out.push(text.slice(plainStart));
   return out.join("");
+}
+
+/** One maximal run of digits joined by single spaces or dashes, and how many digits it holds. */
+function scanDigitRun(
+  text: string,
+  start: number,
+): { start: number; end: number; digitCount: number } {
+  let end = start;
+  let digitCount = 0;
+  while (end < text.length) {
+    const ch = text[end];
+    if (isDigit(ch)) {
+      digitCount += 1;
+      end += 1;
+    } else if ((ch === " " || ch === "-") && isDigit(text[end + 1] ?? "")) {
+      end += 1;
+    } else break;
+  }
+  return { start, end, digitCount };
+}
+
+function isCardRun(text: string, run: { start: number; end: number; digitCount: number }): boolean {
+  if (run.digitCount < 13 || run.digitCount > 19 || isWordAt(text, run.end)) return false;
+  return luhn(text.slice(run.start, run.end).replace(/\D/g, ""));
 }
 
 function isDigit(ch: string | undefined): boolean {

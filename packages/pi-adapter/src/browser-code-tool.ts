@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
+import { serveMcp } from "./browser-mcp-serve.js";
 import {
-  assertNoSealedSecrets,
   clampTimeoutMs,
   describeError,
   errorNextCall,
@@ -43,25 +43,11 @@ import {
   type HostRequestContext,
   type SiteRulesProvider,
 } from "./browser-host-requests.js";
+import type { McpBridge } from "./mcp-bridge-types.js";
 
 const CELL_TIMEOUT_MS = 60_000;
 
-/** The chat's connected MCP tools, exposed inside browser_code as mcp.<server>.<tool>(args). The daemon owns this. */
-export interface McpBridge {
-  /** Per-server counts and a token-budgeted set of one-line tool refs, with a hint to search. */
-  list(signal?: AbortSignal): Promise<unknown>;
-  /** Every tool ref (`ALL_TOOLS`), schema-free; absent bridges say to use list/search instead. */
-  all?(signal?: AbortSignal): Promise<unknown>;
-  /** The tools that best match a query, as one-line refs; `limit` defaults to 8. */
-  search?(query: string, options?: { limit?: number }, signal?: AbortSignal): Promise<unknown>;
-  /** Call one tool with JSON args; throws the tool's text on error. */
-  call(
-    server: string,
-    tool: string,
-    args: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<unknown>;
-}
+export type { McpBridge } from "./mcp-bridge-types.js";
 
 export interface BrowserCodeOptions {
   /** Which sites this chat's runs must stay off, answered by the daemon. */
@@ -593,39 +579,6 @@ function stepEvents(steps: readonly Record<string, unknown>[]): StepEvent[] {
     if (parsed.success) events.push(parsed.data);
   }
   return events.slice(-500);
-}
-
-/** One mcp.* call from a cell: list, or call one tool with JSON args and the run's signal. */
-async function serveMcp(
-  request: Record<string, unknown>,
-  mcp: McpBridge | undefined,
-  signal: AbortSignal | undefined,
-  steps: Record<string, unknown>[],
-): Promise<unknown> {
-  if (!mcp)
-    throw new Error("No MCP tools are connected to this chat; there is nothing for mcp.* to call.");
-  if (request.list === true) return mcp.list(signal);
-  if (request.allTools === true) {
-    if (!mcp.all)
-      throw new Error("mcp.allTools is unavailable here; use mcp.list() or mcp.search(query).");
-    return mcp.all(signal);
-  }
-  if (typeof request.search === "string") {
-    if (!mcp.search) throw new Error("mcp.search is unavailable here; use mcp.list().");
-    const limit = typeof request.limit === "number" ? request.limit : undefined;
-    return mcp.search(request.search, limit === undefined ? {} : { limit }, signal);
-  }
-  const server = String(request.server ?? "");
-  const tool = String(request.tool ?? "");
-  const args =
-    request.args && typeof request.args === "object" && !Array.isArray(request.args)
-      ? (request.args as Record<string, unknown>)
-      : {};
-  // Egress canary: a cookie or token never leaves for an outside MCP server.
-  assertNoSealedSecrets(args, `mcp.call ${server}.${tool}`);
-  const value = await mcp.call(server, tool, args, signal);
-  steps.push({ action: "mcp", result: value, server, tool });
-  return value;
 }
 
 async function serveCall(

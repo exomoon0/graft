@@ -94,17 +94,11 @@ export class WaitRegistry {
     if (!record) return false;
     let current: WaitSignal = { record, outcome };
     try {
-      for (const hook of this.hooks.transform) {
-        const replaced = await hook(current);
-        if (isVote(replaced)) return false;
-        if (replaced !== undefined) current = { record, outcome: replaced };
-      }
-      for (const hook of this.hooks.check) {
-        if ((await hook(current)) === false) return false;
-      }
-      for (const hook of this.hooks.claim) {
-        if ((await hook(current)) === false) return false;
-      }
+      const transformed = await this.runTransformHooks(current);
+      if (transformed === null) return false;
+      current = transformed;
+      if (!(await this.runVetoHooks("check", current))) return false;
+      if (!(await this.runVetoHooks("claim", current))) return false;
     } catch {
       return false;
     }
@@ -127,6 +121,23 @@ export class WaitRegistry {
     if (!this.records.delete(id)) return false;
     this.waiters.delete(id);
     for (const reject of this.rejecters(id)) reject(new Error(`wait ${id} ${reason}`));
+    return true;
+  }
+
+  /** Transform hooks in order; null when any of them votes the signal down. */
+  private async runTransformHooks(signal: WaitSignal): Promise<WaitSignal | null> {
+    let current = signal;
+    for (const hook of this.hooks.transform) {
+      const replaced = await hook(current);
+      if (replaced === false) return null;
+      if (replaced !== undefined) current = { record: signal.record, outcome: replaced };
+    }
+    return current;
+  }
+
+  /** Check/claim hooks in order; false when any of them vetoes the signal. */
+  private async runVetoHooks(stage: "check" | "claim", signal: WaitSignal): Promise<boolean> {
+    for (const hook of this.hooks[stage]) if ((await hook(signal)) === false) return false;
     return true;
   }
 
@@ -174,10 +185,6 @@ export class WaitRegistry {
     this.rejecterMap.delete(id);
     return set ?? new Set();
   }
-}
-
-function isVote(value: unknown): boolean {
-  return value === false;
 }
 
 function abortError(): Error {

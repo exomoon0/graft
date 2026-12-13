@@ -62,13 +62,7 @@ export class ThreadWaitService {
         const deliveries = targets.map((target) => this.requireOwnedDelivery(senderChatId, target));
         const terminal = deliveries.every((delivery) => isTerminal(delivery.state));
         if (terminal || Date.now() >= deadline) {
-          const state = deliveries.some((delivery) => delivery.state === "uncertain")
-            ? "needs_attention"
-            : deliveries.some((delivery) => delivery.state === "failed")
-              ? "failed"
-              : terminal
-                ? "completed"
-                : "timeout";
+          const state = terminalState(deliveries, terminal);
           const cursors = await Promise.all(
             recipients.map(async (threadId) => ({
               threadId,
@@ -141,6 +135,15 @@ export class ThreadWaitService {
       this.changeListeners.add(finish);
     });
   }
+}
+
+function terminalState(
+  deliveries: readonly { state: ThreadDeliveryState }[],
+  terminal: boolean,
+): string {
+  if (deliveries.some((delivery) => delivery.state === "uncertain")) return "needs_attention";
+  if (deliveries.some((delivery) => delivery.state === "failed")) return "failed";
+  return terminal ? "completed" : "timeout";
 }
 
 function isTerminal(state: ThreadDeliveryState): boolean {
