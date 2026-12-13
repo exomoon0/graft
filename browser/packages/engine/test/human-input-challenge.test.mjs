@@ -95,9 +95,10 @@ test("a challenge tab types every character as a key press at a person's cadence
     0,
     "no bulk insert",
   );
-  assert.equal(slept.length, 7, "one gap between each pair of characters");
+  // One gap between each pair of characters (7) plus one 35-85 ms dwell per key (8).
+  assert.equal(slept.length, 15, "gaps plus dwells");
   assert.ok(
-    slept.every((ms) => ms >= 45 && ms < 800),
+    slept.every((ms) => ms >= 35 && ms < 800),
     JSON.stringify(slept),
   );
   // The gap after a space is longer than the floor of an in-word gap.

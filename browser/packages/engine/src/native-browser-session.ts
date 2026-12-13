@@ -126,8 +126,9 @@ onEngineInstall(() => {
     if (source.tabId === undefined) return;
     forget(source.tabId);
     // Chrome (or its debugging bar) took the tab: the synthetic cursor and pill go with the
-    // attachment, every time, instead of lingering unwatched on the page.
-    void removeAgentCursor(source.tabId);
+    // attachment, every time, instead of lingering unwatched on the page. Immediate: the
+    // just-detached hidden tab may freeze before a fade/glide timer could run.
+    void removeAgentCursor(source.tabId, true);
     if (reason === "canceled_by_user") cancelled.set(source.tabId, owners.get(source.tabId));
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
@@ -275,7 +276,10 @@ export async function releaseBrowserSessions(chatId?: string, reset = false): Pr
       if (!chatId || owner === chatId) cancelled.delete(tabId);
   const tabs = [...owners].filter(([, owner]) => !chatId || owner === chatId);
   for (const [tabId] of tabs) {
-    void removeAgentCursor(tabId);
+    // Immediate, issued before the detach below: a hidden tab frozen by the detach must not
+    // strand a fading/glide-home host (the daemon-drop teardown race). Fire-and-forget: a
+    // scripting call that never answers must not hold the release (or the detach) hostage.
+    void removeAgentCursor(tabId, true);
     owners.delete(tabId);
     if (reset || !chatId) cancelled.delete(tabId);
     await detach(tabId);
@@ -341,10 +345,18 @@ async function attach(tabId: number): Promise<void> {
     await Promise.resolve(listener(tabId)).catch(() => undefined);
 }
 
+/**
+ * Page.enable gets 25 s, not the attach class's 10 s: a new background tab's renderer can
+ * cold-start slowly, and cutting the enable at 10 s marked a working tab unresponsive. The
+ * wake-and-retry below stays bounded (two 25 s windows at most) and still fails clean.
+ */
+export const PAGE_ENABLE_TIMEOUT_MS = 25_000;
+
 /** Page.enable, waking a tab Chrome froze when it does not answer in time. */
 async function enablePage(tabId: number): Promise<void> {
+  const enable = { label: "enablePage", cls: "attach", ms: PAGE_ENABLE_TIMEOUT_MS } as const;
   try {
-    await send({ tabId }, "Page.enable", undefined, { label: "enablePage", cls: "attach" });
+    await send({ tabId }, "Page.enable", undefined, enable);
     return;
   } catch (error) {
     if (!String(error).includes("TAB_UNRESPONSIVE")) throw error;
@@ -356,7 +368,18 @@ async function enablePage(tabId: number): Promise<void> {
     { state: "active" },
     { label: "enablePage" },
   ).catch(() => undefined);
-  await send({ tabId }, "Page.enable", undefined, { label: "enablePage", cls: "attach" });
+  await send({ tabId }, "Page.enable", undefined, enable);
+}
+
+/**
+ * Whether a tab is the active (selected) tab of its window. Persistent focus emulation is
+ * gated on this: a background tab left thinking it is focused is a stealth tell, and only an
+ * action-scoped bracket (withFocusEmulation) may emulate focus on a background tab, for the
+ * duration of that action alone. Unknown tabs fail open to the bracketed behavior.
+ */
+export async function tabActiveForFocus(tabId: number): Promise<boolean> {
+  const tab = await chrome.tabs.get?.(tabId).catch(() => undefined);
+  return tab?.active ?? true;
 }
 
 function detach(tabId: number): Promise<void> {
@@ -369,7 +392,10 @@ function detach(tabId: number): Promise<void> {
     .then(
       async () => {
         await restoreBrowserViewport(tabId);
-        void removeAgentCursor(tabId);
+        // Immediate, issued before the hang-up below: a hidden tab frozen by the detach must
+        // not strand a fading/glide-home host. Fire-and-forget: a scripting call that never
+        // answers must not hold the detach hostage.
+        void removeAgentCursor(tabId, true);
         await send(
           { tabId },
           "Emulation.setFocusEmulationEnabled",
@@ -379,7 +405,7 @@ function detach(tabId: number): Promise<void> {
         await chrome.debugger.detach({ tabId }).catch(() => undefined);
       },
       // A failed attach still leaves nothing of ours on screen: the cursor goes too.
-      () => void removeAgentCursor(tabId),
+      () => void removeAgentCursor(tabId, true),
     )
     .finally(() => {
       if (closing.get(tabId) === work) closing.delete(tabId);

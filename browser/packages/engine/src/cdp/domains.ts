@@ -1,7 +1,7 @@
 // DOM and Accessibility turn on at the first call that needs them, not at attach.
 // Network is not here: it turns on at the first action (see ensureNetwork in the session).
 
-const lazy = new Set(["DOM", "Accessibility"]);
+const lazy = new Set(["DOM", "Accessibility", "Overlay"]);
 const enabled = new Map<number, Set<string>>();
 const inflight = new Map<number, Map<string, Promise<void>>>();
 let noteFailure: (label: string) => void = () => undefined;
@@ -41,19 +41,43 @@ export function forgetDomains(tabId: number): void {
   inflight.delete(tabId);
 }
 
+/** A domain enable that never answers must not pend forever: callers and the tab's
+ * single-flight would wedge behind it (seen with Overlay on background tabs in headless
+ * Chrome, where the overlay controller waits for a frame that never comes). The bound tracks
+ * the read class's own window: a cold tab's DOM/Accessibility enable can legitimately take
+ * seconds in CI, and abandoning it early would issue the caller's command with the domain
+ * still off (the signup-click stall: two abandoned enables ate the click's whole window). */
+export const DOMAIN_ENABLE_TIMEOUT_MS = 10_000;
+
 function enableDomain(
   debuggee: chrome.debugger.Debuggee,
   tabId: number,
   domain: string,
 ): Promise<void> {
-  const work = chrome.debugger.sendCommand(debuggee, `${domain}.enable`).then(
+  let settled = false;
+  const answer = chrome.debugger.sendCommand(debuggee, `${domain}.enable`).then(
     () => {
+      if (settled) return;
+      settled = true;
       mark(tabId, domain);
     },
     () => {
+      if (settled) return;
+      settled = true;
       noteFailure(`${domain}.enable`);
     },
   );
+  const work = Promise.race([
+    answer,
+    new Promise<void>((done) => {
+      setTimeout(() => {
+        if (settled) return done();
+        settled = true;
+        noteFailure(`${domain}.enable`);
+        done();
+      }, DOMAIN_ENABLE_TIMEOUT_MS);
+    }),
+  ]);
   void work.finally(() => {
     const domains = inflight.get(tabId);
     if (domains?.get(domain) !== work) return;

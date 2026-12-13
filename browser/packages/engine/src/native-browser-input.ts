@@ -40,7 +40,7 @@ import "./native-browser-download-reissue.js";
 import { labelForAction } from "./evidence/label.js";
 import { focusFilledPassword, noteVaultFill } from "./native-browser-vault.js";
 import { withFocusEmulation } from "./native-browser-session.js";
-import { humanType, paceKey } from "./native-browser-human-input.js";
+import { dwellKeyDown, humanType, paceKey } from "./native-browser-human-input.js";
 import { pasteNode } from "./native-browser-paste.js";
 import {
   type BrowserExecutorRequest,
@@ -93,6 +93,8 @@ import { refreshInventoryTab } from "./native-inventory-client.js";
 import { scrollWithFeedback } from "./native-browser-scroll.js";
 import { hiddenTargetError } from "./native-browser-reveal.js";
 import { send } from "./cdp/send.js";
+import { flashMeasuredHighlight } from "./cdp/overlay-highlight.js";
+import { probeWindowScroll, waitForScrollQuiet } from "./scroll-settle.js";
 export { interactFrame } from "./native-browser-frame-input.js";
 import { armIfProtected } from "./native-browser-challenge-page.js";
 import { dispatchPointer } from "./native-browser-pointer.js";
@@ -246,6 +248,7 @@ export async function pressKey(debuggee: chrome.debugger.Debuggee, key: string):
     },
     { label: "pressKey" },
   );
+  await dwellKeyDown(debuggee.tabId);
   await send(
     debuggee,
     "Input.dispatchKeyEvent",
@@ -325,6 +328,7 @@ async function keyboard(debuggee: chrome.debugger.Debuggee, combo: string): Prom
     },
     { label: "keyboard" },
   );
+  await dwellKeyDown(debuggee.tabId);
   await send(
     debuggee,
     "Input.dispatchKeyEvent",
@@ -536,6 +540,10 @@ export async function performAction(
           request.step.op === "click" && outcome === "unchanged" && !settled.network && !answered;
         if (silent && dispatched?.nodeId)
           childPoint = await childHandlerPoint(dispatched.frame ?? debuggee, dispatched.nodeId);
+      } else {
+        // A fill skips the DOM settle (read-back verifies it) but outwaits any glide it
+        // started: 150 ms scroll-quiet, 3 s cap, probed in the isolated world.
+        await waitForScrollQuiet(() => probeWindowScroll(debuggee));
       }
       return undefined;
     });
@@ -717,6 +725,8 @@ async function dispatchAction(
     point: { x: top.x, y: top.y },
     tAct: Date.now(),
   });
+  // DevTools overlay flashes the target (never in screenshots); cursor paint is the fallback.
+  if (measured) void flashMeasuredHighlight(debuggee, measured, top);
   // A dialog this input opens counts as asked for, however long finding the element took.
   if (debuggee.tabId !== undefined) noteDialogAct(debuggee.tabId);
   if (request.step.op === "click" || request.step.op === "hold") {

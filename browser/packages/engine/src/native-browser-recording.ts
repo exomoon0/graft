@@ -3,7 +3,11 @@ import { callClass, send } from "./cdp/send.js";
 import { setPointerGenerator } from "./native-browser-human-input.js";
 import { setTabRecording, showAgentGlow } from "./native-browser-cursor.js";
 import { beginManualScreencast, endManualScreencast } from "./native-browser-screencast.js";
-import { browserSessionOwner, withBrowserDebugger } from "./native-browser-session.js";
+import {
+  browserSessionOwner,
+  tabActiveForFocus,
+  withBrowserDebugger,
+} from "./native-browser-session.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { needPermission } from "./native-browser-optional.js";
 
@@ -222,13 +226,16 @@ async function attachDirect(tabId: number): Promise<void> {
   await chrome.debugger.attach({ tabId }, "1.3").catch((error: unknown) => {
     if (!/already attached/i.test(String(error))) throw error;
   });
-  // Paint as if focused, so a background tab keeps producing frames.
-  await send(
-    { tabId },
-    "Emulation.setFocusEmulationEnabled",
-    { enabled: true },
-    { label: "attachDirect" },
-  ).catch(() => undefined);
+  // Paint as if focused, so a background tab keeps producing frames — but only on the active
+  // tab: a background tab left believing it is focused is a stealth tell. Action-scoped
+  // brackets still emulate focus on background tabs for one action at a time.
+  if (await tabActiveForFocus(tabId))
+    await send(
+      { tabId },
+      "Emulation.setFocusEmulationEnabled",
+      { enabled: true },
+      { label: "attachDirect" },
+    ).catch(() => undefined);
 }
 
 async function startScreencast(

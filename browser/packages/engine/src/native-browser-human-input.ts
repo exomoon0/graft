@@ -1,7 +1,7 @@
 // Human-like pointer and keyboard timing for input sent through the debugger.
 import { send } from "./cdp/send.js";
 import { onEngineInstall } from "./native-engine-install.js";
-import { typingPlan, type PacedCharacter } from "./human-type.js";
+import { keystrokeDwellMs, typingPlan, type PacedCharacter } from "./human-type.js";
 
 type Point = { x: number; y: number };
 type Params = Record<string, unknown>;
@@ -329,6 +329,16 @@ export async function paceKey(debuggee: chrome.debugger.Debuggee): Promise<void>
   tab.lastKeyAt = timing.now();
 }
 
+/**
+ * Pause between a keyDown and its keyUp on a human-paced tab: a triangular 35-85 ms hold
+ * (see human-type.ts), drawn from the swappable clock so tests stay deterministic. Off the
+ * human path this is a no-op: fast keys keep their speed.
+ */
+export async function dwellKeyDown(tabId: number | undefined): Promise<void> {
+  if (!curvedPointer(tabId)) return;
+  await sleep(keystrokeDwellMs(timing.random));
+}
+
 // US-layout keys for typed characters, so a typed letter is a real key press (keydown, input,
 // keyup) with its code and key code, the way detectors expect, not a bare text insertion.
 const PUNCT: Record<string, [string, number]> = {
@@ -420,7 +430,7 @@ export async function humanType(
   for (const [index, step] of plan.entries()) {
     if (options?.signal?.aborted) throw abortReason(options.signal);
     if (index > 0) await sleep(step.delayMs);
-    await typeChar(debuggee, step.char);
+    await typeChar(debuggee, step.char, step.dwellMs);
   }
 }
 
@@ -453,22 +463,34 @@ export function keyGap(previous: string, next: string): number {
   return unit() < 0.06 ? base + random(120, 320) : base;
 }
 
-async function typeChar(debuggee: chrome.debugger.Debuggee, char: string): Promise<void> {
+async function typeChar(
+  debuggee: chrome.debugger.Debuggee,
+  char: string,
+  dwellMs?: number,
+): Promise<void> {
   const key = keyFor(char);
   if (!key) {
     await send(debuggee, "Input.insertText", { text: char }, { label: "humanType" });
     return;
   }
   const { text: typed, ...event } = key;
-  // Both are queued on the same session, so the keyup still lands after the keydown; awaiting
-  // them together saves one round trip per character on a field that wants real keystrokes.
-  await Promise.all([
+  const down = () =>
     send(
       debuggee,
       "Input.dispatchKeyEvent",
       { type: "keyDown", ...event, text: typed, unmodifiedText: typed },
       { label: "humanType" },
-    ),
-    send(debuggee, "Input.dispatchKeyEvent", { type: "keyUp", ...event }, { label: "humanType" }),
-  ]);
+    );
+  const up = () =>
+    send(debuggee, "Input.dispatchKeyEvent", { type: "keyUp", ...event }, { label: "humanType" });
+  // Human-paced: hold the key for its dwelled time between down and up, in order, so the page
+  // sees a real hold instead of a 0 ms tell. Fast path: both queued on the same session in one
+  // turn, so the keyup still lands after the keydown.
+  if (dwellMs !== undefined && dwellMs > 0) {
+    await down();
+    await sleep(dwellMs);
+    await up();
+    return;
+  }
+  await Promise.all([down(), up()]);
 }

@@ -67,10 +67,12 @@ test(
       await clickManageModels(browser, sessionId);
       const models = `chrome-extension://${extensionId}/home.html?view=models`;
       const opened = await waitForTarget(port, (item) => item.url.startsWith(models));
-      // The page remembers the Chat's tab, so "Return to Graft" can go back to it.
+      // The page remembers the Chat's tab, so "Return to Graft" can go back to it. The home
+      // page may append its #health fragment before this read lands (same race on main,
+      // #167); the fragment is not part of what this asserts.
       assert.match(
         opened.url,
-        /^chrome-extension:\/\/[a-p]{32}\/home\.html\?view=models&return=\d+$/,
+        /^chrome-extension:\/\/[a-p]{32}\/home\.html\?view=models&return=\d+(#health)?$/,
       );
       // chrome-extension: URLs have an opaque origin in Node, so compare scheme, host and path.
       const url = new URL(opened.url);

@@ -10,6 +10,7 @@ import {
 import { browserObservationRefs } from "./native-browser-observation.js";
 import { showAgentCursor } from "./native-browser-cursor.js";
 import { send } from "./cdp/send.js";
+import { waitForScrollQuiet } from "./scroll-settle.js";
 
 export async function selectScrollContainer(
   debuggee: chrome.debugger.Debuggee,
@@ -82,15 +83,13 @@ export async function scrollWithFeedback(
     showAgentCursor(debuggee, point.x, point.y, false, { caption: "Scrolling " + step.direction });
     const tAct = Date.now();
     await scrollAt(debuggee, point.x, point.y, step.direction, step.amount);
-    let after = before;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      const next = await measureScroll(debuggee, objectId, horizontal);
-      const settled =
-        attempt >= 2 && next.position === after.position && next.extent === after.extent;
-      after = next;
-      if (settled) break;
-    }
+    // Gliding scrolls (smooth behavior, lazy content growing the extent) are waited out:
+    // 150 ms with no movement, 3 s cap, instead of a fixed handful of 100 ms polls.
+    const settledScroll = await waitForScrollQuiet(
+      () => measureScroll(debuggee, objectId, horizontal),
+      { pollMs: 100 },
+    );
+    const after = settledScroll.last ?? before;
     noteActionTiming(debuggee.tabId, {
       tAct,
       point,

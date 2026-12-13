@@ -20,6 +20,22 @@ export interface PacedCharacter {
   char: string;
   /** Wait before this character, in milliseconds. */
   delayMs: number;
+  /** How long its key stays down (keyDown to keyUp), triangular 35-85 ms. */
+  dwellMs: number;
+}
+
+/** Keystroke dwell bounds: a held key reads as 0 ms to timing-based bot checks. */
+export const KEY_DWELL_MIN_MS = 35;
+export const KEY_DWELL_MAX_MS = 85;
+
+/**
+ * One dwell drawn triangularly between the bounds: the average of two uniform draws peaks at
+ * the middle instead of clustering at the ends, the way real key holds cluster. `random` is
+ * injectable so tests and replays stay deterministic.
+ */
+export function keystrokeDwellMs(random: () => number = Math.random): number {
+  const middle = (random() + random()) / 2;
+  return Math.round(KEY_DWELL_MIN_MS + middle * (KEY_DWELL_MAX_MS - KEY_DWELL_MIN_MS));
 }
 
 /** A small, fast seeded generator (mulberry32). */
@@ -75,7 +91,11 @@ export function typingPlan(text: string, options: TypingPlanOptions = {}): Paced
   for (const char of text) {
     const delay =
       previous === "" ? Math.round(40 + random() * 40) : typeGap(previous, char, random);
-    plan.push({ char, delayMs: Math.max(8, Math.round(delay * scale)) });
+    plan.push({
+      char,
+      delayMs: Math.max(8, Math.round(delay * scale)),
+      dwellMs: keystrokeDwellMs(random),
+    });
     previous = char;
   }
   return plan;

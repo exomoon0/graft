@@ -9,11 +9,18 @@ export function domQuietProbe() {
   // Graft's own layers (labels, annotations, the agent cursor) are not the page changing.
   const OVERLAY = "[data-v-7f3a2c1e],[data-v-7f3a2c1e]";
   const host = window as unknown as {
-    __uxQuiet?: { last: number; changes: number; document: string; observer: MutationObserver };
+    __uxQuiet?: {
+      last: number;
+      scrollLast: number;
+      changes: number;
+      document: string;
+      observer: MutationObserver;
+    };
   };
   if (!host.__uxQuiet) {
     const state = {
       last: performance.now(),
+      scrollLast: performance.now(),
       changes: 0,
       document: Math.random().toString(36),
       observer: undefined as unknown as MutationObserver,
@@ -46,6 +53,15 @@ export function domQuietProbe() {
       state.changes++;
     };
     document.addEventListener("input", changed, true);
+    // Scroll is tracked apart from `changes`: a glide is movement the settle must wait out,
+    // but it is not the page changing under the action (pageOutcome reads `changes`).
+    document.addEventListener(
+      "scroll",
+      () => {
+        state.scrollLast = performance.now();
+      },
+      true,
+    );
     // A text field's change fires late, when focus leaves it: that is the earlier typing
     // committing, not the click that moved focus doing anything.
     document.addEventListener(
@@ -60,6 +76,10 @@ export function domQuietProbe() {
   return {
     ready: document.readyState,
     idle: performance.now() - host.__uxQuiet.last,
+    scrollIdle:
+      host.__uxQuiet.scrollLast === undefined
+        ? Number.POSITIVE_INFINITY
+        : performance.now() - host.__uxQuiet.scrollLast,
     url: location.href,
     document: host.__uxQuiet.document,
     changes: host.__uxQuiet.changes,

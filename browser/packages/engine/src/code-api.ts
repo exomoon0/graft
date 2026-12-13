@@ -39,9 +39,9 @@ var __pressKeys = ['Enter','Tab','Escape','Backspace','Delete','ArrowUp','ArrowD
 // Named keys go to the engine; any other key or chord is typed after clicking the element.
 async function __press(target, element, key, options, locator) {
   key = String(key);
-  if (key === 'Esc') key = 'Escape';
-  if (key === ' ') key = 'Space';
-  if (__pressKeys.includes(key) && locator === undefined)
+  key = {esc:'Escape',' ':'Space',enter:'Enter',numpadenter:'NumpadEnter',spacebar:'Space',space:'Space'}[key.toLowerCase()] || key;
+  // Enter/Space activate the focused element themselves: never pre-click (double-toggle); the press step focuses engine-side. Indexed locators use __pressIndexed.
+  if (key === 'Enter' || key === 'NumpadEnter' || key === 'Space' || (__pressKeys.includes(key) && locator === undefined))
     return __step({op:'press',target,element:__wire(element),key,...(options && options.focus === false ? {focus:false} : {})});
   if (locator) await locator.click(); else if (!(options && options.focus === false)) await browser.page(target).click(element);
   return browser.page(target).keyboard(key);
