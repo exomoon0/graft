@@ -13,7 +13,6 @@ import { openExtensionChat } from "../ui-connection.js";
 import { watchChatRunState } from "../chat-run-state.js";
 import { sidePanelSelectionKey } from "../sidebar-selection.js";
 import { markSeen, setNeeds } from "./orb-control.js";
-import { filmBeat, watchFilm } from "./orb-film.js";
 import {
   CURSOR_STOP,
   ORB_JUMP_TAB,
@@ -38,7 +37,6 @@ import { OrbSession } from "./orb-session.js";
 import { loadOrbModels, selectOrbModel, selectOrbThinking } from "./orb-models.js";
 import { SEND_HOLD_MS, escapeAction, sameBoxLine, sameFooter } from "./orb-box-rules.js";
 import { loadDraft, rememberChat, rememberedChat, saveDraft, watchPanel } from "./orb-box-sync.js";
-import { playSound } from "./orb-sounds.js";
 import { OrbBox, islandState, type OrbTab, type OrbViewModel } from "./orb-view.js";
 import { BoxMode, boxLayout, measureBox } from "./orb-page-box.js";
 import { describeTab } from "./orb-tab-info.js";
@@ -162,7 +160,6 @@ async function boot(): Promise<void> {
     model.needs = state.needs;
     render();
   });
-  watchFilm();
   await connectSession();
   void loadOrbModels(session, model, render);
   void loadChats();
@@ -171,8 +168,6 @@ async function boot(): Promise<void> {
     const handed = changes[TAB_CHAT]?.newValue;
     if (typeof handed === "string" && handed && handed !== model.chatId)
       void selectChat(handed, false);
-    if (`graft-learned:${tabId}` in changes) filmBeat("learned");
-    else if (`graft-learn:${tabId}` in changes) filmBeat("teach");
     if (`graft-learn:${tabId}` in changes || `graft-learned:${tabId}` in changes)
       void loadLearning(ux);
   });
@@ -192,7 +187,6 @@ async function boot(): Promise<void> {
 /** Opened again after closing: a chat borrowed from another tab gives way to a fresh one. */
 function reopened(message: OrbShown): void {
   applySummon(ux, message.summon);
-  filmBeat("summon");
   void countHint();
   void loadXray(ux);
   // Teach may have started while the box was closed (Manage → Sites → Teach Graft).
@@ -341,7 +335,6 @@ async function answerWrong(): Promise<void> {
 // folds to the cursor's pill only when the user dismisses it. A chat this cursor already
 // has gets the message as its next turn; otherwise a new chat starts with this tab as context.
 async function submit(text: string): Promise<void> {
-  filmBeat("send", { text });
   model.asked = text;
   model.startedAt = Date.now();
   // The previous turn's error is stale the moment a new turn is sent.
@@ -358,7 +351,6 @@ async function submit(text: string): Promise<void> {
   sentActions = 0;
   render();
   sync();
-  playSound("start");
   clearPrompt();
   try {
     if (model.chatId && session.chatId === model.chatId) await session.again(text);
@@ -503,20 +495,14 @@ function sync(): void {
   changed(state);
 }
 
-/** Things that happen once per change of state: sounds and the needs count. The user's own tab
+/** Things that happen once per change of state: the needs count. The user's own tab
  * never joins a tab group; the engine's glow shows the agent is working in it. */
 function changed(state: OrbVisualState): void {
   if (state === lastState) return;
-  if (state === "needs") filmBeat("handoff");
-  else if (lastState === "needs") filmBeat("resume");
   lastState = state;
   if (state !== "done") receiptPillShown = false;
   void setNeeds(tabId, state === "needs", session.chatId ?? "");
-  if (state === "needs") playSound("needs");
-  if (state === "done") {
-    playSound("done");
-    if (session.chatId) void markSeen(session.chatId, viewId);
-  }
+  if (state === "done" && session.chatId) void markSeen(session.chatId, viewId);
 }
 
 function sendNewActions(current: OrbRun): void {
@@ -532,7 +518,6 @@ function showReceiptOnPill(): void {
   const short = receiptOf(run?.footer)?.short;
   if (!short) return;
   receiptPillShown = true;
-  filmBeat("receipt", { text: short });
   receiptUntil = Date.now() + RECEIPT_PILL_MS;
   globalThis.setTimeout(() => {
     receiptUntil = 0;

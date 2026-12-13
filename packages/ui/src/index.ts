@@ -7,7 +7,6 @@ export {
   snapshotFileName,
 } from "./chat-snapshot.js";
 export { SnapshotShareButton } from "./snapshot-share.js";
-export { RemixSettings, REMIX_SETTING_KEY } from "./remix-settings.js";
 export { FirstRunSetup, MacLauncherCard, setupChecks, type SetupCheck } from "./first-run-setup.js";
 export {
   SetupReadinessSettings,
@@ -147,7 +146,7 @@ export {
   markActivityUndone,
   type ActivityEntry,
 } from "./activity-log.js";
-export { ORB_SOUNDS_KEY, orbFlag } from "./orb-prefs.js";
+export { orbFlag } from "./orb-prefs.js";
 export {
   PrivacySettings,
   type PrivacySettingsProps,

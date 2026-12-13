@@ -1,5 +1,5 @@
 import { mirrorAgentTabView } from "./agent-tab-view.js";
-import "./status-favicon.js";
+import { installChatStatusPublisher } from "./chat-tab-status.js";
 import "./project-bridge.js";
 import { parkedChats, requestProject } from "@graft/ui";
 import type { ProjectDto } from "@graft/protocol";
@@ -18,6 +18,7 @@ import { finishWaiting, openWaitingTab, watchWaiting } from "./sidepanel-waiting
 import type { WaitingItem } from "@graft/ui";
 
 const root = requiredElement("root");
+installChatStatusPublisher();
 
 // Opening the side panel dismisses the orb on the page beside it: one Graft at a time.
 void chrome.tabs

@@ -138,7 +138,7 @@ function useHomeSeed(setQuery: (value: string) => void): void {
   }, []);
 }
 
-/** The omnibox and other surfaces ask for a task to run at once, not just sit in the box. */
+/** Other surfaces ask for a task to run at once, not just sit in the box. */
 function useHomeRun(
   ask: (text: string) => void,
   model: ComposerModel | null,

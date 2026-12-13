@@ -1,3 +1,8 @@
+// Page context capture for the side panel composer: the current page, a picked tab, or text a
+// page tool (React pick, translate) hands over. Captures land in session storage as a handoff the
+// panel picks up for the chat that follows the same tab. (The right-click menu that used to feed
+// this file is gone; capture itself stays for the composer's context picker and page tools.)
+
 import {
   BrowserContextHandoffSchema,
   PiBrowserContextRecordSchema,
@@ -12,70 +17,7 @@ import { handoffKey, clearAutoPrompt, readChatContext } from "./browser-context-
 import { NativeClaimBrowserContextSubmitResponseSchema } from "./native-extension-message.js";
 import { isPageScopeAllowed } from "./native-worker-tabs.js";
 
-const MENU_ADD_CONTEXT = "graft.add-page-context";
-
-/** Extra page tools (React pick, translate, area capture) add their menu items and clicks here. */
-interface ExtraMenus {
-  items: chrome.contextMenus.CreateProperties[];
-  click(info: chrome.contextMenus.OnClickData, tab: chrome.tabs.Tab): boolean;
-}
-let extraMenus: ExtraMenus | undefined;
-export function setExtraContextMenus(menus: ExtraMenus): void {
-  extraMenus = menus;
-  registerMenus();
-}
-
-export function installNativeBrowserContextMenus(ensureExecutor: () => Promise<unknown>): void {
-  chrome.contextMenus.onClicked.addListener((info, tab) =>
-    handleContextMenuClick(info, tab, ensureExecutor),
-  );
-  chrome.runtime.onInstalled.addListener(() => registerMenus());
-  chrome.runtime.onStartup.addListener(() => registerMenus());
-  registerMenus();
-}
-
-function handleContextMenuClick(
-  info: chrome.contextMenus.OnClickData,
-  tab: chrome.tabs.Tab | undefined,
-  ensureExecutor: () => Promise<unknown>,
-): void {
-  if (tab && extraMenus?.click(info, tab)) return;
-  if (!isContextMenuClick(info, tab)) return;
-  if (tab.windowId !== undefined && isSafePageUrl(info.pageUrl ?? tab.url ?? ""))
-    void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
-  void captureContext(info, tab, ensureExecutor).catch(() => undefined);
-}
-
-function isContextMenuClick(
-  info: chrome.contextMenus.OnClickData,
-  tab: chrome.tabs.Tab | undefined,
-): tab is chrome.tabs.Tab & { id: number; windowId: number } {
-  return (
-    typeof info.menuItemId === "string" &&
-    isMenuAction(info.menuItemId) &&
-    tab?.id !== undefined &&
-    tab.windowId !== undefined &&
-    tab.windowId >= 0 &&
-    isSafePageUrl(info.pageUrl ?? tab.url ?? "")
-  );
-}
-
-function isMenuAction(action: string): boolean {
-  return action === MENU_ADD_CONTEXT;
-}
-
-async function captureContext(
-  info: chrome.contextMenus.OnClickData,
-  tab: chrome.tabs.Tab & { id: number; windowId: number },
-  ensureExecutor: () => Promise<unknown>,
-): Promise<void> {
-  await ensureExecutor();
-  const source = await sourceForTab(tab.id);
-  const context = createContextRecord(info, tab, source?.target);
-  if (!context) return;
-  const handoff = createContextHandoff(tab.windowId, context);
-  await chrome.storage.session.set({ [handoffKey(handoff.invocationId)]: handoff });
-}
+type PageContextInfo = { pageUrl?: string; selectionText?: string };
 
 async function sourceForTab(tabId: number) {
   return (
@@ -85,7 +27,7 @@ async function sourceForTab(tabId: number) {
 }
 
 function createContextRecord(
-  info: chrome.contextMenus.OnClickData,
+  info: PageContextInfo,
   tab: chrome.tabs.Tab,
   target: BrowserTargetKey | undefined,
 ) {
@@ -110,29 +52,6 @@ function createContextRecord(
   return result.success ? result.data : undefined;
 }
 
-function createContextHandoff(windowId: number, context: PiBrowserContextRecord) {
-  return BrowserContextHandoffSchema.parse({
-    invocationId: crypto.randomUUID(),
-    windowId,
-    context,
-  });
-}
-
-function registerMenus(): void {
-  void chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: MENU_ADD_CONTEXT,
-      title: "Add to Graft Chat",
-      contexts: ["page", "selection"],
-    });
-    for (const item of extraMenus?.items ?? []) chrome.contextMenus.create(item);
-  });
-}
-
-/**
- * Page context for a tab, ready to hand to the side panel: the selection (or other text, such as
- * a picked component) when given, with an optional prompt that sends at once.
- */
 export async function handTabContext(
   tab: chrome.tabs.Tab,
   ensureExecutor: () => Promise<unknown>,
@@ -144,8 +63,6 @@ export async function handTabContext(
   const source = await sourceForTab(tab.id);
   const context = createContextRecord(
     {
-      menuItemId: MENU_ADD_CONTEXT,
-      editable: false,
       ...(tab.url ? { pageUrl: tab.url } : {}),
       ...(text ? { selectionText: text } : {}),
     },
@@ -185,11 +102,7 @@ export async function captureCurrentPage(
   if (tab?.id === undefined || !tab.url || !isSafePageUrl(tab.url)) return undefined;
   await ensureExecutor();
   const source = await sourceForTab(tab.id);
-  return createContextRecord(
-    { menuItemId: MENU_ADD_CONTEXT, pageUrl: tab.url, editable: false },
-    tab,
-    source?.target,
-  );
+  return createContextRecord({ pageUrl: tab.url }, tab, source?.target);
 }
 
 export async function captureTabPage(
@@ -200,11 +113,7 @@ export async function captureTabPage(
   if (!tab.url || !isSafePageUrl(tab.url)) return;
   await ensureExecutor();
   const source = await sourceForTab(tabId);
-  return createContextRecord(
-    { menuItemId: MENU_ADD_CONTEXT, pageUrl: tab.url, editable: false },
-    tab,
-    source?.target,
-  );
+  return createContextRecord({ pageUrl: tab.url }, tab, source?.target);
 }
 
 const claimedContextSubmissions = new Set<string>();

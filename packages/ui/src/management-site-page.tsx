@@ -7,7 +7,6 @@ import { SiteFacts } from "./ability-source.js";
 import { ActionNote } from "./management-automations.js";
 import { BlockedSitesSettings } from "./blocked-sites-settings.js";
 import { Segmented } from "./segmented.js";
-import { SiteRemixes } from "./management-remixes.js";
 import {
   SiteActions,
   SiteAbilities,
@@ -106,7 +105,6 @@ export function SitesPage(props: ManagementSurfaceProps): ReactElement {
         <SiteDetail entry={entry} props={props} chatId={chatId} onBack={() => setSelected("")} />
       ) : (
         <>
-          <SiteRemixes props={props} chatId={chatId} />
           <SiteIndex entries={entries} props={props} onSelect={setSelected} />
         </>
       )}

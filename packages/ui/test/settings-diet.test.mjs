@@ -132,13 +132,15 @@ test("Browser & Privacy: one Agent tabs menu, site customizations here, pruned t
   assert.match(html, /Separate window/);
   assert.match(html, /In front/);
   assert.match(html, /Site customizations/);
-  assert.match(html, /Handle with Graft/);
+  // The Handle-with-Graft pill surface is removed, so no row for it here.
+  assert.doesNotMatch(html, /Handle with Graft/);
   assert.match(html, /Privacy/);
   // The two old tab switches and the pruned toggles are gone (CLI/OS still cover them).
   assert.doesNotMatch(html, /Open background tabs in a separate window/);
   assert.doesNotMatch(html, /Work in front/);
   assert.doesNotMatch(html, /Hide Graft&#x27;s cursor/);
   assert.doesNotMatch(html, /Reduce motion/);
+  assert.doesNotMatch(html, /Sounds/);
   assert.doesNotMatch(html, /Human-like mouse and typing/);
   assert.doesNotMatch(html, /Let other agents see my open tabs/);
   // No provider sign-in surface and no pruned toggles on this tab.

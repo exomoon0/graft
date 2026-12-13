@@ -10,22 +10,34 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
 const reasons = read("apps/chrome-extension/permission-justifications.json");
+// Sensitive permissions stay optional and are asked for on use. browserkit omits "privacy":
+// its only chrome.privacy caller lives in the Graft extension (password-saving), not the engine.
 const MANIFESTS = [
   {
     manifest: "apps/chrome-extension/manifest.native.json",
     dist: "apps/chrome-extension/native-dist",
+    optional: [
+      "history",
+      "bookmarks",
+      "clipboardRead",
+      "contentSettings",
+      "privacy",
+      "tabCapture",
+      "topSites",
+    ],
   },
-  { manifest: "browser/apps/extension/manifest.json", dist: "browser/apps/extension/build" },
-];
-
-const STORE_OPTIONAL = [
-  "history",
-  "bookmarks",
-  "clipboardRead",
-  "contentSettings",
-  "privacy",
-  "tabCapture",
-  "topSites",
+  {
+    manifest: "browser/apps/extension/manifest.json",
+    dist: "browser/apps/extension/build",
+    optional: [
+      "history",
+      "bookmarks",
+      "clipboardRead",
+      "contentSettings",
+      "tabCapture",
+      "topSites",
+    ],
+  },
 ];
 
 function files(directory) {
@@ -42,7 +54,7 @@ function cspValues(manifest) {
   return typeof csp === "string" ? [csp] : Object.values(csp).map(String);
 }
 
-for (const { manifest: path, dist } of MANIFESTS) {
+for (const { manifest: path, dist, optional } of MANIFESTS) {
   const manifest = read(path);
 
   test(`${path}: MV3 with no sandbox pages and a strict CSP`, () => {
@@ -66,7 +78,7 @@ for (const { manifest: path, dist } of MANIFESTS) {
   });
 
   test(`${path}: sensitive permissions are optional and asked for on use`, () => {
-    for (const permission of STORE_OPTIONAL) {
+    for (const permission of optional) {
       assert.ok(!manifest.permissions?.includes(permission), `${permission} is not install-time`);
       assert.ok(manifest.optional_permissions?.includes(permission), `${permission} is optional`);
     }

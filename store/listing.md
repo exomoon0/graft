@@ -72,13 +72,9 @@ screenshots, waiting for pages to finish loading, and seeing which network reque
 caused. It is attached only to tabs a task is using, and Chrome shows its standard banner while
 it is attached.
 
-### `contextMenus`
-
-Adds the right-click "Ask Graft" entries for a page, a selection or a link.
-
 ### `notifications`
 
-Tells the user when a background task finishes or needs their help, such as a sign-in.
+Tells the user when a task needs their help, such as a sign-in.
 
 ### `userScripts`
 

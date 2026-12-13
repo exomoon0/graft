@@ -22,11 +22,9 @@ import { handleOpenChatMessage } from "./native-worker-open-chat.js";
 import { installWebNotifications } from "./page-tools/web-notifications-worker.js";
 import { installPageTools } from "./page-tools/page-tools-worker.js";
 import { installOrb } from "./orb/orb-worker.js";
-import { askInPanel, installOmnibox } from "./omnibox.js";
 import { installSiteAnswers } from "./orb/orb-site.js";
 import { installBrowseLearning } from "./browse-learning.js";
 import { handleSettingsMessage } from "./native-worker-settings.js";
-import { handleFilmMessage } from "./native-worker-film.js";
 import { handleBlockedSitesMessage } from "./native-worker-blocked-sites.js";
 import { handlePasswordSavingMessage } from "./native-worker-password-saving.js";
 import { migrateLegacyChromeStorage } from "@browserkit/engine/legacy-storage-migration";
@@ -39,15 +37,8 @@ import {
 } from "@browserkit/engine/native-executor-lifecycle";
 import { handleContextPicker } from "./context-picker-handler.js";
 import { withConnectionTimeout } from "./connection-timeout.js";
-import {
-  captureCurrentPage,
-  claimBrowserContextSubmit,
-  installNativeBrowserContextMenus,
-} from "./native-browser-context-menu.js";
-import {
-  installCoreAttentionBridge,
-  handleCoreAttentionMessage,
-} from "./completion-notifications.js";
+import { captureCurrentPage, claimBrowserContextSubmit } from "./browser-context-capture.js";
+import { installCoreAttentionBridge, handleCoreAttentionMessage } from "./core-attention-bridge.js";
 import { installBrowserPopupGuard } from "@browserkit/engine/native-browser-popup";
 import {
   BrowserExecutorHeartbeatReplySchema,
@@ -172,15 +163,6 @@ chrome.runtime.onMessage.addListener((request: { kind?: unknown } | null, sender
   if (request?.kind !== "graft.native.health" || sender.id !== chrome.runtime.id) return;
   reply({ startupFailures });
 });
-// "Handle with Graft" on Gmail, Slack and X: the page's pill asks for a chat about this page.
-chrome.runtime.onMessage.addListener((request: unknown, sender) => {
-  const message = request as { kind?: unknown; url?: unknown; label?: unknown } | null;
-  if (message?.kind !== "graft.remix.open" || sender.id !== chrome.runtime.id) return;
-  const url = typeof message.url === "string" ? message.url : "";
-  if (!/^https?:/i.test(url)) return;
-  const label = typeof message.label === "string" ? message.label : "Handle this page with Graft";
-  void askInPanel(`${label} (${url})`).catch(() => undefined);
-});
 // A preview card that scrolled out of view asks its tab's capture loop to pause.
 chrome.runtime.onMessage.addListener((request: unknown, sender) => {
   const message = request as {
@@ -219,11 +201,9 @@ attempt(
   () =>
     void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined),
 );
-attempt("context menus", () => installNativeBrowserContextMenus(() => ensureInventoryExecutor()));
 attempt("orb", () => installOrb());
 attempt("page tools", () => installPageTools(() => ensureInventoryExecutor()));
 attempt("notification events", () => installWebNotifications());
-attempt("omnibox", () => installOmnibox());
 attempt("site answers", () => installSiteAnswers());
 attempt("browse learning", () => installBrowseLearning());
 attempt("manage tab", () => installManageOnFirstRun());
@@ -455,7 +435,6 @@ function handleCoreMessage(candidate: unknown, socket: WebSocket): boolean {
 function handleNativeSettings(candidate: unknown, socket: WebSocket): boolean {
   return (
     handleSettingsMessage(candidate, socket) ||
-    handleFilmMessage(candidate, socket) ||
     handleBlockedSitesMessage(candidate, socket) ||
     handlePasswordSavingMessage(candidate)
   );

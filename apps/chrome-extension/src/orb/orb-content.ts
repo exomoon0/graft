@@ -11,7 +11,6 @@ import {
   type OrbToggle,
 } from "./orb-messages.js";
 import { startCursorControls } from "./cursor-controls.js";
-import { installRemixBoost } from "../remix/remix-boost.js";
 import { drawLocalCursor, isCursorLocal, pageChatId } from "./orb-graft-pages.js";
 import { OrbOverlay } from "./orb-overlay.js";
 import { ORB_BUBBLE_STATE, ORB_SUMMON_INFO } from "./orb-messages.js";
@@ -55,8 +54,6 @@ function start(): void {
   let recording = false;
   let summon: SummonInfo | undefined;
   if (!graftPage) trackPointer();
-  // Opt-in quick action on the three sites people write in most; off unless switched on.
-  if (!graftPage) installRemixBoost();
 
   // keepRunning: fold to the orb (Esc, click away, Minimize). Otherwise the orb goes everywhere:
   // the chat moved to the side panel or a tab. A run keeps going there.

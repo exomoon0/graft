@@ -12,12 +12,10 @@ import {
 } from "./agent-tab-view.js";
 import type { ManagementSurfaceProps } from "./management-surface-props.js";
 import type { PrivacySettingsProps } from "./privacy-settings.js";
-import { ORB_SOUNDS_KEY } from "./orb-prefs.js";
 import { PrivacySettings } from "./privacy-settings.js";
 import { PermissionModeSettings } from "./permission-mode-control.js";
 import { MacLauncherCard } from "./first-run-setup.js";
 import { SetupReadinessSettings, setupReadinessCards } from "./setup-readiness.js";
-import { RemixSettings } from "./remix-settings.js";
 import { platformName } from "./platform.js";
 import { ActionRow, MenuRow, SettingsGroup, SwitchRow, ValueRow } from "./settings-list.js";
 
@@ -28,7 +26,8 @@ import { ActionRow, MenuRow, SettingsGroup, SwitchRow, ValueRow } from "./settin
 // Browser & Privacy in home-surface. Pruned from this surface: the "Record agent tabs" switch
 // (`graft settings set recordAgentTabs=true` or `graft record --tabs`; the flag stays), the
 // "Hide Graft's cursor" switch (`graft settings set hideAgentCursor=true`; the flag stays), the
-// "Reduce motion" switch (the orb follows the OS setting), and the welcome re-show action.
+// "Reduce motion" switch (the orb follows the OS setting), the "Sounds" switch, and the welcome
+// re-show action.
 
 type Theme = "dark" | "midnight" | "light" | "system";
 // The engine's tab-placement storage key (browserkit native-browser-placement.ts).
@@ -109,7 +108,6 @@ export function SetupHealthSettings(props: ManagementSurfaceProps): ReactElement
 }
 
 function AppearanceSettings(props: ManagementSurfaceProps): ReactElement {
-  const [sounds, setSounds] = useAgentFlag(ORB_SOUNDS_KEY);
   return (
     <SettingsGroup title="Appearance" footer="Motion follows your system setting.">
       <MenuRow<Theme>
@@ -122,12 +120,6 @@ function AppearanceSettings(props: ManagementSurfaceProps): ReactElement {
           ["midnight", "Midnight"],
         ]}
         onChange={props.onTheme}
-      />
-      <SwitchRow
-        label="Sounds"
-        detail="A soft tone when a run starts, needs you, and finishes."
-        checked={sounds}
-        onChange={setSounds}
       />
     </SettingsGroup>
   );
@@ -210,7 +202,6 @@ function SiteCustomizationsSettings(): ReactElement {
         action="Open"
         onClick={() => window.open("site-scripts.html", "_blank", "noopener")}
       />
-      <RemixSettings />
     </SettingsGroup>
   );
 }

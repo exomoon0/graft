@@ -1,5 +1,4 @@
 import type { DaemonUiResponse, ChatViewSnapshotDto } from "@graft/protocol";
-import { showStatusForChat } from "./status-favicon.js";
 const key = "graft-tab-status-" + crypto.randomUUID();
 let activeChatId = "";
 let status: "idle" | "working" = "idle";
@@ -15,7 +14,6 @@ export function observeChatTabStatus(
   chatId: string,
 ): void {
   activeChatId = chatId;
-  showStatusForChat(chatId);
   const acknowledge = () => {
     const visible = document.visibilityState === "visible" && document.hasFocus();
     void chrome.storage.session
@@ -60,4 +58,52 @@ function publish(next: typeof status): void {
   if (status === next) return;
   status = next;
   void chrome.storage.session.set({ [key]: next, ["graft-chat-working-" + activeChatId]: next });
+}
+
+const trackedStatuses = new Map<string, string>();
+function statusChatId(key: string): string | undefined {
+  for (const prefix of ["graft-chat-working-", "piper-unread-"])
+    if (key.startsWith(prefix)) return key.slice(prefix.length);
+  return undefined;
+}
+function publishChatStatus(chatId: string): void {
+  window.dispatchEvent(
+    new CustomEvent("graft.chat-status", {
+      detail: {
+        chatId,
+        working: trackedStatuses.get("graft-chat-working-" + chatId) === "working",
+        unread: trackedStatuses.get("piper-unread-" + chatId) === "done",
+      },
+    }),
+  );
+}
+/** Mirrors session-storage chat status to sidebar listeners as graft.chat-status events. */
+export function installChatStatusPublisher(): void {
+  const tracked = (key: string): boolean =>
+    key.startsWith("graft-tab-status-") || statusChatId(key) !== undefined;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "session") return;
+    for (const [key, change] of Object.entries(changes)) {
+      if (!tracked(key)) continue;
+      if (typeof change.newValue === "string") trackedStatuses.set(key, change.newValue);
+      else trackedStatuses.delete(key);
+      const chatId = statusChatId(key);
+      if (chatId) publishChatStatus(chatId);
+    }
+  });
+  void chrome.storage.session
+    .get(null)
+    .then((values) => {
+      for (const [key, value] of Object.entries(values))
+        if (tracked(key) && typeof value === "string") trackedStatuses.set(key, value);
+      for (const key of trackedStatuses.keys()) {
+        const chatId = statusChatId(key);
+        if (chatId) publishChatStatus(chatId);
+      }
+    })
+    .catch(() => undefined);
+  window.addEventListener("graft.chat-status-request", (event) => {
+    const chatId = (event as CustomEvent).detail?.chatId;
+    if (typeof chatId === "string") publishChatStatus(chatId);
+  });
 }
