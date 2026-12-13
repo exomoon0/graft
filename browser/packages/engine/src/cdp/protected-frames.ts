@@ -17,11 +17,7 @@
 
 export type ProtectedFrameMode = "forward" | "suppress" | "retract" | "restore";
 export type ProtectedFrameKind =
-  | "extension"
-  | "browser-internal"
-  | "password-manager"
-  | "oauth"
-  | "payment";
+  "extension" | "browser-internal" | "password-manager" | "oauth" | "payment";
 
 export interface FrameClassification {
   protected: boolean;
@@ -140,7 +136,8 @@ function frameIdOf(params: Record<string, unknown>): string | undefined {
   const frame = params.frame as { id?: unknown } | undefined;
   if (frame && typeof frame.id === "string") return frame.id;
   const context = params.context as { auxData?: { frameId?: unknown } } | undefined;
-  if (context?.auxData && typeof context.auxData.frameId === "string") return context.auxData.frameId;
+  if (context?.auxData && typeof context.auxData.frameId === "string")
+    return context.auxData.frameId;
   return undefined;
 }
 
@@ -202,9 +199,7 @@ export class ProtectedFrameRedactor {
 
   private onNavigated(event: CdpEventLike): CdpEventLike[] {
     const { params } = event;
-    const frame = params.frame as
-      | { id?: unknown; url?: unknown; parentId?: unknown }
-      | undefined;
+    const frame = params.frame as { id?: unknown; url?: unknown; parentId?: unknown } | undefined;
     const frameId = typeof frame?.id === "string" ? frame.id : undefined;
     if (!frameId) return [event];
     const url = typeof frame?.url === "string" ? frame.url : "";

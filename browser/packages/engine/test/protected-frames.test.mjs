@@ -82,7 +82,10 @@ test("forward passes protected events unchanged; suppress drops them silently", 
   const sup = new ProtectedFrameRedactor("suppress");
   sup.handle(MAIN);
   assert.deepEqual(sup.handle(nav("pay", "https://js.stripe.com/v3/", "main")), []);
-  assert.deepEqual(sup.handle({ method: "Runtime.consoleAPICalled", params: { frameId: "pay" } }), []);
+  assert.deepEqual(
+    sup.handle({ method: "Runtime.consoleAPICalled", params: { frameId: "pay" } }),
+    [],
+  );
   assert.equal(sup.isProtected("pay"), true);
   // Unattributed and main-frame events still pass.
   assert.equal(sup.handle({ method: "Network.responseReceived", params: {} }).length, 1);
@@ -102,7 +105,10 @@ test("retract emits one synthetic Page.frameDetached on entering a protected URL
   ]);
   // Still protected: no second synthetic, and the real detach is not doubled.
   assert.deepEqual(redactor.handle(nav("auth", "https://accounts.google.com/again", "main")), []);
-  assert.deepEqual(redactor.handle({ method: "Page.frameDetached", params: { frameId: "auth" } }), []);
+  assert.deepEqual(
+    redactor.handle({ method: "Page.frameDetached", params: { frameId: "auth" } }),
+    [],
+  );
 });
 
 test("restore re-announces the frame when it navigates back out of a protected URL", () => {
@@ -151,7 +157,12 @@ test("the agent-visible fan-out suppresses protected frames and passes the main 
   setProtectedFrameMode("suppress");
   const tabId = 9_100_001;
   const subscribed = await events.executeBrowserEvent(
-    request({ op: "event", action: "subscribe", event: "Page.frameNavigated", target: target(tabId) }),
+    request({
+      op: "event",
+      action: "subscribe",
+      event: "Page.frameNavigated",
+      target: target(tabId),
+    }),
     { tabId },
   );
   events.publishBrowserEvent(tabId, "Page.frameNavigated", {

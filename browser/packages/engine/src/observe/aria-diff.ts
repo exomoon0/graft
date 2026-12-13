@@ -56,7 +56,9 @@ function flagText(node: AriaDiffNode): string {
  */
 export function ariaLine(node: AriaDiffNode): string {
   const token = node.backendNodeId !== undefined ? String(node.backendNodeId) : (node.ref ?? "?");
-  const name = `"${String(node.name ?? "").replace(/\s+/g, " ").slice(0, 120)}"`;
+  const name = `"${String(node.name ?? "")
+    .replace(/\s+/g, " ")
+    .slice(0, 120)}"`;
   const value = node.value !== undefined ? ` = ${String(node.value).slice(0, 80)}` : "";
   const line = `[${token}] ${node.role} ${name}${value}${flagText(node)}`;
   return line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS - 1)}…` : line;

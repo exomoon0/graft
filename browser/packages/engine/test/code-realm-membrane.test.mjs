@@ -107,7 +107,10 @@ test("constructor chains off instances and host-thrown errors stay blocked", asy
     const safe = (expression) =>
       `(() => { try { const seen = (${expression}); return seen === undefined ? "safe" : String(seen); } catch { return "safe"; } })()`;
     const answer = await cell(`[${probes.map(safe).join(",\n")}]`);
-    assert.deepEqual(answer.value, probes.map(() => "safe"));
+    assert.deepEqual(
+      answer.value,
+      probes.map(() => "safe"),
+    );
   } finally {
     await server.close();
   }

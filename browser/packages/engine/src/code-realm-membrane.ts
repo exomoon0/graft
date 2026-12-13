@@ -31,7 +31,9 @@ export function findHostLeaks(scope: Record<string, unknown>): string[] {
 export function assertRealmMembrane(scope: Record<string, unknown>): void {
   const leaks = findHostLeaks(scope);
   if (leaks.length)
-    throw new Error(`UNSUPPORTED: host objects leaked into the browser_code realm: ${leaks.join(", ")}`);
+    throw new Error(
+      `UNSUPPORTED: host objects leaked into the browser_code realm: ${leaks.join(", ")}`,
+    );
 }
 
 /**

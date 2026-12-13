@@ -219,7 +219,11 @@ test("listing enforces tool-count and byte bounds, dedupes names, and counts dro
     name: `tool_${index}`,
     description: "d".repeat(1000),
   }));
-  many.push({ name: "tool_0", description: "duplicate" }, { name: 42 }, { description: "nameless" });
+  many.push(
+    { name: "tool_0", description: "duplicate" },
+    { name: 42 },
+    { description: "nameless" },
+  );
   pageGlobals = {
     navigator: {},
     document: { modelContext: { getTools: () => many } },
@@ -254,7 +258,11 @@ test("a call pinned to a stale context (navigation since listing) is refused", a
   const stale = plain(await page.webmcp.call("echo", {}, { contextKey: listed.contextKey }));
   assert.equal(stale.error, "WEBMCP_CONTEXT_CHANGED");
   const fresh = plain(
-    await page.webmcp.call("echo", {}, { contextKey: listed.contextKey.replace("before", "after") }),
+    await page.webmcp.call(
+      "echo",
+      {},
+      { contextKey: listed.contextKey.replace("before", "after") },
+    ),
   );
   assert.equal(fresh.result, "ran");
 });
