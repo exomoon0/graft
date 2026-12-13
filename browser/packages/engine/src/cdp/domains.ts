@@ -43,8 +43,11 @@ export function forgetDomains(tabId: number): void {
 
 /** A domain enable that never answers must not pend forever: callers and the tab's
  * single-flight would wedge behind it (seen with Overlay on background tabs in headless
- * Chrome, where the overlay controller waits for a frame that never comes). */
-export const DOMAIN_ENABLE_TIMEOUT_MS = 3_000;
+ * Chrome, where the overlay controller waits for a frame that never comes). The bound tracks
+ * the read class's own window: a cold tab's DOM/Accessibility enable can legitimately take
+ * seconds in CI, and abandoning it early would issue the caller's command with the domain
+ * still off (the signup-click stall: two abandoned enables ate the click's whole window). */
+export const DOMAIN_ENABLE_TIMEOUT_MS = 10_000;
 
 function enableDomain(
   debuggee: chrome.debugger.Debuggee,

@@ -233,7 +233,7 @@ test("a hung Overlay command is abandoned at the bound instead of wedging the ta
 });
 
 test("a lazy domain enable that never answers times out instead of pending forever", async () => {
-  assert.equal(DOMAIN_ENABLE_TIMEOUT_MS, 3_000);
+  assert.equal(DOMAIN_ENABLE_TIMEOUT_MS, 10_000);
   hangDomainEnable = true;
   sent.length = 0;
   const started = Date.now();
@@ -241,7 +241,7 @@ test("a lazy domain enable that never answers times out instead of pending forev
   assert.ok(work, "the enable started");
   await work;
   const elapsed = Date.now() - started;
-  assert.ok(elapsed >= 2_900 && elapsed < 5_000, `enable bounded at ~3 s, took ${elapsed} ms`);
+  assert.ok(elapsed >= 9_900 && elapsed < 13_000, `enable bounded at ~10 s, took ${elapsed} ms`);
   hangDomainEnable = false;
   await beginLazyDomain({ tabId: 7298 }, "Accessibility.getFullAXTree");
   await new Promise((resolve) => setTimeout(resolve, 10));
