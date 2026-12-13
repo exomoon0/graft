@@ -46,10 +46,7 @@ test("empty results say so without an error; failures are error results", async 
   assert.equal(noHits.isError, undefined);
   assert.match(noHits.content[0].text, /No search results found/);
 
-  const failing = createWebsearchChatTool(
-    undefined,
-    mockFetch("x", { status: 429 }).fetcher,
-  );
+  const failing = createWebsearchChatTool(undefined, mockFetch("x", { status: 429 }).fetcher);
   const bad = await failing.execute("c3", { query: "q" }, undefined, undefined);
   assert.equal(bad.isError, true);
   assert.ok(JSON.parse(bad.content[0].text).error.length > 0);

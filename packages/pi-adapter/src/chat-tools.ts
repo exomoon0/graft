@@ -86,8 +86,7 @@ export function createWebsearchChatTool(
         undefined,
         undefined as never,
       );
-      const text =
-        result.content.find((item) => item.type === "text")?.text ?? "";
+      const text = result.content.find((item) => item.type === "text")?.text ?? "";
       if (result.details?.error) return textResult({ error: text }, true);
       return boundedResult(text, workingDirectory, "websearch", params.query, "md");
     },
