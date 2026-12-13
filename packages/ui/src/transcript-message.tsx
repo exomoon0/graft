@@ -2,7 +2,7 @@ import { WorkspaceImage } from "./tool-images.js";
 import type { ReactElement, ReactNode } from "react";
 import type { PiContentBlockDto, PiMessageDto } from "@graft/protocol";
 import { BrowserContextCard, BrowserContextTranscriptChip } from "./browser-context-view.js";
-import { AnnotatedMessage } from "./annotated-message.js";
+import { ChatMarkdown } from "./chat-markdown.js";
 import { ThinkingDisclosure } from "./thinking-disclosure.js";
 import { InlineCopyAction, MessageActions } from "./message-actions.js";
 import type { TranscriptRow } from "./transcript-model.js";
@@ -95,25 +95,16 @@ function MessageBody({
     message.role === "user"
       ? message.content.filter((block) => block.type !== "browser-context")
       : message.content;
-  return (
-    <MessageContent
-      content={content}
-      streaming={streaming}
-      user={message.role === "user"}
-      endAction={endAction}
-    />
-  );
+  return <MessageContent content={content} streaming={streaming} endAction={endAction} />;
 }
 
 function MessageContent({
   content,
   streaming,
-  user,
   endAction,
 }: {
   content: readonly PiContentBlockDto[];
   streaming: boolean;
-  user: boolean;
   endAction?: ReactNode | undefined;
 }): ReactElement {
   const text = content
@@ -155,7 +146,7 @@ function MessageContent({
           <MessageBlock block={block} streaming={streaming} key={messageBlockKey(block, index)} />
         );
       })}
-      {text && <AnnotatedMessage text={text} user={user} endAction={endAction} />}
+      {text && <ChatMarkdown text={text} endAction={endAction} />}
     </>
   );
 }

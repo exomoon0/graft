@@ -1,5 +1,4 @@
 import { installLinkBanner } from "./link-banner.js";
-import { teachSite } from "./teach-site.js";
 import { mirrorAgentTabView } from "./agent-tab-view.js";
 import { installChatStatusPublisher } from "./chat-tab-status.js";
 import { PageReconnect } from "./page-reconnect.js";
@@ -140,7 +139,6 @@ function createView() {
     onNewChat: () => (inPanel ? openNewChat() : void showInPanel("")),
     onOpenChat: (chatId: string) => void openChat(chatId),
     onSuggest: () => void showInPanel(""),
-    onTeachSite: (host: string) => void teachSite(host),
     onUndoActivity: (entry: ActivityEntry) => void undoActivity(entry),
     onCatalog: () => catalog.show(),
     onCloseCatalog: () => catalog.hide(),

@@ -44,7 +44,7 @@ export function SidebarChatItem(props: SidebarChatItemProps): ReactElement {
             <SidebarIcon kind="delete" />
           </button>
         )}
-        <SidebarChatMenu chatId={props.chat.chatId} projectId={props.chat.projectId} />
+        <SidebarChatMenu chatId={props.chat.chatId} />
       </div>
     </div>
   );

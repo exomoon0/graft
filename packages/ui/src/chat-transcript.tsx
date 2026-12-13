@@ -7,7 +7,6 @@ import {
   type ReactElement,
 } from "react";
 import { PendingWork } from "./pending-work.js";
-import { AnnotationSelection } from "./annotation-selection.js";
 import { HandoffCard, pendingHandoff } from "./handoff-card.js";
 import type { AnswerOffer } from "./answer-lines.js";
 import type { TranscriptRow } from "./transcript-model.js";
@@ -84,7 +83,6 @@ export function ChatTranscript({
         />
       </section>
       <TranscriptRail rows={rows} root={root} />
-      <AnnotationSelection root={root} />
       {awayFromLatest && <JumpToLatest onClick={jumpToLatest} />}
     </div>
   );

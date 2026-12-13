@@ -2,7 +2,7 @@ import { DaemonUiRequestSchema, type ManagementSnapshotDto } from "@graft/protoc
 import type { ManagementActionName, NewTabHomeProps } from "@graft/ui";
 import type { UiClient } from "./ui-client-core.js";
 
-type Theme = "dark" | "midnight" | "light" | "system";
+type Theme = "dark" | "light" | "system";
 type HomeManagementProps = Pick<
   NewTabHomeProps,
   | "managementSnapshot"
@@ -59,8 +59,8 @@ export class HomeManagementController {
   async readPreferences(): Promise<void> {
     const values = await chrome.storage.sync.get(["graft-theme"]);
     const savedTheme = values["graft-theme"];
-    if (savedTheme === "light" || savedTheme === "system" || savedTheme === "midnight")
-      this.theme = savedTheme;
+    // A stored "midnight" is not matched here and stays at the Dark default.
+    if (savedTheme === "light" || savedTheme === "system") this.theme = savedTheme;
     if (savedTheme === "atmosphere") this.theme = "light";
     document.documentElement.dataset.theme = this.theme;
   }

@@ -271,16 +271,6 @@ function SiteDetail({
           ← Sites
         </button>
         <h2>{entry.host}</h2>
-        {props.onTeachSite && (
-          <button
-            type="button"
-            className="site-teach graft-button"
-            data-tone="primary"
-            onClick={() => props.onTeachSite?.(entry.host)}
-          >
-            Teach Graft
-          </button>
-        )}
       </header>
       <nav
         className="site-tabs graft-segmented"

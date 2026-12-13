@@ -29,7 +29,7 @@ import { ActionRow, MenuRow, SettingsGroup, SwitchRow, ValueRow } from "./settin
 // "Reduce motion" switch (the orb follows the OS setting), the "Sounds" switch, and the welcome
 // re-show action.
 
-type Theme = "dark" | "midnight" | "light" | "system";
+type Theme = "dark" | "light" | "system";
 // The engine's tab-placement storage key (browserkit native-browser-placement.ts).
 const TAB_PLACEMENT_KEY = "browserkit-tab-placement";
 
@@ -119,7 +119,6 @@ function AppearanceSettings(props: ManagementSurfaceProps): ReactElement {
           ["system", "Match system"],
           ["light", "Light"],
           ["dark", "Dark"],
-          ["midnight", "Midnight"],
         ]}
         onChange={props.onTheme}
       />

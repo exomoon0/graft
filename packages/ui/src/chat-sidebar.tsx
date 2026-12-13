@@ -1,5 +1,4 @@
 import { GraftWordmark } from "./graft-wordmark.js";
-import { ProjectsSidebar } from "./projects-sidebar.js";
 import { useEffect, useRef, type ReactElement, type RefObject } from "react";
 import { SidebarChatItem, SidebarRecents } from "./sidebar-chat-item.js";
 import { SidebarManagementLinks } from "./sidebar-management-links.js";
@@ -95,16 +94,9 @@ function SidebarDialog(
           />
         </>
       )}
-      <ProjectsSidebar
-        chats={props.matches}
-        currentChatId={props.currentChatId}
-        onOpen={props.onOpen}
-        onPin={(id) => projectAction(props, id, "pin")}
-        onDelete={(id) => projectAction(props, id, "delete")}
-      />
       <SidebarRecents onNew={props.onNew} />
       <SidebarRows
-        matches={props.matches.filter((chat) => !chat.pinned && !chat.projectId)}
+        matches={props.matches.filter((chat) => !chat.pinned)}
         currentChatId={props.currentChatId}
         onOpen={props.onOpen}
         onPin={props.onPin}
@@ -192,13 +184,5 @@ function cycleSidebarFocus(event: KeyboardEvent, aside: HTMLElement | null): voi
   } else if (!event.shiftKey && document.activeElement === last) {
     event.preventDefault();
     first?.focus();
-  }
-}
-
-function projectAction(props: ChatSidebarProps, id: string, action: "pin" | "delete"): void {
-  const chat = props.chats.find((item) => item.chatId === id);
-  if (chat) {
-    if (action === "pin") props.onPin?.(chat);
-    else props.onDelete?.(chat);
   }
 }

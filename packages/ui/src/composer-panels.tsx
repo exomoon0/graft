@@ -10,7 +10,6 @@ import { PiModelPicker } from "./pi-model-picker.js";
 import { ConnectModelCard, type ModelLoginState } from "./connect-model-card.js";
 import { PiContextUsageRing } from "./pi-context-usage.js";
 import { QuietWait } from "./pending-work.js";
-import { AnnotationChips, useAnnotations } from "./transcript-annotations.js";
 import { useDeveloperMode } from "./agent-tab-view.js";
 import { recoveryFor } from "./tool-outcome.js";
 
@@ -131,11 +130,9 @@ export function AttachmentList({
   attachments,
   onRemoveAttachment,
 }: Pick<ComposerPanelsProps, "attachments" | "onRemoveAttachment">): ReactElement | null {
-  const annotations = useAnnotations();
-  if (!attachments.length && !annotations?.records.length) return null;
+  if (!attachments.length) return null;
   return (
     <div className="attachment-list" aria-live="polite">
-      <AnnotationChips />
       {attachments.map((file, index) => (
         <AttachmentPreview
           key={file.name + ":" + index}

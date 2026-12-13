@@ -1,8 +1,6 @@
 import { mirrorAgentTabView } from "./agent-tab-view.js";
 import { installChatStatusPublisher } from "./chat-tab-status.js";
-import "./project-bridge.js";
-import { requestProject } from "@graft/ui";
-import type { ProjectDto } from "@graft/protocol";
+import "./native-page-bridge.js";
 import { PageReconnect } from "./page-reconnect.js";
 import { createElement } from "react";
 import { ChatIdSchema, DaemonUiRequestSchema, type DaemonUiResponse } from "@graft/protocol";
@@ -44,7 +42,6 @@ let status = "Loading Chats…";
 let updateUi: ((view: ReturnType<typeof createView>) => void) | undefined;
 let routingContext = false;
 let waiting: WaitingItem[] = [];
-let projects: ProjectDto[] = [];
 const CHATS_CACHE = "graft-panel-chats";
 
 window.addEventListener("message", (event) => {
@@ -54,10 +51,7 @@ window.addEventListener("message", (event) => {
   )
     return;
   if (event.data?.kind === "graft.new-chat") {
-    const projectId = ChatIdSchema.safeParse(event.data.projectId).success
-      ? event.data.projectId
-      : undefined;
-    void createChat(projectId);
+    void createChat();
     return;
   }
   if (
@@ -74,9 +68,7 @@ function createView() {
     : "";
   const props: SidePanelProps = {
     chats,
-    projects,
     onDeleteChats: (ids) => void deleteChats(ids),
-    onMoveChats: (ids, projectId) => void moveChats(ids, projectId),
     selectedChatId,
     status,
     pickerOpen,
@@ -174,7 +166,6 @@ async function start(): Promise<void> {
     const stored = await chrome.storage.session.get(selectionKey(windowId));
     const savedId = stored[selectionKey(windowId)];
     await refreshChats();
-    void loadProjects();
     status = "";
     // A link (`sidepanel.html?chatId=…`, from a CLI run or a shared link) wins over the last pick.
     const wanted = new URL(location.href).searchParams.get("chatId");
@@ -222,26 +213,6 @@ async function deleteChats(ids: readonly string[]): Promise<void> {
   } catch (error) {
     status = `Could not delete chats · ${messageOf(error)}`;
     render();
-  }
-}
-
-async function moveChats(ids: readonly string[], projectId: string | null): Promise<void> {
-  try {
-    for (const chatId of ids) await command("chat.update", { chatId, projectId });
-    await refreshChats();
-  } catch (error) {
-    status = `Could not move chats · ${messageOf(error)}`;
-    render();
-  }
-}
-
-async function loadProjects(): Promise<void> {
-  try {
-    const result = (await requestProject("project.list")) as { projects?: ProjectDto[] };
-    projects = result.projects ?? [];
-    render();
-  } catch {
-    // Projects are optional here; bulk move simply stays hidden.
   }
 }
 
@@ -293,7 +264,7 @@ async function selectChat(candidate: string, persist = true): Promise<void> {
   render();
 }
 
-async function createChat(projectId?: string): Promise<void> {
+async function createChat(): Promise<void> {
   try {
     const connected = requireClient();
     const requestId = crypto.randomUUID();
@@ -302,7 +273,7 @@ async function createChat(projectId?: string): Promise<void> {
         kind: "command",
         requestId,
         operation: "chat.create",
-        payload: { title: "New Chat", ...(projectId ? { projectId } : {}) },
+        payload: { title: "New Chat" },
       }),
     );
     const response = await connected.waitFor(

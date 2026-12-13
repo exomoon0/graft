@@ -8,7 +8,6 @@ import { formatReceipt } from "../dist/answer-receipt.js";
 import { normalizeSite, siteKey, xrayText } from "../dist/site-xray.js";
 import { parseHashRoute } from "../dist/manage-route.js";
 import { MANAGE_NAV } from "../dist/manage-nav.js";
-import { NewUserWelcome, WELCOME_EXAMPLES, resetWelcome } from "../dist/new-user-welcome.js";
 import { SidePanel } from "../dist/side-panel.js";
 
 const card = (items) => ({ chatId: "c", runId: "r", items, wrong: {} });
@@ -110,23 +109,6 @@ test("Manage hash routes and nav order", () => {
     MANAGE_NAV.map((item) => item.label),
     ["Providers & API Keys", "Browser & Privacy", "Sites", "Setup / Health"],
   );
-});
-
-test("the welcome has three quiet examples", () => {
-  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-  resetWelcome();
-  assert.deepEqual(
-    [...WELCOME_EXAMPLES],
-    [
-      "Tell me when the price on this page drops",
-      "Fill this form with my details",
-      "Hide the parts of this site I never use",
-    ],
-  );
-  const html = renderToStaticMarkup(
-    createElement(NewUserWelcome, { needsModel: false, onExample() {} }),
-  );
-  assert.doesNotMatch(html, /What can Graft do\?/);
 });
 
 test("the side panel header is the switcher and New chat; Manage ends the switcher menu", () => {

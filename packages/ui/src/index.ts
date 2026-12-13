@@ -24,7 +24,6 @@ export {
   usePermissionMode,
   writePermissionMode,
 } from "./permission-mode-control.js";
-export { requestProject, newProjectChat } from "./project-requests.js";
 export {
   ChatStatusLine,
   transcriptSpend,
@@ -128,7 +127,6 @@ export {
 export { formatReceipt, pickReceipt, RECEIPT_PRIORITY } from "./answer-receipt.js";
 export { hashRoute, parseHashRoute } from "./manage-route.js";
 export { MANAGE_NAV } from "./manage-nav.js";
-export { WELCOME_EXAMPLES } from "./new-user-welcome.js";
 export {
   ACTIVITY_LOG_KEY,
   logApiWrites,
