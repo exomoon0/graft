@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { AgentSession, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { PiExtensionUiNotice, PiExtensionUiRequest, PiSessionEvent } from "@graft/domain";
+import {
+  WaitRegistry,
+  type PiExtensionUiNotice,
+  type PiExtensionUiRequest,
+  type PiSessionEvent,
+} from "@graft/domain";
 
 type DialogValue = string | boolean | null;
 interface PendingDialog {
@@ -17,7 +22,11 @@ export class ExtensionUiBridge {
   private readonly listeners = new Set<(event: PiSessionEvent) => void>();
   readonly context: ExtensionUIContext;
 
-  constructor(session: AgentSession) {
+  constructor(
+    session: AgentSession,
+    /** The unified wait table: each dialog opens a record, answered through signal(). */
+    readonly waits: WaitRegistry = new WaitRegistry(),
+  ) {
     const base = session.extensionRunner.getUIContext();
     this.context = {
       ...base,
@@ -126,6 +135,12 @@ export class ExtensionUiBridge {
       pending.abort = () => this.finish(pending, defaultAnswer(request));
       signal?.addEventListener("abort", pending.abort, { once: true });
       this.pending.set(request.requestId, pending);
+      this.waits.open({
+        id: request.requestId,
+        kind: request.kind === "confirm" ? "write-approval" : "extension-ui",
+        subjectId: request.requestId,
+        expiresAt: Date.parse(request.expiresAt),
+      });
       this.emit({ kind: "extension-ui-request", request });
     });
   }
@@ -134,6 +149,7 @@ export class ExtensionUiBridge {
     if (!this.pending.delete(pending.request.requestId)) return;
     clearTimeout(pending.timer);
     if (pending.abort) pending.signal?.removeEventListener("abort", pending.abort);
+    void this.waits.signal(pending.request.requestId, { answer: value ?? null });
     pending.resolve(value);
     this.emit({ kind: "extension-ui-resolved", requestId: pending.request.requestId });
   }

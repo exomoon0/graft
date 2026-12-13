@@ -1,4 +1,4 @@
-import type { RoutineRecord } from "@graft/domain";
+import { WaitRegistry, type RoutineRecord } from "@graft/domain";
 import { isLive } from "./routine-listen.js";
 
 // Listening routines: a routine with a live `listen` filter. They run back to back instead of
@@ -54,8 +54,13 @@ export class RoutineListeners {
   private readonly running = new Map<string, Promise<void>>();
   private timer: NodeJS.Timeout | undefined;
   private started = false;
+  private passSerial = 0;
 
-  constructor(private readonly host: ListenerHost) {}
+  constructor(
+    private readonly host: ListenerHost,
+    /** The unified wait table: one watcher-trigger record per listener pass. */
+    readonly waits: WaitRegistry = new WaitRegistry(),
+  ) {}
 
   start(): void {
     if (this.started) return;
@@ -96,11 +101,18 @@ export class RoutineListeners {
         await pause(POLL_MS * 3);
         continue;
       }
+      const recordId = `watcher:${routineId}:${++this.passSerial}`;
+      this.waits.open({ id: recordId, kind: "watcher-trigger", subjectId: routineId });
       const result = await this.host.check(routine).catch((error: unknown) => ({
         met: false,
         idle: false,
         error: error instanceof Error ? error.message : String(error),
       }));
+      await this.waits.signal(recordId, {
+        met: result.met,
+        ...(result.error ? { error: result.error } : {}),
+        ...(result.idle ? { idle: true } : {}),
+      });
       if (result.met) {
         this.host.heard(routine, (result as { value?: unknown }).value);
         // A pass that heard returns at once; a short pause keeps a condition that stays true

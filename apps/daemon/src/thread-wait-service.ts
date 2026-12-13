@@ -1,5 +1,6 @@
 import {
   asChatId,
+  WaitRegistry,
   type ChatId,
   type ThreadCoordinationStore,
   type ThreadDeliveryState,
@@ -13,6 +14,9 @@ const DEFAULT_WAIT_MS = 30_000;
 export class ThreadWaitService {
   private readonly waitEdges = new Map<ChatId, Set<ChatId>>();
   private readonly changeListeners = new Set<() => void>();
+  /** The unified wait table: one thread-delivery record per wait_threads call. */
+  readonly waits = new WaitRegistry();
+  private waitSerial = 0;
 
   constructor(
     private readonly chats: ChatService,
@@ -39,6 +43,19 @@ export class ThreadWaitService {
         : integer(args.timeoutMs, 0, 120_000, "timeoutMs");
     const recipients = [...new Set(targets.map(({ threadId }) => threadId))];
     this.addWaitEdges(senderChatId, recipients);
+    const recordId = `thread-wait:${senderChatId}:${++this.waitSerial}`;
+    this.waits.open({
+      id: recordId,
+      kind: "thread-delivery",
+      subjectId: targets.map((target) => target.deliveryId).join(","),
+      expiresAt: Date.now() + timeout,
+    });
+    let settled = false;
+    const settle = async (outcome: unknown): Promise<void> => {
+      if (settled) return;
+      settled = true;
+      await this.waits.signal(recordId, outcome);
+    };
     const deadline = Date.now() + timeout;
     try {
       while (true) {
@@ -58,10 +75,17 @@ export class ThreadWaitService {
               cursor: (await this.chats.getChatView(threadId)).cursor,
             })),
           );
+          await settle({ state, deliveries: deliveries.map((delivery) => delivery.state) });
           return JSON.stringify({ state, deliveries, cursors });
         }
         await this.waitForChange(Math.min(750, Math.max(1, deadline - Date.now())));
       }
+    } catch (error) {
+      await settle({
+        state: "failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
     } finally {
       this.removeWaitEdges(senderChatId, recipients);
     }

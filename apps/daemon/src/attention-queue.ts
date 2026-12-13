@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { WaitRegistry } from "@graft/domain";
 
 // "Waiting on you": every chat, routine or scheduled sweep paused on the user (a sign-in, a check,
 // a go-ahead), kept by the daemon instead of an opaque error or a silent hang. The browsers report
@@ -52,6 +53,8 @@ export interface AttentionDeps {
   /** A chat's open cell waiting on the user: the chat a tab row does not name. */
   waitingChat?: (message: string) => string | undefined;
   write?: (path: string, text: string) => Promise<void>;
+  /** The unified wait table: each entry opens a handoff record, answered through signal(). */
+  waits?: WaitRegistry;
 }
 
 export function attentionId(
@@ -101,7 +104,16 @@ export class AttentionQueue {
       if (!this.#entries.has(id)) added.push(entry);
     }
     const changed = added.length > 0 || next.size !== this.#entries.size;
+    const departed = [...this.#entries.keys()].filter((id) => !next.has(id));
     this.#entries = next;
+    for (const entry of added)
+      this.deps.waits?.open({
+        id: entry.id,
+        kind: "handoff",
+        subjectId: `tab:${entry.clientInstanceId}:${entry.tabId}`,
+        createdAt: Date.parse(entry.since),
+      });
+    for (const id of departed) void this.deps.waits?.signal(id, { via: "sync" });
     if (changed) void this.#save();
     const fresh = added.filter((entry) => !this.#announced.has(entry.id));
     for (const entry of fresh) {
@@ -116,7 +128,10 @@ export class AttentionQueue {
   /** Ends an entry by hand (the CLI or the side panel answered it); true when it was waiting. */
   drop(id: string): boolean {
     const had = this.#entries.delete(id);
-    if (had) void this.#save();
+    if (had) {
+      void this.#save();
+      void this.deps.waits?.signal(id, { via: "drop" });
+    }
     return had;
   }
 
