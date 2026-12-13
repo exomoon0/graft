@@ -126,8 +126,9 @@ onEngineInstall(() => {
     if (source.tabId === undefined) return;
     forget(source.tabId);
     // Chrome (or its debugging bar) took the tab: the synthetic cursor and pill go with the
-    // attachment, every time, instead of lingering unwatched on the page.
-    void removeAgentCursor(source.tabId);
+    // attachment, every time, instead of lingering unwatched on the page. Immediate: the
+    // just-detached hidden tab may freeze before a fade/glide timer could run.
+    void removeAgentCursor(source.tabId, true);
     if (reason === "canceled_by_user") cancelled.set(source.tabId, owners.get(source.tabId));
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
@@ -275,7 +276,9 @@ export async function releaseBrowserSessions(chatId?: string, reset = false): Pr
       if (!chatId || owner === chatId) cancelled.delete(tabId);
   const tabs = [...owners].filter(([, owner]) => !chatId || owner === chatId);
   for (const [tabId] of tabs) {
-    void removeAgentCursor(tabId);
+    // Awaited and immediate: detach follows at once, and a hidden tab frozen by the detach
+    // must not strand a fading/glide-home host (the daemon-drop teardown race).
+    await removeAgentCursor(tabId, true);
     owners.delete(tabId);
     if (reset || !chatId) cancelled.delete(tabId);
     await detach(tabId);
@@ -388,7 +391,9 @@ function detach(tabId: number): Promise<void> {
     .then(
       async () => {
         await restoreBrowserViewport(tabId);
-        void removeAgentCursor(tabId);
+        // Immediate and awaited: the hang-up below detaches right after, and a hidden tab
+        // frozen by that detach must not strand a fading/glide-home host.
+        await removeAgentCursor(tabId, true);
         await send(
           { tabId },
           "Emulation.setFocusEmulationEnabled",
@@ -398,7 +403,7 @@ function detach(tabId: number): Promise<void> {
         await chrome.debugger.detach({ tabId }).catch(() => undefined);
       },
       // A failed attach still leaves nothing of ours on screen: the cursor goes too.
-      () => void removeAgentCursor(tabId),
+      () => void removeAgentCursor(tabId, true),
     )
     .finally(() => {
       if (closing.get(tabId) === work) closing.delete(tabId);

@@ -331,7 +331,7 @@ function callPainter(update: object, css: string, mark: object): boolean {
  * the agent's turn is over. */
 export async function clearAgentCursors(chatId?: string): Promise<void> {
   const tabs = browserSessionTabs(chatId);
-  const settled = await Promise.allSettled(tabs.map(removeAgentCursor));
+  const settled = await Promise.allSettled(tabs.map((id) => removeAgentCursor(id)));
   settled.forEach((outcome, index) => {
     if (outcome.status === "rejected")
       engineDebug("cursor", "clear-failed", {
@@ -340,7 +340,7 @@ export async function clearAgentCursors(chatId?: string): Promise<void> {
       });
   });
 }
-export async function removeAgentCursor(tabId: number): Promise<void> {
+export async function removeAgentCursor(tabId: number, immediate = false): Promise<void> {
   // A replacement tab (discard/prerender swap) carries the run now: rest both ids so the glow
   // and cursor painted on the standing-in tab cannot outlive the run under the old id.
   const targets = [...new Set([tabId, followReplacement(tabId)])];
@@ -359,7 +359,7 @@ export async function removeAgentCursor(tabId: number): Promise<void> {
           target: { tabId: id },
           world: "ISOLATED",
           func: removeCursor,
-          args: [drop],
+          args: [drop, immediate],
         });
       } catch (error) {
         engineDebug("cursor", "remove-failed", {
@@ -370,7 +370,7 @@ export async function removeAgentCursor(tabId: number): Promise<void> {
     }),
   );
 }
-function removeCursor(drop?: boolean): void {
+function removeCursor(drop?: boolean, immediate?: boolean): void {
   // Injected with chrome.scripting into the isolated world the painter runs in: no imports.
   const parent = document.documentElement || document.body;
   let host: HTMLElement | undefined;
@@ -382,6 +382,12 @@ function removeCursor(drop?: boolean): void {
   }
   const surface = host as (HTMLElement & { __s?: { summoned?: boolean } }) | undefined;
   if (!host || !surface) return;
+  // Session release detaches right behind this: a hidden tab can freeze on detach before a
+  // fade/glide timer runs, stranding the host in the frozen page. Take it out now, in-page.
+  if (immediate) {
+    host.remove();
+    return;
+  }
   if (!drop && surface.__s?.summoned) {
     // A summoned cursor glides home: a command on the isolated-world bus, never on the page's window.
     const scope = globalThis as { __cursorBus?: EventTarget };

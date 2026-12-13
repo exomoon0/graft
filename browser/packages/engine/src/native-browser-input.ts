@@ -93,7 +93,7 @@ import { refreshInventoryTab } from "./native-inventory-client.js";
 import { scrollWithFeedback } from "./native-browser-scroll.js";
 import { hiddenTargetError } from "./native-browser-reveal.js";
 import { send } from "./cdp/send.js";
-import { flashHighlight } from "./cdp/overlay-highlight.js";
+import { flashMeasuredHighlight } from "./cdp/overlay-highlight.js";
 import { probeWindowScroll, waitForScrollQuiet } from "./scroll-settle.js";
 export { interactFrame } from "./native-browser-frame-input.js";
 import { armIfProtected } from "./native-browser-challenge-page.js";
@@ -726,13 +726,7 @@ async function dispatchAction(
     tAct: Date.now(),
   });
   // DevTools overlay flashes the target (never in screenshots); cursor paint is the fallback.
-  if (measured)
-    void flashHighlight(debuggee, {
-      x: measured.x + top.offsetX,
-      y: measured.y + top.offsetY,
-      width: measured.width,
-      height: measured.height,
-    });
+  if (measured) void flashMeasuredHighlight(debuggee, measured, top);
   // A dialog this input opens counts as asked for, however long finding the element took.
   if (debuggee.tabId !== undefined) noteDialogAct(debuggee.tabId);
   if (request.step.op === "click" || request.step.op === "hold") {

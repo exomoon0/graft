@@ -41,19 +41,40 @@ export function forgetDomains(tabId: number): void {
   inflight.delete(tabId);
 }
 
+/** A domain enable that never answers must not pend forever: callers and the tab's
+ * single-flight would wedge behind it (seen with Overlay on background tabs in headless
+ * Chrome, where the overlay controller waits for a frame that never comes). */
+export const DOMAIN_ENABLE_TIMEOUT_MS = 3_000;
+
 function enableDomain(
   debuggee: chrome.debugger.Debuggee,
   tabId: number,
   domain: string,
 ): Promise<void> {
-  const work = chrome.debugger.sendCommand(debuggee, `${domain}.enable`).then(
+  let settled = false;
+  const answer = chrome.debugger.sendCommand(debuggee, `${domain}.enable`).then(
     () => {
+      if (settled) return;
+      settled = true;
       mark(tabId, domain);
     },
     () => {
+      if (settled) return;
+      settled = true;
       noteFailure(`${domain}.enable`);
     },
   );
+  const work = Promise.race([
+    answer,
+    new Promise<void>((done) => {
+      setTimeout(() => {
+        if (settled) return done();
+        settled = true;
+        noteFailure(`${domain}.enable`);
+        done();
+      }, DOMAIN_ENABLE_TIMEOUT_MS);
+    }),
+  ]);
   void work.finally(() => {
     const domains = inflight.get(tabId);
     if (domains?.get(domain) !== work) return;

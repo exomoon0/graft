@@ -9,12 +9,15 @@ const events = [];
 const sink = () => ({ addListener() {}, removeListener() {}, hasListener: () => false });
 let tabActive = true;
 let hangPageEnableOnce = false;
+let hangDomainEnable = false;
 
 globalThis.chrome = {
   debugger: {
     sendCommand: async (_debuggee, method, params) => {
       sent.push({ method, params });
       events.push(["send", method, params?.type]);
+      if (hangDomainEnable && method.endsWith(".enable") && method !== "Page.enable")
+        return new Promise(() => undefined);
       if (method === "Page.enable" && hangPageEnableOnce) {
         hangPageEnableOnce = false;
         // Outlasts the scaled 500 ms limit, then answers late (the tab's single-flight frees).
@@ -76,7 +79,7 @@ const human = await import("../dist/native-browser-human-input.js");
 const { classifyBotChallenge, waitOutBotChallenge } = await import("../dist/bot-challenge.js");
 const { flashHighlight, overlayHighlightParams, OVERLAY_FLASH_MS } =
   await import("../dist/cdp/overlay-highlight.js");
-const { beginLazyDomain } = await import("../dist/cdp/domains.js");
+const { beginLazyDomain, DOMAIN_ENABLE_TIMEOUT_MS } = await import("../dist/cdp/domains.js");
 const { recent } = await import("../dist/cdp/send.js");
 const session = await import("../dist/native-browser-session.js");
 const { waitForScrollQuiet, SCROLL_QUIET_MS, SCROLL_SETTLE_CAP_MS } =
@@ -160,8 +163,9 @@ test("overlay params carry the box quad and flash hides after 1.3 s", async () =
     },
   });
   assert.equal(shown, true);
-  assert.equal(calls[0].method, "Overlay.highlightRect");
-  assert.deepEqual(calls[0].params.quads, [{ x: 10, y: 20, width: 30, height: 40 }]);
+  assert.equal(calls[0].method, "Overlay.enable");
+  assert.equal(calls[1].method, "Overlay.highlightRect");
+  assert.deepEqual(calls[1].params.quads, [{ x: 10, y: 20, width: 30, height: 40 }]);
   assert.equal(scheduled.ms, OVERLAY_FLASH_MS);
   assert.equal(OVERLAY_FLASH_MS, 1_300);
   scheduled.run();
@@ -211,6 +215,40 @@ test("Overlay is a lazy domain: its enable precedes the first highlight call", a
   assert.ok(
     sent.some((call) => call.method === "Overlay.enable"),
     JSON.stringify(sent),
+  );
+});
+
+test("a hung Overlay command is abandoned at the bound instead of wedging the tab", async () => {
+  const started = Date.now();
+  const shown = await flashHighlight(
+    { tabId: 73 },
+    { x: 0, y: 0, width: 5, height: 5 },
+    {
+      timeoutMs: 50,
+      sendFn: () => new Promise(() => undefined),
+    },
+  );
+  assert.equal(shown, false);
+  assert.ok(Date.now() - started < 1_000, "the flash gave up instead of pending forever");
+});
+
+test("a lazy domain enable that never answers times out instead of pending forever", async () => {
+  assert.equal(DOMAIN_ENABLE_TIMEOUT_MS, 3_000);
+  hangDomainEnable = true;
+  sent.length = 0;
+  const started = Date.now();
+  const work = beginLazyDomain({ tabId: 7298 }, "Accessibility.getFullAXTree");
+  assert.ok(work, "the enable started");
+  await work;
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 2_900 && elapsed < 5_000, `enable bounded at ~3 s, took ${elapsed} ms`);
+  hangDomainEnable = false;
+  await beginLazyDomain({ tabId: 7298 }, "Accessibility.getFullAXTree");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(
+    sent.filter((call) => call.method === "Accessibility.enable").length,
+    2,
+    "the timed-out enable stayed unmarked and retried",
   );
 });
 
