@@ -125,7 +125,7 @@ export async function availableDecisionModels(models: Models): Promise<ModelSumm
 }
 
 /**
- * The model Pi starts each provider on (Pi 1.8.0's per-provider defaults), so a first sign-in
+ * The model Pi starts each provider on (Pi 1.10.0's per-provider defaults), so a first sign-in
  * lands on the same model the Pi CLI would pick. Providers not listed use their first model.
  */
 export const PROVIDER_DEFAULT_MODELS: Readonly<Record<string, string>> = {
@@ -134,11 +134,12 @@ export const PROVIDER_DEFAULT_MODELS: Readonly<Record<string, string>> = {
   "openai-codex": "gpt-6.2-sol",
   "github-copilot": "gpt-6.1-sol",
   google: "gemini-4-argon",
+  "google-ai-ultra": "gemini-4-hydrogen",
   openrouter: "moonshotai/kimi-k2.7-code",
   xai: "grok-4.7",
   deepseek: "deepseek-v4-pro",
   groq: "openai/gpt-oss-120b",
-  mistral: "devstral-medium-latest",
+  mistral: "mistral-medium-latest",
 };
 
 /**

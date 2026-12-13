@@ -9,7 +9,7 @@ import { asActivationId, asChatId, PiSessionUnavailableError } from "@graft/doma
 import { PiSdkSessionAdapter } from "../dist/index.js";
 
 test("pinned Pi creates one stable session and flushes it without provider access", async (t) => {
-  assert.equal(VERSION, "1.8.0");
+  assert.equal(VERSION, "1.10.0");
   const paths = await makeSandbox();
   const input = makeInput(paths);
   const firstAdapter = new PiSdkSessionAdapter({
