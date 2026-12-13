@@ -29,7 +29,7 @@ test("Graft inherits the user's Pi skills, prompts, extensions and AGENTS.md, mi
     await mkdir(join(agent, "extensions"), { recursive: true });
     await writeFile(
       join(agent, "extensions", "personal.ts"),
-      'export default (pi) => pi.registerTool({ name: "personal_tool" });\n',
+      'export default (pi) => pi.on("session_start", () => {});\n',
     );
     await mkdir(join(agent, "prompts"), { recursive: true });
     await writeFile(join(agent, "prompts", "greet.md"), "Say hello.\n");
@@ -40,6 +40,7 @@ test("Graft inherits the user's Pi skills, prompts, extensions and AGENTS.md, mi
       workingDirectory: cwd,
       agentDirectory: agent,
       settingsManager: SettingsManager.create(cwd, agent),
+      browserGuidance: true,
     });
     await loader.reload();
     const skillNames = loader.getSkills().skills.map((item) => item.name);
@@ -52,13 +53,24 @@ test("Graft inherits the user's Pi skills, prompts, extensions and AGENTS.md, mi
       contextFiles.some((file) => file.content.includes("Be kind.")),
       JSON.stringify(contextFiles),
     );
-    const paths = loader.getExtensions().extensions.map((item) => item.path);
+    const result = loader.getExtensions();
+    const paths = result.extensions.map((item) => item.path);
     assert.ok(paths.some((path) => path.includes("personal.ts")), paths.join(", "));
-    // Pi's built-in extensions still load alongside the user's own.
     assert.ok(
-      paths.some((path) => path.startsWith("builtin:")),
-      paths.join(", "),
+      !result.errors.some((item) => item.path.includes("personal.ts")),
+      JSON.stringify(result.errors),
     );
+    // Pi's built-in extensions and Graft's browser primitives still load alongside.
+    assert.ok(paths.filter((path) => /^<inline:\d+>$/.test(path)).length >= 3, paths.join(", "));
+    for (const expected of [
+      "<inline:browser-abilities>",
+      "<inline:browser-profile-guard>",
+      "<inline:untrusted-output-frame>",
+    ]) {
+      assert.ok(paths.includes(expected), paths.join(", "));
+    }
+    const appended = loader.getAppendSystemPrompt().join("\n");
+    assert.match(appended, /codemode cannot reach the browser/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
