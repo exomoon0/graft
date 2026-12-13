@@ -181,8 +181,11 @@ test(
       });
 
       await t.test("the agent cursor appears without entering the page state", async () => {
+        // Poll for the host instead of a fixed 50 ms: painting it (scripting injection plus
+        // painter load) outlasts a fixed sleep on a loaded runner, while the claim under
+        // test is only that it appears during the cell without entering page state.
         const result = await run(
-          "await new Promise((r) => setTimeout(r, 50)); [typeof document, await page.evaluate(() => [...document.documentElement.children].some((n) => n.style.zIndex === '2147483647' && n.style.contain === 'strict'))]",
+          "let seen = false; for (let i = 0; i < 100 && !seen; i++) { seen = await page.evaluate(() => [...document.documentElement.children].some((n) => n.style.zIndex === '2147483647' && n.style.contain === 'strict')); if (!seen) await new Promise((r) => setTimeout(r, 50)); } [typeof document, seen]",
         );
         assert.deepEqual(result.value, ["undefined", true]);
         assert.doesNotMatch(
