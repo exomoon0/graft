@@ -341,10 +341,18 @@ async function attach(tabId: number): Promise<void> {
     await Promise.resolve(listener(tabId)).catch(() => undefined);
 }
 
+/**
+ * Page.enable gets 25 s, not the attach class's 10 s: a new background tab's renderer can
+ * cold-start slowly, and cutting the enable at 10 s marked a working tab unresponsive. The
+ * wake-and-retry below stays bounded (two 25 s windows at most) and still fails clean.
+ */
+export const PAGE_ENABLE_TIMEOUT_MS = 25_000;
+
 /** Page.enable, waking a tab Chrome froze when it does not answer in time. */
 async function enablePage(tabId: number): Promise<void> {
+  const enable = { label: "enablePage", cls: "attach", ms: PAGE_ENABLE_TIMEOUT_MS } as const;
   try {
-    await send({ tabId }, "Page.enable", undefined, { label: "enablePage", cls: "attach" });
+    await send({ tabId }, "Page.enable", undefined, enable);
     return;
   } catch (error) {
     if (!String(error).includes("TAB_UNRESPONSIVE")) throw error;
@@ -356,7 +364,18 @@ async function enablePage(tabId: number): Promise<void> {
     { state: "active" },
     { label: "enablePage" },
   ).catch(() => undefined);
-  await send({ tabId }, "Page.enable", undefined, { label: "enablePage", cls: "attach" });
+  await send({ tabId }, "Page.enable", undefined, enable);
+}
+
+/**
+ * Whether a tab is the active (selected) tab of its window. Persistent focus emulation is
+ * gated on this: a background tab left thinking it is focused is a stealth tell, and only an
+ * action-scoped bracket (withFocusEmulation) may emulate focus on a background tab, for the
+ * duration of that action alone. Unknown tabs fail open to the bracketed behavior.
+ */
+export async function tabActiveForFocus(tabId: number): Promise<boolean> {
+  const tab = await chrome.tabs.get?.(tabId).catch(() => undefined);
+  return tab?.active ?? true;
 }
 
 function detach(tabId: number): Promise<void> {

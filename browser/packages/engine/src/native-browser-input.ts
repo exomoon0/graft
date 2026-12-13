@@ -40,7 +40,7 @@ import "./native-browser-download-reissue.js";
 import { labelForAction } from "./evidence/label.js";
 import { focusFilledPassword, noteVaultFill } from "./native-browser-vault.js";
 import { withFocusEmulation } from "./native-browser-session.js";
-import { humanType, paceKey } from "./native-browser-human-input.js";
+import { dwellKeyDown, humanType, paceKey } from "./native-browser-human-input.js";
 import { pasteNode } from "./native-browser-paste.js";
 import {
   type BrowserExecutorRequest,
@@ -246,6 +246,7 @@ export async function pressKey(debuggee: chrome.debugger.Debuggee, key: string):
     },
     { label: "pressKey" },
   );
+  await dwellKeyDown(debuggee.tabId);
   await send(
     debuggee,
     "Input.dispatchKeyEvent",
@@ -325,6 +326,7 @@ async function keyboard(debuggee: chrome.debugger.Debuggee, combo: string): Prom
     },
     { label: "keyboard" },
   );
+  await dwellKeyDown(debuggee.tabId);
   await send(
     debuggee,
     "Input.dispatchKeyEvent",
