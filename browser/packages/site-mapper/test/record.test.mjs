@@ -31,6 +31,43 @@ function entry(index, chars) {
   };
 }
 
+test("in-place capture attaches to the live tab and never navigates it", async () => {
+  const codes = [];
+  const bridge = {
+    run: async (code) => {
+      codes.push(code);
+      return "recording";
+    },
+  };
+  await RecordingSession.start({
+    url: "https://shop.example/cart",
+    attach: 42,
+    inPlace: true,
+    bridge: async () => bridge,
+  });
+  assert.equal(codes.length, 1);
+  assert.match(codes[0], /attachTab\(42\)|attachTab\(__tabs\[0\]\.tabId\)/);
+  assert.match(codes[0], /inPlace: true/);
+  assert.doesNotMatch(codes[0], /navigate\(/, "the live tab keeps its document: no reload");
+});
+
+test("in-place capture with no tab named takes the active tab", async () => {
+  const codes = [];
+  const bridge = {
+    run: async (code) => {
+      codes.push(code);
+      return "recording";
+    },
+  };
+  await RecordingSession.start({
+    url: "https://shop.example/cart",
+    inPlace: true,
+    bridge: async () => bridge,
+  });
+  assert.match(codes[0], /"active"/);
+  assert.doesNotMatch(codes[0], /navigate\(/);
+});
+
 test("a recording larger than one browser call is read back in pieces", async (t) => {
   await tempHome(t);
   const site = await startFixtureSite();

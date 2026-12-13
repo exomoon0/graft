@@ -11,11 +11,13 @@ import {
   pickAutofillMenu,
 } from "../dist/native-browser-autofill.js";
 import {
+  SWEEP_SCAN,
   chooseSweepControl,
   controlIntent,
   obstructionKind,
   sweepDecision,
 } from "../dist/native-browser-sweeper.js";
+import { sweepPlan } from "../dist/native-browser-sweeper-runtime.js";
 
 const field = { left: 100, top: 200, width: 300, height: 40 };
 const menu = (url, overrides = {}) => ({
@@ -139,5 +141,30 @@ test("a sweep happens only when on, covering, and closable", () => {
       text: "cookies",
     }).sweep,
     false,
+  );
+});
+
+test("a full-width bar counts as covering, deterministically", () => {
+  assert.match(SWEEP_SCAN, /viewport\.w \* 0\.8/);
+});
+
+test("a tried control is never re-planned on the verify re-scan", () => {
+  const scan = {
+    kindText: "We use cookies",
+    covering: true,
+    controls: [
+      { label: "Accept all", x: 1, y: 2 },
+      { label: "Reject all", x: 3, y: 4 },
+      { label: "Close", x: 5, y: 6 },
+    ],
+  };
+  assert.equal(sweepPlan(scan, { enabled: true }).label, "Reject all");
+  const second = sweepPlan(scan, { enabled: true, tried: ["Reject all"] });
+  assert.equal(second.swept, true);
+  assert.equal(second.label, "Close", "the surviving banner gets its one second chance");
+  assert.equal(
+    sweepPlan(scan, { enabled: true, tried: ["Reject all", "Close"] }).swept,
+    false,
+    "then the sweep stops instead of clicking accept",
   );
 });

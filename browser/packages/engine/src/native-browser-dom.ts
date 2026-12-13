@@ -319,6 +319,7 @@ export function isCardSecretFieldText(text: string): boolean {
     .filter(Boolean);
   const has = (...words: string[]) => words.some((word) => tokens.includes(word));
   if (has("cvv", "cvc")) return true;
+  if (has("cardholder")) return true;
   if (has("card") && has("number", "holder", "expiry", "expiration", "security")) return true;
   if (has("security") && has("code")) return true;
   if (has("expiry", "expiration") && has("date", "card")) return true;
@@ -348,15 +349,16 @@ export function cardSecretInForeignFrame(this: HTMLElement): boolean {
   const has = (...words: string[]) => words.some((word) => tokens.includes(word));
   const secret =
     /(^|[\s-])cc-(number|csc|exp)([\s-]|$)/i.test(text) ||
-    has("cvv", "cvc") ||
+    has("cvv", "cvc", "cardholder") ||
     (has("card") && has("number", "holder", "expiry", "expiration", "security")) ||
     (has("security") && has("code")) ||
     (has("expiry", "expiration") && has("date", "card"));
   if (!secret) return false;
   const win = el.ownerDocument.defaultView;
-  if (!win || win === win.top) return false;
+  const top = win?.top;
+  if (!win || !top || top === win) return false;
   try {
-    return win.top.location.hostname !== win.location.hostname;
+    return top.location.hostname !== win.location.hostname;
   } catch {
     return true;
   }

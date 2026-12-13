@@ -142,6 +142,7 @@ export function isCardSecretField(field: Pick<PageField, "label" | "autocomplete
     .filter(Boolean);
   const has = (...words: string[]) => words.some((word) => tokens.includes(word));
   if (has("cvv", "cvc")) return true;
+  if (has("cardholder")) return true;
   if (has("card") && has("number", "holder", "expiry", "expiration", "security")) return true;
   if (has("security") && has("code")) return true;
   if (has("expiry", "expiration") && has("date", "card")) return true;

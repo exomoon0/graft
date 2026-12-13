@@ -67,6 +67,14 @@ export const ERRORS = {
   TARGET_LOST: ["page", "the element or page changed under the step: read bu.state() again"],
   NOT_EDITABLE: ["model", "the element does not take typing: target its input"],
   INPUT_FAILED: ["ours", "typing did not land: click the field, then type again"],
+  INPUT_NOT_APPLIED: [
+    "ours",
+    "the field did not keep the typed value: nothing was applied, inspect the field, then type again",
+  ],
+  CARD_SECRET_FRAME_REFUSED: [
+    "model",
+    "that is a card secret inside another site's frame: card details go only in the top page; fill billing details (name, address, country) in the frame instead",
+  ],
   INPUT_MAY_HAVE_LANDED: [
     "page",
     "the action was sent but its result is unknown: " + INPUT_MAY_HAVE_LANDED_NOTE,

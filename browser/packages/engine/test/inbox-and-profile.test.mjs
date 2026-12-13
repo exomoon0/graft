@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { codeIn } from "../dist/native-browser-inbox-code.js";
-import { profileFieldFor } from "../dist/native-browser-profile.js";
+import { profileFieldFor, isCardSecretField } from "../dist/native-browser-profile.js";
+import { isCodeFieldText } from "../dist/native-browser-signin-page.js";
+import {
+  isCardSecretFieldText,
+  cardSecretInForeignFrame,
+} from "../dist/native-browser-dom.js";
 
 test("sign-in codes are read from messages, payment approvals are not", () => {
   assert.equal(codeIn("Your GitHub launch code is 482913"), "482913");
@@ -55,6 +60,60 @@ test("a sign-in form that sends to another site is refused by fillProfile's host
   assert.equal(foreignLoginHost("http://192.168.0.1/login", "http://10.0.0.1/collect"), "10.0.0.1");
   assert.equal(foreignLoginHost("http://127.0.0.1:8080/login", "http://127.0.0.1:9090/s"), null);
   assert.equal(siteOf("localhost"), "localhost");
+});
+
+test("OTP field detection is word-boundary: substrings never read as a code field", () => {
+  // Real code fields, by token.
+  assert.equal(isCodeFieldText("otp", "otp"), true);
+  assert.equal(isCodeFieldText("code", "code"), true);
+  assert.equal(isCodeFieldText("verification code", "verifyCode"), true);
+  assert.equal(isCodeFieldText("security-code", "securityCode"), true);
+  assert.equal(isCodeFieldText("Enter the one-time code", "one-time-code"), true);
+  assert.equal(isCodeFieldText("auth code", "totp"), true);
+  // The letters inside other words are not a code.
+  assert.equal(isCodeFieldText("barcode", "barcode"), false);
+  assert.equal(isCodeFieldText("decode amount", "decode"), false);
+  assert.equal(isCodeFieldText("encode the otpness", "encode"), false);
+  assert.equal(isCodeFieldText("footpath", "footpath"), false);
+  // A login field stays a login field even when its name carries a code token.
+  assert.equal(isCodeFieldText("user code", "userCode"), false);
+  assert.equal(isCodeFieldText("email verification", "email"), false);
+});
+
+test("inbox code extraction ignores barcode/decode numbers", () => {
+  assert.equal(codeIn("Your barcode is 482913"), undefined);
+  assert.equal(codeIn("decode: 482913 to see the photo"), undefined);
+  assert.equal(codeIn("Your verification code is 482913"), "482913");
+});
+
+test("card secrets are host-only: the profile never fills them, billing fields still fill", () => {
+  const field = (label, autocomplete = "") => ({
+    index: 0,
+    label,
+    autocomplete,
+    tag: "input",
+    type: "text",
+  });
+  assert.equal(isCardSecretField(field("Card number", "cc-number")), true);
+  assert.equal(isCardSecretField(field("Security code", "cc-csc")), true);
+  assert.equal(isCardSecretField(field("Expiry date", "cc-exp")), true);
+  assert.equal(isCardSecretField(field("CVV")), true);
+  assert.equal(isCardSecretField(field("Cardholder name")), true);
+  assert.equal(isCardSecretField(field("Billing address", "street-address")), false);
+  assert.equal(isCardSecretField(field("Email", "email")), false);
+  // Even with a coincidental saved key, a card field gets no profile value.
+  assert.equal(profileFieldFor(field("Card number", "cc-number"), ["cardNumber"]), undefined);
+  assert.equal(profileFieldFor(field("Postal code", "postal-code"), []), "postalCode");
+});
+
+test("the generic fill classifier splits card secrets from billing fields", () => {
+  assert.equal(isCardSecretFieldText("cc-number cardNumber"), true);
+  assert.equal(isCardSecretFieldText("security code cvv"), true);
+  assert.equal(isCardSecretFieldText("expiry date"), true);
+  assert.equal(isCardSecretFieldText("billing address country postal code"), false);
+  assert.equal(isCardSecretFieldText("cardholder name"), true);
+  const source = cardSecretInForeignFrame.toString();
+  assert.match(source, /top\.location\.hostname/, "the page probe checks the frame origin");
 });
 
 test("every element action refuses a sign-in form that posts to another site", async () => {

@@ -38,7 +38,7 @@ export function resolveControl(
   controls: readonly PageControl[],
 ): ControlMatch | undefined {
   const resolved = resolveControlDetailed(target, controls);
-  return resolved?.control ? resolved : undefined;
+  return resolved?.control ?? undefined;
 }
 
 export interface ControlResolution {
