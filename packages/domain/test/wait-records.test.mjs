@@ -61,7 +61,7 @@ test("wait rejects for unknown ids, aborts and timeouts, and leaves the record o
   const registry = new WaitRegistry();
   await assert.rejects(registry.wait("nope"), /not waiting: nope/);
   registry.open({ id: "w5", kind: "thread-delivery", subjectId: "d1" });
-  const controller = new AbortController();
+  const controller = new globalThis.AbortController();
   const aborted = registry.wait("w5", { signal: controller.signal });
   controller.abort();
   await assert.rejects(aborted, /aborted/);
