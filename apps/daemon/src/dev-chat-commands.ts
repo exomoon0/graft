@@ -1,6 +1,6 @@
 import { sendCommandFailure, commandErrorCode } from "./chat-command-error.js";
 import { sendProjectCommand, isProjectCommand } from "./project-commands.js";
-import { sendWorkspaceFile } from "./workspace-file-command.js";
+import { sendWorkspaceFile, sendWorkspaceOpen } from "./workspace-file-command.js";
 import { completeCommand } from "./chat-command-complete.js";
 import { asChatId } from "@graft/domain";
 import { sendChatImage } from "./chat-image-command.js";
@@ -88,6 +88,8 @@ export async function handleDevChatCommand(
     if (isProjectCommand(request)) return await sendProjectCommand(socket, service, request);
     if (request.operation === "workspace.file")
       return await sendWorkspaceFile(socket, service, request);
+    if (request.operation === "workspace.open")
+      return await sendWorkspaceOpen(socket, service, request);
     if (request.operation === "chat.image") return await sendChatImage(socket, service, request);
     if (request.operation === "chat.submit") beginSubmit(socket, service, request);
     else if (request.operation === "management.action")

@@ -5,7 +5,7 @@ import {
   ProjectUpdateRequestSchema,
   ProjectPickRequestSchema,
 } from "./projects.js";
-import { WorkspaceFileRequestSchema } from "./workspace-file.js";
+import { WorkspaceFileRequestSchema, WorkspaceOpenRequestSchema } from "./workspace-file.js";
 import { z } from "zod";
 import { ChatImageRequestSchema } from "./image-asset.js";
 import {
@@ -281,6 +281,7 @@ export const ChatCommandRequestSchema = z.discriminatedUnion("operation", [
   ProjectUpdateRequestSchema,
   ProjectPickRequestSchema,
   WorkspaceFileRequestSchema,
+  WorkspaceOpenRequestSchema,
   ChatImageRequestSchema,
   ChatModelCatalogRequestSchema,
   ChatModelLoginRequestSchema,

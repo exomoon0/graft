@@ -12,7 +12,7 @@ import {
 } from "./native-initial-submit.js";
 
 const nativeOrigin = new URL(chrome.runtime.getURL("/")).origin;
-const OWN_PAGES = ["/home.html", "/sidepanel.html", "/chat.html", "/viewer.html", "/orb.html"];
+const OWN_PAGES = ["/home.html", "/sidepanel.html", "/chat.html", "/orb.html"];
 const OPEN_PAGES = ["/home.html", "/sidepanel.html", "/chat.html", "/orb.html"];
 /** Chat pages that exist only to be captured (`graft run --typed`); they never stay as a tab. */
 const CAPTURE_PAGE = "/chat.html";
@@ -27,8 +27,6 @@ export function isPageScopeAllowed(
 ): boolean {
   const url = getOwnSenderUrl(sender);
   if (!url || !OWN_PAGES.some((page) => matchesPage(url, page))) return false;
-  if (matchesPage(url, "/viewer.html"))
-    return scope.kind === "chat" && url.searchParams.get("chatId") === scope.chatId;
   if (scope.kind === "management") return matchesPage(url, "/home.html");
   if (matchesPage(url, "/sidepanel.html"))
     return scope.kind === "catalog" || url.searchParams.get("chatId") === scope.chatId;

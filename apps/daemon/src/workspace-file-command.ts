@@ -6,6 +6,7 @@ import type { DaemonUiRequest } from "@graft/protocol";
 import type { WebSocket } from "ws";
 import type { ChatService } from "./chat-service.js";
 import { completeCommand } from "./chat-command-complete.js";
+import { openLocalFile, type Runner } from "./os-bridges.js";
 
 export async function sendWorkspaceFile(
   socket: WebSocket,
@@ -43,6 +44,27 @@ export async function sendWorkspaceFile(
   } finally {
     await file.close();
   }
+}
+
+/** `workspace.open`: a file-link click handed to the daemon, opened natively on this machine. */
+export async function sendWorkspaceOpen(
+  socket: WebSocket,
+  service: ChatService,
+  request: Extract<DaemonUiRequest, { operation: "workspace.open" }>,
+  run?: Runner,
+): Promise<void> {
+  const chat = service.getChat(asChatId(request.payload.chatId));
+  if (!chat) throw new Error("Chat not found.");
+  const root = await realpath(chat.workingDirectory);
+  const opened = await openLocalFile(request.payload.path, {
+    baseDir: root,
+    ...(run ? { run } : {}),
+  });
+  if (!opened.opened) throw new Error(opened.reason ?? "Could not open the file.");
+  completeCommand(socket, request, {
+    kind: "workspace.opened",
+    path: opened.path ?? request.payload.path,
+  });
 }
 
 export const IMAGE_TYPES: Record<string, "image/png" | "image/jpeg" | "image/webp" | "image/gif"> =

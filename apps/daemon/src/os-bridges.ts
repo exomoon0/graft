@@ -2,6 +2,8 @@
 // an allowlist for peer browser extensions we cooperate with. Every process starts with execFile and
 // no shell, so a URI is one argument and never parsed by a shell.
 import { execFile } from "node:child_process";
+import { realpath, stat as statFile } from "node:fs/promises";
+import { isAbsolute, resolve as resolvePath } from "node:path";
 
 export const SAFE_DEEP_LINK_SCHEMES: readonly string[] = [
   "mailto",
@@ -100,6 +102,78 @@ export async function openDeepLink(
   return result.code === 0
     ? { opened: true, scheme: check.scheme }
     : { opened: false, scheme: check.scheme, reason: `${file} exited ${result.code}` };
+}
+
+/** The opener command that shows a local file in the user's native viewer/editor for this OS. */
+export function fileOpenerFor(
+  platform: NodeJS.Platform,
+  path: string,
+): { file: string; args: string[] } {
+  if (platform === "darwin") return { file: "open", args: [path] };
+  if (platform === "win32") return { file: "cmd", args: ["/c", "start", "", path] };
+  return { file: "xdg-open", args: [path] };
+}
+
+export interface LocalFileOpenOptions {
+  platform?: NodeJS.Platform;
+  run?: Runner;
+  /** Relative paths resolve under this directory (the chat's workspace). */
+  baseDir?: string;
+  canonicalise?: (path: string) => Promise<string>;
+  stat?: (path: string) => Promise<{ isFile(): boolean }>;
+}
+
+/**
+ * Opens one local file in the OS-native viewer/editor. Validation rules:
+ * non-empty string of at most 4096 characters with no NUL; resolved to an absolute path
+ * (relative paths against `baseDir` when given, else the daemon's working directory) and
+ * canonicalised with realpath, so symlinks resolve before anything runs; the canonical path
+ * must exist and be a regular file. Absolute paths anywhere the daemon user can read are
+ * accepted - only an explicit click in the chat reaches this. The spawn is execFile with an
+ * argv array and no shell, so spaces and shell metacharacters in a filename stay one literal
+ * argument. A missing file or a missing/failing opener is a clean `{ opened: false, reason }`.
+ */
+type LocalFileCheck = { ok: true; path: string } | { ok: false; reason: string };
+
+async function checkLocalFile(
+  candidate: unknown,
+  options: LocalFileOpenOptions,
+): Promise<LocalFileCheck> {
+  if (typeof candidate !== "string" || !candidate) return { ok: false, reason: "empty path" };
+  if (candidate.length > 4096) return { ok: false, reason: "path longer than 4096 characters" };
+  if (candidate.includes("\0")) return { ok: false, reason: "path contains a NUL character" };
+  const requested = isAbsolute(candidate)
+    ? candidate
+    : resolvePath(options.baseDir ?? process.cwd(), candidate);
+  const canonicalise = options.canonicalise ?? ((path: string) => realpath(path));
+  let path: string;
+  try {
+    path = await canonicalise(requested);
+  } catch {
+    return { ok: false, reason: `No such file: ${candidate}` };
+  }
+  const stat = options.stat ?? ((target: string) => statFile(target));
+  let info: { isFile(): boolean };
+  try {
+    info = await stat(path);
+  } catch {
+    return { ok: false, reason: `No such file: ${candidate}` };
+  }
+  if (!info.isFile()) return { ok: false, reason: `Not a file: ${candidate}` };
+  return { ok: true, path };
+}
+
+export async function openLocalFile(
+  candidate: unknown,
+  options: LocalFileOpenOptions = {},
+): Promise<{ opened: boolean; path?: string; reason?: string }> {
+  const check = await checkLocalFile(candidate, options);
+  if (!check.ok) return { opened: false, reason: check.reason };
+  const { file, args } = fileOpenerFor(options.platform ?? process.platform, check.path);
+  const result = await (options.run ?? execRunner)(file, args);
+  return result.code === 0
+    ? { opened: true, path: check.path }
+    : { opened: false, path: check.path, reason: `${file} exited ${result.code}` };
 }
 
 export interface KeychainProbe {

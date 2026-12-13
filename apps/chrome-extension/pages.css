@@ -878,66 +878,20 @@
   }
 }
 
-/* ---- Learn: what Graft can do, each with an example to try ---- */
-
-.learn-page .graft-page-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--graft-s-3);
-}
-.learn-group + .learn-group {
-  margin-top: var(--graft-s-6);
-}
-.learn-row {
-  display: flex;
-  align-items: center;
-  gap: var(--graft-s-4);
-  padding: var(--graft-s-3) var(--graft-s-4);
-}
-.learn-text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.learn-text strong {
-  color: var(--graft-text);
-  font-size: var(--graft-fs-base);
-  font-weight: 560;
-}
-.learn-text span {
-  color: var(--graft-muted);
-  font-size: var(--graft-fs-md);
-  line-height: 1.45;
-}
-.learn-text small {
-  margin-top: 2px;
-  color: var(--graft-faint);
-  font-size: var(--graft-fs-md);
-}
-.learn-row .graft-button {
-  flex: none;
-}
-
 /* ---- Pop: primary actions are solid white on dark, solid black on light ---- */
 
 :root {
   --graft-primary: light-dark(var(--graft-c-111111), var(--graft-c-ffffff));
   --graft-primary-ink: light-dark(var(--graft-c-ffffff), var(--graft-c-0a0a0a));
 }
-.graft-button[data-tone="primary"],
-.learn-row .graft-button {
+.graft-button[data-tone="primary"] {
   border-color: transparent;
   background: var(--graft-primary);
   color: var(--graft-primary-ink);
   font-weight: 600;
   box-shadow: var(--graft-drop-19);
 }
-.graft-button[data-tone="primary"]:hover,
-.learn-row .graft-button:hover {
+.graft-button[data-tone="primary"]:hover {
   filter: none;
   opacity: 0.88;
 }

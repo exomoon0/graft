@@ -31,8 +31,6 @@ type HomeStartProps = Pick<
   connected?: boolean;
   /** Optional Chrome flags the daemon saw missing; drives the quiet relaunch notice. */
   missingChromeFlags?: readonly string[] | undefined;
-  /** "What can Graft do?": the Learn page. */
-  onLearn?(): void;
   /** One or two tasks drawn from the sites this person already visits (opt-in history). */
   historySuggestions?: readonly string[];
 };
@@ -57,7 +55,7 @@ export function HomeStart({ props }: { props: HomeStartProps }): ReactElement {
     <section className="home-start" aria-label="Ask Graft">
       <p className="home-idle-line">Do anything on {pageHost(panelPage.record?.url)}</p>
       <FirstRun props={props} onSuggestion={tryExample} />
-      <NewUserWelcome needsModel={needsModel} onExample={tryExample} onLearn={props.onLearn} />
+      <NewUserWelcome needsModel={needsModel} onExample={tryExample} />
       <ProjectChip name={props.projectName} projectId={props.projectId} />
       <PageContextTray
         chatId={props.chatId}
@@ -116,6 +114,15 @@ function FirstRun({
       suggestions={props.historySuggestions ?? []}
       onSuggestion={onSuggestion}
     />
+  );
+}
+
+/** Home's ask box listens for this event once it is on screen. */
+export function seedHomeQuery(text: string): void {
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() =>
+      window.dispatchEvent(new CustomEvent("graft.home.seed", { detail: text })),
+    ),
   );
 }
 

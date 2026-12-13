@@ -37,6 +37,7 @@ const ROUTES: Record<string, ManageView> = {
   blocked: "sites",
   skills: "sites",
   abilities: "sites",
+  // The Learn page is gone; old #learn links land on Sites.
   learn: "sites",
   // Automations is gone as a Manage surface; watches were per-site, so old links land on Sites.
   automations: "sites",

@@ -9,7 +9,7 @@ import { ensurePanelContext } from "./panel-prompt-handoff.js";
 import { observeChatTabStatus } from "./chat-tab-status.js";
 import { subscribeSavedChat } from "./chat-subscribe-client.js";
 import "./project-bridge.js";
-import { installFileViewerLinks } from "./file-viewer-launch.js";
+import { installFileOpenLinks } from "./file-open-launch.js";
 import { openNewChat } from "./new-chat-navigation.js";
 import { createElement } from "react";
 import { createToolImageLoader, createWorkspaceImageLoader } from "./tool-image-client.js";
@@ -352,7 +352,7 @@ function render(): void {
   if (updateUi) updateUi(createView());
   else updateUi = mountGraftUi(root, createView());
 }
-installFileViewerLinks(chatId);
+installFileOpenLinks(chatId, () => client);
 render();
 void initializeChatPreferences(sidebar, document.body.dataset.host !== undefined);
 if (notice) showError(notice);

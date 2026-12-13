@@ -973,8 +973,7 @@ body[data-embedded="true"] .chat-navigation {
   list-style: none;
 }
 /* One quiet line about what runs first, never a bulleted prose list. */
-.new-user-welcome ul + p,
-.new-user-learn {
+.new-user-welcome ul + p {
   margin-top: var(--graft-s-2);
 }
 .new-user-examples button {
@@ -1304,23 +1303,6 @@ body[data-embedded="true"] .chat-navigation {
 }
 .palette li button .palette-hint {
   padding: 0;
-}
-
-/* "What can Graft do?": a text link to Learn. fg-3 is under 4.5:1 on the canvas, so fg-2. */
-.new-user-learn {
-  display: block;
-  margin: var(--graft-s-2) auto 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--graft-fg-2);
-  font: inherit;
-  font-size: var(--graft-fs-sm);
-  cursor: pointer;
-}
-.new-user-learn:hover {
-  background: transparent;
-  text-decoration: underline;
 }
 
 /* Manage: one quiet sidebar and the page it picks. Monochrome; the current page is bolder ink. */
