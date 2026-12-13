@@ -190,6 +190,7 @@ function authenticateSocket(
         threadCoordination,
         undefined,
         (chatId) => browserControl.claimChat(chatId, check.context.clientInstanceId),
+        chromeFlagsProbe,
       );
     } else {
       attachNativeExecutor(

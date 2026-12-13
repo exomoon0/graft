@@ -86,6 +86,10 @@ export interface NewTabHomeProps {
     action: ManagementActionName,
     input: Record<string, unknown>,
   ): void;
+  /** Setup & Health: the daemon's permanent Chrome relaunch. */
+  onRelaunchChrome?: (() => Promise<"relaunched" | "already-running">) | undefined;
+  /** Setup & Health: re-checks Chrome's flags through the daemon's probe. */
+  onVerifyChromeFlags?: (() => Promise<boolean>) | undefined;
   /** The shared blocked-sites list (browserkit's site-rules.json), loaded through the daemon. */
   blockedSites?: readonly string[];
   onBlockedSiteAdd?(site: string): void;
@@ -378,6 +382,8 @@ function Management({
       {...(props.onBlockedSiteRemove ? { onBlockedSiteRemove: props.onBlockedSiteRemove } : {})}
       {...(props.outsideContext !== undefined ? { outsideContext: props.outsideContext } : {})}
       {...(props.missingChromeFlags ? { missingChromeFlags: props.missingChromeFlags } : {})}
+      {...(props.onRelaunchChrome ? { onRelaunchChrome: props.onRelaunchChrome } : {})}
+      {...(props.onVerifyChromeFlags ? { onVerifyChromeFlags: props.onVerifyChromeFlags } : {})}
       privacy={props.privacy}
       {...(props.onOutsideContext ? { onOutsideContext: props.onOutsideContext } : {})}
       {...(props.onSuggest ? { onSuggest: props.onSuggest } : {})}

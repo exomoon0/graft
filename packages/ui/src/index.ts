@@ -11,6 +11,8 @@ export { FirstRunSetup, MacLauncherCard, setupChecks, type SetupCheck } from "./
 export {
   SetupReadinessSettings,
   setupReadinessCards,
+  relaunchGuidanceText,
+  type ChromeRelaunchOutcome,
   type ReadinessCard,
   type ReadinessCardKey,
 } from "./setup-readiness.js";

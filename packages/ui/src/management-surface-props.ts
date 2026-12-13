@@ -25,6 +25,10 @@ export interface ManagementSurfaceProps {
   outsideContext?: boolean;
   /** Chrome launch flags the daemon says this Chrome is missing (Setup & Chrome Readiness). */
   missingChromeFlags?: readonly string[] | undefined;
+  /** Setup & Health: the daemon's permanent Chrome relaunch (absent without a daemon link). */
+  onRelaunchChrome?: (() => Promise<"relaunched" | "already-running">) | undefined;
+  /** Setup & Health: re-checks Chrome's flags through the daemon's probe. */
+  onVerifyChromeFlags?: (() => Promise<boolean>) | undefined;
   /** Settings → Privacy. */
   privacy?: PrivacySettingsProps | undefined;
   onOutsideContext?(enabled: boolean): void;

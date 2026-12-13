@@ -1,5 +1,5 @@
-import type { ReactElement, ReactNode } from "react";
-import { chromeFlagsFor, chromeRelaunchCommand } from "@graft/protocol";
+import { useState, type ReactElement, type ReactNode } from "react";
+import { chromeFlagsFor, chromePlatform, chromeRelaunchCommand } from "@graft/protocol";
 import { copyTextToClipboard } from "./clipboard.js";
 import { backgroundModeKey, passwordManagerAutofillKey, useAgentFlag } from "./agent-tab-view.js";
 import { ActionRow, SettingsGroup, SwitchRow, ValueRow } from "./settings-list.js";
@@ -126,12 +126,174 @@ function cardDetail(card: ReadinessCard): ReactNode {
   );
 }
 
+/** What the daemon's relaunch reports back to this row. */
+export type ChromeRelaunchOutcome = "relaunched" | "already-running";
+
+/** The one-line guidance shown after a successful relaunch, per platform. */
+export function relaunchGuidanceText(platform: string): string {
+  const os = chromePlatform(platform);
+  if (os === "darwin")
+    return "Unpin the old Chrome from your Dock and pin this one (Right-click -> Options -> Keep in Dock), then click Verify.";
+  if (os === "win32")
+    return "Unpin old Chrome from Taskbar and pin this window, then click Verify.";
+  return "Keep using the updated entry in your app list, then click Verify.";
+}
+
+interface RelaunchRowState {
+  busy: boolean;
+  verifyBusy: boolean;
+  guidanceShown: boolean;
+  verified: boolean | null;
+  error: string | null;
+}
+
+const INITIAL_RELAUNCH_STATE: RelaunchRowState = {
+  busy: false,
+  verifyBusy: false,
+  guidanceShown: false,
+  verified: null,
+  error: null,
+};
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+/** Relaunch, then Verify: one guarded async action at a time, errors inline in the row. */
+function useChromeRelaunch(
+  onRelaunchChrome: (() => Promise<ChromeRelaunchOutcome>) | undefined,
+  onVerifyChromeFlags: (() => Promise<boolean>) | undefined,
+): { state: RelaunchRowState; relaunch(): void; verify(): void } {
+  const [state, setState] = useState(INITIAL_RELAUNCH_STATE);
+  const relaunch = (): void => {
+    if (!onRelaunchChrome || state.busy) return;
+    setState((current) => ({ ...current, busy: true, error: null }));
+    void onRelaunchChrome()
+      .then((outcome) =>
+        setState((current) => ({
+          ...current,
+          busy: false,
+          guidanceShown: outcome === "relaunched" ? true : current.guidanceShown,
+          verified: outcome === "relaunched" ? null : current.verified,
+          error: outcome === "already-running" ? "A relaunch is already running." : current.error,
+        })),
+      )
+      .catch((error: unknown) =>
+        setState((current) => ({
+          ...current,
+          busy: false,
+          error: errorText(error, "Chrome could not be relaunched."),
+        })),
+      );
+  };
+  const verify = (): void => {
+    if (!onVerifyChromeFlags || state.verifyBusy) return;
+    setState((current) => ({ ...current, verifyBusy: true, error: null }));
+    void onVerifyChromeFlags()
+      .then((verified) => setState((current) => ({ ...current, verifyBusy: false, verified })))
+      .catch((error: unknown) =>
+        setState((current) => ({
+          ...current,
+          verifyBusy: false,
+          error: errorText(error, "Chrome's flags could not be checked."),
+        })),
+      );
+  };
+  return { state, relaunch, verify };
+}
+
+function verifyStatusText(verified: boolean | null): string {
+  return verified === false
+    ? "Not verified yet. Chrome is still missing a flag; open the pinned copy, then verify again."
+    : "Waiting for the new Chrome. Click Verify once it is open.";
+}
+
+function relaunchActionLabel(state: RelaunchRowState | undefined, verifying: boolean): string {
+  if (state?.busy) return "Relaunching\u2026";
+  if (state?.verifyBusy) return "Checking\u2026";
+  return verifying ? "Verify" : "Relaunch Chrome";
+}
+
+function relaunchRowDetail(
+  card: ReadinessCard,
+  state: RelaunchRowState | undefined,
+  platform: string,
+): ReactNode {
+  return (
+    <>
+      Relaunch Chrome with Graft's flags, then pin the copy it leaves behind.{" "}
+      <span className="setup-readiness-skip">{card.skipText}</span>
+      {state?.error && (
+        <span className="setup-readiness-skip" role="alert">
+          {state.error}
+        </span>
+      )}
+      {state?.guidanceShown && (
+        <span className="setup-readiness-skip" role="status">
+          {relaunchGuidanceText(platform)}
+        </span>
+      )}
+      {state?.guidanceShown &&
+        (state.verified === true ? (
+          <span className="setup-readiness-status" data-ready="true" role="status">
+            Verified
+          </span>
+        ) : (
+          <span className="setup-readiness-skip" role="status">
+            {verifyStatusText(state.verified)}
+          </span>
+        ))}
+    </>
+  );
+}
+
+/** The debugger-banner card with a daemon: one button, guidance after the run, then Verify. */
+function DebuggerRelaunchRow(props: {
+  card: ReadinessCard;
+  platform: string;
+  state: RelaunchRowState | undefined;
+  verifying: boolean;
+  onRelaunch(): void;
+  onVerify(): void;
+}): ReactElement {
+  const { card, state } = props;
+  return (
+    <ActionRow
+      label={cardLabel(card)}
+      detail={relaunchRowDetail(card, state, props.platform)}
+      action={relaunchActionLabel(state, props.verifying)}
+      tone="needs"
+      disabled={Boolean(state?.busy || state?.verifyBusy)}
+      onClick={() => (props.verifying ? props.onVerify() : props.onRelaunch())}
+    />
+  );
+}
+
+function copyCommandRow(card: ReadinessCard): ReactElement {
+  return (
+    <ActionRow
+      label={cardLabel(card)}
+      detail={cardDetail(card)}
+      action="Copy command"
+      tone="needs"
+      onClick={() => void copyTextToClipboard(card.command as string).catch(() => undefined)}
+    />
+  );
+}
+
 function ReadinessRow(props: {
   card: ReadinessCard;
   passwordManagerAutofill: boolean;
   backgroundMode: boolean;
   onPasswordManager(on: boolean): void;
   onBackground(on: boolean): void;
+  /** The daemon owns the permanent relaunch; absent on surfaces with no daemon link. */
+  onRelaunchChrome?: (() => Promise<ChromeRelaunchOutcome>) | undefined;
+  onVerifyChromeFlags?: (() => Promise<boolean>) | undefined;
+  platform: string;
+  relaunchState?: RelaunchRowState | undefined;
+  onRelaunch(): void;
+  onVerify(): void;
 }): ReactElement {
   const { card } = props;
   if (card.switchKey === "passwordManagerAutofill")
@@ -152,16 +314,18 @@ function ReadinessRow(props: {
         onChange={props.onBackground}
       />
     );
-  if (card.command)
+  if (card.command && card.key === "silent-debugger" && props.onRelaunchChrome)
     return (
-      <ActionRow
-        label={cardLabel(card)}
-        detail={cardDetail(card)}
-        action="Copy command"
-        tone="needs"
-        onClick={() => void copyTextToClipboard(card.command as string).catch(() => undefined)}
+      <DebuggerRelaunchRow
+        card={card}
+        platform={props.platform}
+        state={props.relaunchState}
+        verifying={Boolean(props.relaunchState?.guidanceShown && props.onVerifyChromeFlags)}
+        onRelaunch={props.onRelaunch}
+        onVerify={props.onVerify}
       />
     );
+  if (card.command) return copyCommandRow(card);
   return (
     <ValueRow
       label={card.title}
@@ -176,11 +340,19 @@ export function SetupReadinessSettings(props: {
   connected: boolean;
   missingChromeFlags?: readonly string[] | undefined;
   platform: string;
+  /** The daemon's permanent relaunch; when absent the card keeps its copy-command fallback. */
+  onRelaunchChrome?: (() => Promise<ChromeRelaunchOutcome>) | undefined;
+  onVerifyChromeFlags?: (() => Promise<boolean>) | undefined;
 }): ReactElement {
   const [passwordManagerAutofill, setPasswordManagerAutofill] = useAgentFlag(
     passwordManagerAutofillKey,
   );
   const [backgroundMode, setBackgroundMode] = useAgentFlag(backgroundModeKey, true);
+  const {
+    state: relaunchState,
+    relaunch: runRelaunch,
+    verify: runVerify,
+  } = useChromeRelaunch(props.onRelaunchChrome, props.onVerifyChromeFlags);
   const cards = setupReadinessCards({
     connected: props.connected,
     missingChromeFlags: props.missingChromeFlags,
@@ -188,6 +360,7 @@ export function SetupReadinessSettings(props: {
     passwordManagerAutofill,
     backgroundMode,
   });
+
   return (
     <SettingsGroup title="Setup & Chrome Readiness">
       {cards.map((card) => (
@@ -198,6 +371,12 @@ export function SetupReadinessSettings(props: {
           backgroundMode={backgroundMode}
           onPasswordManager={setPasswordManagerAutofill}
           onBackground={setBackgroundMode}
+          {...(props.onRelaunchChrome ? { onRelaunchChrome: props.onRelaunchChrome } : {})}
+          {...(props.onVerifyChromeFlags ? { onVerifyChromeFlags: props.onVerifyChromeFlags } : {})}
+          platform={props.platform}
+          relaunchState={relaunchState}
+          onRelaunch={runRelaunch}
+          onVerify={runVerify}
         />
       ))}
     </SettingsGroup>

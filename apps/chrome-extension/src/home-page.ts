@@ -9,6 +9,7 @@ import { PageReconnect } from "./page-reconnect.js";
 import { openNewChat } from "./new-chat-navigation.js";
 import { createElement } from "react";
 import {
+  DaemonUiRequestSchema,
   type ChatCatalogItemDto,
   type DaemonUiResponse,
   type PiModelCatalogDto,
@@ -123,12 +124,47 @@ async function undoActivity(entry: ActivityEntry): Promise<void> {
   }
 }
 
+/** Setup & Health's permanent relaunch: the daemon takes no parameters from here. */
+async function relaunchChrome(): Promise<"relaunched" | "already-running"> {
+  const result = await sendChromeCommand("chrome.relaunch");
+  if (result.kind !== "chrome.relaunched") throw new Error("Graft returned an unexpected answer.");
+  return result.status;
+}
+
+/** Setup & Health's Verify: re-runs the daemon's existing Chrome flags probe. */
+async function verifyChromeFlags(): Promise<boolean> {
+  const result = await sendChromeCommand("chrome.verify-flags");
+  if (result.kind !== "chrome.flags-verified")
+    throw new Error("Graft returned an unexpected answer.");
+  return result.verified;
+}
+
+async function sendChromeCommand(operation: "chrome.relaunch" | "chrome.verify-flags") {
+  if (!client) throw new Error("Graft is not connected.");
+  const requestId = crypto.randomUUID();
+  const after = client.send(
+    DaemonUiRequestSchema.parse({ kind: "command", requestId, operation, payload: {} }),
+  );
+  const response = await client.waitFor(
+    (message) =>
+      (message.kind === "command.completed" || message.kind === "command.failed") &&
+      message.requestId === requestId,
+    after,
+  );
+  if (response.kind === "command.failed") throw new Error(response.message);
+  if (response.kind !== "command.completed")
+    throw new Error("Graft returned an unexpected answer.");
+  return response.result;
+}
+
 function createView() {
   return createElement(NewTabHome, {
     developmentFixture: !__GRAFT_NATIVE_TRANSPORT__,
     connectionLabel,
     connected: client?.socket.readyState === WebSocket.OPEN && connectionLabel === "Connected",
     missingChromeFlags: client?.missingChromeFlags,
+    onRelaunchChrome: () => relaunchChrome(),
+    onVerifyChromeFlags: () => verifyChromeFlags(),
     chats,
     runningChatIds,
     needsChatIds,

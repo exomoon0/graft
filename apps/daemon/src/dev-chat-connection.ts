@@ -13,6 +13,7 @@ import {
   sendSubscriptionError,
   type LiveView,
 } from "./dev-chat-subscriptions.js";
+import type { ChromeFlagsProbe } from "./chrome-flags-probe.js";
 
 type BrowserContextAttachStatus = "attached" | "stale" | "lost" | "offline";
 
@@ -39,6 +40,7 @@ export function attachDevChatCommands(
   threadCoordination?: ThreadCoordinationService,
   handleExtra?: (candidate: unknown) => boolean,
   bindChat?: (chatId: string) => void,
+  chromeFlagsProbe?: ChromeFlagsProbe,
 ): void {
   const views = new Map<string, LiveView>();
   socket.on("message", (data: RawData, isBinary: boolean) => {
@@ -71,6 +73,7 @@ export function attachDevChatCommands(
         attachBrowserContext,
         threadCoordination,
         bindChat,
+        chromeFlagsProbe,
       );
       return;
     }

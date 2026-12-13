@@ -37,6 +37,8 @@ import {
   ChatControlsRequestSchema,
   ChatModelRequestSchema,
   ChatThinkingRequestSchema,
+  ChromeRelaunchRequestSchema,
+  ChromeVerifyFlagsRequestSchema,
 } from "./chat-session-requests.js";
 import {
   ManagementActionRequestSchema,
@@ -304,6 +306,8 @@ export const ChatCommandRequestSchema = z.discriminatedUnion("operation", [
   ChatControlsRequestSchema,
   ChatModelRequestSchema,
   ChatThinkingRequestSchema,
+  ChromeRelaunchRequestSchema,
+  ChromeVerifyFlagsRequestSchema,
   ChatAttachBrowserContextRequestSchema,
   ChatQueueRequestSchema,
   ChatQueueEditRequestSchema,

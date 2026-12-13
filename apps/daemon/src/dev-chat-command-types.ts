@@ -38,7 +38,9 @@ export type ReadCommandRequest = Extract<
       | "settings.blocked-sites"
       | "settings.form-profile"
       | "settings.sign-in"
-      | "settings.outside-context";
+      | "settings.outside-context"
+      | "chrome.relaunch"
+      | "chrome.verify-flags";
   }
 >;
 export type NonSubmitCommand = Exclude<

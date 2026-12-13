@@ -106,6 +106,29 @@ export const ChatModelRequestSchema = z
       .strict(),
   })
   .strict();
+/**
+ * Permanent Chrome relaunch with Graft's flags. The payload is deliberately empty:
+ * the daemon derives the flags and every path itself, never from the caller.
+ */
+export const ChromeRelaunchRequestSchema = z
+  .object({
+    kind: z.literal("command"),
+    requestId: RequestIdSchema,
+    operation: z.literal("chrome.relaunch"),
+    payload: z.object({}).strict(),
+  })
+  .strict();
+
+/** Re-runs the daemon's Chrome flags probe; the reply says whether every flag is present. */
+export const ChromeVerifyFlagsRequestSchema = z
+  .object({
+    kind: z.literal("command"),
+    requestId: RequestIdSchema,
+    operation: z.literal("chrome.verify-flags"),
+    payload: z.object({}).strict(),
+  })
+  .strict();
+
 export const ChatThinkingRequestSchema = z
   .object({
     kind: z.literal("command"),

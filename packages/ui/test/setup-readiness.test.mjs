@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SetupReadinessSettings, setupReadinessCards } from "../dist/setup-readiness.js";
+import {
+  SetupReadinessSettings,
+  relaunchGuidanceText,
+  setupReadinessCards,
+} from "../dist/setup-readiness.js";
 
 const store = new Map();
 globalThis.localStorage = {
@@ -89,4 +93,34 @@ test("the settings section renders every card with its live status", () => {
   assert.match(html, /data-ready="true"/);
   assert.match(html, /Local helper \(daemon\) connection/);
   assert.match(html, /graft doctor/);
+});
+
+test("with a daemon relaunch handler the debugger card offers one Relaunch Chrome button, not a copyable command", () => {
+  store.clear();
+  const html = renderToStaticMarkup(
+    createElement(SetupReadinessSettings, {
+      connected: true,
+      missingChromeFlags: ["--silent-debugger-extension-api"],
+      platform: "macOS",
+      onRelaunchChrome: async () => "relaunched",
+      onVerifyChromeFlags: async () => true,
+    }),
+  );
+  assert.match(html, /Relaunch Chrome/);
+  assert.doesNotMatch(html, /Copy command/);
+  // Guidance and Verify appear only after a successful relaunch, so neither shows yet.
+  assert.doesNotMatch(html, /pin this one/);
+  assert.doesNotMatch(html, />Verify</);
+});
+
+test("the post-relaunch guidance line is the platform's one-line pinning instruction", () => {
+  assert.equal(
+    relaunchGuidanceText("macOS"),
+    "Unpin the old Chrome from your Dock and pin this one (Right-click -> Options -> Keep in Dock), then click Verify.",
+  );
+  assert.equal(
+    relaunchGuidanceText("Windows"),
+    "Unpin old Chrome from Taskbar and pin this window, then click Verify.",
+  );
+  assert.match(relaunchGuidanceText("Linux"), /app list/);
 });

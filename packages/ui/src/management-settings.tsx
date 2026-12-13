@@ -80,6 +80,8 @@ export function SetupHealthSettings(props: ManagementSurfaceProps): ReactElement
           connected={connected}
           missingChromeFlags={props.missingChromeFlags}
           platform={platformName}
+          {...(props.onRelaunchChrome ? { onRelaunchChrome: props.onRelaunchChrome } : {})}
+          {...(props.onVerifyChromeFlags ? { onVerifyChromeFlags: props.onVerifyChromeFlags } : {})}
         />
         <HelperSettings connectionLabel={props.connectionLabel} />
         <MacLauncherCard platform={platformName} />
