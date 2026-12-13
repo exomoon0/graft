@@ -14,13 +14,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { browserRuntimePrimer } from "./browser-code-guidance.js";
 import { browserProfileGuard } from "./browser-profile-guard.js";
-import { idleWaitGuard } from "./idle-wait-guard.js";
 import { browserAbilitySearch } from "./browser-ability-search.js";
-import { signInCodeGuard } from "./sign-in-code-guard.js";
-import { leakedToolCallGuard } from "./leaked-tool-call-guard.js";
-import { emptyToolInputGuard } from "./empty-tool-input-guard.js";
-import { toolOutputSpill } from "./tool-output-spill.js";
-import { tieredCompaction } from "./context-compaction.js";
 import { untrustedOutputFrame } from "./untrusted-output-frame.js";
 import { decisionUsage } from "./decision-model.js";
 import { currentPermissionMode } from "./permission-mode-state.js";
@@ -71,12 +65,6 @@ export function createPiResourceLoader(input: {
     }),
     ...(input.browserGuidance ? [browserAbilitySearch()] : []),
     browserProfileGuard(input.workingDirectory),
-    signInCodeGuard(),
-    leakedToolCallGuard(),
-    emptyToolInputGuard(),
-    idleWaitGuard(),
-    toolOutputSpill(input.workingDirectory),
-    tieredCompaction(),
     untrustedOutputFrame(),
     decisionUsage(),
     ...(input.additionalFactories ?? []),
@@ -84,10 +72,14 @@ export function createPiResourceLoader(input: {
   return new DefaultResourceLoader({
     cwd: input.workingDirectory,
     agentDir: input.agentDirectory,
-    // Graft owns its whole tool surface: the user's own Pi extensions, packages, skills and
-    // prompts (~/.pi/agent) never load. Pi's core tools and Graft's built-in extensions do.
+    // Graft inherits the user's own Pi resources (~/.pi/agent skills, prompt templates,
+    // extensions and AGENTS.md) like a normal Pi session. Only the shell-`graft` skill,
+    // written for outside agents, is filtered out below; packages stay unresolved so a
+    // session start never triggers an npm/git install (see withoutPackages).
     settingsManager: withoutPackages(input.settingsManager),
-    ...builtinOnly(extensionFactories),
+    noExtensions: false,
+    noSkills: false,
+    noPromptTemplates: false,
     appendSystemPromptOverride: (base) => {
       const directive = permissionDirective(currentPermissionMode());
       return [
@@ -101,20 +93,6 @@ export function createPiResourceLoader(input: {
     skillsOverride: (base) => ({ ...base, skills: withoutOutsideAgentSkills(base.skills) }),
     extensionFactories,
   });
-}
-
-/** Only Graft's own extensions: the built-in ones still load by name, the user's do not. */
-function builtinOnly(factories: readonly InlineExtension[]) {
-  const builtin = factories
-    .filter((factory) => typeof factory !== "function" && factory.builtin === true)
-    .map((factory) => `builtin:${(factory as { name: string }).name}`);
-  return {
-    noExtensions: true,
-    additionalExtensionPaths: builtin,
-    noSkills: true,
-    noPromptTemplates: true,
-    noThemes: true,
-  };
 }
 
 /** The user's Pi packages stay unresolved (resolving one can install it from npm). */
