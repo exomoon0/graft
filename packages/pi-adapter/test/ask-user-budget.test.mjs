@@ -36,7 +36,7 @@ test("ask_user passes the capped wait to the dialog", async () => {
     select: async () => undefined,
     input: async () => undefined,
   };
-  const answer = await askUser(ui, { question: "Continue?" }, "/tmp", undefined, 1234);
+  const answer = await askUser(ui, { question: "Continue?" }, undefined, 1234);
   assert.deepEqual(answer, { answer: true });
   assert.deepEqual(seen, [1234]);
 });

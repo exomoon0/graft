@@ -169,8 +169,6 @@ export class ChatComposerController {
    */
   async typeForCamera(text: string): Promise<void> {
     const show = (value: string) => {
-      // An empty chat shows the start box (its "graft.home.seed" event), a running one the composer.
-      window.dispatchEvent(new CustomEvent("graft.home.seed", { detail: value }));
       this.editDraftInsertion = { id: ++this.editDraftId, text: value };
       this.onChange();
     };

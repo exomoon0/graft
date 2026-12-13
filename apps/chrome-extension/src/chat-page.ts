@@ -26,10 +26,6 @@ import {
   TranscriptModel,
   UI_BUILTIN_COMMANDS,
   WRONG_FOLLOW_UP,
-  PARKED_EVENT,
-  parkChat,
-  parkedChat,
-  unparkChat,
   type AnswerOffer,
 } from "@graft/ui";
 import {
@@ -218,26 +214,6 @@ const applyBrowserContextDraft = createBrowserContextDraftHandler({
     hasPendingSubmits: pendingSubmits.size > 0,
   }),
 });
-// Park: stop the run and keep the chat as paused; Resume sends the same request again later.
-window.addEventListener("graft.chat.park", (event) => {
-  if ((event as CustomEvent).detail?.chatId !== chatId) return;
-  parkChat(chatId, title, lastUserPrompt(transcript.rows));
-  composer.props().onStop();
-  render();
-});
-window.addEventListener(PARKED_EVENT, () => render());
-function lastUserPrompt(rows: readonly (typeof transcript.rows)[number][]): string {
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const row = rows[index];
-    if (row?.kind !== "entry" || row.entry.message?.role !== "user") continue;
-    return row.entry.message.content
-      .filter((block) => block.type === "text")
-      .map((block) => (block.type === "text" ? block.text : ""))
-      .join("")
-      .trim();
-  }
-  return "";
-}
 if (new URLSearchParams(location.search).get("host") === "panel")
   watchContextSite(
     () => composer.browserContextUrl,
@@ -280,11 +256,6 @@ function createView() {
     onNewChat: () => openNewChat(),
     onAnswerOffer: (offer: AnswerOffer) => void offerAnswer(offer),
     onAnswerWrong: () => void wrongAnswer(),
-    parked: parkedChat(chatId),
-    onResumeParked: (prompt: string) => {
-      unparkChat(chatId);
-      void composer.props().onSend(prompt, "followUp", []);
-    },
   });
 }
 

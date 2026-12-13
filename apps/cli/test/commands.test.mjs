@@ -90,8 +90,10 @@ async function mapped(home, origin) {
 test("help lists the core commands and every command keeps its own help", async () => {
   const commands = await run(process.execPath, [cli, "--help"]).then(({ stdout }) => stdout);
   // The launch surface is a short, curated list; the rest stay callable but unlisted.
-  for (const name of ["run", "otp", "map", "call", "abilities", "remix", "mcp"])
+  for (const name of ["run", "map", "call", "abilities", "mcp"])
     assert.match(commands, new RegExp(`\\b${name}\\b`), `${name} is missing`);
+  for (const name of ["tool", "otp", "remix"])
+    assert.doesNotMatch(commands, new RegExp(`^\\s+${name}\\s`, "m"), `${name} is not listed`);
   for (const name of CORE)
     assert.match(commands, new RegExp(`\\b${name}\\b`), `core command ${name} is missing`);
   for (const name of ["chats", "inbox", "personas", "twin"])
@@ -110,6 +112,14 @@ test("help groups commands, and every command has its own help", async () => {
     assert.match(single.stdout, /Usage: graft call/);
     const hidden = await graft(home, ["chats", "--help"]);
     assert.equal(hidden.code, 0, "a hidden command still has its own help");
+    for (const name of ["tool", "otp"]) {
+      const sub = await graft(home, [name, "--help"]);
+      assert.equal(sub.code, 0, `${name} still works when invoked directly`);
+      assert.match(sub.stdout, new RegExp(`Usage: graft ${name}`));
+    }
+    const remix = await graft(home, ["remix", "--help"]);
+    assert.equal(remix.code, 2, "remix is removed, not hidden");
+    assert.match(remix.stderr, /Unknown command 'remix'/);
     const unknown = await graft(home, ["nonsense"]);
     assert.equal(unknown.code, 2, "an unknown command is a usage error");
     assert.match(unknown.stderr, /Unknown command 'nonsense'/);

@@ -1,33 +1,15 @@
 import { installLinkBanner } from "./link-banner.js";
 import { teachSite } from "./teach-site.js";
 import { mirrorAgentTabView } from "./agent-tab-view.js";
-import { savePanelContext } from "./panel-prompt-handoff.js";
-import { startHomePrompt } from "./home-first-submit.js";
-import { saveInitialDisplay } from "./initial-chat-display.js";
 import { installChatStatusPublisher } from "./chat-tab-status.js";
 import { PageReconnect } from "./page-reconnect.js";
 import { openNewChat } from "./new-chat-navigation.js";
 import { createElement } from "react";
-import {
-  DaemonUiRequestSchema,
-  type ChatCatalogItemDto,
-  type DaemonUiResponse,
-  type PiModelCatalogDto,
-  PiModelCatalogSchema,
-  PiAttachmentSchema,
-} from "@graft/protocol";
-import {
-  mountGraftUi,
-  NewTabHome,
-  seedHomeQuery,
-  type ComposerModel,
-  type ComposerAttachment,
-} from "@graft/ui";
+import { DaemonUiRequestSchema, type ChatCatalogItemDto } from "@graft/protocol";
+import { mountGraftUi, NewTabHome } from "@graft/ui";
 import { followPrivacy } from "./home-privacy.js";
 import { markActivityUndone, type ActivityEntry } from "@graft/ui";
-import { readComposerAttachment } from "./chat-composer-attachments.js";
 import { sendComposerCommand } from "./composer-command.js";
-import { ModelSignIn } from "./model-sign-in.js";
 import { HomeModelAccounts } from "./home-model-accounts.js";
 import { applyStoredTheme } from "./theme-preferences.js";
 import type { UiClient } from "./ui-client-core.js";
@@ -35,45 +17,28 @@ import { connectPage, connectionErrorMessage } from "./ui-connection.js";
 import { sidePanelSelectionKey } from "./sidebar-selection.js";
 import { HomeCatalogController } from "./home-catalog-controller.js";
 import { HomeBlockedSites } from "./home-blocked-sites.js";
-import { HomeFormProfile } from "./home-form-profile.js";
 import { HomeOutsideContext } from "./home-outside-context.js";
 import { HomeManagementController } from "./home-management-controller.js";
 import { createManagementClient } from "./management-client.js";
-import { historySuggestions as readHistorySuggestions } from "./home-history.js";
 
 const root = requiredElement("root");
 const inPanel = new URL(location.href).searchParams.get("host") === "panel";
 if (inPanel) document.body.dataset.host = "panel";
-const PANEL_SEED_KEY = "graftPanelSeed";
-const PANEL_RUN_KEY = "graftPanelRun";
 void applyStoredTheme();
 installChatStatusPublisher();
-void readHistorySuggestions().then((list) => {
-  historySuggestions = list;
-  render();
-});
 let client: UiClient | undefined;
 const privacy = followPrivacy(() => render());
 let chats: ChatCatalogItemDto[] = [];
-let modelCatalog: PiModelCatalogDto | null = null;
 let connectionLabel = "Starting";
 let errorMessage = "";
 let runningChatIds: ReadonlySet<string> = new Set();
-let historySuggestions: readonly string[] = [];
 let needsChatIds: ReadonlySet<string> = new Set();
 let openChatIds: ReadonlySet<string> = new Set();
 let updateUi: ((view: ReturnType<typeof createView>) => void) | undefined;
-const modelSignIn = new ModelSignIn(
-  async () => {
-    await loadModelCatalog();
-    return Boolean(modelCatalog?.models.length);
-  },
-  () => render(),
-);
 const modelAccounts = new HomeModelAccounts(
   (request) => sendComposerCommand(client, request),
   () => render(),
-  () => void loadModelCatalog(),
+  () => undefined,
 );
 const catalog = new HomeCatalogController({
   client: () => client,
@@ -89,11 +54,6 @@ const management = new HomeManagementController(
   createManagementClient(__GRAFT_NATIVE_TRANSPORT__, () => client),
 );
 const blockedSites = new HomeBlockedSites({
-  client: () => client,
-  onChange: render,
-  onError: showError,
-});
-const formProfile = new HomeFormProfile({
   client: () => client,
   onChange: render,
   onError: showError,
@@ -161,17 +121,12 @@ function createView() {
   return createElement(NewTabHome, {
     developmentFixture: !__GRAFT_NATIVE_TRANSPORT__,
     connectionLabel,
-    connected: client?.socket.readyState === WebSocket.OPEN && connectionLabel === "Connected",
     missingChromeFlags: client?.missingChromeFlags,
     onRelaunchChrome: () => relaunchChrome(),
     onVerifyChromeFlags: () => verifyChromeFlags(),
     chats,
     runningChatIds,
     needsChatIds,
-    modelCatalog,
-    modelLogin: modelSignIn.state,
-    onConnectModel: () => void modelSignIn.open(),
-    historySuggestions,
     modelAccounts: modelAccounts.viewProps(),
     openChatIds,
     catalogOpen: catalog.open,
@@ -182,16 +137,9 @@ function createView() {
     searchWarnings: catalog.searchWarnings,
     error: errorMessage,
     onDismissError: clearError,
-    onAsk: (
-      query: string,
-      model: ComposerModel,
-      thinkingLevel: string,
-      attachments?: readonly ComposerAttachment[],
-    ) => void askGraft(query, model, thinkingLevel, attachments),
-    onReadAttachments: (files: readonly File[]) => Promise.all(files.map(readComposerAttachment)),
     onNewChat: () => (inPanel ? openNewChat() : void showInPanel("")),
     onOpenChat: (chatId: string) => void openChat(chatId),
-    onSuggest: (example: string) => void showInPanel("", example),
+    onSuggest: () => void showInPanel(""),
     onTeachSite: (host: string) => void teachSite(host),
     onUndoActivity: (entry: ActivityEntry) => void undoActivity(entry),
     onCatalog: () => catalog.show(),
@@ -205,7 +153,6 @@ function createView() {
     blockedSites: blockedSites.sites,
     onBlockedSiteAdd: (site: string) => void blockedSites.add(site),
     onBlockedSiteRemove: (site: string) => void blockedSites.remove(site),
-    ...formProfile.viewProps(),
     outsideContext: outsideContext.enabled,
     privacy: privacy(),
     onOutsideContext: (enabled: boolean) => void outsideContext.set(enabled),
@@ -221,7 +168,6 @@ function render(): void {
 if (new URL(location.href).searchParams.get("embedded") === "1")
   document.body.dataset.embedded = "true";
 render();
-void restoreModelCatalog();
 if (!inPanel) void watchRunningChats();
 const reconnect = new PageReconnect(start, (message) => {
   connectionLabel = "Reconnecting";
@@ -247,9 +193,7 @@ async function start(): Promise<void> {
   await Promise.all([
     management.readPreferences(),
     refreshHome(),
-    loadModelCatalog(),
     blockedSites.load(),
-    formProfile.load(),
     outsideContext.load(),
   ]);
   const selectedChat = new URL(location.href).searchParams.get("chatId");
@@ -265,30 +209,6 @@ async function refreshHome(): Promise<void> {
   render();
 }
 
-async function askGraft(
-  text: string,
-  model: ComposerModel,
-  thinkingLevel: string,
-  attachments: readonly ComposerAttachment[] = [],
-): Promise<void> {
-  const activeClient = client;
-  if (!activeClient || !text) return;
-  try {
-    const files = attachments.map((file) => PiAttachmentSchema.parse(file));
-    const chatId = await startHomePrompt(activeClient, {
-      text,
-      model: { provider: model.provider, id: model.id },
-      thinkingLevel,
-      attachments: files,
-    });
-    saveInitialDisplay(chatId, { text, model, thinkingLevel });
-    if (inPanel) await savePanelContext(chatId);
-    await openChatInCurrentTab(chatId);
-  } catch (error) {
-    showError(toMessage(error));
-  }
-}
-
 async function openChat(chatId: string): Promise<void> {
   try {
     await openChatInCurrentTab(chatId);
@@ -297,7 +217,7 @@ async function openChat(chatId: string): Promise<void> {
   }
 }
 
-/** The panel's idle canvas swaps itself for the chat; Manage shows the chat in the side panel. */
+/** In the panel frame the parent swaps to the chat; as a tab, Manage shows it in the side panel. */
 async function openChatInCurrentTab(chatId: string): Promise<void> {
   if (inPanel) {
     window.parent.postMessage({ kind: "graft.select-chat", chatId }, location.origin);
@@ -306,62 +226,20 @@ async function openChatInCurrentTab(chatId: string): Promise<void> {
   await showInPanel(chatId);
 }
 
-// Manage has no chat of its own: chats, new chats and "Try it" examples open in the side panel.
+// Manage has no chat of its own: chats and new chats open in the side panel.
 // sidePanel.open needs the click's user gesture, so it goes first, before anything awaits.
 let windowId: number | undefined;
 void chrome.windows.getCurrent().then(
   (current) => (windowId = current.id),
   () => undefined,
 );
-async function showInPanel(chatId: string, seed?: string): Promise<void> {
+async function showInPanel(chatId: string): Promise<void> {
   if (windowId === undefined) return;
   const opened = chrome.sidePanel.open({ windowId });
   await chrome.storage.session.set({
     [sidePanelSelectionKey(windowId)]: chatId,
-    ...(seed ? { [PANEL_SEED_KEY]: seed } : {}),
   });
   await opened;
-}
-
-/** In the panel, an example Manage sent lands in the ask box, ready to send. */
-function followPanelSeed(): void {
-  const take = async (): Promise<void> => {
-    const stored = await chrome.storage.session.get([PANEL_SEED_KEY, PANEL_RUN_KEY]);
-    const text = stored[PANEL_SEED_KEY];
-    if (typeof text !== "string" || !text) return;
-    const run = stored[PANEL_RUN_KEY] === true;
-    await chrome.storage.session.remove([PANEL_SEED_KEY, PANEL_RUN_KEY]);
-    seedHomeQuery(text);
-    if (run) window.dispatchEvent(new CustomEvent("graft.home.run", { detail: text }));
-  };
-  void take().catch(() => undefined);
-  chrome.storage.session.onChanged.addListener((changes) => {
-    if (changes[PANEL_SEED_KEY]?.newValue) void take().catch(() => undefined);
-  });
-}
-if (inPanel) followPanelSeed();
-
-async function loadModelCatalog(): Promise<void> {
-  const activeClient = client;
-  if (!activeClient) return;
-  try {
-    const requestId = crypto.randomUUID();
-    const after = activeClient.send({
-      kind: "command",
-      requestId,
-      operation: "chat.model-catalog",
-      payload: {},
-    });
-    const response = await activeClient.waitFor(isCommandResponse(requestId), after);
-    if (response.kind === "command.failed") throw new Error(response.message);
-    if (response.kind !== "command.completed" || response.result.kind !== "chat.model-catalog")
-      throw new Error("Pi did not return its model catalog.");
-    modelCatalog = response.result.catalog;
-    void chrome.storage.local.set({ graftModelCatalog: modelCatalog });
-    render();
-  } catch (error) {
-    showError(`Pi model settings unavailable · ${toMessage(error)}`);
-  }
 }
 
 async function getOpenChatIds(): Promise<Set<string>> {
@@ -412,13 +290,6 @@ async function watchRunningChats(): Promise<void> {
   await read().catch(() => undefined);
 }
 
-function isCommandResponse(requestId: string) {
-  return (
-    message: DaemonUiResponse,
-  ): message is Extract<DaemonUiResponse, { kind: "command.completed" | "command.failed" }> =>
-    (message.kind === "command.completed" || message.kind === "command.failed") &&
-    message.requestId === requestId;
-}
 function showError(message: string): void {
   errorMessage = message;
   render();
@@ -434,21 +305,6 @@ function requiredElement(id: string): HTMLElement {
   const element = document.getElementById(id);
   if (!element) throw new Error(`Missing New Tab root: ${id}`);
   return element;
-}
-
-async function restoreModelCatalog(): Promise<void> {
-  try {
-    const stored = await chrome.storage.local.get("graftModelCatalog");
-    if (!modelCatalog && stored.graftModelCatalog) {
-      const parsed = PiModelCatalogSchema.safeParse(stored.graftModelCatalog);
-      if (parsed.success) {
-        modelCatalog = parsed.data;
-        render();
-      }
-    }
-  } catch {
-    /* Fresh daemon catalog remains authoritative. */
-  }
 }
 
 mirrorAgentTabView();

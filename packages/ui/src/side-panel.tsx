@@ -9,8 +9,6 @@ export interface SidePanelChat extends Pick<ChatCatalogItemDto, "chatId" | "titl
   running?: boolean;
   /** The run waits on the user. */
   waiting?: boolean;
-  /** The user parked this chat; it stays here until Resume. */
-  parked?: boolean;
 }
 
 export interface SidePanelProps {
@@ -152,17 +150,9 @@ function PanelHeader({
 /** The selected chat's live state, in one crisp word. Nothing shows for an idle chat. */
 function ChatState({ props }: { props: SidePanelProps }): ReactElement | null {
   const chat = props.chats.find((item) => item.chatId === props.selectedChatId);
-  const word = !chat
-    ? ""
-    : chat.parked
-      ? "Parked"
-      : chat.waiting
-        ? "Waiting for you"
-        : chat.running
-          ? "Working"
-          : "";
+  const word = !chat ? "" : chat.waiting ? "Waiting for you" : chat.running ? "Working" : "";
   if (!word) return null;
-  const kind = chat?.parked ? "parked" : chat?.waiting ? "waiting" : "working";
+  const kind = chat?.waiting ? "waiting" : "working";
   return (
     <span className="panel-chat-state" data-kind={kind} role="status">
       {word}
@@ -334,7 +324,6 @@ function PickerOptions({
 }
 
 function chatStateWord(chat: SidePanelChat): string {
-  if (chat.parked) return "Parked";
   if (chat.waiting) return "Waiting";
   if (chat.running) return "Working";
   return "";

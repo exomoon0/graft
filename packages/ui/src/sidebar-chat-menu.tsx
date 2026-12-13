@@ -4,7 +4,7 @@ import { copyTextToClipboard } from "./clipboard.js";
 import { SidebarIcon } from "./sidebar-icons.js";
 import { requestProject } from "./project-requests.js";
 
-/** One chat's menu: its link, parking it, and the project it lives in. */
+/** One chat's menu: its link and the project it lives in. */
 export function SidebarChatMenu({
   chatId,
   projectId,
@@ -42,10 +42,6 @@ export function SidebarChatMenu({
         <MenuContent
           copyLabel={copyLabel}
           onCopy={() => void copyChatLink(chatId, setCopyLabel)}
-          onPark={() => {
-            window.dispatchEvent(new CustomEvent("graft.chat.park", { detail: { chatId } }));
-            menu.current?.hidePopover();
-          }}
           projectId={projectId ?? null}
           projects={projects}
           moved={moved}
@@ -59,7 +55,6 @@ export function SidebarChatMenu({
 function MenuContent({
   copyLabel,
   onCopy,
-  onPark,
   projectId,
   projects,
   moved,
@@ -67,7 +62,6 @@ function MenuContent({
 }: {
   copyLabel: string;
   onCopy(): void;
-  onPark(): void;
   projectId: string | null;
   projects: readonly ProjectDto[];
   moved: string | null;
@@ -78,9 +72,6 @@ function MenuContent({
       <button type="button" onClick={onCopy}>
         <SidebarIcon kind="copy" />
         {copyLabel}
-      </button>
-      <button type="button" onClick={onPark}>
-        Park chat
       </button>
       {projects.length > 0 && (
         <>

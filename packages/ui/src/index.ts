@@ -6,7 +6,6 @@ export {
   snapshotTurns,
   snapshotFileName,
 } from "./chat-snapshot.js";
-export { SnapshotShareButton } from "./snapshot-share.js";
 export { FirstRunSetup, MacLauncherCard, setupChecks, type SetupCheck } from "./first-run-setup.js";
 export {
   SetupReadinessSettings,
@@ -26,14 +25,6 @@ export {
   writePermissionMode,
 } from "./permission-mode-control.js";
 export { requestProject, newProjectChat } from "./project-requests.js";
-export {
-  PARKED_EVENT,
-  parkedChat,
-  parkedChats,
-  parkChat,
-  unparkChat,
-  type ParkedChat,
-} from "./chat-parking.js";
 export {
   ChatStatusLine,
   transcriptSpend,
@@ -138,7 +129,6 @@ export { formatReceipt, pickReceipt, RECEIPT_PRIORITY } from "./answer-receipt.j
 export { hashRoute, parseHashRoute } from "./manage-route.js";
 export { MANAGE_NAV } from "./manage-nav.js";
 export { WELCOME_EXAMPLES } from "./new-user-welcome.js";
-export { seedHomeQuery } from "./home-start.js";
 export {
   ACTIVITY_LOG_KEY,
   logApiWrites,
@@ -154,7 +144,6 @@ export {
   type PrivacySettingsProps,
   type PrivacyState,
 } from "./privacy-settings.js";
-export { FormsSettings, fieldLabel, type FormField } from "./forms-settings.js";
 export {
   backgroundModeKey,
   passwordManagerAutofillKey,

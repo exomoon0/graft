@@ -5,14 +5,6 @@ interface InitialDisplay {
   model: ComposerModel;
   thinkingLevel: string;
 }
-export function saveInitialDisplay(chatId: string, value: InitialDisplay): void {
-  const pages = sessionStorage.getItem("graft-context-pages:draft");
-  if (pages) {
-    sessionStorage.setItem("graft-context-pages:" + chatId, pages);
-    sessionStorage.removeItem("graft-context-pages:draft");
-  }
-  sessionStorage.setItem("graft-initial-display:" + chatId, JSON.stringify(value));
-}
 export class InitialChatDisplay {
   private value: InitialDisplay | null = null;
   constructor(private readonly chatId: string) {

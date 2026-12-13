@@ -1,14 +1,10 @@
 import { CommandPalette, type PaletteItem } from "./command-palette.js";
 import type { PrivacySettingsProps } from "./privacy-settings.js";
-import type { ModelLoginState } from "./connect-model-card.js";
 import { useEffect, useState, type ReactElement, type ReactNode, useMemo } from "react";
 import { usePageTitle } from "./page-title.js";
 import type { ChatCatalogItemDto } from "@graft/protocol";
 import { HomeCatalog } from "./home-catalog.js";
 import type { ManagementSnapshotDto } from "@graft/protocol";
-import type { PiModelCatalogDto } from "@graft/protocol";
-import type { ComposerModel, ComposerAttachment } from "./chat-composer.js";
-import { HomeStart } from "./home-start.js";
 import { ManagementSurface } from "./management-surface.js";
 import type { ManagementActionName, ManagementSection } from "./management-types.js";
 import { ActivityPanel } from "./activity-panel.js";
@@ -16,7 +12,6 @@ import { type ActivityEntry, useActivityLog } from "./activity-log.js";
 import { hashRoute } from "./manage-route.js";
 import { ModelAccounts } from "./model-accounts.js";
 import { Segmented } from "./segmented.js";
-import { FormsSettings, type FormField } from "./forms-settings.js";
 import type { ModelAccountsProps } from "./model-accounts-types.js";
 import { AdvancedSettings } from "./advanced-settings.js";
 import { MANAGE_NAV, viewFromRoute, type ManageView } from "./manage-nav.js";
@@ -24,19 +19,11 @@ import { MANAGE_NAV, viewFromRoute, type ManageView } from "./manage-nav.js";
 export interface NewTabHomeProps {
   developmentFixture: boolean;
   connectionLabel: string;
-  connected?: boolean;
   missingChromeFlags?: readonly string[] | undefined;
   chats: readonly ChatCatalogItemDto[];
   /** Chats whose agent is working right now, and chats waiting on the user (the Chats page). */
   runningChatIds?: ReadonlySet<string>;
   needsChatIds?: ReadonlySet<string>;
-  modelCatalog: PiModelCatalogDto | null;
-  /** Sign-in progress for "Connect a model". */
-  modelLogin?: ModelLoginState;
-  /** Opens the model sign-in page (every provider Pi supports). */
-  onConnectModel?(): void;
-  /** First-run suggestions drawn from the user's own history, when they allowed it. */
-  historySuggestions?: readonly string[];
   /** Providers & API Keys: sign-ins, API keys and the default model. */
   modelAccounts?: ModelAccountsProps;
   openChatIds: ReadonlySet<string>;
@@ -48,16 +35,9 @@ export interface NewTabHomeProps {
   searchWarnings: number;
   error: string;
   onDismissError?(): void;
-  onAsk(
-    query: string,
-    model: ComposerModel,
-    thinkingLevel: string,
-    attachments?: readonly ComposerAttachment[],
-  ): void;
-  onReadAttachments?(files: readonly File[]): Promise<ComposerAttachment[]>;
   onNewChat(): void;
   onOpenChat(chatId: string): void;
-  /** Puts an example in the side panel's ask box (Manage has no composer of its own). */
+  /** Opens the side panel so the example can be tried there (Manage has no composer of its own). */
   onSuggest?(example: string): void;
   /** Manage → Sites → Teach Graft: opens the site and starts the Teach recorder there. */
   onTeachSite?(host: string): void;
@@ -94,11 +74,6 @@ export interface NewTabHomeProps {
   blockedSites?: readonly string[];
   onBlockedSiteAdd?(site: string): void;
   onBlockedSiteRemove?(site: string): void;
-  /** Autofill & Sign-in: the form profile, its last refusal, and the user's edits. */
-  formProfile?: readonly FormField[];
-  formProfileRefused?: string;
-  onFormFieldSave?(field: string, value: string): void;
-  onFormFieldRemove?(field: string): void;
   privacy?: PrivacySettingsProps;
   /** Outside agents may see the user's open tabs (opt-in, stored by the daemon). */
   outsideContext?: boolean;
@@ -124,30 +99,12 @@ function useHashNavigation(onRoute: (view: ManageView) => void): void {
   }, []);
 }
 
-function inPanel(): boolean {
-  return new URLSearchParams(globalThis.location?.search ?? "").get("host") === "panel";
-}
-
 /**
- * `home.html` is two things: inside the side panel (`?host=panel`) it is the idle canvas, one
- * calm composer; as a tab it is Manage, one sidebar and the page it picks. No landing page.
+ * `home.html` is Manage: one sidebar and the page it picks (Sites when no route names one).
+ * There is no composer here; chats live in the side panel (the orb's surface).
  */
 export function NewTabHome(props: NewTabHomeProps): ReactElement {
-  if (inPanel()) return <PanelIdle props={props} />;
   return <ManageHome props={props} />;
-}
-
-function PanelIdle({ props }: { props: NewTabHomeProps }): ReactElement {
-  usePageTitle("New chat");
-  return (
-    <main className="home-main" data-screen="new-tab">
-      <span id="home-connection" hidden>
-        {props.connectionLabel}
-      </span>
-      <HomeStart props={props} />
-      <HomeError props={props} />
-    </main>
-  );
 }
 
 function ManageHome({ props }: { props: NewTabHomeProps }): ReactElement {
@@ -290,20 +247,11 @@ function ChatsPage({
   );
 }
 
-/**
- * Browser & Privacy: how Graft runs in this browser, and My Details (the personal fields it
- * fills forms with) folded in below — both are about this browser and what leaves it.
- */
+/** Browser & Privacy: how Graft runs in this browser and what leaves it. */
 function BrowserPage({ props }: { props: NewTabHomeProps }): ReactElement {
   return (
     <SectionPage title="Browser & Privacy">
       <Management props={props} section="browser" subsection />
-      <FormsSettings
-        fields={props.formProfile ?? []}
-        refused={props.formProfileRefused}
-        onSave={(field, value) => props.onFormFieldSave?.(field, value)}
-        onRemove={(field) => props.onFormFieldRemove?.(field)}
-      />
     </SectionPage>
   );
 }
