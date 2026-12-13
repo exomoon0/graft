@@ -188,8 +188,9 @@ export async function spaceWindow(
   ).catch(() => open(1280, 900));
   if (!created?.id) throw new Error("TARGET_LOST");
   noteSpace(chatId, "window", created.id);
-  if (userWindow !== undefined)
-    await chrome.windows.update(userWindow, { focused: true }).catch(() => undefined);
+  // Never refocus the user's window here: windows.update({focused:true}) activates the whole
+  // browser app, so a background space would steal the screen from whatever app is in front.
+  // The new window opens unfocused (above) and the user's window keeps whatever focus it had.
   const freshTabId = created.tabs?.[0]?.id;
   return { windowId: created.id, ...(freshTabId !== undefined ? { freshTabId } : {}) };
 }
