@@ -33,6 +33,33 @@ export interface SignInFields {
   autofill?: boolean;
 }
 
+/**
+ * Word-boundary OTP detection: tokenise on separators and camelCase, so "barcode", "decode" or
+ * a login field whose name merely contains the letters never reads as a code field. Runs in the
+ * page (injected into SCAN) and is unit-tested here on the same function.
+ */
+export function isCodeFieldText(wordsText: string, nameIdText: string): boolean {
+  const toks = (s: string) =>
+    String(s || "")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+  const t = toks(wordsText);
+  const idt = toks(nameIdText);
+  return (
+    (t.includes("otp") ||
+      t.includes("totp") ||
+      t.includes("2fa") ||
+      t.includes("mfa") ||
+      t.includes("passcode") ||
+      t.includes("code") ||
+      t.includes("verify") ||
+      t.includes("verification")) &&
+    !idt.some((w) => ["user", "username", "email", "login", "phone", "mobile"].includes(w))
+  );
+}
+
 /** Marks the visible username, password, one-time-code field and submit button. */
 const SCAN = `(() => {
   const mark = ${JSON.stringify(MARK)};
@@ -44,10 +71,12 @@ const SCAN = `(() => {
     return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && !el.disabled && !el.readOnly;
   };
   const words = (el) => [el.name, el.id, el.placeholder, el.getAttribute("aria-label"), el.autocomplete].join(" ");
+  const isCodeFieldText = ${isCodeFieldText.toString()};
+  const codeTok = (el) => isCodeFieldText(words(el), el.name + " " + el.id);
   const inputs = all("input").filter(shown);
   const password = inputs.find((el) => el.type === "password" && !/new-password/.test(el.autocomplete));
   let code = inputs.find((el) => el !== password && !el.hasAttribute("${AUTOFILL_SUPPRESSED_ATTR}") && ["text", "tel", "number", ""].includes(el.type) &&
-    (/one-time-code/.test(el.autocomplete) || (/otp|totp|2fa|mfa|verif|passcode|security.?code|auth.?code/i.test(words(el)) && !/user|email|login|phone|mobile/i.test(el.name + el.id))));
+    (/one-time-code/.test(el.autocomplete) || codeTok(el)));
   const single = (el) => ["text", "tel", "number", ""].includes(el.type) && Number(el.maxLength) === 1;
   const boxes = inputs.filter(single);
   const codeBoxes = boxes.length >= 4 && boxes.length <= 8 && boxes.every((el) => el.closest("form") === boxes[0].closest("form")) ? boxes : [];

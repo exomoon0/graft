@@ -257,6 +257,7 @@ async function runWithBrowserDebugger<T>(
         "TARGET_BLOCKED",
         "NOT_EDITABLE",
         "INPUT_FAILED",
+        "INPUT_NOT_APPLIED",
         "INVALID_TARGET",
         "TIMEOUT",
       ].includes(code)

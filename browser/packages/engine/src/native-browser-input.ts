@@ -21,6 +21,7 @@ import {
 } from "./evidence/dialogs.js";
 import { showAgentCursor, showAgentKeys, type CursorUpdate } from "./native-browser-cursor.js";
 import {
+  cardSecretInForeignFrame,
   fillTextNode,
   isStaleBeforeInsert,
   nodeState,
@@ -64,7 +65,12 @@ import {
   screenshotPoint,
   observeSemantic,
 } from "./native-browser-observation.js";
-import { type AxRef, BrowserActionError, drivablePage } from "./native-browser-common.js";
+import {
+  type AxRef,
+  BrowserActionError,
+  InputNotAppliedError,
+  drivablePage,
+} from "./native-browser-common.js";
 import {
   elementQuery,
   expectedValue,
@@ -141,6 +147,15 @@ export async function fillNode(
   // can move focus into a replacement input there. Graft fills tabs the user is not looking at,
   // so emulate focus for the fill or the value lands in an input we never measured.
   return withFocusEmulation(debuggee.tabId, async () => {
+    // Card secrets are host-only: never typed into a cross-origin iframe, whatever asked.
+    // Non-secret billing fields in the same iframe are unaffected.
+    if (
+      await onNode<boolean>(debuggee, id, cardSecretInForeignFrame).catch(() => false)
+    )
+      throw new BrowserActionError(
+        "CARD_SECRET_FRAME_REFUSED",
+        "This field is a card secret (number, security code or expiry) inside another site's frame: card details are only ever typed in the top page, never into an iframe. Non-secret billing fields (name, address, country, postal code) can still be filled there.",
+      );
     // A page script that refills a credential field on focus can make a planted value look like one
     // the user typed. Clear the field (a re-fill of the same password is legitimate), focus it so
     // any focus handler runs, then re-read: a non-empty value now was planted, so refuse and never
@@ -170,6 +185,10 @@ export async function fillNode(
       if (options.vault !== false) await noteVaultFill(debuggee, id).catch(() => undefined);
       return { via: "native-setter" };
     }
+    if (native === "INPUT_NOT_APPLIED")
+      throw new InputNotAppliedError(
+        "The control did not accept the value (its previous value was restored): nothing was applied. Inspect the field before retrying.",
+      );
     if (native !== "text") throw new Error(native);
     const typed = await fillTextNode(debuggee, id, value, { pace: options.pace === true });
     if (options.vault !== false) await noteVaultFill(debuggee, id).catch(() => undefined);
@@ -201,7 +220,7 @@ function setNativeValue(this: HTMLInputElement | HTMLSelectElement, value: strin
     setter?.call(this, value);
     if (this.value !== value) {
       setter?.call(this, before);
-      return "INPUT_FAILED";
+      return "INPUT_NOT_APPLIED";
     }
   } else return "text";
   this.dispatchEvent(new Event("input", { bubbles: true }));

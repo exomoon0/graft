@@ -1,6 +1,6 @@
 import { evalIsolated, resolveNodeIsolated } from "./cdp/isolated-world.js";
 import { send } from "./cdp/send.js";
-import { BrowserActionError } from "./native-browser-common.js";
+import { InputNotAppliedError } from "./native-browser-common.js";
 import { humanType, paceKey } from "./native-browser-human-input.js";
 
 /** What a filled field holds now: the readback a fill or paste rests on. */
@@ -306,6 +306,62 @@ function focusedInput() {
   );
 }
 
+/**
+ * A card-secret field by its words (token-wise): card number, security code, CVV/CVC, expiry.
+ * Non-secret billing words (name, address, country, postal code) never match.
+ */
+export function isCardSecretFieldText(text: string): boolean {
+  if (/(^|[\s-])cc-(number|csc|exp)([\s-]|$)/i.test(text)) return true;
+  const tokens = text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const has = (...words: string[]) => words.some((word) => tokens.includes(word));
+  if (has("cvv", "cvc")) return true;
+  if (has("card") && has("number", "holder", "expiry", "expiration", "security")) return true;
+  if (has("security") && has("code")) return true;
+  if (has("expiry", "expiration") && has("date", "card")) return true;
+  return false;
+}
+
+/**
+ * Runs in the field's frame: a card-secret field in a cross-origin iframe. Card secrets are
+ * host-only — they are never typed into another origin's frame, however the fill arrived.
+ * Reading the top frame's hostname throws across origins, which is itself the signal.
+ */
+export function cardSecretInForeignFrame(this: HTMLElement): boolean {
+  // Self-contained mirror of isCardSecretFieldText: onNode sends this function by source.
+  const el = this as HTMLInputElement;
+  const text = [
+    el.name,
+    el.id,
+    el.placeholder,
+    el.getAttribute("aria-label"),
+    el.autocomplete,
+  ].join(" ");
+  const tokens = text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const has = (...words: string[]) => words.some((word) => tokens.includes(word));
+  const secret =
+    /(^|[\s-])cc-(number|csc|exp)([\s-]|$)/i.test(text) ||
+    has("cvv", "cvc") ||
+    (has("card") && has("number", "holder", "expiry", "expiration", "security")) ||
+    (has("security") && has("code")) ||
+    (has("expiry", "expiration") && has("date", "card"));
+  if (!secret) return false;
+  const win = el.ownerDocument.defaultView;
+  if (!win || win === win.top) return false;
+  try {
+    return win.top.location.hostname !== win.location.hostname;
+  } catch {
+    return true;
+  }
+}
+
 /** Fills a text control and returns the value it read back, or undefined when it could not. */
 /** A STALE_REF raised before any text went in: the fill may safely resolve again and retry. */
 export function staleBeforeInsert(): Error & { beforeInsert: true } {
@@ -382,9 +438,8 @@ export async function fillTextNode(
       if (after !== undefined)
         return { readback: after, via: replace === pasteText ? "paste" : "insertText" };
     }
-    throw new BrowserActionError(
-      "INPUT_FAILED",
-      "The focused input did not retain the requested value. Inspect it before continuing.",
+    throw new InputNotAppliedError(
+      "The focused input did not retain the requested value: nothing was applied. Inspect the field before retrying.",
     );
   } finally {
     await send(

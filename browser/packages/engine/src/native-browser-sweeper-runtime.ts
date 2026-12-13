@@ -27,6 +27,8 @@ export interface SweepResult {
   kind?: string;
   label?: string;
   reason?: string;
+  /** A re-scan after clicking found nothing covering left. */
+  verified?: boolean;
 }
 
 /** The user's sweeper preference: on unless they turned it off. */
@@ -41,9 +43,12 @@ export async function sweeperOn(): Promise<boolean> {
 /** The control and point to click on this tab, or why nothing should be clicked. */
 export function sweepPlan(
   scan: ScanAnswer | null,
-  options: { enabled: boolean; text?: string },
+  options: { enabled: boolean; text?: string; tried?: readonly string[] },
 ): SweepResult {
-  const controls = Array.isArray(scan?.controls) ? scan.controls : [];
+  const tried = new Set(options.tried ?? []);
+  const controls = (Array.isArray(scan?.controls) ? scan.controls : []).filter(
+    (control) => !tried.has(control.label),
+  );
   const text = options.text ?? scan?.kindText;
   const kind = obstructionKind(text ?? "");
   const decision = sweepDecision({
@@ -88,21 +93,32 @@ export async function sweepObstructions(tabId: number): Promise<SweepResult> {
   const last = sweptAt.get(tabId) ?? 0;
   if (Date.now() - last < PER_PAGE_MS) return { swept: false, reason: "already looked" };
   sweptAt.set(tabId, Date.now());
-  try {
-    const scan = await withBrowserDebugger(tabId, async (debuggee) => {
+  const scanTab = () =>
+    withBrowserDebugger(tabId, async (debuggee) => {
       const answer = (await evalIsolated<{ result?: { value?: ScanAnswer | null } }>(debuggee, {
         expression: SWEEP_SCAN,
         returnByValue: true,
       })) as { result?: { value?: ScanAnswer | null } } | undefined;
       return answer?.result?.value ?? null;
     });
-    const plan = sweepPlan(scan, { enabled: true });
-    if (!plan.swept) return plan;
-    const point = scan?.controls?.find((control) => control.label === plan.label);
-    if (!point) return { swept: false, reason: "the control moved" };
-    await clickPoint(tabId, { x: point.x, y: point.y });
-    await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
-    return plan;
+  try {
+    // Deterministic dismissal: reject-first, then verify by re-scanning. A banner that survives
+    // its first click gets exactly one more, on the next untried dismissive control, then stops.
+    const tried: string[] = [];
+    let scan = await scanTab();
+    let plan = sweepPlan(scan, { enabled: true, tried });
+    while (plan.swept && plan.label && tried.length < 2) {
+      const point = scan?.controls?.find((control) => control.label === plan.label);
+      if (!point) return { ...plan, reason: "the control moved" };
+      tried.push(plan.label);
+      await clickPoint(tabId, { x: point.x, y: point.y });
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+      scan = await scanTab();
+      const next = sweepPlan(scan, { enabled: true, tried });
+      if (!next.swept) return { ...plan, verified: true };
+      plan = next;
+    }
+    return plan.swept ? { ...plan, verified: false } : plan;
   } catch {
     return { swept: false, reason: "the page could not be read" };
   }

@@ -29,15 +29,25 @@ export interface SessionFile {
 }
 
 /**
- * RFC 6265: a host-only cookie matches just its exact host. A leading dot marks a domain cookie,
- * which also covers subdomains. CDP cookies have no `hostOnly` field, so the leading dot is the
- * only signal there — a bare domain must never be sent to a lookalike or a subdomain.
+ * RFC 6265 §5.1.3 domain matching, kept in step with site-mapper's session module: a host-only
+ * cookie matches just its exact host; a domain cookie (`hostOnly: false`) also covers
+ * subdomains; CDP cookies have no `hostOnly` field, so the leading dot is the only signal there.
  */
 function domainMatches(host: string, domain: string, hostOnly?: boolean): boolean {
-  const bare = domain.replace(/^\./, "");
-  if (hostOnly === true) return host === bare;
-  if (!domain.startsWith(".")) return host === domain;
-  return host === bare || host.endsWith("." + bare);
+  const bare = domain.replace(/^\./, "").toLowerCase();
+  const name = host.toLowerCase();
+  if (hostOnly === true) return name === bare;
+  if (hostOnly === false) return name === bare || name.endsWith("." + bare);
+  if (!domain.startsWith(".")) return name === bare;
+  return name === bare || name.endsWith("." + bare);
+}
+
+/** RFC 6265 §5.1.4 path matching (see site-mapper's session module). */
+function cookiePathMatches(requestPath: string, cookiePath: string): boolean {
+  const path = requestPath || "/";
+  if (path === cookiePath) return true;
+  if (!path.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith("/") || path[cookiePath.length] === "/";
 }
 
 export function cookieHeader(session: SessionFile, url: string): string {
@@ -47,7 +57,7 @@ export function cookieHeader(session: SessionFile, url: string): string {
     .filter(
       (cookie) =>
         domainMatches(target.hostname, cookie.domain, cookie.hostOnly) &&
-        target.pathname.startsWith(cookie.path || "/") &&
+        cookiePathMatches(target.pathname || "/", cookie.path || "/") &&
         (!cookie.secure ||
           target.protocol === "https:" ||
           target.hostname === "localhost" ||

@@ -34,7 +34,7 @@ export const EFFECTS = [
     call: "bu.fillCode(), bu.fillProfile()",
     does: "types a one-time code or the user's profile values into the page",
     needs: ["tab"],
-    errors: ["TARGET_NOT_FOUND", "INPUT_FAILED"],
+    errors: ["TARGET_NOT_FOUND", "INPUT_FAILED", "INPUT_NOT_APPLIED"],
   },
   {
     name: "secret.newPassword",
