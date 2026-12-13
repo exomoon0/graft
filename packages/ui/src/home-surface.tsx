@@ -39,8 +39,6 @@ export interface NewTabHomeProps {
   onOpenChat(chatId: string): void;
   /** Opens the side panel so the example can be tried there (Manage has no composer of its own). */
   onSuggest?(example: string): void;
-  /** Manage → Sites → Teach Graft: opens the site and starts the Teach recorder there. */
-  onTeachSite?(host: string): void;
   /** Reverses an API write from the Activity page, when the site knows the reverse. */
   onUndoActivity?(entry: ActivityEntry): void;
   onCatalog(): void;
@@ -56,7 +54,7 @@ export interface NewTabHomeProps {
   managementLoading: boolean;
   managementError: string;
   managementSelectedChatId: string;
-  theme: "dark" | "midnight" | "light" | "system";
+  theme: "dark" | "light" | "system";
   onManagementLoad(): void;
   onManagementRefresh(): void;
   onManagementSelectChat(chatId: string): void;
@@ -78,7 +76,7 @@ export interface NewTabHomeProps {
   /** Outside agents may see the user's open tabs (opt-in, stored by the daemon). */
   outsideContext?: boolean;
   onOutsideContext?(enabled: boolean): void;
-  onTheme(theme: "dark" | "midnight" | "light" | "system"): void;
+  onTheme(theme: "dark" | "light" | "system"): void;
 }
 
 /** `#sites?host=…` (how other surfaces open Manage) wins over `?view=`. */
@@ -335,7 +333,6 @@ function Management({
       privacy={props.privacy}
       {...(props.onOutsideContext ? { onOutsideContext: props.onOutsideContext } : {})}
       {...(props.onSuggest ? { onSuggest: props.onSuggest } : {})}
-      {...(props.onTeachSite ? { onTeachSite: props.onTeachSite } : {})}
     />
   );
 }

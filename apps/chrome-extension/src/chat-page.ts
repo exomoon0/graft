@@ -8,7 +8,7 @@ import { connectSidebarCatalog } from "./sidebar-catalog-connection.js";
 import { ensurePanelContext } from "./panel-prompt-handoff.js";
 import { observeChatTabStatus } from "./chat-tab-status.js";
 import { subscribeSavedChat } from "./chat-subscribe-client.js";
-import "./project-bridge.js";
+import "./native-page-bridge.js";
 import { installFileOpenLinks } from "./file-open-launch.js";
 import { openNewChat } from "./new-chat-navigation.js";
 import { createElement } from "react";

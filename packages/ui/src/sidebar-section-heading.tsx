@@ -31,11 +31,7 @@ export function SidebarSectionHeading({
           <path d={collapsed ? "m6 3 5 5-5 5" : "m3 6 5 5 5-5"} />
         </svg>
       </button>
-      <button
-        type="button"
-        aria-label={label === "Projects" ? "Create project" : "New Chat"}
-        onClick={onAdd}
-      >
+      <button type="button" aria-label="New Chat" onClick={onAdd}>
         <SidebarIcon kind="plus" />
       </button>
     </div>

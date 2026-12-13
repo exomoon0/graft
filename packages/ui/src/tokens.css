@@ -64,13 +64,6 @@
   --graft-diff-add-fg: #3fcf8e;
   --graft-diff-del-fg: #ff5a78;
   /* Elevation */
-  /* visualize blocks: series colours, readable on both themes. */
-  --graft-chart-1: #6f8fe8;
-  --graft-chart-2: #d9915a;
-  --graft-chart-3: #4fae86;
-  --graft-chart-4: #c06fb8;
-  --graft-chart-5: #c9b04f;
-  --graft-chart-6: #5fb0c4;
   --graft-shadow-sm: #00000033;
   --graft-shadow-md: #00000066;
   --graft-scrim: #00000099;
@@ -308,17 +301,6 @@
 }
 [data-ux-root="true"] {
   display: contents;
-}
-:root[data-theme="midnight"] {
-  color-scheme: dark;
-  --graft-canvas: #09090b;
-  --graft-surface: #111115;
-  --graft-surface-raised: #1c1c22;
-  --graft-text: #e4e4e9;
-  --graft-muted: #909097;
-  --graft-faint: #67676f;
-  --graft-line: #24242b;
-  --graft-accent: #b8afc7;
 }
 
 /* One material for every Graft page: true neutral greys, the text colour as the accent (buttons,

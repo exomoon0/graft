@@ -1138,9 +1138,6 @@
 .automation-filters {
   margin-top: calc(-1 * var(--graft-s-2));
 }
-.site-detail-head .site-teach {
-  margin-left: auto;
-}
 
 /* A site's tab panels (replays, boosts, account) use plain buttons: give them the one button look
    instead of the browser's grey default. */

@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { ComposerAddMenu } from "./composer-add-menu.js";
-import { serializeAnnotations, useAnnotations } from "./transcript-annotations.js";
 import { PiQueue } from "./pi-queue.js";
 import { useMessageSendMode } from "./message-send-mode.js";
 import { PromptField } from "./prompt-field.js";
-import { markWelcomeDone } from "./new-user-welcome.js";
 import { ComposerPanels, AttachmentList } from "./composer-panels.js";
 import { PageContextTray } from "./page-context-tray.js";
 import type { PiBrowserContextRecord } from "@graft/protocol";
@@ -114,7 +112,6 @@ function ComposerEntry(
   props: ChatComposerProps & { mode: "followUp" | "steer"; panels?: ReactNode },
 ): ReactElement {
   const [text, setText] = useState("");
-  const annotations = useAnnotations();
   useEffect(() => {
     if (props.commandInsertion) setText(props.commandInsertion.text);
   }, [props.commandInsertion?.id]);
@@ -122,16 +119,13 @@ function ComposerEntry(
     if (props.editDraftInsertion) setText(props.editDraftInsertion.text);
   }, [props.editDraftInsertion?.id]);
   const send = async (): Promise<void> => {
-    const records = [...(annotations?.records ?? [])];
-    const message = [text.trim(), serializeAnnotations(records)].filter(Boolean).join("\n\n");
+    const message = text.trim();
     if (
       message &&
       props.connected &&
       (await props.onSend(message, props.mode, props.attachments))
     ) {
-      markWelcomeDone();
       setText("");
-      annotations?.clear(records.map((record) => record.id));
     }
   };
   return (
@@ -156,7 +150,7 @@ function ComposerEntry(
       <ComposerSendControl
         running={props.running}
         connected={props.connected}
-        enabled={Boolean(text.trim() || annotations?.records.length)}
+        enabled={Boolean(text.trim())}
         onStop={props.onStop}
       />
       {props.panels}

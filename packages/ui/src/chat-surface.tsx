@@ -1,5 +1,4 @@
 import type { ChatSummaryDto, PiUiSnapshotDto } from "@graft/protocol";
-import { AnnotationProvider } from "./transcript-annotations.js";
 import type { ReactElement } from "react";
 import { invokePiCommand } from "./pi-native-command.js";
 import { ChatNavigation } from "./chat-navigation.js";
@@ -92,9 +91,7 @@ export function ChatSurface(props: ChatSurfaceProps): ReactElement {
       <ToolImageContext.Provider value={props.loadToolImage}>
         <WorkspaceImageContext.Provider value={props.loadWorkspaceImage}>
           <div className="chat-content-host">
-            <AnnotationProvider key={props.chatId}>
-              <ChatContent {...props} />
-            </AnnotationProvider>
+            <ChatContent {...props} />
           </div>
         </WorkspaceImageContext.Provider>
       </ToolImageContext.Provider>
@@ -210,17 +207,8 @@ function transcriptProps(props: ChatSurfaceProps) {
 }
 
 function ChatComposerArea(props: ChatSurfaceProps): ReactElement {
-  const projectName =
-    props.composer.projectName !== undefined
-      ? props.composer.projectName
-      : (props.chats.find((chat) => chat.chatId === props.chatId)?.projectId ?? null);
   return (
-    <ChatComposer
-      {...props.composer}
-      projectName={projectName}
-      onTogglePiUi={props.onTogglePiUi}
-      piUiOpen={props.piUiOpen}
-    />
+    <ChatComposer {...props.composer} onTogglePiUi={props.onTogglePiUi} piUiOpen={props.piUiOpen} />
   );
 }
 

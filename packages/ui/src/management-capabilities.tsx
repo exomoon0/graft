@@ -1,26 +1,16 @@
-import { useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import type { ManagementSnapshotDto } from "@graft/protocol";
 import type { ManagementActionName } from "./management-types.js";
 import type { ManagementSurfaceProps } from "./management-surface-props.js";
-import { CapabilityEditor } from "./capability-editor.js";
 
 type Capability = ManagementSnapshotDto["capabilities"][number];
 
 export function CapabilitiesPanel(props: ManagementSurfaceProps): ReactElement {
-  const [creating, setCreating] = useState(false);
   return (
     <>
       <div className="management-toolbar">
         <span>Local CLI and MCP registry · revision {props.snapshot?.capabilityRevision ?? 0}</span>
-        <button
-          type="button"
-          disabled={!props.selectedChatId}
-          onClick={() => setCreating((open) => !open)}
-        >
-          {creating ? "Cancel" : "Add capability"}
-        </button>
       </div>
-      {creating && <CapabilityEditor props={props} onDone={() => setCreating(false)} />}
       <CapabilityList props={props} items={props.snapshot?.capabilities ?? []} />
     </>
   );

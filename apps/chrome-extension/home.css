@@ -245,54 +245,6 @@
   gap: var(--graft-s-2);
   margin: var(--graft-s-4) 0;
 }
-.routine-editor,
-.capability-editor {
-  display: grid;
-  gap: var(--graft-s-3);
-  max-width: 700px;
-  margin: var(--graft-s-4) 0;
-  padding: var(--graft-s-4);
-  border: 1px solid var(--graft-swatch-38343c);
-  border-radius: var(--graft-r-md);
-  background: var(--graft-surface);
-}
-.routine-editor h2,
-.capability-editor h2 {
-  margin: 0;
-  font-size: var(--graft-fs-lg);
-}
-.routine-editor label,
-.capability-editor label {
-  display: grid;
-  gap: var(--graft-s-1);
-  color: var(--graft-swatch-aaa5ae);
-  font-size: var(--graft-fs-sm);
-}
-.routine-editor input,
-.routine-editor textarea,
-.routine-editor select,
-.capability-editor input,
-.capability-editor textarea,
-.capability-editor select {
-  width: 100%;
-  min-height: 36px;
-  padding: var(--graft-s-2);
-  border: 1px solid var(--graft-swatch-38343c);
-  border-radius: var(--graft-r-md);
-  background: var(--graft-swatch-262329);
-  color: var(--graft-home-text);
-  font: inherit;
-}
-.routine-editor textarea,
-.capability-editor textarea {
-  resize: vertical;
-}
-.routine-editor > p,
-.capability-editor > p {
-  margin: 0;
-  color: var(--graft-swatch-aaa5ae);
-  font-size: var(--graft-fs-sm);
-}
 .management-overview,
 .settings-groups {
   display: grid;
@@ -838,14 +790,6 @@ body[data-embedded="true"] .chat-navigation {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-.new-user-welcome {
-  width: min(100%, 760px);
-  margin: 0 auto var(--graft-s-4);
-  color: var(--graft-muted);
-  font-size: var(--graft-fs-md);
-  line-height: 1.5;
-  text-align: center;
-}
 /* First run: four quiet checks and, when history was allowed, one or two tasks from it. */
 .first-run-setup {
   width: min(100%, 760px);
@@ -959,36 +903,6 @@ body[data-embedded="true"] .chat-navigation {
 .mac-launcher-note {
   color: var(--graft-faint);
   font-size: var(--graft-fs-xs);
-}
-.new-user-line {
-  margin: 0 0 var(--graft-s-2);
-}
-.new-user-examples {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--graft-s-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-/* One quiet line about what runs first, never a bulleted prose list. */
-.new-user-welcome ul + p {
-  margin-top: var(--graft-s-2);
-}
-.new-user-examples button {
-  padding: 6px var(--graft-s-3);
-  border: 1px solid var(--graft-line);
-  border-radius: var(--graft-r-8);
-  background: none;
-  color: var(--graft-text);
-  font: inherit;
-  font-size: var(--graft-fs-sm);
-  cursor: pointer;
-}
-.new-user-examples button:hover {
-  border-color: var(--graft-accent);
-  color: var(--graft-text);
 }
 .watcher-row {
   display: flex;
@@ -1418,35 +1332,6 @@ body[data-host="panel"] .home-idle-line {
 body[data-host="panel"] .home-start,
 body[data-host="panel"] .home-shell[data-view="home"] .home-start {
   padding-top: clamp(24px, 6vh, 56px);
-}
-body[data-host="panel"] .new-user-welcome {
-  width: min(100%, 760px);
-  margin: 0 auto var(--graft-s-4);
-  text-align: left;
-}
-body[data-host="panel"] .new-user-examples {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-body[data-host="panel"] .new-user-examples li + li {
-  border-top: var(--hair) solid var(--ink-dry);
-}
-body[data-host="panel"] .new-user-examples button {
-  width: 100%;
-  padding: var(--graft-s-2) 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  color: var(--fg-2);
-  font-size: var(--fs-sm);
-  text-align: left;
-}
-body[data-host="panel"] .new-user-examples button:hover {
-  color: var(--fg-1);
 }
 
 /* A section shown inside another page (Settings → General, Advanced → CLIs, Pi skills): no page

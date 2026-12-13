@@ -1,9 +1,7 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import type { ManagementSnapshotDto } from "@graft/protocol";
 import type { ManagementActionName } from "./management-types.js";
 import type { ManagementSurfaceProps } from "./management-surface-props.js";
-import { RoutineEditor } from "./management-routine-editor.js";
-import { forgetRoutineDraft, readRoutineDraft } from "./routine-draft-route.js";
 import { Segmented } from "./segmented.js";
 import { EmptyState } from "./empty-state.js";
 
@@ -21,8 +19,9 @@ const TYPES: ReadonlyArray<[AutomationType, string]> = [
   ["webhook", "Webhooks"],
 ];
 
-/** What the agent is asked for when a type it makes is picked (a schedule opens the editor). */
-const TYPE_PROMPT: Record<Exclude<AutomationType, "schedule">, string> = {
+/** What the agent is asked for when a type is picked: creation stays in chat, not a form. */
+const TYPE_PROMPT: Record<AutomationType, string> = {
+  schedule: "Create a routine on a schedule: ",
   watcher: "Tell me when ",
   sniper: "At exactly ",
   webhook: "When a webhook is called, ",
@@ -43,10 +42,6 @@ export function RoutinesPanel(props: ManagementSurfaceProps): ReactElement {
   const [type, setType] = useState<TypeFilter>("all");
   const [sort, setSort] = useState<Sort>("name");
   const [selectedId, setSelectedId] = useState("");
-  // A draft in the URL (from the orb's Watch) opens the editor prefilled.
-  const [seed, setSeed] = useState(() => readRoutineDraft());
-  const [creating, setCreating] = useState(Boolean(seed));
-  useEffect(forgetRoutineDraft, []);
   const routines = props.snapshot?.routines ?? [];
   const selected = routines.find((item) => item.routineId === selectedId);
   const visible = sortRoutines(
@@ -55,17 +50,6 @@ export function RoutinesPanel(props: ManagementSurfaceProps): ReactElement {
     ),
     sort,
   );
-  if (creating)
-    return (
-      <RoutineEditor
-        props={props}
-        {...(seed ? { initial: seed } : {})}
-        onCancel={() => {
-          setCreating(false);
-          setSeed(undefined);
-        }}
-      />
-    );
   if (selected)
     return <RoutineDetail props={props} routine={selected} onBack={() => setSelectedId("")} />;
   return (
@@ -76,9 +60,7 @@ export function RoutinesPanel(props: ManagementSurfaceProps): ReactElement {
         filter={filter}
         onQuery={setQuery}
         onFilter={setFilter}
-        onCreate={(kind) =>
-          kind === "schedule" ? setCreating(true) : props.onSuggest?.(TYPE_PROMPT[kind])
-        }
+        onCreate={(kind) => props.onSuggest?.(TYPE_PROMPT[kind])}
       />
       <AutomationFilters type={type} sort={sort} onType={setType} onSort={setSort} />
       <RoutineList props={props} routines={visible} onSelect={setSelectedId} />
@@ -128,7 +110,7 @@ function RoutineToolbar({
   );
 }
 
-/** New automation: pick its type first. A schedule opens the editor; the rest ask the agent. */
+/** New automation: pick its type first; every type asks the agent in chat. */
 function NewAutomation({
   disabled,
   canAsk,
@@ -149,7 +131,7 @@ function NewAutomation({
             key={value}
             type="button"
             role="menuitem"
-            disabled={disabled || (value !== "schedule" && !canAsk)}
+            disabled={disabled || !canAsk}
             onClick={(event) => {
               event.currentTarget.closest("details")?.removeAttribute("open");
               onCreate(value);
@@ -314,9 +296,6 @@ function RoutineDetail({
   routine: Routine;
   onBack(): void;
 }): ReactElement {
-  const [editing, setEditing] = useState(false);
-  if (editing)
-    return <RoutineEditor props={props} routine={routine} onCancel={() => setEditing(false)} />;
   const toggle = () => perform(props, routine.chatId, "update_routine", toggled(routine));
   const remove = () => {
     if (window.confirm(`Delete “${routine.title}”?`))
@@ -335,7 +314,6 @@ function RoutineDetail({
       <pre className="routine-instruction">{routine.instruction}</pre>
       <RoutineActions
         routine={routine}
-        onEdit={() => setEditing(true)}
         onRun={() =>
           perform(props, routine.chatId, "run_routine", { routineId: routine.routineId })
         }
@@ -382,14 +360,12 @@ function RoutineSummary({ routine }: { routine: Routine }): ReactElement {
 
 function RoutineActions({
   routine,
-  onEdit,
   onRun,
   onToggle,
   onRemove,
   onOpenChat,
 }: {
   routine: Routine;
-  onEdit(): void;
   onRun(): void;
   onToggle(): void;
   onRemove(): void;
@@ -397,9 +373,6 @@ function RoutineActions({
 }): ReactElement {
   return (
     <div className="routine-actions">
-      <button type="button" onClick={onEdit}>
-        Edit
-      </button>
       <button type="button" disabled={!routine.enabled} onClick={onRun}>
         Run now
       </button>

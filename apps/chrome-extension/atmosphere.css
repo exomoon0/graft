@@ -133,13 +133,8 @@ html[data-wallpaper="true"]
   margin-top: 0;
   padding-top: clamp(120px, 35vh, 340px);
 }
-
 .management-toolbar select,
-.settings-group select,
-.routine-editor select,
-.routine-editor input,
-.capability-editor select,
-.capability-editor input {
+.settings-group select {
   background: var(--surface-raised);
   color: var(--text);
   border-color: var(--line);
@@ -188,209 +183,6 @@ body[data-host="panel"] .home-start {
 }
 .file-link:hover {
   text-decoration-color: currentColor;
-}
-
-.sidebar-project-row {
-  display: flex;
-  align-items: center;
-  border-radius: var(--graft-r-md);
-  min-height: 38px;
-}
-.sidebar-project-row:hover {
-  background: var(--surface);
-}
-.sidebar-project-row button {
-  background: transparent;
-  color: var(--text);
-  border: 0;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 10px;
-  font: inherit;
-}
-.sidebar-project-row > button:first-child {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-}
-.sidebar-project-row span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sidebar-project-row svg {
-  flex-shrink: 0;
-}
-.project-new-chat {
-  opacity: 0;
-}
-.sidebar-project-row:hover .project-new-chat,
-.sidebar-project-row:focus-within .project-new-chat {
-  opacity: 1;
-}
-.sidebar-project-chats {
-  padding-left: 28px;
-}
-.create-project-dialog {
-  box-sizing: border-box;
-  width: min(650px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  overflow: auto;
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: var(--graft-r-xl);
-  background: var(--canvas);
-  color: var(--text);
-  font: inherit;
-}
-.create-project-dialog::backdrop {
-  background: var(--graft-c-000000-50);
-}
-.create-project-dialog header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 18px;
-}
-.create-project-dialog h2 {
-  margin: 0;
-  font-size: var(--graft-fs-24);
-  font-weight: 600;
-}
-.create-project-dialog h3 {
-  font-size: var(--graft-fs-base);
-  margin: 20px 0 10px;
-}
-.create-project-dialog button {
-  font: inherit;
-  border: 0;
-  border-radius: var(--graft-r-12);
-  padding: 6px 12px;
-  background: var(--canvas);
-  color: var(--text);
-  cursor: pointer;
-}
-.create-project-dialog button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.project-name {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  border: 1px solid var(--line);
-  border-radius: var(--graft-r-14);
-  padding: 0 16px;
-}
-.project-name:focus-within {
-  border-color: var(--graft-c-5799cb);
-}
-.project-name input {
-  min-width: 0;
-  width: 100%;
-  padding: 16px 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-}
-.project-source-folders {
-  border: 1px solid var(--line);
-  border-radius: var(--graft-r-lg);
-  padding: 20px;
-  text-align: center;
-}
-.project-source-folders p {
-  margin: 12px 0;
-}
-.project-source-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  text-align: left;
-}
-.project-source-row span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.project-instructions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 16px;
-  text-align: left;
-}
-.project-instructions > span {
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-.project-instructions textarea {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--graft-r-lg);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  resize: vertical;
-}
-.project-instructions textarea:focus-visible {
-  border-color: var(--graft-c-5799cb);
-  outline: 0;
-}
-.project-files {
-  border: 1px solid var(--line);
-  border-radius: var(--graft-r-lg);
-  padding: 16px 20px;
-  text-align: left;
-}
-.project-files ul {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0 0 12px;
-  padding: 0;
-  list-style: none;
-}
-.project-files li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.project-files li span:first-child {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.project-file-size {
-  color: var(--muted);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
-}
-.project-files p {
-  margin: 10px 0 0;
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-.create-project-dialog footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 18px;
-  margin-top: 32px;
-}
-.create-project-dialog footer button[type="submit"] {
-  background: var(--text);
-  color: var(--canvas);
-  padding: 10px 20px;
-}
-.create-project-dialog [role="alert"] {
-  color: var(--text);
-  font-size: var(--graft-fs-base);
 }
 
 /* File operations share a compact, flat surface and sticky filename row. */
@@ -550,61 +342,6 @@ body[data-host="panel"] .home-start {
   color: var(--muted);
   font-size: var(--graft-fs-sm);
 }
-/* Quiet project creation, without the oversized boxed empty state. */
-.create-project-dialog {
-  width: min(480px, calc(100vw - 32px));
-  padding: 22px;
-  border-radius: var(--graft-r-lg);
-}
-.create-project-dialog h2 {
-  font-size: var(--graft-fs-20);
-}
-.create-project-dialog header {
-  margin-bottom: 16px;
-}
-.create-project-dialog h3 {
-  font-size: var(--graft-fs-sm);
-  font-weight: 500;
-  color: var(--muted);
-  margin: 20px 0 8px;
-}
-.project-name {
-  border-radius: var(--graft-r-8);
-  padding: 0 12px;
-}
-.project-name input {
-  padding: 12px 0;
-}
-.project-source-folders {
-  padding: 0;
-  border: 0;
-  text-align: left;
-}
-.project-source-folders p {
-  display: none;
-}
-.project-source-folders > button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--surface);
-  padding: 8px 12px;
-  font-size: var(--graft-fs-md);
-  border-radius: var(--graft-r-8);
-}
-.project-source-row {
-  padding: 6px 0;
-  font-size: var(--graft-fs-md);
-}
-.create-project-dialog footer {
-  margin-top: 24px;
-  gap: 10px;
-}
-.create-project-dialog footer button[type="submit"] {
-  border-radius: var(--graft-r-8);
-  padding: 8px 14px;
-  font-size: var(--graft-fs-md);
-}
 
 .home-shell > .chat-navigation .icon-button,
 .app-shell > .chat-navigation .icon-button {
@@ -630,19 +367,8 @@ body[data-host="panel"] .home-start {
 }
 .chat-sidebar .sidebar-chat-item,
 .chat-sidebar .sidebar-chat-row,
-.chat-sidebar .sidebar-project-row,
 .chat-sidebar .sidebar-management-links button {
   border-radius: var(--graft-r-md);
-}
-
-:root[data-theme="midnight"] .chat-sidebar {
-  background: var(--graft-c-151521);
-  border-right-color: var(--graft-c-24242b);
-}
-:root[data-theme="midnight"] .composer,
-:root[data-theme="midnight"] .home-query-form {
-  background: var(--graft-surface);
-  border-color: var(--graft-c-1b1b27);
 }
 .home-shell[data-sidebar-collapsed="false"] {
   --home-sidebar-width: min(var(--graft-sidebar-width, 264px), calc(100vw - 100px));
@@ -761,22 +487,6 @@ body[data-host="panel"] .sidebar-resizer {
   margin-left: 58px;
   color: var(--text);
   flex: none;
-}
-.home-project-chip {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 7px;
-  width: min(100%, 940px);
-  margin: 0 auto 10px;
-  color: var(--muted);
-  font-size: var(--graft-fs-md);
-}
-.home-project-chip span {
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .empty-chat-home {
   width: 100%;

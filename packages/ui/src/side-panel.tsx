@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
-import type { ChatCatalogItemDto, ProjectDto } from "@graft/protocol";
+import type { ChatCatalogItemDto } from "@graft/protocol";
 import { PickerChevron } from "./picker-chevron.js";
 import { SidebarIcon } from "./sidebar-icons.js";
 import { WaitingOnYou, type WaitingItem } from "./side-panel-waiting.js";
@@ -26,10 +26,7 @@ export interface SidePanelProps {
   waiting?: readonly WaitingItem[];
   onOpenWaiting?(tabId: number): void;
   onDoneWaiting?(tabId: number): void;
-  /** Projects a chat can be moved into; absent hides the bulk move. */
-  projects?: readonly ProjectDto[];
   onDeleteChats?(chatIds: readonly string[]): void;
-  onMoveChats?(chatIds: readonly string[], projectId: string | null): void;
 }
 
 /**
@@ -188,13 +185,8 @@ function PickerMenu({ props }: { props: SidePanelProps }): ReactElement {
         {selecting ? (
           <BulkActions
             chosen={chosen}
-            projects={props.projects ?? []}
             onDelete={(ids) => {
               props.onDeleteChats?.(ids);
-              done();
-            }}
-            onMove={(ids, projectId) => {
-              props.onMoveChats?.(ids, projectId);
               done();
             }}
             onCancel={done}
@@ -204,7 +196,7 @@ function PickerMenu({ props }: { props: SidePanelProps }): ReactElement {
             type="button"
             className="picker-select-toggle"
             onClick={() => setSelecting(true)}
-            disabled={!props.chats.length || (!props.onDeleteChats && !props.onMoveChats)}
+            disabled={!props.chats.length || !props.onDeleteChats}
           >
             Select chats
           </button>
@@ -220,15 +212,11 @@ function PickerMenu({ props }: { props: SidePanelProps }): ReactElement {
 
 function BulkActions({
   chosen,
-  projects,
   onDelete,
-  onMove,
   onCancel,
 }: {
   chosen: ReadonlySet<string>;
-  projects: readonly ProjectDto[];
   onDelete(ids: readonly string[]): void;
-  onMove(ids: readonly string[], projectId: string | null): void;
   onCancel(): void;
 }): ReactElement {
   const ids = [...chosen];
@@ -236,27 +224,6 @@ function BulkActions({
   return (
     <div className="picker-bulk-actions">
       <span className="picker-bulk-count">{count ? `${count} selected` : "Choose chats"}</span>
-      <select
-        aria-label="Move to project"
-        disabled={!count || !onMove}
-        defaultValue=""
-        onChange={(event) => {
-          const value = event.currentTarget.value;
-          if (!count || !value) return;
-          onMove(ids, value === "none" ? null : value);
-          event.currentTarget.value = "";
-        }}
-      >
-        <option value="" disabled>
-          Move to…
-        </option>
-        {projects.map((project) => (
-          <option key={project.projectId} value={project.projectId}>
-            {project.name}
-          </option>
-        ))}
-        <option value="none">No project</option>
-      </select>
       <button type="button" disabled={!count} onClick={() => onDelete(ids)}>
         Delete
       </button>

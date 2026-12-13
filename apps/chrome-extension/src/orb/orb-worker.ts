@@ -1,4 +1,3 @@
-import { TEACH_SITE, teachSiteInWorker } from "../teach-site.js";
 import { chatUrl, findExistingChat } from "../native-worker-tabs.js";
 import { sidePanelSelectionKey } from "../sidebar-selection.js";
 import { isNeedsKey } from "./orb-control.js";
@@ -68,7 +67,6 @@ function onOrbMessage(
   if (scoped) return scoped.value;
   if (kind === ORB_TO_PANEL) return toPanel(sender.tab, request, sendResponse);
   if (kind === CURSOR_INSTALL) return installFrom(sender.tab, request);
-  if (kind === TEACH_SITE) return teachFromManage(request, sendResponse);
   if (kind !== "graft.orb.verify") return undefined;
   void verify(request as Partial<OrbVerify>, sender).then(sendResponse, () =>
     sendResponse({ ok: false }),
@@ -346,25 +344,6 @@ export async function presentAsk(chatId: string): Promise<void> {
 }
 
 /** Manage → Sites → Teach Graft: open the site, start Teach, and open the cursor there. */
-function teachFromManage(
-  request: unknown,
-  sendResponse: (response?: unknown) => void,
-): true | undefined {
-  const host = (request as { host?: unknown } | null)?.host;
-  if (typeof host !== "string") return undefined;
-  void teachSiteInWorker(host, async (tabId) => {
-    await setOn(true);
-    await present(tabId, true);
-  }).then(
-    () => sendResponse({ ok: true }),
-    (error: unknown) => {
-      console.warn("Graft: Teach Graft failed to start", error);
-      sendResponse({ ok: false, error: String(error) });
-    },
-  );
-  return true;
-}
-
 async function present(tabId: number, open: boolean, keyboard = false): Promise<void> {
   const message: OrbToggle = {
     kind: "graft.orb.toggle",
