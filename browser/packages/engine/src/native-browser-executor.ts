@@ -117,6 +117,7 @@ import {
   readinessSnapshotExpression,
   type ReadinessSnapshot,
 } from "./readiness.js";
+import { classifyBotChallenge } from "./bot-challenge.js";
 import {
   bodyGlobal,
   clearGlobal,
@@ -292,16 +293,23 @@ export async function performExtra(
           why: settle.why,
           waitedMs: settle.ms,
           pending: settle.pending,
+          ...(settle.scrollIdleMs !== undefined ? { scrollIdleMs: settle.scrollIdleMs } : {}),
+          ...(settle.scrollQuiet !== undefined ? { scrollQuiet: settle.scrollQuiet } : {}),
         };
       }
       if (step.op === "readiness") {
-        const readiness = classifyReadiness(
-          ((await evaluate(debuggee, readinessSnapshotExpression)) ?? {}) as ReadinessSnapshot,
-        );
+        const snapshot = ((await evaluate(
+          debuggee,
+          readinessSnapshotExpression,
+        )) ?? {}) as ReadinessSnapshot;
+        const readiness = classifyReadiness(snapshot);
         // A gate or a bot vendor switches this tab to human-paced input; a gate carries the pause.
         armVendorKinematics(tabId, readiness);
         const handoff = humanHandoff(readiness);
-        return handoff ? { ...readiness, handoff } : readiness;
+        // The three-way bot-challenge view rides along: non-interactive is waited out,
+        // interactive hands off, block stops retries (see bot-challenge.ts).
+        const botChallenge = classifyBotChallenge(snapshot);
+        return { ...readiness, botChallenge, ...(handoff ? { handoff } : {}) };
       }
       if (step.op === "evaluate" || step.op === "cdp" || step.op === "waitFor") {
         if (

@@ -1,7 +1,7 @@
 // DOM and Accessibility turn on at the first call that needs them, not at attach.
 // Network is not here: it turns on at the first action (see ensureNetwork in the session).
 
-const lazy = new Set(["DOM", "Accessibility"]);
+const lazy = new Set(["DOM", "Accessibility", "Overlay"]);
 const enabled = new Map<number, Set<string>>();
 const inflight = new Map<number, Map<string, Promise<void>>>();
 let noteFailure: (label: string) => void = () => undefined;

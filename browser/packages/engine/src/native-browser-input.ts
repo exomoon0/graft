@@ -93,6 +93,8 @@ import { refreshInventoryTab } from "./native-inventory-client.js";
 import { scrollWithFeedback } from "./native-browser-scroll.js";
 import { hiddenTargetError } from "./native-browser-reveal.js";
 import { send } from "./cdp/send.js";
+import { flashHighlight } from "./cdp/overlay-highlight.js";
+import { probeWindowScroll, waitForScrollQuiet } from "./scroll-settle.js";
 export { interactFrame } from "./native-browser-frame-input.js";
 import { armIfProtected } from "./native-browser-challenge-page.js";
 import { dispatchPointer } from "./native-browser-pointer.js";
@@ -538,6 +540,11 @@ export async function performAction(
           request.step.op === "click" && outcome === "unchanged" && !settled.network && !answered;
         if (silent && dispatched?.nodeId)
           childPoint = await childHandlerPoint(dispatched.frame ?? debuggee, dispatched.nodeId);
+      } else {
+        // A fill skips the DOM settle (its read-back is its verification) but still outwaits
+        // a glide the typing started, so the returned state is read at rest (150 ms quiet,
+        // 3 s cap, in the isolated world).
+        await waitForScrollQuiet(() => probeWindowScroll(debuggee));
       }
       return undefined;
     });
@@ -719,6 +726,15 @@ async function dispatchAction(
     point: { x: top.x, y: top.y },
     tAct: Date.now(),
   });
+  // The DevTools overlay flashes the target box (never in a screenshot, nothing left in the
+  // page); the cursor paint above stays the fallback when Overlay is unavailable.
+  if (measured)
+    void flashHighlight(debuggee, {
+      x: measured.x + top.offsetX,
+      y: measured.y + top.offsetY,
+      width: measured.width,
+      height: measured.height,
+    });
   // A dialog this input opens counts as asked for, however long finding the element took.
   if (debuggee.tabId !== undefined) noteDialogAct(debuggee.tabId);
   if (request.step.op === "click" || request.step.op === "hold") {

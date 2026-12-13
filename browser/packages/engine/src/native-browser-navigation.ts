@@ -38,6 +38,8 @@ interface Activity {
 export interface PageProbe {
   ready: string;
   idle: number;
+  /** Milliseconds since the page last scrolled; absent on probes that do not track scroll. */
+  scrollIdle?: number;
   url: string;
   document: string;
   changes: number;
@@ -48,6 +50,10 @@ export interface PageSettle {
   pending: number;
   /** A network request finished after this settle window started. */
   network?: boolean;
+  /** Scroll idle time at the end of the wait, when the probe tracks scroll. */
+  scrollIdleMs?: number;
+  /** Whether scroll had been quiet (150 ms by default) when the wait ended. */
+  scrollQuiet?: boolean;
   probe?: PageProbe;
 }
 const activity = new Map<number, Activity>();
@@ -143,23 +149,35 @@ export async function settleBrowserPage(
   capMs = 800,
   since = Date.now(),
   minQuietMs = 80,
+  scrollQuietMs = 150,
 ): Promise<PageSettle> {
   const start = Date.now();
   let limit = capMs,
     pending = 0,
     state: PageProbe | undefined;
+  const scrollRecord = () =>
+    state?.scrollIdle === undefined
+      ? {}
+      : {
+          scrollIdleMs: Math.round(state.scrollIdle),
+          scrollQuiet: state.scrollIdle >= scrollQuietMs,
+        };
   while (Date.now() - start < limit) {
     try {
       state = await probe(debuggee);
       const net = networkState(debuggee.tabId ?? -1, since);
-      if (state?.ready === "loading" || net.navigating) limit = Math.max(capMs, 3000);
+      const scrolling =
+        state?.scrollIdle !== undefined && state.scrollIdle < scrollQuietMs;
+      if (state?.ready === "loading" || net.navigating || scrolling)
+        limit = Math.max(capMs, 3000);
       pending = net.pending;
-      if (isQuiet(state, net, since, minQuietMs))
+      if (isQuiet(state, net, since, minQuietMs, scrollQuietMs))
         return {
           why: "quiet",
           ms: Date.now() - start,
           pending,
           network: net.active,
+          ...scrollRecord(),
           probe: state,
         };
     } catch (error) {
@@ -173,6 +191,7 @@ export async function settleBrowserPage(
     ms: Date.now() - start,
     pending,
     network: networkState(debuggee.tabId ?? -1, since).active,
+    ...scrollRecord(),
     ...(state ? { probe: state } : {}),
   };
 }
@@ -181,12 +200,14 @@ function isQuiet(
   net: { pending: number; quiet: boolean; navigating?: boolean },
   since: number,
   minQuietMs: number,
+  scrollQuietMs = 150,
 ): state is PageProbe {
   return (
     !!state &&
     state.ready !== "loading" &&
     !net.navigating &&
     Math.min(state.idle, Date.now() - since) >= minQuietMs &&
+    (state.scrollIdle === undefined || state.scrollIdle >= scrollQuietMs) &&
     !net.pending &&
     net.quiet
   );
