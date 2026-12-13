@@ -326,7 +326,10 @@ function HealthPage({ props }: { props: NewTabHomeProps }): ReactElement {
     <>
       <SectionPage title="Setup / Health">
         <Management props={props} section="health" subsection />
-        <AdvancedSettings />
+        <AdvancedSettings
+          {...(props.outsideContext !== undefined ? { outsideContext: props.outsideContext } : {})}
+          {...(props.onOutsideContext ? { onOutsideContext: props.onOutsideContext } : {})}
+        />
       </SectionPage>
       <Management props={props} section="capabilities" subsection />
       <Management props={props} section="resources" subsection />

@@ -6,12 +6,12 @@ import type {
   ComposerModel,
   PiContextUsage,
 } from "./chat-composer.js";
-import { PiModelPicker, PiThinkingPicker } from "./pi-model-picker.js";
+import { PiModelPicker } from "./pi-model-picker.js";
 import { ConnectModelCard, type ModelLoginState } from "./connect-model-card.js";
 import { PiContextUsageRing } from "./pi-context-usage.js";
 import { QuietWait } from "./pending-work.js";
 import { AnnotationChips, useAnnotations } from "./transcript-annotations.js";
-import { developerModeKey, piSlashCommandsKey, useAgentFlag } from "./agent-tab-view.js";
+import { useDeveloperMode } from "./agent-tab-view.js";
 import { recoveryFor } from "./tool-outcome.js";
 
 export interface ComposerPanelsProps {
@@ -70,16 +70,14 @@ function ModelLoading({ connecting }: { connecting: boolean }): ReactElement {
 }
 
 function WorkingPanels({ props }: { props: ComposerPanelsProps }): ReactElement {
-  // For builders: the context ring (Advanced → Developer mode) and Pi's tools and / commands
-  // (Settings → Developer options).
-  const [developer] = useAgentFlag(developerModeKey);
-  const [slash] = useAgentFlag(piSlashCommandsKey);
+  // For builders: one Developer mode switch (Advanced) gates the context ring and Pi's tools.
+  const [developer] = useDeveloperMode();
   return (
     <>
       <ComposerModelControls props={props} />
       {props.modelLogin?.error && <SignInError message={props.modelLogin.error} />}
       {developer && <PiContextUsageRing usage={props.contextUsage ?? null} />}
-      {slash && <PiToolsButton {...props} />}
+      {developer && <PiToolsButton {...props} />}
     </>
   );
 }
@@ -150,28 +148,24 @@ export function AttachmentList({
 }
 
 function ComposerModelControls({ props }: { props: ComposerPanelsProps }): ReactElement {
+  // One pill, like the orb: the model with its effort inline (`Gemini 4 Hydrogen · Medium`);
+  // effort is picked from the model's cascading submenu in the popover, never a second pill.
   return (
-    <>
-      <div className="pi-control" aria-label="Pi model">
-        <PiModelPicker
-          id="model-picker"
-          models={props.controls?.availableModels ?? []}
-          selected={props.controls?.effectiveModel ?? null}
-          disabled={!props.controls?.availableModels.length}
-          onSelect={props.onModel}
-          onManageModels={props.onManageModels}
-        />
-      </div>
-      <div className="pi-control" aria-label="Thinking effort">
-        <PiThinkingPicker
-          id="thinking-picker"
-          levels={props.controls?.availableThinkingLevels ?? []}
-          selected={props.controls?.thinkingLevel ?? ""}
-          disabled={!props.controls?.availableThinkingLevels.length}
-          onSelect={props.onThinking}
-        />
-      </div>
-    </>
+    <div className="pi-control" aria-label="Pi model">
+      <PiModelPicker
+        id="model-picker"
+        models={props.controls?.availableModels ?? []}
+        selected={props.controls?.effectiveModel ?? null}
+        disabled={!props.controls?.availableModels.length}
+        thinkingLevel={props.controls?.thinkingLevel ?? ""}
+        onSelect={props.onModel}
+        onSelectThinking={(model, level) => {
+          props.onModel(model);
+          props.onThinking(level);
+        }}
+        onManageModels={props.onManageModels}
+      />
+    </div>
   );
 }
 

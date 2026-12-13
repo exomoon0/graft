@@ -1,9 +1,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactElement } from "react";
 import {
   PiModelPicker,
-  PiThinkingPicker,
-  piSlashCommandsKey,
-  useAgentFlag,
+  useDeveloperMode,
   type AnswerFooter,
   type AnswerOffer,
   type BoxLine,
@@ -294,9 +292,9 @@ interface PromptKeys {
 function usePromptKeys(model: OrbViewModel, actions: OrbViewActions): PromptKeys {
   const [draft, setDraft] = useState(model.draft ?? "");
   const [selected, setSelected] = useState(0);
-  // The `/` verbs are for builders: Settings → Developer options.
-  const [slash] = useAgentFlag(piSlashCommandsKey);
-  const matches = slash ? paletteMatches(draft) : [];
+  // The `/` verbs are for builders: Advanced → Developer mode (one switch, one setting).
+  const [developer] = useDeveloperMode();
+  const matches = developer ? paletteMatches(draft) : [];
   const prefill = (text: string): void => {
     const node = document.getElementById("prompt") as HTMLTextAreaElement | null;
     if (!node) return;
@@ -471,9 +469,10 @@ function Trail({ model, actions }: { model: OrbViewModel; actions: OrbViewAction
 }
 
 /**
- * The restored model row: the side panel composer's own PiModelPicker and PiThinkingPicker, as
- * one small line under the field (the framed chat's composer-meta the orb carried before the
- * cursor box replaced it). Absent until the catalog has loaded; the box never waits on it.
+ * The restored model row: ONE pill under the field — the selected model, its effort as an
+ * inline suffix (`Gemini 4 Hydrogen · Medium`); effort itself is chosen from the model's
+ * cascading submenu in the floating popover, never a second pill. Absent until the catalog
+ * has loaded; the box never waits on it.
  */
 function ModelMeta({
   model,
@@ -483,10 +482,6 @@ function ModelMeta({
   actions: OrbViewActions;
 }): ReactElement | null {
   if (!model.models) return null;
-  const current =
-    model.models.find(
-      (item) => item.provider === model.model?.provider && item.id === model.model?.id,
-    ) ?? null;
   return (
     <div className="composer-meta orb-model-meta">
       <div className="pi-control" aria-label="Pi model">
@@ -495,17 +490,13 @@ function ModelMeta({
           models={model.models}
           selected={model.model ?? null}
           disabled={!model.models.length}
+          thinkingLevel={model.thinkingLevel ?? ""}
           onSelect={actions.selectModel}
+          onSelectThinking={(chosen, level) => {
+            actions.selectModel(chosen);
+            actions.selectThinking(level);
+          }}
           onManageModels={actions.openModels}
-        />
-      </div>
-      <div className="pi-control" aria-label="Thinking effort">
-        <PiThinkingPicker
-          id="orb-thinking-picker"
-          levels={current?.thinkingLevels ?? model.thinkingLevels ?? []}
-          selected={model.thinkingLevel ?? ""}
-          disabled={!current?.thinkingLevels.length}
-          onSelect={actions.selectThinking}
         />
       </div>
     </div>

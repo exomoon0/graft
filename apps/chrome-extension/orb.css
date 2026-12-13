@@ -840,28 +840,88 @@ button.icon:hover,
 
 /* The model row under the field: the framed chat's composer-meta line the orb carried before
    the cursor box (model and effort as one small line under the composer). The pickers are the
-   side panel composer's own components and styles (chat.css, layered above); here the menu
-   opens in flow instead of floating, so the box grows to fit it and the frame follows. */
+   side panel composer's own components and styles (chat.css, layered above); here the menu is a
+   floating popover anchored under its pill, never in flow: the box keeps its exact height with
+   the picker open or closed. The frame's spare room below the box (root padding) is what the
+   popover paints into, so the overlay's measured frame grows only by that floating layer. */
 .island .composer-meta.orb-model-meta {
-  justify-content: flex-start;
+  justify-content: flex-end;
   width: 100%;
   min-height: 0;
   padding: 4px 6px 0;
   font-size: var(--graft-fs-xs);
 }
+.island .orb-model-meta .pi-picker summary {
+  max-width: min(320px, calc(100vw - 48px));
+  justify-content: center;
+  line-height: 1;
+}
+.island .orb-model-meta .pi-picker-value {
+  justify-content: center;
+  text-align: center;
+}
+.island .orb-model-meta .pi-picker:not([open]) .pi-picker-menu {
+  display: none;
+}
+.island:has(.orb-model-meta .pi-picker[open]) {
+  overflow: visible;
+}
+#root:has(.orb-model-meta .pi-picker[open]) {
+  padding-bottom: calc(var(--orb-frame-pad, 16px) + 292px);
+}
 .island .orb-model-meta .pi-picker-menu {
-  position: static;
-  width: 100%;
-  max-width: 100%;
-  max-height: none;
-  margin-top: var(--graft-s-1);
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  right: 0;
+  bottom: auto;
+  left: auto;
+  width: min(360px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: 288px;
   border: 1px solid var(--graft-island-line-strong);
   border-radius: var(--graft-r-md);
   background: var(--graft-island-surface);
-  box-shadow: none;
+  box-shadow: var(--graft-island-elev);
 }
 .island .orb-model-meta .pi-picker-options {
   max-height: min(200px, calc(100dvh - 160px));
+}
+/* A model with effort levels carries a quiet chevron, shown on hover/focus; its submenu
+   cascades beside the popover, which narrows to make room inside the frame. */
+.island .orb-model-meta .pi-picker-menu:has(.pi-picker-submenu) {
+  width: min(240px, calc(100vw - 24px));
+}
+.island .orb-model-meta .pi-picker-option-chevron {
+  opacity: 0;
+  color: var(--graft-island-muted);
+  transition: opacity 120ms ease;
+}
+.island .orb-model-meta .pi-picker-option-wrap:hover .pi-picker-option-chevron,
+.island .orb-model-meta .pi-picker-option-wrap:focus-within .pi-picker-option-chevron,
+.island .orb-model-meta .pi-picker-option-wrap[data-cascading="true"] .pi-picker-option-chevron {
+  opacity: 0.65;
+}
+/* Fixed beside the row (inline left/top from its rect): the scrolling options list would
+   clip an absolutely positioned submenu. */
+.island .orb-model-meta .pi-picker-submenu {
+  position: fixed;
+  z-index: 31;
+  width: 150px;
+  max-height: 288px;
+  padding: var(--graft-s-1);
+  border: 1px solid var(--graft-island-line-strong);
+  border-radius: var(--graft-r-md);
+  background: var(--graft-island-surface);
+  box-shadow: var(--graft-island-elev);
+}
+.island .orb-model-meta .pi-picker-submenu button {
+  color: var(--graft-island-text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .island .orb-model-meta .pi-picker-option-chevron {
+    transition: none;
+  }
 }
 .island .orb-model-meta .pi-picker-hover-card {
   border-color: var(--graft-island-line-strong);

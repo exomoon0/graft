@@ -1928,12 +1928,13 @@ summary:focus-visible {
    chat's spend. It renders nothing at all when it has nothing to say. */
 .chat-status-line {
   display: flex;
+  flex-wrap: wrap;
   width: min(100%, 940px);
   margin: 0 auto;
   padding: var(--graft-s-1) 0;
   justify-content: flex-end;
   align-items: center;
-  gap: var(--graft-s-2);
+  gap: var(--graft-s-2) var(--graft-s-2);
   color: var(--graft-faint);
   font-size: var(--graft-fs-xs);
   font-variant-numeric: tabular-nums;
@@ -1944,7 +1945,14 @@ summary:focus-visible {
   color: var(--graft-line);
 }
 .chat-status-word {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--graft-muted);
+}
+.chat-status-line > span {
+  min-width: 0;
 }
 .chat-status-spend {
   color: var(--graft-muted);
@@ -2170,6 +2178,41 @@ summary:focus-visible {
   grid-row: 1 / span 2;
   justify-self: end;
   color: var(--text);
+}
+.pi-picker-options button .pi-picker-option-trail {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: end;
+}
+.pi-picker-option-wrap {
+  position: relative;
+}
+.pi-picker-option-chevron {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.pi-picker-option-wrap:hover .pi-picker-option-chevron,
+.pi-picker-option-wrap:focus-within .pi-picker-option-chevron,
+.pi-picker-option-wrap[data-cascading="true"] .pi-picker-option-chevron {
+  opacity: 0.65;
+}
+.pi-picker-submenu {
+  position: fixed;
+  z-index: 31;
+  width: 150px;
+  padding: var(--graft-s-1);
+  border: 1px solid var(--graft-line);
+  border-radius: var(--graft-r-md);
+  background: var(--graft-surface);
+  box-shadow: var(--graft-drop-4);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pi-picker-option-chevron {
+    transition: none;
+  }
 }
 .pi-picker-empty {
   margin: 0;
@@ -2550,6 +2593,11 @@ body[data-host="panel"] .composer-meta .pi-picker-menu {
 }
 body[data-host="panel"] .composer-meta .pi-picker-effort .pi-picker-menu {
   width: 190px;
+}
+/* The cascading thinking submenu opens left of the popover here (no room on its right at
+   panel widths); the popover narrows so both fit, never off-canvas. */
+body[data-host="panel"] .composer-meta .pi-picker-menu:has(.pi-picker-submenu) {
+  width: min(210px, calc(100vw - 172px));
 }
 /* ask_user and other agent questions: one quiet card with an amber dot, the question as plain
    reading text, and the same buttons as the hand-off card (filled answer, text-only Cancel). */
@@ -3212,19 +3260,19 @@ body[data-host="panel"] .chat-sidebar[hidden] {
 }
 
 body[data-host="panel"] #model-picker {
-  max-width: 130px;
-  width: auto;
-}
-body[data-host="panel"] #thinking-picker {
-  max-width: 72px;
+  max-width: min(240px, 62vw);
   width: auto;
 }
 body[data-host="panel"] .composer-meta {
   display: flex;
+  flex-wrap: wrap;
   width: 100%;
   justify-content: flex-end;
   padding-inline: 0;
   gap: 8px;
+}
+body[data-host="panel"] .composer-meta .context-usage-wrap {
+  flex: none;
 }
 /* The composer's loading swarm sat alone in the panel's bottom-right corner, reading as a
    stray mark. The box already hides it the same way; the status line says when Graft connects. */

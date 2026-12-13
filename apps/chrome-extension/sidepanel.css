@@ -21,6 +21,12 @@
   --panel-faint: var(--graft-panel-faint);
   --panel-accent: var(--graft-panel-accent);
 }
+/* Light/system themes resolve light-dark() tokens to their light values here (the base rule
+   above pins the panel dark); explicit dark and midnight keep the pinned dark scheme. */
+:root[data-theme="light"],
+:root[data-theme="system"] {
+  color-scheme: light dark;
+}
 
 * {
   box-sizing: border-box;

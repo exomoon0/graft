@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MANAGE_NAV, viewFromRoute } from "../dist/manage-nav.js";
 import { NewTabHome } from "../dist/home-surface.js";
 import { SiteSkillSection } from "../dist/management-sites.js";
+import { agentTabPlacement, agentTabPlacementWrite } from "../dist/agent-tab-view.js";
+import { ModelOptions } from "../dist/pi-model-options.js";
 
 // The Manage diet: four top-level tabs, no Automations surface, providers isolated on their
 // own tab, browser/privacy consolidated, and the site skill shown as readable text.
@@ -112,7 +114,7 @@ test("the Providers tab is isolated: models only, no browser or health settings"
   assert.doesNotMatch(html, /Hide Graft/);
 });
 
-test("Browser & Privacy consolidates tab placement, the pill and the cursor; providers stay out", () => {
+test("Browser & Privacy: one Agent tabs menu, site customizations here, pruned toggles gone", () => {
   const html = manageAt("browser", {
     modelAccounts,
     privacy: {
@@ -125,14 +127,90 @@ test("Browser & Privacy consolidates tab placement, the pill and the cursor; pro
   });
   assert.match(html, /Browser &amp; Privacy/);
   assert.match(html, /Agent tabs/);
-  assert.match(html, /Open background tabs in a separate window/);
-  assert.match(html, /Hide Graft&#x27;s cursor/);
+  // The merged menu's three options, defaulting to background in this window.
+  assert.match(html, /Background in this window/);
+  assert.match(html, /Separate window/);
+  assert.match(html, /In front/);
+  assert.match(html, /Site customizations/);
   assert.match(html, /Handle with Graft/);
   assert.match(html, /Privacy/);
+  // The two old tab switches and the pruned toggles are gone (CLI/OS still cover them).
+  assert.doesNotMatch(html, /Open background tabs in a separate window/);
+  assert.doesNotMatch(html, /Work in front/);
+  assert.doesNotMatch(html, /Hide Graft&#x27;s cursor/);
+  assert.doesNotMatch(html, /Reduce motion/);
+  assert.doesNotMatch(html, /Human-like mouse and typing/);
+  assert.doesNotMatch(html, /Let other agents see my open tabs/);
   // No provider sign-in surface and no pruned toggles on this tab.
   assert.doesNotMatch(html, /Sign in with an account/);
   assert.doesNotMatch(html, /Record agent tabs/);
   assert.doesNotMatch(html, /Show again/);
+});
+
+test("agent tab placement maps every legacy pair, defaulting to background in this window", () => {
+  assert.equal(agentTabPlacement(false, undefined), "background");
+  assert.equal(agentTabPlacement(false, "current-window-group"), "background");
+  assert.equal(agentTabPlacement(false, "background-window"), "separate");
+  assert.equal(agentTabPlacement(true, undefined), "front");
+  assert.equal(agentTabPlacement(true, "current-window-group"), "front");
+  assert.equal(agentTabPlacement(true, "background-window"), "front");
+  assert.deepEqual(agentTabPlacementWrite("front"), { inFront: true });
+  assert.deepEqual(agentTabPlacementWrite("separate"), {
+    inFront: false,
+    placement: "background-window",
+  });
+  assert.deepEqual(agentTabPlacementWrite("background"), {
+    inFront: false,
+    placement: "current-window-group",
+  });
+});
+
+test("the picker pins the active model at the top, once, above the provider groups", () => {
+  const html = renderToStaticMarkup(
+    createElement(ModelOptions, {
+      models: [
+        { provider: "anthropic", id: "claude-old", name: "Claude Old" },
+        { provider: "google", id: "gemini-current", name: "Gemini Current" },
+        { provider: "google", id: "gemini-preview", name: "Gemini Preview" },
+      ],
+      query: "",
+      selectedKey: JSON.stringify(["google", "gemini-current"]),
+      onQuery() {},
+      onSelect() {},
+    }),
+  );
+  assert.equal(
+    html.match(/data-model-id="gemini-current"/g).length,
+    1,
+    "the active model appears once",
+  );
+  assert.ok(
+    html.indexOf('data-model-id="gemini-current"') < html.indexOf('data-model-id="claude-old"'),
+    "the active model sits above the first provider group",
+  );
+  assert.match(html, /Current/);
+});
+
+test("a model with effort levels carries the submenu chevron only when levels can be picked", () => {
+  const models = [
+    { provider: "google", id: "gemini-x", name: "Gemini X", thinkingLevels: ["off", "medium"] },
+    { provider: "google", id: "gemini-y", name: "Gemini Y", thinkingLevels: [] },
+  ];
+  const base = {
+    models,
+    query: "",
+    selectedKey: JSON.stringify(["google", "gemini-y"]),
+    onQuery() {},
+    onSelect() {},
+  };
+  const plain = renderToStaticMarkup(createElement(ModelOptions, base));
+  assert.doesNotMatch(plain, /pi-picker-option-chevron/, "no chevron without a level pick");
+  const cascading = renderToStaticMarkup(
+    createElement(ModelOptions, { ...base, onSelectThinking() {} }),
+  );
+  assert.match(cascading, /pi-picker-option-chevron/, "the level-capable model carries one");
+  assert.match(cascading, /aria-haspopup="listbox"/);
+  assert.doesNotMatch(cascading, /data-level=/, "the submenu itself opens on hover/focus");
 });
 
 test("Setup / Health hosts readiness and the helper, not provider keys", () => {
@@ -140,6 +218,15 @@ test("Setup / Health hosts readiness and the helper, not provider keys", () => {
   assert.match(html, /Setup \/ Health/);
   assert.match(html, /Setup &amp; Chrome Readiness/);
   assert.match(html, /Helper app/);
+  // Advanced moved here: one Developer mode, human-like input, other agents; no slash duplicate,
+  // no Command line card, and site customizations left for Browser & Privacy.
+  assert.match(html, /Developer mode/);
+  assert.match(html, /Human-like mouse and typing/);
+  assert.match(html, /Let other agents see my open tabs/);
+  assert.match(html, /hideAgentCursor=true/);
+  assert.doesNotMatch(html, /Enable Pi slash commands/);
+  assert.doesNotMatch(html, /Run a skill/);
+  assert.doesNotMatch(html, /Site customizations/);
   assert.doesNotMatch(html, /Sign in with an account/);
 });
 

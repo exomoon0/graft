@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactElement } from "react";
-import { SettingsGroup, SwitchRow } from "./settings-list.js";
+import { SwitchRow } from "./settings-list.js";
 
-// Manage → Settings: the opt-in "Handle with Graft" pill on Gmail, Slack and X. Off by default;
-// switching it off removes the pill from every open tab at once.
+// Manage → Browser & Privacy → Site customizations: the opt-in "Handle with Graft" pill on
+// Gmail, Slack and X. Off by default; switching it off removes the pill from every open tab at
+// once. The row has no group of its own; the caller groups it (Site customizations).
 
 export const REMIX_SETTING_KEY = "graftRemixSites";
 
@@ -36,18 +37,14 @@ export function RemixSettings(): ReactElement {
     return () => window.removeEventListener("storage", sync);
   }, []);
   return (
-    <SettingsGroup
-      title="Handle with Graft"
-      footer="Adds a small pill on Gmail, Slack and X that starts a chat about the page you are on. Nothing is added to any other site, and nothing is read until you click it."
-    >
-      <SwitchRow
-        label="Show “Handle with Graft” on Gmail, Slack and X"
-        checked={on}
-        onChange={(next) => {
-          setOn(next);
-          writeRemix(next);
-        }}
-      />
-    </SettingsGroup>
+    <SwitchRow
+      label="Show “Handle with Graft” on Gmail, Slack and X"
+      detail="Adds a small pill that starts a chat about the page you are on. Nothing is read until you click it."
+      checked={on}
+      onChange={(next) => {
+        setOn(next);
+        writeRemix(next);
+      }}
+    />
   );
 }

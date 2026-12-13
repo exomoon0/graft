@@ -1,32 +1,38 @@
+import { useState, type ReactElement } from "react";
 import { useMessageSendMode } from "./message-send-mode.js";
 import {
   agentInFrontKey,
-  hideAgentCursorKey,
-  humanLikeInputKey,
-  piSlashCommandsKey,
+  agentTabPlacement,
+  agentTabPlacementWrite,
+  backgroundModeKey,
+  passwordManagerAutofillKey,
   showThinkingKey,
   useAgentFlag,
+  type AgentTabPlacement,
 } from "./agent-tab-view.js";
-import type { ReactElement } from "react";
 import type { ManagementSurfaceProps } from "./management-surface-props.js";
-import { ORB_REDUCE_MOTION_KEY, ORB_SOUNDS_KEY } from "./orb-prefs.js";
+import type { PrivacySettingsProps } from "./privacy-settings.js";
+import { ORB_SOUNDS_KEY } from "./orb-prefs.js";
 import { PrivacySettings } from "./privacy-settings.js";
 import { PermissionModeSettings } from "./permission-mode-control.js";
 import { MacLauncherCard } from "./first-run-setup.js";
-import { SetupReadinessSettings } from "./setup-readiness.js";
+import { SetupReadinessSettings, setupReadinessCards } from "./setup-readiness.js";
 import { RemixSettings } from "./remix-settings.js";
 import { platformName } from "./platform.js";
 import { ActionRow, MenuRow, SettingsGroup, SwitchRow, ValueRow } from "./settings-list.js";
 
 // Two of Manage's four tabs live here. Browser & Privacy is everything about how Graft runs in
-// this browser (appearance, agent tabs, the pill, permissions, privacy, other agents).
-// Setup / Health is readiness and the helper. Provider sign-ins and API keys have their own
-// top-level tab (ModelAccounts), and My Details folds into Browser & Privacy in home-surface.
-// Pruned from this surface: the "Record agent tabs" switch (screen recorders set it with
-// `graft settings set recordAgentTabs=true` or `graft record --tabs`; the flag stays) and the
-// "Welcome — Show again" action (the first-run welcome still greets new users).
+// this browser (appearance, agent tabs, site customizations, permissions, privacy). Setup /
+// Health is setup readiness and the helper, collapsed to one status row while healthy. Provider
+// sign-ins and API keys have their own top-level tab (ModelAccounts), and My Details folds into
+// Browser & Privacy in home-surface. Pruned from this surface: the "Record agent tabs" switch
+// (`graft settings set recordAgentTabs=true` or `graft record --tabs`; the flag stays), the
+// "Hide Graft's cursor" switch (`graft settings set hideAgentCursor=true`; the flag stays), the
+// "Reduce motion" switch (the orb follows the OS setting), and the welcome re-show action.
 
 type Theme = "dark" | "midnight" | "light" | "system";
+// The engine's tab-placement storage key (browserkit native-browser-placement.ts).
+const TAB_PLACEMENT_KEY = "browserkit-tab-placement";
 
 export function BrowserPrivacySettings(props: ManagementSurfaceProps): ReactElement {
   return (
@@ -39,40 +45,73 @@ export function BrowserPrivacySettings(props: ManagementSurfaceProps): ReactElem
         <PermissionModeSettings />
       </SettingsGroup>
       <ChatSettings />
-      <RemixSettings />
-      <AgentTabSettings />
+      <AgentTabSettings privacy={props.privacy} />
+      <SiteCustomizationsSettings />
       {props.privacy && <PrivacySettings {...props.privacy} />}
-      <OutsideAgentsSettings
-        {...(props.outsideContext !== undefined ? { outsideContext: props.outsideContext } : {})}
-        {...(props.onOutsideContext ? { onOutsideContext: props.onOutsideContext } : {})}
-      />
     </div>
   );
 }
 
 export function SetupHealthSettings(props: ManagementSurfaceProps): ReactElement {
+  const connected = /^connected/i.test(props.connectionLabel);
+  const [passwordManagerAutofill] = useAgentFlag(passwordManagerAutofillKey);
+  const [backgroundMode] = useAgentFlag(backgroundModeKey, true);
+  const healthy = setupReadinessCards({
+    connected,
+    missingChromeFlags: props.missingChromeFlags,
+    platform: platformName,
+    passwordManagerAutofill,
+    backgroundMode,
+  }).every((card) => card.ready);
+  const [showDetails, setShowDetails] = useState(false);
+  if (!healthy || showDetails)
+    return (
+      <div className="settings-groups">
+        {healthy && (
+          <SettingsGroup title="Setup / Health">
+            <ActionRow
+              label="Connected"
+              detail="Everything Graft needs is set up."
+              action="Hide"
+              onClick={() => setShowDetails(false)}
+            />
+          </SettingsGroup>
+        )}
+        <SetupReadinessSettings
+          connected={connected}
+          missingChromeFlags={props.missingChromeFlags}
+          platform={platformName}
+        />
+        <HelperSettings connectionLabel={props.connectionLabel} />
+        <MacLauncherCard platform={platformName} />
+      </div>
+    );
   return (
     <div className="settings-groups">
-      <SetupReadinessSettings
-        connected={/^connected/i.test(props.connectionLabel)}
-        missingChromeFlags={props.missingChromeFlags}
-        platform={platformName}
-      />
-      <HelperSettings connectionLabel={props.connectionLabel} />
-      <MacLauncherCard platform={platformName} />
-      <DeveloperOptions />
+      <SettingsGroup title="Setup / Health">
+        <ActionRow
+          label={
+            <>
+              Connected{" "}
+              <span className="setup-readiness-status" data-ready="true">
+                <span className="setup-readiness-dot" aria-hidden="true" />
+                Ready
+              </span>
+            </>
+          }
+          detail="Everything Graft needs is set up."
+          action="Details"
+          onClick={() => setShowDetails(true)}
+        />
+      </SettingsGroup>
     </div>
   );
 }
 
 function AppearanceSettings(props: ManagementSurfaceProps): ReactElement {
-  const [reduceMotion, setReduceMotion] = useAgentFlag(ORB_REDUCE_MOTION_KEY);
   const [sounds, setSounds] = useAgentFlag(ORB_SOUNDS_KEY);
   return (
-    <SettingsGroup
-      title="Appearance"
-      footer="Reduce motion is already on when your system asks for less motion."
-    >
+    <SettingsGroup title="Appearance" footer="Motion follows your system setting.">
       <MenuRow<Theme>
         label="Theme"
         value={props.theme}
@@ -83,12 +122,6 @@ function AppearanceSettings(props: ManagementSurfaceProps): ReactElement {
           ["midnight", "Midnight"],
         ]}
         onChange={props.onTheme}
-      />
-      <SwitchRow
-        label="Reduce motion"
-        detail="Animations hold still and nothing slides."
-        checked={reduceMotion}
-        onChange={setReduceMotion}
       />
       <SwitchRow
         label="Sounds"
@@ -124,53 +157,60 @@ function ChatSettings(): ReactElement {
   );
 }
 
-function AgentTabSettings(): ReactElement {
+/**
+ * One menu for where the agent's own tabs go, replacing the two switches it used to take:
+ * "Work in front" (`graftAgentInFront`) and "Open background tabs in a separate window"
+ * (`browserkit-tab-placement`). See agentTabPlacement for the exact legacy mapping.
+ */
+function AgentTabSettings(props: { privacy?: PrivacySettingsProps | undefined }): ReactElement {
   const [inFront, setInFront] = useAgentFlag(agentInFrontKey);
-  const [hideCursor, setHideCursor] = useAgentFlag(hideAgentCursorKey);
-  const [humanLike, setHumanLike] = useAgentFlag(humanLikeInputKey);
+  const privacy = props.privacy;
+  const value = agentTabPlacement(inFront, privacy?.state.tabPlacement);
   return (
-    <SettingsGroup title="Agent tabs">
-      <SwitchRow
-        label="Work in front"
-        detail="Its tabs open in front so you can watch or record each step. Off: background tabs."
-        checked={inFront}
-        onChange={setInFront}
-      />
-      <SwitchRow
-        label="Hide Graft's cursor"
-        detail="For screen recorders that draw their own."
-        checked={hideCursor}
-        onChange={setHideCursor}
-      />
-      <SwitchRow
-        label="Human-like mouse and typing"
-        detail="Curved pointer and real keystrokes. Off keeps every action fast."
-        checked={humanLike}
-        onChange={setHumanLike}
+    <SettingsGroup
+      title="Agent tabs"
+      footer="Background tabs never take over the tab you are on. In front opens each new tab where you can watch it."
+    >
+      <MenuRow<AgentTabPlacement>
+        label="Agent tabs"
+        value={value}
+        options={[
+          ["background", "Background in this window"],
+          ["separate", "Separate window"],
+          ["front", "In front"],
+        ]}
+        onChange={(next) => {
+          const write = agentTabPlacementWrite(next);
+          setInFront(write.inFront);
+          if (!write.placement) return;
+          if (privacy?.onTabPlacement) privacy.onTabPlacement(write.placement);
+          else writeTabPlacement(write.placement);
+        }}
       />
     </SettingsGroup>
   );
 }
 
-function OutsideAgentsSettings(props: {
-  outsideContext?: boolean;
-  onOutsideContext?(enabled: boolean): void;
-}) {
+/** The placement key's only writer left when the privacy props are absent (same storage). */
+function writeTabPlacement(placement: "background-window" | "current-window-group"): void {
+  const storage = (
+    globalThis as {
+      chrome?: { storage?: { local?: { set?(items: Record<string, unknown>): Promise<void> } } };
+    }
+  ).chrome?.storage?.local;
+  void Promise.resolve(storage?.set?.({ [TAB_PLACEMENT_KEY]: placement })).catch(() => undefined);
+}
+
+function SiteCustomizationsSettings(): ReactElement {
   return (
-    <SettingsGroup
-      title="Other agents"
-      footer={
-        <>
-          Titles and addresses only, never page contents. Coding agents read them with{" "}
-          <code>graft context</code>.
-        </>
-      }
-    >
-      <SwitchRow
-        label="Let other agents see my open tabs"
-        checked={props.outsideContext === true}
-        onChange={(enabled) => props.onOutsideContext?.(enabled)}
+    <SettingsGroup title="Site customizations">
+      <ActionRow
+        label="Site customizations"
+        detail="Scripts and styles Graft adds to sites, and their permissions."
+        action="Open"
+        onClick={() => window.open("site-scripts.html", "_blank", "noopener")}
       />
+      <RemixSettings />
     </SettingsGroup>
   );
 }
@@ -187,27 +227,6 @@ function HelperSettings({ connectionLabel }: { connectionLabel: string }): React
         value={connected ? "Connected" : "Not connected"}
         tone={connected ? "ok" : "needs"}
         {...(connected ? {} : { detail: "Run Graft's setup again to repair it." })}
-      />
-      <ActionRow
-        label="Site customizations"
-        detail="Scripts and styles Graft adds to sites, and their permissions."
-        action="Open"
-        onClick={() => window.open("site-scripts.html", "_blank", "noopener")}
-      />
-    </SettingsGroup>
-  );
-}
-
-/** For builders: Pi's `/` slash commands in the composer. Off by default. */
-function DeveloperOptions(): ReactElement {
-  const [slash, setSlash] = useAgentFlag(piSlashCommandsKey);
-  return (
-    <SettingsGroup title="Developer options">
-      <SwitchRow
-        label="Enable Pi slash commands (/)"
-        detail="Adds Pi's tools and its / commands to the side panel's composer."
-        checked={slash}
-        onChange={setSlash}
       />
     </SettingsGroup>
   );
