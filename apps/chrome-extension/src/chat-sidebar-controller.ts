@@ -1,4 +1,4 @@
-import { type ChatSummaryDto, type DaemonUiResponse } from "@graft/protocol";
+import { commitOptimistic, type ChatSummaryDto, type DaemonUiResponse } from "@graft/protocol";
 import type { UiClient } from "./ui-client-core.js";
 
 interface ChatSidebarOptions {
@@ -41,7 +41,7 @@ export class ChatSidebarController {
   async changeChat(chat: ChatSummaryDto, operation: "pin" | "delete"): Promise<void> {
     const client = this.options.client();
     if (!client) return;
-    try {
+    const send = async (): Promise<void> => {
       const requestId = crypto.randomUUID();
       const after = client.send(
         operation === "pin"
@@ -63,11 +63,34 @@ export class ChatSidebarController {
         after,
       );
       if (response.kind === "command.failed") throw new Error(response.message);
-      if (operation === "delete" && chat.chatId === this.options.currentChatId) {
-        location.href = "home.html";
+    };
+    try {
+      if (operation === "delete") {
+        // Irreversible: never optimistic. The row leaves only on the daemon's answer.
+        await send();
+        if (chat.chatId === this.options.currentChatId) {
+          location.href = "home.html";
+          return;
+        }
+        await this.refresh();
         return;
       }
-      await this.refresh();
+      const previous = this.chats;
+      await commitOptimistic({
+        kind: "reversible",
+        applyOptimistic: () => {
+          this.chats = this.chats.map((item) =>
+            item.chatId === chat.chatId ? { ...item, pinned: !item.pinned } : item,
+          );
+          this.options.onChange();
+        },
+        rollback: () => {
+          this.chats = previous;
+          this.options.onChange();
+        },
+        commit: send,
+        reconcile: () => this.refresh(),
+      });
     } catch (error) {
       this.options.onError(errorMessage(error));
     }

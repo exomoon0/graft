@@ -8,20 +8,68 @@ const BEARER = /\b(bearer|basic|token)\s+[\w~+/.=-]{8,}/gi;
 const KEY_LIKE = /\b(sk|pk|rk|ghp|gho|ghs|xox[abp]|AKIA|AIza)[\w-]{12,}/g;
 const OTP_PHRASE =
   /\b(code|otp|passcode|pin|verification|one[- ]time)\b([^\d\n]{0,24})(\d{4,8})\b/gi;
-const CARD = /\b(?:\d[ -]?){13,19}\b/g;
 const ASSIGNED = /\b(password|passwd|pwd|secret|token|api[-_]?key)\s*[:=]\s*\S+/gi;
 
 export const REDACTED = "<redacted>";
 
 /** One string with tokens, card numbers and one-time codes replaced. */
 export function scrubSecretText(text: string): string {
-  return text
+  const withoutTokens = text
     .replace(JWT, REDACTED)
     .replace(BEARER, (_match, kind: string) => `${kind} ${REDACTED}`)
     .replace(KEY_LIKE, REDACTED)
     .replace(ASSIGNED, (_match, key: string) => `${key}=${REDACTED}`)
-    .replace(OTP_PHRASE, (_match, word: string, gap: string) => `${word}${gap}${REDACTED}`)
-    .replace(CARD, (match) => (luhn(match.replace(/\D/g, "")) ? REDACTED : match));
+    .replace(OTP_PHRASE, (_match, word: string, gap: string) => `${word}${gap}${REDACTED}`);
+  return redactCards(withoutTokens);
+}
+
+/**
+ * Card numbers in one linear scan. The old `\b(?:\d[ -]?){13,19}\b` regex backtracked over every
+ * separator position in a long digit run (quadratic on adversarial logs); this visits each
+ * character once: a maximal run of digits joined by single spaces or dashes redacts only when it
+ * holds 13-19 digits, starts and ends on a word boundary, and passes Luhn.
+ */
+function redactCards(text: string): string {
+  const out: string[] = [];
+  let i = 0;
+  let plainStart = 0;
+  while (i < text.length) {
+    if (!isDigit(text[i]) || isWordAt(text, i - 1)) {
+      i += 1;
+      continue;
+    }
+    if (plainStart < i) out.push(text.slice(plainStart, i));
+    let end = i;
+    let digitCount = 0;
+    while (end < text.length) {
+      const ch = text[end];
+      if (isDigit(ch)) {
+        digitCount += 1;
+        end += 1;
+      } else if ((ch === " " || ch === "-") && isDigit(text[end + 1] ?? "")) {
+        end += 1;
+      } else break;
+    }
+    const run = text.slice(i, end);
+    out.push(
+      digitCount >= 13 && digitCount <= 19 && !isWordAt(text, end) && luhn(run.replace(/\D/g, ""))
+        ? REDACTED
+        : run,
+    );
+    i = end;
+    plainStart = end;
+  }
+  if (plainStart < text.length) out.push(text.slice(plainStart));
+  return out.join("");
+}
+
+function isDigit(ch: string | undefined): boolean {
+  return ch !== undefined && ch >= "0" && ch <= "9";
+}
+
+function isWordAt(text: string, index: number): boolean {
+  const ch = text[index] ?? "";
+  return /[\w]/.test(ch);
 }
 
 /** A deep copy with secret-named keys and secret-looking strings redacted. */

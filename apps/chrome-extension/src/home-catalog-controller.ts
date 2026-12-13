@@ -1,4 +1,4 @@
-import { type ChatCatalogItemDto, type DaemonUiResponse } from "@graft/protocol";
+import { commitOptimistic, type ChatCatalogItemDto, type DaemonUiResponse } from "@graft/protocol";
 import type { UiClient } from "./ui-client-core.js";
 
 interface HomeCatalogOptions {
@@ -126,21 +126,43 @@ export class HomeCatalogController {
   ): Promise<void> {
     const client = this.options.client();
     if (!client) return;
+    const previous = this.results;
     try {
-      const requestId = crypto.randomUUID();
-      const after = client.send({
-        kind: "command",
-        requestId,
-        operation: "chat.update",
-        payload: { chatId, ...patch },
+      // Pin/archive/rename are reversible: show them at once, reconcile by refetching on
+      // success, and restore the previous list if the daemon refuses. Delete (below) is
+      // confirm-gated and deliberately not optimistic.
+      await commitOptimistic({
+        kind: "reversible",
+        applyOptimistic: () => {
+          this.results = this.results.map((chat) =>
+            chat.chatId === chatId ? { ...chat, ...patch } : chat,
+          );
+          this.options.onChange();
+        },
+        rollback: () => {
+          this.results = previous;
+          this.options.onChange();
+        },
+        commit: async () => {
+          const requestId = crypto.randomUUID();
+          const after = client.send({
+            kind: "command",
+            requestId,
+            operation: "chat.update",
+            payload: { chatId, ...patch },
+          });
+          const response = await client.waitFor(
+            (message) => isCommandResponse(message, requestId),
+            after,
+          );
+          if (response.kind === "command.failed") throw new Error(response.message);
+          return response;
+        },
+        reconcile: async () => {
+          await this.options.refreshHome();
+          if (this.open) await this.refresh();
+        },
       });
-      const response = await client.waitFor(
-        (message) => isCommandResponse(message, requestId),
-        after,
-      );
-      if (response.kind === "command.failed") throw new Error(response.message);
-      await this.options.refreshHome();
-      if (this.open) await this.refresh();
     } catch (error) {
       this.options.onError(messageOf(error));
     }
