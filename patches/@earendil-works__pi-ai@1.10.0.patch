@@ -1,5 +1,5 @@
 diff --git a/dist/api/openai-responses-shared.d.ts b/dist/api/openai-responses-shared.d.ts
-index 53a5ce6..9c10a1d 100644
+index 53a5ce6fff3c8dbbbd8f80ed0c4dd8106f221233..9c10a1d52116e8a4a923c8f5f19882c2b8f93dde 100644
 --- a/dist/api/openai-responses-shared.d.ts
 +++ b/dist/api/openai-responses-shared.d.ts
 @@ -60,4 +60,5 @@ export declare function prepareResponsesPrompt<TApi extends Api>(model: Model<TA
@@ -10,7 +10,7 @@ index 53a5ce6..9c10a1d 100644
  //# sourceMappingURL=openai-responses-shared.d.ts.map
 \ No newline at end of file
 diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
-index 7b58756..bf99fd7 100644
+index 7b58756cfedf129d62d479dc894492b45824ca10..06f74e00b1be02667bbfdf7ccb303ba161fac738 100644
 --- a/dist/api/openai-responses-shared.js
 +++ b/dist/api/openai-responses-shared.js
 @@ -683,6 +683,7 @@ export async function processResponsesStream(openaiStream, output, stream, model
@@ -30,7 +30,7 @@ index 7b58756..bf99fd7 100644
 +//# sourceMappingURL=openai-responses-shared.js.map// A model sometimes calls a grammar tool (one string input, sent as custom_tool_call) as a JSON
 +// function_call whose arguments are the raw input text. That text is not JSON, so the call kept
 +// `{}` and every later replay threw "requires argument ... to be a string", failing the run.
-+// Keep the raw text as the tool's input: the call runs with what the model wrote.
++// Keep the raw text as the tool input: the call runs with what the model wrote.
 +export function recoverGrammarFunctionCall(block, rawArguments, grammarToolInputProperties) {
 +    const property = grammarToolInputProperties?.get(block.name);
 +    if (property === undefined)
