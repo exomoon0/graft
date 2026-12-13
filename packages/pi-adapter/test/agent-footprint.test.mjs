@@ -1,11 +1,10 @@
 // The always-on agent footprint: what every new chat's first request carries. Ceilings only go
 // down. bash, read, write and edit stay always-on everywhere.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildAgentSurface } from "../dist/agent-surface.js";
 
 const KB = 1024;
 const MACHINE = ["bash", "read", "write", "edit"];
@@ -22,6 +21,17 @@ const bytes = (value) => {
 test("the always-on footprint stays under its ceilings", { timeout: 120_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "graft-footprint-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  // Measure the bare footprint from an empty home: skills kept globally are inherited
+  // like a normal Pi session, and they must not inflate the always-on prompt ceiling.
+  const home = join(root, "home");
+  await mkdir(home, { recursive: true });
+  const previousHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  });
+  const { buildAgentSurface } = await import("../dist/agent-surface.js");
   const surface = await buildAgentSurface({
     workingDirectory: join(root, "workspace"),
     agentDirectory: join(root, "agent"),
