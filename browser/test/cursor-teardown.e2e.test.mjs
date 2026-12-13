@@ -117,7 +117,15 @@ test(
         ],
         { env },
       );
-      collect(dropRun);
+      const dropOutput = collect(dropRun);
+      // Kill only once the cell is actually mid-wait (click done, HOSTS_DURING printed), not
+      // merely once the glow host appears: the host is painted at attach, while openTab is
+      // still finishing, and a link drop there trips RUN_RESET in finishOpen, whose tab is
+      // then discarded by design — the tab this stage must observe releasing its host.
+      await waitFor(async () => {
+        if (!/HOSTS_DURING 1\b/.test(dropOutput())) throw new Error("drop cell not mid-wait yet");
+        return true;
+      }, 60_000);
       await waitHosts(dropUrl, (n) => n >= 1, "daemon-drop during cell");
       bridge.kill();
       assert.equal(await waitHosts(dropUrl, (n) => n === 0, "daemon-drop"), 0);
