@@ -81,7 +81,7 @@ const cases = [
       await api.fillNode(debuggee, date.backendDOMNodeId, "2026-10-05");
       await assert.rejects(
         api.fillNode(debuggee, date.backendDOMNodeId, "bad date"),
-        /INPUT_FAILED/,
+        /INPUT_NOT_APPLIED/,
       );
       assert.equal(await evaluate("document.querySelector('input').value"), "2026-10-05");
     },

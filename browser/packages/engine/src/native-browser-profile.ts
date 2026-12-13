@@ -127,10 +127,35 @@ const LABELS: [RegExp, string][] = [
   [/birth|dob/i, "birthday"],
 ];
 
+/**
+ * A card-secret field (number, security code, expiry): host-only data the profile never holds
+ * and never fills, in any frame. Non-secret billing fields (name, address, email, country,
+ * postal code) are the profile's business and may fill inside a payment iframe.
+ */
+export function isCardSecretField(field: Pick<PageField, "label" | "autocomplete">): boolean {
+  const hint = field.autocomplete.toLowerCase();
+  if (/(^|[\s-])cc-(number|csc|exp)([\s-]|$)/.test(hint)) return true;
+  const tokens = field.label
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const has = (...words: string[]) => words.some((word) => tokens.includes(word));
+  if (has("cvv", "cvc")) return true;
+  if (has("cardholder")) return true;
+  if (has("card") && has("number", "holder", "expiry", "expiration", "security")) return true;
+  if (has("security") && has("code")) return true;
+  if (has("expiry", "expiration") && has("date", "card")) return true;
+  return false;
+}
+
 /** "Passport city" and "passport_city" both read as passportcity, matched against saved keys. */
 const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 export function profileFieldFor(field: PageField, saved: readonly string[]): string | undefined {
+  // Card secrets are host-only: the profile neither holds nor fills them, whatever a saved
+  // key or label might match. They are reported as other (unfilled), never typed.
+  if (isCardSecretField(field)) return undefined;
   const hint = field.autocomplete.toLowerCase().split(/\s+/).at(-1) ?? "";
   if (AUTOCOMPLETE[hint]) return AUTOCOMPLETE[hint];
   const label = squash(field.label);

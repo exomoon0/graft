@@ -14,6 +14,12 @@ export interface Recording {
 
 export interface RecordOptions {
   url: string;
+  /**
+   * Capture in place on the live tab: attach where the tab already is and start CDP network
+   * capture without navigating or reloading it, so the flow the user is mid-way through is the
+   * one recorded. Implies attach (`active` when no tab is named); `url` is only the label.
+   */
+  inPlace?: boolean;
   /** Record a tab the user already has open (a tab id, `active` for the tab in front, or text matching its title or URL). */
   attach?: string | number;
   bridge?: () => Promise<Bridge>;
@@ -88,14 +94,17 @@ export class RecordingSession {
     const bridge = await (options.bridge ?? sharedBridge)();
     const session = options.session ?? SESSION;
     const foreground = options.foreground !== false;
-    if (options.attach !== undefined) {
-      const which = JSON.stringify(options.attach);
+    const attach = options.inPlace ? (options.attach ?? "active") : options.attach;
+    if (attach !== undefined) {
+      const which = JSON.stringify(attach);
+      // In place: the tab keeps its document and history. Capture starts on the live page via
+      // CDP and only what happens from here is recorded; there is deliberately no navigate.
       await bridge.run(
         `const __match = ${which};
 const __tabs = typeof __match === 'number' ? [{ tabId: __match }] : __match === 'active' ? [await browser.activeTab()] : await browser.tabs(__match);
 if (!__tabs.length) throw new Error('No open tab matches ' + __match);
 globalThis.__recTabs = [await browser.attachTab(__tabs[0].tabId)];
-await globalThis.__recTabs[0].network.start({ types: 'all'${options.dryRun ? ", dryRun: true" : ""} });
+await globalThis.__recTabs[0].network.start({ types: 'all'${options.inPlace ? ", inPlace: true" : ""}${options.dryRun ? ", dryRun: true" : ""} });
 'recording'`,
         { session },
       );

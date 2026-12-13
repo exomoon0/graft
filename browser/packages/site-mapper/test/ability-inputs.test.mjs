@@ -167,6 +167,62 @@ test("a failure before the commit step frees the key, so the retry runs", async 
   });
 });
 
+test("two matching write targets are refused as ambiguous, never guessed", async () => {
+  await withHome(async () => {
+    await saveAbility(cartWrite([CLICK_WAY]), { replace: true });
+    const acted = [];
+    const host = shopHost(
+      () => [
+        { role: "textbox", name: "Quantity" },
+        { role: "button", name: "Add to cart" },
+        { role: "button", name: "Add to cart" },
+      ],
+      acted,
+    );
+    await assert.rejects(
+      runAbility("shop.example", "add", { qty: 1 }, { host, key: "amb1" }),
+      (error) => {
+        assert.match(error.message, /AMBIGUOUS_WRITE_TARGET/);
+        assert.match(error.message, /2 controls match/);
+        assert.match(error.message, /"Add to cart"/);
+        return true;
+      },
+    );
+    assert.equal(acted.length, 1, "only the pre-commit fill ran; the write click never fired");
+    assert.equal(acted[0].kind, "fill");
+  });
+});
+
+test("a settings step with two matches keeps the old drift answer, not a write refusal", async () => {
+  await withHome(async () => {
+    const way = {
+      kind: "steps",
+      steps: [
+        { kind: "fill", target: { role: "textbox", name: "Quantity" }, args: ["{qty}"] },
+        { kind: "click", target: { role: "button", name: "Filters" }, settings: true },
+        { kind: "click", target: { role: "button", name: "Add to cart" } },
+      ],
+    };
+    await saveAbility(cartWrite([way]), { replace: true });
+    const acted = [];
+    const host = shopHost(
+      () => [
+        { role: "textbox", name: "Quantity" },
+        { role: "button", name: "Filters" },
+        { role: "button", name: "Filters" },
+        { role: "button", name: "Add to cart" },
+      ],
+      acted,
+    );
+    await assert.rejects(
+      runAbility("shop.example", "add", { qty: 1 }, { host, key: "amb2" }),
+      /ABILITY_DRIFT/,
+    );
+    assert.equal(acted.length, 1, "only the quantity fill ran before the settings refusal");
+    assert.equal(acted[0].kind, "fill");
+  });
+});
+
 test("a page script gets its inputs flat, over the way's own defaults", async () => {
   await withHome(async () => {
     const way = { kind: "script", runtime: "page", code: "return inputs;", input: { size: "S" } };

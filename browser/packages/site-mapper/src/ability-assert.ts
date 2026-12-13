@@ -7,7 +7,7 @@ import { boundedTest, validatePattern, type RegexBudget } from "./bounded-regex.
 import type { Ability, AbilityWay } from "./abilities.js";
 import type { AbilitySample } from "./ability-save-test.js";
 import { getPointer } from "./infer/schema.js";
-import { createRedactor, SECRET_KEYS } from "./redact.js";
+import { createRedactor, isSensitiveKey } from "./redact.js";
 
 export interface AbilityAssert {
   /** JSON pointer. `/*` means every element of the array at the prefix. */
@@ -267,7 +267,7 @@ function walkSecrets(
   key: string | undefined,
 ): void {
   if (typeof value === "string") {
-    if ((key && SECRET_KEYS.test(key)) || CREDENTIAL.test(value) || redactor.text(value) !== value)
+    if ((key && isSensitiveKey(key)) || CREDENTIAL.test(value) || redactor.text(value) !== value)
       found.push(value);
     return;
   }

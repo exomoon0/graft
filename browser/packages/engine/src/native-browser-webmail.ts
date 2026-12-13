@@ -101,8 +101,9 @@ export function brandOf(site: string): string {
 /** The code in a message, when it reads like a sign-in code and not a payment approval. */
 export function codeIn(text: string): string | undefined {
   if (!CODE_WORDS.test(text) || MONEY_WORDS.test(text)) return undefined;
+  // Word-boundary only: "barcode 482913" or "decode: 482913" must never read as a code message.
   const near = text.match(
-    /(?:code|otp|passcode|pin)[^A-Za-z0-9]{0,30}(?:is[^A-Za-z0-9]{0,5})?([A-Z]{0,3}-?\d{4,8})\b/i,
+    /(?:\bcode|\botp\b|\bpasscode\b|\bpin\b)[^A-Za-z0-9]{0,30}(?:is[^A-Za-z0-9]{0,5})?([A-Z]{0,3}-?\d{4,8})\b/i,
   );
   if (near?.[1]) return near[1].replace(/^[A-Z]{1,3}-/i, "");
   const mixed = mixedCode(text);
@@ -120,7 +121,7 @@ const isMixed = (token: string) =>
 
 function mixedCode(text: string): string | undefined {
   const after =
-    /(?:code|otp|passcode|pin)\b[^A-Za-z0-9]{0,30}(?:is\b[^A-Za-z0-9]{0,5})?([A-Za-z0-9]{4,8})\b/gi;
+    /(?:\bcode\b|\botp\b|\bpasscode\b|\bpin\b)[^A-Za-z0-9]{0,30}(?:is\b[^A-Za-z0-9]{0,5})?([A-Za-z0-9]{4,8})\b/gi;
   for (const match of text.matchAll(after)) if (match[1] && isMixed(match[1])) return match[1];
   return text
     .split("\n")

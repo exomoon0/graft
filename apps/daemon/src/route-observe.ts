@@ -106,7 +106,7 @@ export interface Absorb {
   finish: boolean;
 }
 
-const OURS = /\b(INTERNAL|DAEMON_OFFLINE|INPUT_FAILED)\b/;
+const OURS = /\b(INTERNAL|DAEMON_OFFLINE|INPUT_FAILED|INPUT_NOT_APPLIED)\b/;
 
 export function openRun(
   chatId: string,

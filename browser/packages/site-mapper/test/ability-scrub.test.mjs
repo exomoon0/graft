@@ -237,6 +237,87 @@ test("an archived version is scrubbed too, so history keeps no secret", async ()
   });
 });
 
+test("a typed email becomes a caller input and its value is never stored", async () => {
+  await withHome(async () => {
+    await saveAbility(
+      base({
+        kind: "write",
+        ways: [
+          {
+            kind: "steps",
+            steps: [
+              {
+                kind: "fill",
+                target: { role: "textbox", name: "Email address" },
+                args: ["person@example.com"],
+              },
+              { kind: "click", target: { role: "button", name: "Continue" } },
+            ],
+          },
+        ],
+      }),
+    );
+    const stored = await readAbility("example.com", "search");
+    assert.ok(!JSON.stringify(stored).includes("person@example.com"));
+    assert.match(stored.ways[0].steps[0].args[0], /^\{\{inputs\./);
+    const mark = stored.scrubbed.find((item) => item.what.includes("Email"));
+    assert.equal(mark?.reason, "personal");
+  });
+});
+
+test("a PII input example is dropped on save; the input itself stays declared", async () => {
+  await withHome(async () => {
+    await saveAbility(
+      base({
+        inputs: {
+          type: "object",
+          properties: {
+            email: { type: "string", example: "person@example.com" },
+            phoneNumber: { type: "string", default: "+91 99999 88888" },
+            company: { type: "string", example: "Acme" },
+          },
+        },
+        ways: [
+          {
+            kind: "api",
+            operation: "subscribe",
+            params: {
+              q: "{{inputs.q}}",
+              email: "{{inputs.email}}",
+              phoneNumber: "{{inputs.phoneNumber}}",
+              company: "{{inputs.company}}",
+            },
+          },
+        ],
+      }),
+    );
+    const stored = await readAbility("example.com", "search");
+    assert.equal(stored.inputs.properties.email.example, undefined);
+    assert.equal(stored.inputs.properties.phoneNumber.default, undefined);
+    assert.equal(stored.inputs.properties.company.example, "Acme", "non-PII examples stay");
+    assert.ok(!JSON.stringify(stored).includes("person@example.com"));
+  });
+});
+
+test("a literal PII api param is masked as personal and the way survives", async () => {
+  await withHome(async () => {
+    const saved = await saveAbility(
+      base({
+        ways: [
+          {
+            kind: "api",
+            operation: "subscribe",
+            params: { email: "person@example.com", topic: "news" },
+          },
+        ],
+      }),
+    );
+    assert.equal(saved.ability.ways.length, 1, "unlike a secret, a PII way is kept");
+    assert.equal(saved.ability.ways[0].params.email, "<redacted>");
+    assert.ok(!JSON.stringify(saved.ability).includes("person@example.com"));
+  });
+});
+
 test("a secret kept out of a saved tool says so in plain English (#9)", async () => {
   await withHome(async () => {
     const saved = await saveAbility(

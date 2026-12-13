@@ -91,6 +91,9 @@ export const ERROR_NEXT: Record<ErrorCode, NextFn | null> = {
   TARGET_LOST: readState,
   NOT_EDITABLE: readState,
   INPUT_FAILED: readState,
+  // Nothing was applied, so a fresh read and a careful retry are safe.
+  INPUT_NOT_APPLIED: readState,
+  CARD_SECRET_FRAME_REFUSED: readState,
   // The action may have applied. No next call: a repeat could submit it twice.
   INPUT_MAY_HAVE_LANDED: null,
   STALE_REF: readState,

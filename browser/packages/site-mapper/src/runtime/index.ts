@@ -12,6 +12,7 @@ export {
   HttpError,
   BadRequest,
   SignedOut,
+  SoftError,
   Challenged,
   errorKind,
   type ErrorKind,
@@ -55,7 +56,15 @@ export {
   type RuntimeRequest,
   type RuntimeResponse,
 } from "./request.js";
-export type { SessionFile, SessionCookie } from "./session.js";
+export {
+  RunCookieJar,
+  cookieHeader,
+  parseSetCookie,
+  storeSetCookies,
+  type SessionFile,
+  type SessionCookie,
+} from "./session.js";
+export { isOk, softErrorReason } from "./outcome.js";
 export type { PaginateOptions } from "./paginate.js";
 export {
   runRecipe,

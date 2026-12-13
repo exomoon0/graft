@@ -8,7 +8,7 @@ import { followRedirects, type HopTarget, type SingleHop } from "./net-guard.js"
 import { pinnedRequest } from "./pinned-request.js";
 import type { RuntimeRequest, RuntimeResponse } from "./request.js";
 import { PUBLIC_CLIENT_KEY_HEADER, cookieXsrfHeaders } from "../session-headers.js";
-import { cookieHeader, storeSetCookies, type SessionFile } from "./session.js";
+import { RunCookieJar, type SessionFile } from "./session.js";
 
 // Two ways to make a call:
 // - page: inside one of the site's own tabs in the user's browser. Cookies, CORS, CSRF and any
@@ -197,12 +197,18 @@ ${body}`;
  */
 export class DirectTransport implements Transport {
   readonly name = "direct" as const;
+  /** Run-local cookie jar: rotations live and die with this transport (one run), never in the
+   * caller's exported session object. */
+  private readonly jar: RunCookieJar;
 
-  constructor(private session?: SessionFile) {}
+  constructor(private session?: SessionFile) {
+    this.jar = new RunCookieJar(session);
+  }
 
-  /** Swaps in a renewed session. */
+  /** Swaps in a renewed session, re-seeding the run's jar from it. */
   useSession(session: SessionFile): void {
     this.session = session;
+    this.jar.useSession(session);
   }
 
   private sessionValue(
@@ -234,14 +240,15 @@ export class DirectTransport implements Transport {
       ...unsealed(request.headers),
     };
     this.authHeaders(context, headers);
-    // Same as the page: the session's XSRF cookie goes into the header the site expects.
+    // Same as the page: the session's XSRF cookie goes into the header the site expects. Read
+    // from the run's jar, so a cookie rotated earlier in this run is the one used.
     const host = new URL(request.url).hostname;
-    const jar = (this.session?.cookies ?? []).filter((item) =>
-      host.endsWith(item.domain.replace(/^\./, "")),
-    );
+    const jarCookies = this.jar
+      .cookies()
+      .filter((item) => host.endsWith(item.domain.replace(/^\./, "")));
     Object.assign(
       headers,
-      cookieXsrfHeaders((name) => jar.find((item) => item.name === name)?.value, headers),
+      cookieXsrfHeaders((name) => jarCookies.find((item) => item.name === name)?.value, headers),
     );
     const raw = await followRedirects({
       url: request.url,
@@ -255,7 +262,9 @@ export class DirectTransport implements Transport {
 
   private async oneHop(headers: Record<string, string>, hop: HopTarget): Promise<SingleHop> {
     const hopHeaders = hopHeadersFor(headers, hop.crossSite);
-    const cookies = this.session && !hop.crossSite ? cookieHeader(this.session, hop.url) : "";
+    // The run's jar always applies (seeded empty without an exported session), so a redirect
+    // chain's Set-Cookie rotations carry to the next hop of this run and nowhere else.
+    const cookies = !hop.crossSite ? this.jar.header(hop.url) : "";
     if (cookies) hopHeaders.cookie = cookies;
     const response = await pinnedRequest({
       url: hop.url,
@@ -266,7 +275,7 @@ export class DirectTransport implements Transport {
       host: hop.host,
       publicReach: hop.publicReach,
     });
-    if (this.session) storeSetCookies(this.session, hop.url, response.setCookies);
+    this.jar.store(hop.url, response.setCookies);
     const redirect = response.status >= 300 && response.status < 400;
     return {
       status: response.status,

@@ -175,6 +175,22 @@ export class BrowserActionError extends Error {
     if (recovery) this.recovery = recoveryContext(recovery);
   }
 }
+
+/**
+ * The input was sent every way the engine knows and the field demonstrably did not keep it
+ * (read back empty or different, with any native value restored). Distinct from INPUT_FAILED:
+ * nothing landed, so inspecting and retrying is safe — this is never "may have applied".
+ */
+export class InputNotAppliedError extends BrowserActionError {
+  constructor(detail: string) {
+    super("INPUT_NOT_APPLIED", detail);
+    this.name = "InputNotAppliedError";
+  }
+}
+
+export function isInputNotApplied(error: unknown): boolean {
+  return error instanceof InputNotAppliedError;
+}
 export function browserErrorDetail(error: unknown): string | undefined {
   return error instanceof BrowserActionError ? error.detail.slice(0, 2000) : undefined;
 }

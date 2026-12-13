@@ -11,6 +11,8 @@ import {
   useBrowser,
   watch,
 } from "../dist/index.js";
+import { isOk, softErrorReason } from "../dist/runtime/outcome.js";
+import { finishRead, SoftError } from "../dist/runtime/errors.js";
 import { startFixtureSite } from "./fixture-site.mjs";
 import { browseShop, NodeRecorder, tempHome } from "./helpers.mjs";
 import { FakeBrowser } from "./fake-browser.mjs";
@@ -460,4 +462,64 @@ test("a search read does not fire a write just to fill a traced input", async ()
   assert.doesNotMatch(seen[0].url, /qid=/);
   assert.equal(seen[0].headers["x-amzn-flow-closure-id"], "flow-1");
   assert.doesNotMatch(seen[0].url, /mp_verify/);
+});
+
+test("an HTTP 200 carrying a JSON error is a soft error, never data", () => {
+  const errored = { status: 200, headers: {}, json: { error: "session expired" } };
+  assert.match(softErrorReason(errored), /session expired/);
+  assert.equal(isOk(errored), false);
+  assert.throws(
+    () => finishRead("getMe", errored),
+    (error) => error instanceof SoftError && /error inside it/.test(error.message),
+  );
+  assert.match(
+    softErrorReason({ status: 200, headers: {}, json: { ok: false, message: "nope" } }),
+    /ok: false/,
+  );
+  assert.match(
+    softErrorReason({ status: 201, headers: {}, json: { errors: [{ message: "bad field" }] } }),
+    /bad field/,
+  );
+  assert.match(
+    softErrorReason({
+      status: 200,
+      headers: {},
+      json: { errors: [{ message: "denied" }], data: null },
+    }),
+    /denied/,
+  );
+});
+
+test("error markers beside real data, or empty, are not soft errors", () => {
+  for (const json of [
+    { items: [{ id: 1 }], error: null },
+    { data: { user: { id: 7 } }, errors: [{ message: "one field lagged" }] },
+    { results: [], errors: [] },
+    { ok: true, total: 3 },
+    { status: "errorCount", values: [1, 2] },
+  ]) {
+    const response = { status: 200, headers: {}, json };
+    assert.equal(softErrorReason(response), undefined, JSON.stringify(json));
+    assert.equal(isOk(response), true, JSON.stringify(json));
+  }
+});
+
+test("a login wall served with 200 is a soft error; a real failure status is not", () => {
+  const wall = {
+    status: 200,
+    headers: {},
+    url: "https://shop.example/login?next=/orders",
+    text: '<form><input name="email"><input type="password"></form> Sign in to continue',
+  };
+  assert.match(softErrorReason(wall), /sign-in page/);
+  assert.equal(isOk(wall), false);
+  const content = {
+    status: 200,
+    headers: {},
+    url: "https://shop.example/orders",
+    text: "Your orders. Sign in to see offers.",
+  };
+  assert.equal(softErrorReason(content), undefined);
+  const failed = { status: 500, headers: {}, json: { error: "boom" } };
+  assert.equal(softErrorReason(failed), undefined, "non-2xx keeps its own HTTP error path");
 });

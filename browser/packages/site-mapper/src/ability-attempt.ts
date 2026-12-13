@@ -3,7 +3,7 @@
 
 import { runNodeScript } from "./ability-node.js";
 import { refuseUnsettled } from "./ability-writes.js";
-import { closestControls, resolveControl, type FallbackTarget } from "./step-fallbacks.js";
+import { closestControls, resolveControlDetailed, type FallbackTarget } from "./step-fallbacks.js";
 import type {
   Ability,
   AbilityApiStep,
@@ -134,7 +134,12 @@ async function replaySaved(
   const commit = Math.min(way.commit ?? steps.length - 1, Math.max(steps.length - 1, 0));
   let last: unknown;
   for (const [index, step] of steps.entries()) {
-    const target = await currentTarget(step, fillTarget(step.target, inputs), host);
+    const target = await currentTarget(
+      step,
+      fillTarget(step.target, inputs),
+      host,
+      isWriteStep(step, index, commit),
+    );
     if (progress && index >= commit && !step.settings) progress.reachedCommit = true;
     last = await act({
       kind: step.kind,
@@ -146,21 +151,68 @@ async function replaySaved(
   return last;
 }
 
-/** The control a saved step acts on now: the saved one, or one renamed control (reported as adapted). */
+/**
+ * A saved step is a write when it is at or after the way's commit point and spends something
+ * (not a mere setting): from there on, a guessed target would act on the wrong control.
+ * Settings steps and reads keep the older drift answer.
+ */
+function isWriteStep(step: SavedStep, index: number, commit: number): boolean {
+  return index >= commit && step.settings !== true;
+}
+
+/**
+ * The control a saved step acts on now: the saved one, or one renamed control (reported as
+ * adapted). A write step whose best match is several controls is refused with a structured
+ * `AMBIGUOUS_WRITE_TARGET` error naming the candidates — never guessed.
+ */
 async function currentTarget(
   step: SavedStep,
   target: FallbackTarget | undefined,
   host: AbilityHost,
+  write = false,
 ): Promise<FallbackTarget | undefined> {
   const page = step.onPageType && host.pageType ? await host.pageType() : undefined;
   if (step.onPageType && page && page !== step.onPageType)
     throw new Error(`ABILITY_DRIFT: page type ${page} is not ${step.onPageType}`);
   if (!target || !host.controls) return target;
-  const controls = await host.controls();
-  const hit = resolveControl(target, controls);
+  return resolvedTarget(step, target, await host.controls(), host, write);
+}
+
+function resolvedTarget(
+  step: SavedStep,
+  target: FallbackTarget,
+  controls: Awaited<ReturnType<NonNullable<AbilityHost["controls"]>>>,
+  host: AbilityHost,
+  write: boolean,
+): FallbackTarget {
+  const resolved = resolveControlDetailed(target, controls);
+  if (resolved?.ambiguous?.length) {
+    if (write) throw new Error(ambiguousWriteMessage(step, target, resolved.ambiguous));
+    throw new Error(driftMessage(target, closestControls(target, controls)));
+  }
+  const hit = resolved?.control;
   if (!hit) throw new Error(driftMessage(target, closestControls(target, controls)));
   if (hit.adapted) host.noteAdapted?.({ from: pick(target), to: pick(hit.control) });
   return { ...target, ...pick(hit.control) };
+}
+
+function ambiguousWriteMessage(
+  step: SavedStep,
+  target: FallbackTarget,
+  candidates: readonly FallbackTarget[],
+): string {
+  const wanted = `${target.role ?? "control"} ${JSON.stringify(target.name ?? target.text ?? target.css ?? "")}`;
+  const named = candidates
+    .slice(0, 5)
+    .map(
+      (item) => `${item.role ?? "?"} ${JSON.stringify(item.name ?? item.text ?? item.css ?? "")}`,
+    )
+    .join(", ");
+  return (
+    `AMBIGUOUS_WRITE_TARGET: step ${JSON.stringify(step.kind)} wanted ${wanted} but ` +
+    `${candidates.length} controls match it (${named}); refusing to guess which one a write ` +
+    `should act on. Scope the saved step to one control (a narrower name or CSS path) and save again.`
+  );
 }
 
 function pick(control: FallbackTarget): { role?: string; name?: string } {

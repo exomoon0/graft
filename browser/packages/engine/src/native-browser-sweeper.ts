@@ -110,7 +110,11 @@ export function sweepDecision(input: {
   return { sweep: true, reason: `${choice.intent} it`, choice };
 }
 
-/** The page-side half: the covering overlay's kind, text and dismissive controls, with points. */
+/**
+ * The page-side half: the covering overlay's kind, text and dismissive controls, with points.
+ * "Covering" is deterministic: a large layer, a wide top bar, or any full-width bar — the bottom
+ * cookie strip most sites ship is short, so area alone would miss it every time.
+ */
 export const SWEEP_SCAN = `(() => {
   const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   const shown = (el) => {
@@ -128,7 +132,7 @@ export const SWEEP_SCAN = `(() => {
   for (const node of nodes) {
     if (!shown(node) || !fixed(node)) continue;
     const box = node.getBoundingClientRect();
-    const covering = box.width * box.height >= viewport.w * viewport.h * 0.15 || (box.width >= viewport.w * 0.6 && box.top < 160);
+    const covering = box.width * box.height >= viewport.w * viewport.h * 0.15 || (box.width >= viewport.w * 0.6 && box.top < 160) || box.width >= viewport.w * 0.8;
     const text = clean(node.innerText || node.getAttribute('aria-label') || '').slice(0, 600);
     const named = looks.test(String(node.id || '') + ' ' + String(node.className || ''));
     if (!covering || (!text && !named)) continue;

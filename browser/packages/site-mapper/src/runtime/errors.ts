@@ -5,7 +5,7 @@ import type { Challenge } from "../challenge.js";
 import { BrowserNotConnected } from "./bridge.js";
 import { captchaHandoff, type CaptchaHandoff } from "../why-broke.js";
 import { isRateLimited } from "./limits.js";
-import { withNotes } from "./outcome.js";
+import { softErrorReason, withNotes } from "./outcome.js";
 import type { Operation } from "../types.js";
 import { badRequestDetail, invalidInputNames } from "./bad-request.js";
 import { MissingParams, type Params, type RuntimeResponse } from "./request.js";
@@ -79,6 +79,23 @@ export class BadRequest extends HttpError {
   }
 }
 
+/** The site answered 2xx with an error payload or a login wall inside it: not data, and not a
+ * transport failure either — the recorded shape (or the sign-in) is what is wrong. */
+export class SoftError extends HttpError {
+  constructor(
+    operationId: string,
+    response: RuntimeResponse,
+    public readonly reason: string,
+  ) {
+    super(operationId, response);
+    this.name = "SoftError";
+    this.message =
+      `${operationId} answered HTTP ${response.status} with an error inside it (${reason}), ` +
+      `not data. Never replay or learn from it as a success: the site wants a sign-in or the ` +
+      `recorded shape has drifted.`;
+  }
+}
+
 /** The call's value, or the error its status actually is. A rate limit is not data. */
 export function finishRead(
   id: string,
@@ -92,6 +109,8 @@ export function finishRead(
   if (response.status === 400 || response.status === 422)
     throw new BadRequest(id, response, call?.operation, call?.params);
   if (response.status >= 400 || response.status === 0) throw new HttpError(id, response);
+  const soft = softErrorReason(response);
+  if (soft) throw new SoftError(id, response, soft);
   return withNotes(response);
 }
 

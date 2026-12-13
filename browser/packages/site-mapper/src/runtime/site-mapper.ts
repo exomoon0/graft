@@ -48,6 +48,7 @@ export {
   Challenged,
   HttpError,
   SignedOut,
+  SoftError,
   WriteThroughApi,
   errorKind,
   type ErrorKind,

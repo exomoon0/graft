@@ -232,6 +232,26 @@ test("a dialog answered with no action in flight is not attributed to one", asyn
   assert.deepEqual(dialogsDuringAction(42), []);
 });
 
+test("InputNotApplied is a distinct typed error, and may-have-landed excludes it", async () => {
+  const { InputNotAppliedError, isInputNotApplied, BrowserActionError, errorCode } =
+    await import("../dist/native-browser-common.js");
+  const { mayHaveLanded } = await import("../dist/native-browser-effect.js");
+  const error = new InputNotAppliedError("nothing was applied");
+  assert.ok(error instanceof BrowserActionError);
+  assert.ok(error instanceof Error);
+  assert.equal(error.name, "InputNotAppliedError");
+  assert.equal(error.message, "INPUT_NOT_APPLIED");
+  assert.equal(isInputNotApplied(error), true);
+  assert.equal(isInputNotApplied(new BrowserActionError("INPUT_FAILED", "x")), false);
+  assert.equal(errorCode(error), "INPUT_NOT_APPLIED");
+  assert.equal(
+    mayHaveLanded("INPUT_NOT_APPLIED"),
+    false,
+    "nothing landed, so a retry is safe — unlike INPUT_FAILED",
+  );
+  assert.equal(mayHaveLanded("INPUT_FAILED"), true);
+});
+
 test("a dialog in an iframe session is answered through that session", () => {
   sent.length = 0;
   onJavaScriptDialog({ tabId: 43, sessionId: "child-1" }, "Page.javascriptDialogOpening", {

@@ -52,7 +52,7 @@ export function profileKey(name: string): string {
 }
 
 const SECRET_KEY =
-  /password|passcode|pin$|cvv|cvc|card(number)?$|cardNumber|iban|accountNumber|routing|ssn|socialSecurity|aadhaar|aadhar|pan(number)?$|passportNumber|licenseNumber|taxId|otp/i;
+  /password|passcode|pin$|cvv|cvc|card(number)?$|cardNumber|cardHolder|cardholder|expir\w*|securityCode|cc[-_]?(csc|number|exp)|iban|accountNumber|routing|ssn|socialSecurity|aadhaar|aadhar|pan(number)?$|passportNumber|licenseNumber|taxId|otp/i;
 
 function luhn(digits: string): boolean {
   let sum = 0;
