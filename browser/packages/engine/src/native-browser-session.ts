@@ -276,9 +276,10 @@ export async function releaseBrowserSessions(chatId?: string, reset = false): Pr
       if (!chatId || owner === chatId) cancelled.delete(tabId);
   const tabs = [...owners].filter(([, owner]) => !chatId || owner === chatId);
   for (const [tabId] of tabs) {
-    // Awaited and immediate: detach follows at once, and a hidden tab frozen by the detach
-    // must not strand a fading/glide-home host (the daemon-drop teardown race).
-    await removeAgentCursor(tabId, true);
+    // Immediate, issued before the detach below: a hidden tab frozen by the detach must not
+    // strand a fading/glide-home host (the daemon-drop teardown race). Fire-and-forget: a
+    // scripting call that never answers must not hold the release (or the detach) hostage.
+    void removeAgentCursor(tabId, true);
     owners.delete(tabId);
     if (reset || !chatId) cancelled.delete(tabId);
     await detach(tabId);
@@ -391,9 +392,10 @@ function detach(tabId: number): Promise<void> {
     .then(
       async () => {
         await restoreBrowserViewport(tabId);
-        // Immediate and awaited: the hang-up below detaches right after, and a hidden tab
-        // frozen by that detach must not strand a fading/glide-home host.
-        await removeAgentCursor(tabId, true);
+        // Immediate, issued before the hang-up below: a hidden tab frozen by the detach must
+        // not strand a fading/glide-home host. Fire-and-forget: a scripting call that never
+        // answers must not hold the detach hostage.
+        void removeAgentCursor(tabId, true);
         await send(
           { tabId },
           "Emulation.setFocusEmulationEnabled",
