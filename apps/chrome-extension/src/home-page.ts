@@ -4,7 +4,7 @@ import { mirrorAgentTabView } from "./agent-tab-view.js";
 import { savePanelContext } from "./panel-prompt-handoff.js";
 import { startHomePrompt } from "./home-first-submit.js";
 import { saveInitialDisplay } from "./initial-chat-display.js";
-import "./status-favicon.js";
+import { installChatStatusPublisher } from "./chat-tab-status.js";
 import { PageReconnect } from "./page-reconnect.js";
 import { openNewChat } from "./new-chat-navigation.js";
 import { createElement } from "react";
@@ -46,6 +46,7 @@ if (inPanel) document.body.dataset.host = "panel";
 const PANEL_SEED_KEY = "graftPanelSeed";
 const PANEL_RUN_KEY = "graftPanelRun";
 void applyStoredTheme();
+installChatStatusPublisher();
 void readHistorySuggestions().then((list) => {
   historySuggestions = list;
   render();
@@ -295,7 +296,6 @@ function followPanelSeed(): void {
     const run = stored[PANEL_RUN_KEY] === true;
     await chrome.storage.session.remove([PANEL_SEED_KEY, PANEL_RUN_KEY]);
     seedHomeQuery(text);
-    // `graft <query>` in the address bar asks for the task to start, not just sit in the box.
     if (run) window.dispatchEvent(new CustomEvent("graft.home.run", { detail: text }));
   };
   void take().catch(() => undefined);
@@ -346,7 +346,7 @@ async function getOpenChatIds(): Promise<Set<string>> {
   return ids;
 }
 
-// The worker mirrors each chat's working state into session storage (completion-notifications);
+// The worker mirrors each chat's working state into session storage (core-attention-bridge);
 // orbs record the chat that is waiting for the user (orb-control).
 const WORKING_PREFIX = "graft-chat-working-";
 const NEEDS_PREFIX = "graft-orb-needs:";

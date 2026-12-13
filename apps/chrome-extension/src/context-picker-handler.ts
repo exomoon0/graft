@@ -1,4 +1,4 @@
-import { captureTabPage } from "./native-browser-context-menu.js";
+import { captureTabPage } from "./browser-context-capture.js";
 export function handleContextPicker(
   candidate: unknown,
   sender: chrome.runtime.MessageSender,

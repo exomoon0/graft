@@ -5,7 +5,6 @@
       "permissions": [
         "alarms",
         "clipboardWrite",
-        "contextMenus",
         "cookies",
         "debugger",
         "declarativeNetRequest",

@@ -26,7 +26,6 @@
     "tabs",
     "sidePanel",
     "debugger",
-    "contextMenus",
     "notifications",
     "userScripts",
     "scripting",
@@ -54,9 +53,6 @@
     "32": "graft-icon-32.png",
     "48": "graft-icon-48.png",
     "128": "graft-icon-128.png"
-  },
-  "omnibox": {
-    "keyword": "graft"
   },
   "commands": {
     "summon-orb": {

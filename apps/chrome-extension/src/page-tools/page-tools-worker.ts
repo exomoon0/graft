@@ -3,44 +3,20 @@ import {
   reactPickText,
   type ReactPick,
 } from "@browserkit/engine/native-browser-fiber";
-import { handTabContext, setExtraContextMenus } from "../native-browser-context-menu.js";
+import { handTabContext } from "../browser-context-capture.js";
 import { areaSelectMain, cropBox, type AreaRect } from "./area-select.js";
 
 // Page tools, worker side: three ways to bring part of a page into the side panel composer.
 //   React pick    hover a React component, click: its name, source file and props as context.
 //   Translate     the selection (or the whole page) as context, with a translate prompt sent at once.
 //   Area capture  drag a rectangle: a cropped screenshot attached to the composer.
-// Each starts from the page's right-click menu or from the composer's + menu in the side panel.
+// Each starts from the composer's + menu in the side panel.
 
 export type PageTool = "react-pick" | "translate" | "capture-area";
 export const AREA_CAPTURE_PREFIX = "graft-area-capture:";
 const MAX_IMAGE_BYTES = 1_000_000;
 
-const MENUS: {
-  id: string;
-  tool: PageTool;
-  title: string;
-  contexts: NonNullable<chrome.contextMenus.CreateProperties["contexts"]>;
-}[] = [
-  {
-    id: "graft.translate",
-    tool: "translate",
-    title: "Translate with Graft",
-    contexts: ["page", "selection"],
-  },
-  {
-    id: "graft.react-pick",
-    tool: "react-pick",
-    title: "Pick a React component for Graft",
-    contexts: ["page"],
-  },
-  {
-    id: "graft.capture-area",
-    tool: "capture-area",
-    title: "Capture an area for Graft",
-    contexts: ["page", "selection", "image"],
-  },
-];
+const PAGE_TOOLS: PageTool[] = ["react-pick", "translate", "capture-area"];
 
 const isWebPage = (url: string | undefined): boolean => /^https?:\/\//.test(url ?? "");
 
@@ -48,11 +24,6 @@ export function translatePrompt(selection: boolean, language = "English"): strin
   return selection
     ? `Translate the selected text into ${language}. Keep names, numbers and formatting; give only the translation.`
     : `Translate this page's main text into ${language}. Keep headings and lists; skip menus, ads and footers.`;
-}
-
-async function openPanel(windowId: number | undefined): Promise<void> {
-  if (windowId !== undefined && windowId >= 0)
-    await chrome.sidePanel.open({ windowId }).catch(() => undefined);
 }
 
 type WebTab = chrome.tabs.Tab & { id: number };
@@ -148,24 +119,13 @@ async function activeTab(): Promise<chrome.tabs.Tab | undefined> {
 }
 
 export function installPageTools(ensure: () => Promise<unknown>): void {
-  setExtraContextMenus({
-    items: MENUS.map(({ id, title, contexts }) => ({ id, title, contexts })),
-    click: (info, tab) => {
-      const menu = MENUS.find((item) => item.id === info.menuItemId);
-      if (!menu || !isWebPage(info.pageUrl ?? tab.url)) return false;
-      // Opening the side panel needs the click's user gesture: before anything awaits.
-      void openPanel(tab.windowId);
-      void runPageTool(menu.tool, tab, ensure, info.selectionText).catch(() => undefined);
-      return true;
-    },
-  });
   // The composer's + menu (side panel, chat tab) asks through the page bridge.
   chrome.runtime.onMessage.addListener(
     (message: { kind?: unknown; tool?: unknown } | null, sender, reply) => {
       if (message?.kind !== "graft.native.page-tool" || sender.id !== chrome.runtime.id)
         return false;
       if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
-      const tool = MENUS.find((item) => item.tool === message.tool)?.tool;
+      const tool = PAGE_TOOLS.find((item) => item === message.tool);
       if (!tool) return false;
       void activeTab()
         .then((tab) => (tab ? runPageTool(tool, tab, ensure) : Promise.resolve(false)))

@@ -45,10 +45,9 @@ test("Chat and composer presentation are shared, including side-panel iframe rou
   assert.match(page, /host=panel/);
 });
 
-test("context-menu source follows the same Chat into the panel and remains removable", async () => {
-  const [manifest, menu, storage, panel, chat, composer, submit, chip] = await Promise.all([
-    readFile(join(app, "manifest.native.json"), "utf8"),
-    readFile(join(app, "src", "native-browser-context-menu.ts"), "utf8"),
+test("page-context capture follows the same Chat into the panel", async () => {
+  const [capture, storage, panel, chat, composer, submit, chip] = await Promise.all([
+    readFile(join(app, "src", "browser-context-capture.ts"), "utf8"),
     readFile(join(app, "src", "browser-context-storage.ts"), "utf8"),
     readFile(join(app, "src", "sidepanel-page.ts"), "utf8"),
     readFile(join(app, "src", "chat-page.ts"), "utf8"),
@@ -56,10 +55,8 @@ test("context-menu source follows the same Chat into the panel and remains remov
     readFile(join(app, "src", "chat-composer-submit.ts"), "utf8"),
     readFile(join(ui, "browser-context-view.tsx"), "utf8"),
   ]);
-  assert.match(manifest, /"contextMenus"/);
-  assert.match(menu, /source\?\.target/);
-  assert.match(menu, /selection\.slice\(0, 8000\)/);
-  assert.match(menu, /chrome\.sidePanel\.open\(\{ windowId: tab\.windowId \}\)/);
+  assert.match(capture, /source\?\.target/);
+  assert.match(capture, /selection\.slice\(0, 8000\)/);
   assert.match(panel, /pendingHandoffs\(windowId\)/);
   assert.match(panel, /saveChatContext\(targetChatId, handoff\)/);
   assert.match(panel, /chat\.html.*chatId=.*selectedChatId.*host=panel/);

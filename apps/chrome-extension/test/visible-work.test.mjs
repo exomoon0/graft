@@ -209,9 +209,6 @@ test("every continuous visual routes through the visibility gate", async () => {
     "an idle home mark must draw once and schedule nothing",
   );
   assert.match(orb, /visibilitychange/, "the cursor loop must pause when the tab is hidden");
-  const favicon = await readFile(join(ext, "status-favicon.ts"), "utf8");
-  assert.match(favicon, /document\.hidden/, "the chat favicon spinner must pause when hidden");
-  assert.match(favicon, /visibilitychange/, "the chat favicon spinner must resume only when seen");
   assert.match(orb, /frameGap/, "the cursor loop must cap its frame rate");
   const placePill = orb.match(/private placePill[\s\S]*?\n\s{2}\}/)?.[0] ?? "";
   assert.doesNotMatch(placePill, /offsetWidth/, "the cursor must not force layout every frame");
