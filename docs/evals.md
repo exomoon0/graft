@@ -103,8 +103,23 @@ used the home connection directly, which is residential in its own right.
 | --- | --- | --- |
 | CreepJS | Pass: headless 0%, like-headless 25%, stealth 0%; no headless-UA flags. Stock-Chrome baselines measured elsewhere read like-headless 19–44%, so 25% is inside the stock range. | Fail: headless 44%, Like Headless flagged, `hasHeadlessUA` and `hasHeadlessWorkerUA` both true |
 | Sannysoft | Pass: all 20 rows ok, including `HEADCHR_UA` and `CHR_MEMORY` | Fail: 18/20 rows passed; `HEADCHR_UA` and `CHR_MEMORY` failed |
-| Pixelscan | Partial: "You're Definitely a Human", webdriver and every listed parameter Clear; the "Bot Behavior Detected" banner still shows | Fail on signals: same banner, plus "Webdriver Detected" (37 parameters) and a behaviour verdict of highly likely automated |
+| Pixelscan | Pass on re-measurement (see follow-up below): visible state is "You're Definitely a Human", webdriver and every listed parameter Clear. The run above read "Partial" because captured page text always contains the hidden "Bot Behavior Detected" title (see follow-up) | Fail on signals: same banner, plus "Webdriver Detected" (37 parameters) and a behaviour verdict of highly likely automated |
 | BotD (`bot.sbot.io`) | Unavailable: name does not resolve (`ERR_NAME_NOT_RESOLVED` in Chrome) | Unavailable: same name-resolution failure from the server |
+
+Follow-up on the Pixelscan row (measured later the same day, 14 Dec 2026): Pixelscan's
+bot-check header puts all four of its state titles in the page at once and hides the
+inactive ones by making them transparent. Page text captured from the browser includes
+transparent text, so "Bot Behavior Detected" is present in the captured text of every
+run, pass or fail. The grader read that hidden title as a visible banner. Read by what
+is actually visible (the header's state, which title is opaque, and whether the
+failed-check block is present), the real-Chrome run is a pass: success state, all four
+cards Clear, no failed block, and Graft's own stealth check reported nothing detectable
+with the Runtime domain off. Controlled runs in a headed Chrome for Testing window showed
+the page has no mouse, scroll or keyboard behaviour check at all; the only condition that
+flipped it to the visible error state was turning the Runtime domain on, which Graft does
+only when a chat asks for console capture, diagnostics or a realtime tap, and reports in
+its stealth check. The private grader now grades the visible state (failed block present
+or not); the recorded fixture runs above are unchanged except for this row's reading.
 
 ### Idle watcher cost
 
