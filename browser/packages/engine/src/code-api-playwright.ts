@@ -304,6 +304,28 @@ async function __clickIndexed(target, element, index, options, hold) {
   var gesture = __pointerFields(options);
   return options && options.clickCount === 2 ? page.doubleClickAt(box.x, box.y, gesture) : page.clickAt(box.x, box.y, gesture);
 }
+function __pressKeyName(key) {
+  key = String(key);
+  if (key === ' ') return 'Space';
+  return {enter:'Enter',numpadenter:'NumpadEnter',spacebar:'Space',space:'Space'}[key.toLowerCase()] || key;
+}
+// Enter/Space on an indexed element: resolve and stamp it like __fillIndexed, then press by
+// the stamp — the engine focuses it and keys, with no pre-click to double-activate it. Any
+// other key keeps the click-then-keyboard path.
+async function __pressIndexed(target, element, index, key, options) {
+  var name = __pressKeyName(key);
+  if (name !== 'Enter' && name !== 'NumpadEnter' && name !== 'Space') {
+    await __locator(target, element, index).click(options);
+    return browser.page(target).keyboard(String(key));
+  }
+  var nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  try {
+    await __pickIndexed(target, element, index, nonce);
+    return await __locator(target, {kind: 'query', by: 'css', value: '[data-v-9e2f41c7="' + nonce + '"]'}).press(name, options);
+  } finally {
+    await browser.page(target).inspect('document.querySelectorAll(' + JSON.stringify('[data-v-9e2f41c7="' + nonce + '"]') + ').forEach((el) => el.removeAttribute("data-v-9e2f41c7"))').catch(() => {});
+  }
+}
 // One verified write path: the indexed element is stamped and filled by the engine's own fill
 // (focus emulation, remount retry, keys or insert, the rich-text ladder). The stamp always goes.
 async function __fillIndexed(target, element, index, value, options) {
@@ -385,6 +407,7 @@ function __extendLocator(target, element, base, index) {
       hold: (options) => __clickIndexed(target, element, at0, options, true),
       dblclick: (options) => __clickIndexed(target, element, at0, Object.assign({}, options, {clickCount: 2})),
       fill: (value, options) => __fillIndexed(target, element, at0, value, options),
+      press: (key, options) => __pressIndexed(target, element, at0, key, options),
     } : {
       dblclick: (options) => __clickIndexed(target, element, 0, Object.assign({}, options, {clickCount: 2})),
     }),

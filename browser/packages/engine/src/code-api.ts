@@ -41,7 +41,14 @@ async function __press(target, element, key, options, locator) {
   key = String(key);
   if (key === 'Esc') key = 'Escape';
   if (key === ' ') key = 'Space';
-  if (__pressKeys.includes(key) && locator === undefined)
+  var alias = {enter:'Enter',numpadenter:'NumpadEnter',spacebar:'Space',space:'Space'}[key.toLowerCase()];
+  if (alias) key = alias;
+  // Enter and Space activate the focused element themselves, so they never pre-click: a
+  // click toggles a button or checkbox once and the key then toggles it back. The press
+  // step focuses the element engine-side, then sends the key. Indexed/filtered locators
+  // override press with __pressIndexed, which resolves its element without clicking.
+  if (key === 'Enter' || key === 'NumpadEnter' || key === 'Space' ||
+      (__pressKeys.includes(key) && locator === undefined))
     return __step({op:'press',target,element:__wire(element),key,...(options && options.focus === false ? {focus:false} : {})});
   if (locator) await locator.click(); else if (!(options && options.focus === false)) await browser.page(target).click(element);
   return browser.page(target).keyboard(key);

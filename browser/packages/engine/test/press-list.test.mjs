@@ -150,6 +150,36 @@ test('page.press("Enter") presses the key on the page, like keyboard.press', asy
   );
 });
 
+// Enter/Space activate the focused element themselves: a locator press of either must issue
+// the press step (which focuses engine-side) and never a click first, in any spelling.
+test("locator Enter/Space presses never pre-click, whatever the spelling", async () => {
+  const box = await realm(await sandboxSource());
+  await box.cell("await browser.tabs();");
+  for (const [spelling, key] of [
+    ["Enter", "Enter"],
+    ["enter", "Enter"],
+    ["Space", "Space"],
+    [" ", "Space"],
+  ]) {
+    const pressed = await box.cell(
+      `return await browser.page(${JSON.stringify(KEY)}).locator("button").press(${JSON.stringify(spelling)});`,
+    );
+    assert.equal(
+      pressed.error,
+      undefined,
+      `${JSON.stringify(spelling)}: ${String(pressed.error?.message ?? pressed.error)}`,
+    );
+    assert.equal(
+      pressed.steps.some((step) => step.op === "click" || step.op === "pointer"),
+      false,
+      `${JSON.stringify(spelling)} must not pre-click: ${JSON.stringify(pressed.steps)}`,
+    );
+    const step = pressed.steps.find((candidate) => candidate.op === "press");
+    assert.ok(step, `${JSON.stringify(spelling)} issues a press step`);
+    assert.equal(step.key, key);
+  }
+});
+
 // __listStep against a stand-in DOM: rows present but rectless and innerText-empty, as when
 // <main> sits inert behind a dialog (x.com/search).
 const listStep = preludeFunction(browserListApi, "__listStep");

@@ -77,9 +77,10 @@ test("person-paced typing sends real key events, one gap per character after the
     "no bulk insert",
   );
   assert.equal(calls.filter((call) => call.params?.type === "keyDown").length, 8);
-  assert.equal(slept.length, 7);
+  // One gap between characters (7) plus one 35-85 ms key dwell per character (8).
+  assert.equal(slept.length, 15);
   assert.ok(
-    slept.every((ms) => ms >= 50 && ms < 600),
+    slept.every((ms) => ms >= 35 && ms < 600),
     JSON.stringify(slept),
   );
 });
