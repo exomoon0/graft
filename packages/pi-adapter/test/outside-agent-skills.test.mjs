@@ -55,7 +55,10 @@ test("Graft inherits the user's Pi skills, prompts, extensions and AGENTS.md, mi
     );
     const result = loader.getExtensions();
     const paths = result.extensions.map((item) => item.path);
-    assert.ok(paths.some((path) => path.includes("personal.ts")), paths.join(", "));
+    assert.ok(
+      paths.some((path) => path.includes("personal.ts")),
+      paths.join(", "),
+    );
     assert.ok(
       !result.errors.some((item) => item.path.includes("personal.ts")),
       JSON.stringify(result.errors),
