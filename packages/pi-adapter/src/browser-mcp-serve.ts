@@ -6,12 +6,16 @@ import type { McpBridge } from "./mcp-bridge-types.js";
 
 const MCP_NOT_DISCOVERY = Symbol("mcp-not-discovery");
 
-/** list/allTools/search requests, or MCP_NOT_DISCOVERY when the request is a tool call. */
-async function serveMcpDiscovery(
+/**
+ * list/allTools/search requests, or MCP_NOT_DISCOVERY when the request is a tool call.
+ * Synchronous on purpose: the bridge call must be entered in the same tick the cell starts,
+ * so a cancel landing right after execute() still finds the call's abort listener armed.
+ */
+function serveMcpDiscovery(
   request: Record<string, unknown>,
   mcp: McpBridge,
   signal: AbortSignal | undefined,
-): Promise<unknown> {
+): Promise<unknown> | typeof MCP_NOT_DISCOVERY {
   if (request.list === true) return mcp.list(signal);
   if (request.allTools === true) {
     if (!mcp.all)
@@ -33,7 +37,7 @@ export async function serveMcp(
 ): Promise<unknown> {
   if (!mcp)
     throw new Error("No MCP tools are connected to this chat; there is nothing for mcp.* to call.");
-  const discovery = await serveMcpDiscovery(request, mcp, signal);
+  const discovery = serveMcpDiscovery(request, mcp, signal);
   if (discovery !== MCP_NOT_DISCOVERY) return discovery;
   const server = String(request.server ?? "");
   const tool = String(request.tool ?? "");
