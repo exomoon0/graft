@@ -5,7 +5,106 @@ import { isRateLimited } from "./limits.js";
 import type { RuntimeResponse } from "./request.js";
 
 export function isOk(response: RuntimeResponse): boolean {
-  return response.status >= 200 && response.status < 300 && !isRateLimited(response);
+  return (
+    response.status >= 200 &&
+    response.status < 300 &&
+    !isRateLimited(response) &&
+    !softErrorReason(response)
+  );
+}
+
+const NON_DATA_KEYS = new Set([
+  "error",
+  "errors",
+  "errormessage",
+  "error_message",
+  "ok",
+  "success",
+  "status",
+  "message",
+  "reason",
+  "code",
+  "notes",
+]);
+
+function hasEntries(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === "object") return Object.keys(value).length > 0;
+  return value !== null && value !== undefined && value !== "";
+}
+
+/** Whether a parsed body carries anything besides refusal markers. */
+function carriesData(record: Record<string, unknown>): boolean {
+  return Object.entries(record).some(
+    ([key, value]) =>
+      !NON_DATA_KEYS.has(key.toLowerCase()) && value !== null && value !== undefined,
+  );
+}
+
+function messageOf(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const message = record.message ?? record.error ?? record.detail;
+    if (typeof message === "string" && message.trim()) return message.trim();
+  }
+  return undefined;
+}
+
+/** A JSON body in a 2xx answer that is an error payload, not data. Partial GraphQL data
+ * (`data` beside `errors`) is data: its errors are the caller's to read, not a refusal. */
+function jsonSoftError(body: unknown): string | undefined {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
+  const record = body as Record<string, unknown>;
+  const data = record.data;
+  const hasData = data !== null && data !== undefined && !(Array.isArray(data) && !data.length);
+  const refusal =
+    (record.ok === false ? "ok: false" : undefined) ??
+    (record.success === false ? "success: false" : undefined) ??
+    (hasEntries(record.errors) && !hasData
+      ? `errors: ${messageOf(Array.isArray(record.errors) ? record.errors[0] : record.errors) ?? "an error"}`
+      : undefined) ??
+    (hasEntries(record.error) && !carriesData(record)
+      ? `error: ${messageOf(record.error) ?? "an error"}`
+      : undefined) ??
+    (hasEntries(record.errorMessage) && !carriesData(record)
+      ? `errorMessage: ${messageOf(record.errorMessage) ?? "an error"}`
+      : undefined) ??
+    (typeof record.status === "string" &&
+    /^(error|failed|failure)$/i.test(record.status.trim()) &&
+    !carriesData(record)
+      ? `status: ${record.status.trim()}`
+      : undefined);
+  return refusal ? `the response carries ${refusal}`.slice(0, 200) : undefined;
+}
+
+const LOGIN_PATH = /\/(log[-_]?in|sign[-_]?in|sign[-_]?up|auth|sso)(\/|$|\?)/i;
+const LOGIN_FORM = /type=["']password["']|name=["']password["']|sign (in|on) to|please log in/i;
+
+/** A login wall served with 200: the URL went to a sign-in page and the body is its form. */
+function loginWallSoftError(response: RuntimeResponse): string | undefined {
+  if (!response.url || response.json !== undefined) return undefined;
+  let path = "";
+  try {
+    path = new URL(response.url).pathname;
+  } catch {
+    return undefined;
+  }
+  if (!LOGIN_PATH.test(path)) return undefined;
+  const text = response.text ?? "";
+  return LOGIN_FORM.test(text)
+    ? `the call landed on the sign-in page at ${path} with HTTP ${response.status}`
+    : undefined;
+}
+
+/**
+ * Why a 2xx answer is really an error wrapped in 200 (a JSON error payload, a GraphQL errors-only
+ * body, or a login redirect the transport followed), or undefined when it is data. Error markers
+ * beside real data fields are the caller's data, never a soft error.
+ */
+export function softErrorReason(response: RuntimeResponse): string | undefined {
+  if (response.status < 200 || response.status >= 300) return undefined;
+  return jsonSoftError(response.json) ?? loginWallSoftError(response);
 }
 
 /** A request that failed before the site answered: a fetch error in the page, not an HTTP status. */

@@ -26,29 +26,49 @@ export interface SessionFile {
 }
 
 /**
- * RFC 6265: a host-only cookie matches just its exact host. A leading dot marks a domain cookie,
- * which also covers subdomains. CDP cookies have no `hostOnly` field, so the leading dot is the
- * only signal there — a bare domain must never be sent to a lookalike or a subdomain.
+ * RFC 6265 §5.1.3 domain matching. A host-only cookie matches just its exact host. A domain
+ * cookie (`hostOnly: false`, stored bare) also covers subdomains. CDP cookies have no
+ * `hostOnly` field, so the leading dot is the only signal there — a bare domain must never be
+ * sent to a lookalike or a subdomain.
  */
 function domainMatches(host: string, domain: string, hostOnly?: boolean): boolean {
-  const bare = domain.replace(/^\./, "");
-  if (hostOnly === true) return host === bare;
-  if (!domain.startsWith(".")) return host === domain;
-  return host === bare || host.endsWith("." + bare);
+  const bare = domain.replace(/^\./, "").toLowerCase();
+  const name = host.toLowerCase();
+  if (hostOnly === true) return name === bare;
+  if (hostOnly === false) return name === bare || name.endsWith("." + bare);
+  if (!domain.startsWith(".")) return name === bare;
+  return name === bare || name.endsWith("." + bare);
 }
 
-export function cookieHeader(session: SessionFile, url: string): string {
+/** RFC 6265 §5.1.4 path matching: equal, or a prefix that ends in `/`, or a prefix whose next
+ * request-path character is `/`. A plain prefix match would send `/foobar` cookies to `/foo`. */
+export function cookiePathMatches(requestPath: string, cookiePath: string): boolean {
+  const path = requestPath || "/";
+  if (path === cookiePath) return true;
+  if (!path.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith("/") || path[cookiePath.length] === "/";
+}
+
+/** RFC 6265 §5.1.4 default path: the request URI's directory, down to the last `/`. */
+export function cookieDefaultPath(requestPath: string): string {
+  if (!requestPath.startsWith("/")) return "/";
+  const lastSlash = requestPath.lastIndexOf("/");
+  return lastSlash <= 0 ? "/" : requestPath.slice(0, lastSlash);
+}
+
+export function cookieHeader(session: SessionFile, url: string, nowSeconds?: number): string {
   const target = new URL(url);
-  const now = Date.now() / 1000;
+  const now = nowSeconds ?? Date.now() / 1000;
   return session.cookies
     .filter(
       (cookie) =>
         domainMatches(target.hostname, cookie.domain, cookie.hostOnly) &&
-        target.pathname.startsWith(cookie.path || "/") &&
+        cookiePathMatches(target.pathname || "/", cookie.path || "/") &&
         (!cookie.secure ||
           target.protocol === "https:" ||
           target.hostname === "localhost" ||
           target.hostname === "127.0.0.1") &&
+        // `expires <= 0` is the CDP session-cookie sentinel, never a stored expiry.
         (cookie.expires === undefined || cookie.expires <= 0 || cookie.expires > now),
     )
     .sort((a, b) => (b.path || "/").length - (a.path || "/").length)
@@ -56,39 +76,138 @@ export function cookieHeader(session: SessionFile, url: string): string {
     .join("; ");
 }
 
-function applyAttribute(cookie: SessionCookie, attribute: string): void {
-  const [key = "", value = ""] = attribute.split("=").map((part) => part.trim());
-  const name = key.toLowerCase();
-  if (name === "domain" && value) cookie.domain = value;
-  else if (name === "path" && value) cookie.path = value;
-  else if (name === "secure") cookie.secure = true;
-  else if (name === "httponly") cookie.httpOnly = true;
-  else if (name === "max-age") cookie.expires = Date.now() / 1000 + Number(value);
-  else if (name === "expires" && cookie.expires === undefined)
-    cookie.expires = Date.parse(value) / 1000;
-}
-
 const sameCookie = (a: SessionCookie, b: SessionCookie) =>
   a.name === b.name &&
   a.path === b.path &&
-  a.domain.replace(/^\./, "") === b.domain.replace(/^\./, "");
+  a.domain.replace(/^\./, "").toLowerCase() === b.domain.replace(/^\./, "").toLowerCase();
 
-/** Applies Set-Cookie headers so a session keeps working as the site rotates cookies. */
-export function storeSetCookies(session: SessionFile, url: string, headers: string[]): void {
-  const host = new URL(url).hostname;
+/** Whether the request host may set a cookie for `domain` (RFC 6265 §5.3): equal, or a
+ * subdomain of it. An IP request host only ever matches itself. */
+function domainAllowed(host: string, domain: string): boolean {
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return host === domain;
+  return host === domain || host.endsWith("." + domain);
+}
+
+interface ParsedSetCookie {
+  cookie: SessionCookie;
+  maxAge?: number;
+  expires?: number;
+}
+
+/**
+ * One `Set-Cookie` header parsed per RFC 6265 §5.2, or undefined when the header must be
+ * ignored: no `=` in the pair, an empty name, a `Domain` the request host does not domain-match,
+ * or a broken `__Host-`/`__Secure-` prefix rule. `Max-Age` wins over `Expires` (§5.2.2).
+ */
+export function parseSetCookie(
+  header: string,
+  requestUrl: string,
+  nowSeconds?: number,
+): ParsedSetCookie | undefined {
+  const target = new URL(requestUrl);
+  const host = target.hostname.toLowerCase();
+  const [pair = "", ...attributes] = header.split(";");
+  const index = pair.indexOf("=");
+  if (index <= 0) return undefined;
+  const name = pair.slice(0, index).trim();
+  if (!name || /[\s;,=]/.test(name)) return undefined;
+  let value = pair.slice(index + 1).trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
+    value = value.slice(1, -1);
+  const cookie: SessionCookie = {
+    name,
+    value,
+    domain: host,
+    path: cookieDefaultPath(target.pathname || "/"),
+    hostOnly: true,
+  };
+  let maxAge: number | undefined;
+  let expires: number | undefined;
+  for (const attribute of attributes) {
+    const eq = attribute.indexOf("=");
+    const key = (eq < 0 ? attribute : attribute.slice(0, eq)).trim().toLowerCase();
+    const val = eq < 0 ? "" : attribute.slice(eq + 1).trim();
+    if (key === "domain" && val) {
+      const domain = val.replace(/^\./, "").toLowerCase();
+      if (!domainAllowed(host, domain)) return undefined;
+      cookie.domain = domain;
+      cookie.hostOnly = false;
+    } else if (key === "path" && val.startsWith("/")) cookie.path = val;
+    else if (key === "secure") cookie.secure = true;
+    else if (key === "httponly") cookie.httpOnly = true;
+    else if (key === "max-age" && /^-?\d+$/.test(val)) maxAge = Number(val);
+    else if (key === "expires" && val) {
+      const parsed = Date.parse(val) / 1000;
+      if (Number.isFinite(parsed)) expires = parsed;
+    }
+    // SameSite and unknown attributes never affect storage here.
+  }
+  const secureChannel =
+    target.protocol === "https:" || host === "localhost" || host === "127.0.0.1";
+  if (/^__host-/i.test(name) && !(cookie.secure && cookie.hostOnly && cookie.path === "/" && secureChannel))
+    return undefined;
+  if (/^__secure-/i.test(name) && !(cookie.secure && secureChannel)) return undefined;
+  const expiry = maxAge !== undefined ? (nowSeconds ?? Date.now() / 1000) + maxAge : expires;
+  if (expiry !== undefined) cookie.expires = expiry;
+  return { cookie, maxAge, expires };
+}
+
+/**
+ * Applies Set-Cookie headers so a session keeps working as the site rotates cookies. An
+ * already-expired cookie (past `Expires`, or `Max-Age <= 0`) deletes the stored one instead
+ * of being kept (§5.3).
+ */
+export function storeSetCookies(
+  session: SessionFile,
+  url: string,
+  headers: string[],
+  nowSeconds?: number,
+): void {
+  const now = nowSeconds ?? Date.now() / 1000;
   for (const header of headers) {
-    const [pair = "", ...attributes] = header.split(";");
-    const index = pair.indexOf("=");
-    if (index <= 0) continue;
-    const cookie: SessionCookie = {
-      name: pair.slice(0, index).trim(),
-      value: pair.slice(index + 1).trim(),
-      domain: host,
-      path: "/",
-    };
-    for (const attribute of attributes) applyAttribute(cookie, attribute);
+    const parsed = parseSetCookie(header, url, now);
+    if (!parsed) continue;
+    const { cookie } = parsed;
     session.cookies = session.cookies.filter((existing) => !sameCookie(existing, cookie));
+    if (cookie.expires !== undefined && cookie.expires <= now) continue;
     session.cookies.push(cookie);
+  }
+}
+
+/**
+ * A run-local RFC 6265 cookie jar: seeded from an exported session, mutated only in memory for
+ * this run. Redirect chains rotate cookies inside the run; nothing leaks back into the caller's
+ * session object or into another run's jar.
+ */
+export class RunCookieJar {
+  private file: SessionFile;
+
+  constructor(session?: SessionFile) {
+    this.file = session
+      ? structuredClone(session)
+      : { site: "", savedAt: new Date().toISOString(), cookies: [] };
+  }
+
+  /** Re-seeds the jar (a renewed exported session), dropping this run's rotations. */
+  useSession(session: SessionFile): void {
+    this.file = structuredClone(session);
+  }
+
+  header(url: string, nowSeconds?: number): string {
+    return cookieHeader(this.file, url, nowSeconds);
+  }
+
+  store(url: string, headers: readonly string[], nowSeconds?: number): void {
+    storeSetCookies(this.file, url, [...headers], nowSeconds);
+  }
+
+  cookie(name: string): SessionCookie | undefined {
+    return this.file.cookies.find((cookie) => cookie.name === name);
+  }
+
+  /** A snapshot of the jar's cookies, for session-derived headers (XSRF and friends). */
+  cookies(): SessionCookie[] {
+    return structuredClone(this.file.cookies);
   }
 }
 

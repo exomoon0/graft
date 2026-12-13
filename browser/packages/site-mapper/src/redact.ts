@@ -9,6 +9,19 @@ export const SECRET_HEADERS =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token|csrf-token|x-amz-security-token)$|token|secret|session|password|signature|x-.*-key$/i;
 export const SECRET_KEYS =
   /^(password|passwd|pwd|pass|secret|client_secret|token|access_?token|refresh_?token|id_?token|api_?key|apikey|authorization|auth|session(_?id)?|sid|ssn|card_?number|cc_?number|cvv|cvc|otp|pin|private_?key|csrf(_?token)?|xsrf(_?token)?|authenticity_token)$/i;
+/**
+ * The PII mask set for stored abilities and logs: full-key matches for personal data a saved
+ * example or a log line must never keep. Deliberately narrower than "any contact field": a
+ * person's name or company is often the ability's own working data, while these values
+ * identify or reach the person (or their money) on their own.
+ */
+export const PII_KEYS =
+  /^(e-?mail(_?address)?|phone(_?number)?|mobile(_?number)?|telephone|tel_?number|dob|date_?of_?birth|birth_?date|passport(_?number)?|aadhaar(_?number)?|aadhar(_?number)?|pan(_?number|_?card)?|tax_?id|ssn|social_?security(_?number)?|iban|bank_?account(_?number)?|account_?number|routing_?number|card_?holder(_?name)?|cardholder_?name|cc_?exp(?:iry)?|card_?expir\w*|expiry|exp_?date|expiration_?date|address_?(line)?[12]|street_?address|postal_?code|zip_?code)$/i;
+
+/** A key whose value is a secret or PII: masked in redacted output, examples and logs. */
+export function isSensitiveKey(key: string): boolean {
+  return SECRET_KEYS.test(key) || PII_KEYS.test(key);
+}
 // Every repeat is bounded and every match starts only where the last run of its characters
 // begins, so redaction is linear in the input. The old unbounded email pattern was quadratic: a
 // few hundred KB of request body (analytics payloads) held Graft's daemon for 35 s, and its
@@ -63,7 +76,7 @@ export function createRedactor(rules: Overrides["redact"] = {}): Redactor {
     redactJson(
       value,
       text,
-      (key) => SECRET_KEYS.test(key) || extraKeys.has(key.toLowerCase()),
+      (key) => isSensitiveKey(key) || extraKeys.has(key.toLowerCase()),
     ) as T;
   const header = (name: string, value: string) =>
     SECRET_HEADERS.test(name) || extraHeaders.includes(name.toLowerCase())
@@ -85,7 +98,7 @@ export function createRedactor(rules: Overrides["redact"] = {}): Redactor {
         if (/^[\w%.~+-]+=[^&]*(&[\w%.~+-]+=[^&]*)*$/.test(body)) {
           const params = new URLSearchParams(body);
           for (const key of [...params.keys()])
-            if (SECRET_KEYS.test(key) || extraKeys.has(key.toLowerCase()))
+            if (isSensitiveKey(key) || extraKeys.has(key.toLowerCase()))
               params.set(key, "<redacted>");
           return text(params.toString());
         }
@@ -133,7 +146,7 @@ export function redactUrl(url: string, redactor: Redactor): string {
     for (const [key, value] of [...parsed.searchParams])
       parsed.searchParams.set(
         key,
-        SECRET_KEYS.test(key) || /key|token|sig/i.test(key) ? "<redacted>" : redactor.text(value),
+        isSensitiveKey(key) || /key|token|sig/i.test(key) ? "<redacted>" : redactor.text(value),
       );
     return redactor.text(parsed.pathname) === parsed.pathname
       ? parsed.href.replace(/%3Credacted%3E/g, "<redacted>")

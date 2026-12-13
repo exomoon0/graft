@@ -37,40 +37,61 @@ export function resolveControl(
   target: FallbackTarget,
   controls: readonly PageControl[],
 ): ControlMatch | undefined {
-  const exact = exactMatch(target, controls);
-  if (exact) return { control: exact, adapted: false };
+  const resolved = resolveControlDetailed(target, controls);
+  return resolved?.control ? resolved : undefined;
+}
+
+export interface ControlResolution {
+  control?: ControlMatch;
+  /** Every control the winning tier matched, when more than one did: never a guess. */
+  ambiguous?: PageControl[];
+  /** Which tier matched: the saved identity, a normalized name, or a word overlap. */
+  tier?: "exact" | "normalized" | "words";
+}
+
+/**
+ * Like resolveControl, but says when the best tier matched several controls. Replay of a write
+ * must refuse that ambiguity instead of picking one: `matchControl` keeps its old silence for
+ * reads and settings steps.
+ */
+export function resolveControlDetailed(
+  target: FallbackTarget,
+  controls: readonly PageControl[],
+): ControlResolution | undefined {
+  const exact = exactMatches(target, controls);
+  if (exact.length === 1) return { control: { control: exact[0]!, adapted: false }, tier: "exact" };
+  if (exact.length > 1) return { ambiguous: exact, tier: "exact" };
   if (!target.role || !target.name) return undefined;
   const sameRole = controls.filter((control) => same(control.role, target.role));
   const wanted = normalize(target.name);
-  const byNormal = unique(sameRole.filter((control) => normalize(control.name) === wanted));
-  if (byNormal) return { control: byNormal, adapted: true };
-  const byWords = unique(
-    sameRole.filter((control) => overlap(control.name, target.name) >= OVERLAP),
+  const byNormal = sameRole.filter((control) => normalize(control.name) === wanted);
+  if (byNormal.length === 1)
+    return { control: { control: byNormal[0]!, adapted: true }, tier: "normalized" };
+  if (byNormal.length > 1) return { ambiguous: byNormal, tier: "normalized" };
+  const byWords = sameRole.filter(
+    (control) => overlap(control.name, target.name) >= OVERLAP,
   );
-  return byWords ? { control: byWords, adapted: true } : undefined;
+  if (byWords.length === 1) return { control: { control: byWords[0]!, adapted: true }, tier: "words" };
+  if (byWords.length > 1) return { ambiguous: byWords, tier: "words" };
+  return undefined;
 }
 
-function exactMatch(
-  target: FallbackTarget,
-  controls: readonly PageControl[],
-): PageControl | undefined {
+function exactMatches(target: FallbackTarget, controls: readonly PageControl[]): PageControl[] {
   if (target.role && target.name) {
-    const hit = unique(
-      controls.filter(
-        (control) => same(control.role, target.role) && same(control.name, target.name),
-      ),
+    const hits = controls.filter(
+      (control) => same(control.role, target.role) && same(control.name, target.name),
     );
-    if (hit) return hit;
+    if (hits.length) return hits;
   }
   if (target.css) {
-    const hit = unique(controls.filter((control) => control.css === target.css));
-    if (hit && nameAgrees(target, hit)) return hit;
+    const hits = controls.filter(
+      (control) => control.css === target.css && nameAgrees(target, control),
+    );
+    if (hits.length) return hits;
   }
-  if (!target.text) return undefined;
-  return unique(
-    controls.filter(
-      (control) => same(control.text, target.text) || same(control.name, target.text),
-    ),
+  if (!target.text) return [];
+  return controls.filter(
+    (control) => same(control.text, target.text) || same(control.name, target.text),
   );
 }
 
@@ -89,10 +110,6 @@ export function closestControls(
     .sort((left, right) => right.score - left.score)
     .slice(0, 3)
     .map((item) => item.control);
-}
-
-function unique(list: PageControl[]): PageControl | undefined {
-  return list.length === 1 ? list[0] : undefined;
 }
 
 function nameAgrees(target: FallbackTarget, control: PageControl): boolean {

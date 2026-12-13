@@ -649,6 +649,11 @@ async function start(tabId: number, options: Params): Promise<unknown> {
     types: recorder.allTypes ? "all" : "api",
     bodies: recorder.bodies,
     dryRun: dryRunActive(tabId),
+    // In-place capture: an already-live tab keeps everything recorded so far and is never
+    // navigated or reloaded to start capturing.
+    ...(options.inPlace === true
+      ? { inPlace: true, keptEntries: recorder.entries.size }
+      : {}),
   };
 }
 

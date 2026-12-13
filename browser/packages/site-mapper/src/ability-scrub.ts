@@ -11,7 +11,7 @@ import type {
   AbilityWay,
   AbilityWayApi,
 } from "./abilities.js";
-import { createRedactor, type Redactor } from "./redact.js";
+import { createRedactor, PII_KEYS, type Redactor } from "./redact.js";
 
 export interface ScrubMark {
   where: "way" | "test" | "ability";
@@ -44,6 +44,46 @@ interface Found {
 const TYPING = new Set(["fill", "type", "select", "choose", "setValue", "setvalue", "upload"]);
 const SECRET_NAME =
   /password|passcode|passwd|secret|token|otp|cvv|cvc|api[_-]?key|authorization|security code|card number/i;
+
+/**
+ * A field or input name that reads as personal data (token-wise, so "company" never matches
+ * "pan"): a typed value there becomes a caller input, and a stored example is dropped.
+ */
+export function isPiiName(name: string | undefined): boolean {
+  if (!name) return false;
+  if (PII_KEYS.test(name)) return true;
+  const tokens = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const has = (...words: string[]) => words.some((word) => tokens.includes(word));
+  if (
+    has(
+      "email",
+      "phone",
+      "mobile",
+      "telephone",
+      "passport",
+      "aadhaar",
+      "aadhar",
+      "ssn",
+      "iban",
+      "dob",
+    )
+  )
+    return true;
+  if (has("pan") && has("number", "card", "no")) return true;
+  if (has("tax") && has("id", "number")) return true;
+  if (has("date") && has("birth")) return true;
+  if (has("birth") && has("date")) return true;
+  if (has("account", "routing") && has("number", "no")) return true;
+  if (has("card") && has("holder", "expiry", "expiration", "number")) return true;
+  if (has("expiry", "expiration") && has("date", "card")) return true;
+  if (has("street", "postal", "zip") && has("address", "code")) return true;
+  if (has("social") && has("security")) return true;
+  return false;
+}
 const JWT = /\beyJ[\w-]{6,4096}\.[\w-]{6,8192}\.[\w-]{6,4096}\b/;
 // A credential written into code (script ways are a string, so key-name checks never see it).
 const CREDENTIAL =
@@ -91,7 +131,11 @@ function templateTypedSecrets(ability: Ability): ScrubMark[] {
         via: "steps",
         what: `steps: ${field}`,
         dropped: false,
-        reason: "secret",
+        reason:
+          SECRET_NAME.test(field) ||
+          (step as { sensitive?: unknown }).sensitive === true
+            ? "secret"
+            : "personal",
       });
     }
   }
@@ -178,7 +222,11 @@ function isTypedSecret(
     target?: { name?: string };
   };
   if (typeof value.kind !== "string" || !TYPING.has(value.kind)) return false;
-  return value.sensitive === true || SECRET_NAME.test(value.target?.name ?? "");
+  return (
+    value.sensitive === true ||
+    SECRET_NAME.test(value.target?.name ?? "") ||
+    isPiiName(value.target?.name)
+  );
 }
 
 /** Only the argument that carried the secret is templated; a select keeps its label, and an
@@ -246,6 +294,10 @@ function scrubValue(
   if (typeof value === "string") return scrubString(value, path, key, found, redactor);
   if (typeof value === "number" || typeof value === "boolean") {
     if (key && SECRET_NAME.test(key)) return redacted(path, found);
+    if (key && PII_KEYS.test(key)) {
+      found.push({ path, reason: "personal" });
+      return "<redacted>";
+    }
     return value;
   }
   if (Array.isArray(value))
@@ -277,6 +329,11 @@ function scrubString(
   const templated = /\{\{[^{}]*\}\}/.test(value);
   if (key && SECRET_NAME.test(key) && !templated) {
     found.push({ path, reason: "secret" });
+    return "<redacted>";
+  }
+  // A PII-named value is masked but its way survives: personal, never a dropped secret.
+  if (key && PII_KEYS.test(key) && !templated) {
+    found.push({ path, reason: "personal" });
     return "<redacted>";
   }
   const credential = scrubCredential(value, path, found);
@@ -454,7 +511,8 @@ function blankTestValues(value: unknown): unknown {
 function scrubInputExamples(ability: Ability, marks: ScrubMark[]): void {
   const properties = inputProperties(ability);
   for (const [name, spec] of Object.entries(properties)) {
-    if (!SECRET_NAME.test(name)) continue;
+    const secret = SECRET_NAME.test(name);
+    if (!secret && !isPiiName(name)) continue;
     if (spec.example === undefined && spec.default === undefined) continue;
     delete spec.example;
     delete spec.default;
@@ -462,7 +520,7 @@ function scrubInputExamples(ability: Ability, marks: ScrubMark[]): void {
       where: "ability",
       what: `input ${name}`,
       dropped: false,
-      reason: "secret",
+      reason: secret ? "secret" : "personal",
     });
   }
 }
