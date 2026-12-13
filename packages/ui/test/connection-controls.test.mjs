@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ComposerPanels } from "../dist/composer-panels.js";
-import { HomeStart } from "../dist/home-start.js";
 
 const model = {
   provider: "fixture",
@@ -43,24 +42,4 @@ test("connected composer carries one model pill with the effort inline, never a 
   );
   assert.match(html, /Cached model · High/, "the single pill carries model and effort");
   assert.doesNotMatch(html, /thinking-picker/, "no standalone thinking pill in the composer");
-});
-
-test("new tab hides its saved model catalog while disconnected", () => {
-  const html = renderToStaticMarkup(
-    createElement(HomeStart, {
-      active: [],
-      props: {
-        connected: false,
-        projectId: "",
-        modelCatalog: { defaultModel: model, models: [model] },
-        openChatIds: new Set(),
-        onAsk() {},
-        onOpenChat() {},
-        onCatalog() {},
-        onManageRoutines() {},
-      },
-    }),
-  );
-  assert.match(html, /Connecting/);
-  assert.doesNotMatch(html, /Cached model|home-model-picker|home-thinking-picker/);
 });

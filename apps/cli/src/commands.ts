@@ -33,7 +33,6 @@ import { rollbackCommand } from "./rollback.js";
 import { reCommand } from "./re-cmd.js";
 import { listTools, runTool } from "./tools.js";
 import { abilitiesCommand } from "./abilities-cmd.js";
-import { remixCommand } from "./remix-cmd.js";
 import { probeDaemonActivity, runUpdateWhenIdle } from "./update-idle.js";
 import { recordCommand } from "./record-cmd.js";
 import { pdfCommand } from "./pdf-cmd.js";
@@ -41,8 +40,9 @@ import { otpCommand } from "./otp-cmd.js";
 import { blackCommand } from "./black.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
-// Help and the README list only CORE: real Chrome control, the site-to-API compiler, Remix,
-// watchers and Fast OTP. The rest stay callable for scripts and agent guidance, unlisted.
+// Help and the README list only CORE: real Chrome control, the site-to-API compiler and
+// watchers. The rest (including `tool` and `otp`) stay callable for scripts and agent
+// guidance, unlisted.
 
 async function run(host: DaemonHost, args: Args): Promise<number> {
   const prompts = await readPrompts(args);
@@ -709,7 +709,6 @@ browserkit, rebuilds Graft, updates the native host and waits for the extension 
     liveCommand(host),
     eventsCommand(),
     pdfCommand(),
-    remixCommand(),
     otpCommand(host),
     blackCommand(),
   ];
@@ -736,15 +735,12 @@ export const CORE: ReadonlySet<string> = new Set([
   "run",
   "tabs",
   "repl",
-  "tool",
   "map",
   "sites",
   "call",
   "compile",
   "abilities",
-  "remix",
   "automation",
-  "otp",
   "mcp",
   "black",
 ]);

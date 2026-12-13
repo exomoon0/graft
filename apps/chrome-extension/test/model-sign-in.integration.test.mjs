@@ -263,8 +263,8 @@ async function openChatPage(port, extensionId, endpoint) {
 }
 
 async function clickManageModels(browser, sessionId) {
-  // An empty Chat renders HomeStart's pickers (#home-model-picker); a Chat with content renders the
-  // composer's (#model-picker). Both render the same manage button. Wait for the button this test
+  // An empty Chat renders the composer's pickers (#model-picker), like a Chat with content.
+  // Wait for the manage button this test
   // actually clicks, not one variant's id: on macOS CI the incidental error notice that kept the
   // composer on screen was absent, so #model-picker never existed and the test hung for 35 s.
   await waitFor(browser, sessionId, "!!document.querySelector('.pi-picker-manage')");

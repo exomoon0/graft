@@ -84,62 +84,18 @@ test("shared root rejects duplicate mounts and imperative page renderers are gon
 });
 
 test("browser capture hooks follow the React home, Chat, and panel controls", async () => {
-  const [home, homeStart, chat, composer, panel, panelCss] = await Promise.all([
+  const [home, chat, composer, panel, panelCss] = await Promise.all([
     readFile(join(ui, "home-surface.tsx"), "utf8"),
-    readFile(join(ui, "home-start.tsx"), "utf8"),
     readFile(join(ui, "chat-surface.tsx"), "utf8"),
     readFile(join(ui, "chat-composer.tsx"), "utf8"),
     readFile(join(ui, "side-panel.tsx"), "utf8"),
     readFile(join(app, "sidepanel.css"), "utf8"),
   ]);
   assert.match(home, /id="home-connection"/);
-  assert.match(homeStart, /id="home-form"/);
-  assert.match(homeStart, /id="home-query"/);
   assert.match(chat, /id="connection-state"/);
   assert.match(composer, /id="composer"/);
   assert.match(composer, /id="stop"/);
   assert.match(panel, /id="chat-picker-list"/);
   assert.match(panel, /data-chat-id=\{chat\.chatId\}/);
   assert.match(panelCss, /#root\s*\{[^}]*flex:\s*1/s);
-});
-
-test("New Tab is Ask-only and applies its dynamic Pi selection before the first prompt", async () => {
-  const [
-    homeStart,
-    page,
-    initialSubmit,
-    nativeRequest,
-    nativeStage,
-    catalogRequest,
-    homeManagement,
-  ] = await Promise.all([
-    readFile(join(ui, "home-start.tsx"), "utf8"),
-    readFile(join(app, "src", "home-page.ts"), "utf8"),
-    readFile(join(app, "src", "chat-initial-submit.ts"), "utf8"),
-    readFile(join(app, "src", "native-extension-message.ts"), "utf8"),
-    readFile(join(app, "src", "native-initial-submit.ts"), "utf8"),
-    readFile(join(app, "src", "initial-chat-selection.ts"), "utf8"),
-    readFile(join(app, "src", "home-management-controller.ts"), "utf8"),
-  ]);
-  assert.match(homeStart, /placeholder="Ask Graft to do anything"/);
-  assert.match(homeStart, /<PiModelPicker/);
-  assert.match(homeStart, /<PiThinkingPicker/);
-  assert.match(homeStart, /models=\{catalog\?\.models/);
-  assert.doesNotMatch(homeStart, /home-mode-switch|function ModeSwitch|Search or type a URL/);
-  assert.doesNotMatch(page, /chrome\.search\.query|function searchWeb/);
-  assert.match(page, /operation: "chat\.model-catalog"/);
-  assert.doesNotMatch(homeManagement, /operation: "management\.home"/);
-  assert.ok(
-    page.indexOf("await startHomePrompt(activeClient") < page.indexOf("saveInitialDisplay(chatId"),
-  );
-  assert.doesNotMatch(page, /applyInitialChatSelection|operation: "chat\.submit"/);
-  const firstPrompt = await readFile(join(app, "src", "home-first-submit.ts"), "utf8");
-  assert.match(firstPrompt, /operation: "chat\.create"/);
-  assert.match(firstPrompt, /initialSubmit:/);
-  assert.match(catalogRequest, /operation: "chat\.model"/);
-  assert.match(catalogRequest, /operation: "chat\.thinking"/);
-  assert.match(initialSubmit, /applyInitialChatSelection\(client, chatId/);
-  assert.match(nativeRequest, /thinkingLevel: z\.string/);
-  assert.match(nativeStage, /model: z\s*\.object/);
-  assert.match(nativeStage, /thinkingLevel: z\.string/);
 });

@@ -1,7 +1,7 @@
 import { mirrorAgentTabView } from "./agent-tab-view.js";
 import { installChatStatusPublisher } from "./chat-tab-status.js";
 import "./project-bridge.js";
-import { parkedChats, requestProject } from "@graft/ui";
+import { requestProject } from "@graft/ui";
 import type { ProjectDto } from "@graft/protocol";
 import { PageReconnect } from "./page-reconnect.js";
 import { createElement } from "react";
@@ -39,7 +39,6 @@ let chats: Array<{
   waiting?: boolean;
 }> = [];
 let selectedChatId = "";
-let draftProjectId = "";
 let pickerOpen = false;
 let status = "Loading Chats…";
 let updateUi: ((view: ReturnType<typeof createView>) => void) | undefined;
@@ -55,12 +54,10 @@ window.addEventListener("message", (event) => {
   )
     return;
   if (event.data?.kind === "graft.new-chat") {
-    void selectChat("").then(() => {
-      draftProjectId = ChatIdSchema.safeParse(event.data.projectId).success
-        ? event.data.projectId
-        : "";
-      render();
-    });
+    const projectId = ChatIdSchema.safeParse(event.data.projectId).success
+      ? event.data.projectId
+      : undefined;
+    void createChat(projectId);
     return;
   }
   if (
@@ -74,12 +71,9 @@ window.addEventListener("message", (event) => {
 function createView() {
   const chatUrl = selectedChatId
     ? `${chrome.runtime.getURL("chat.html")}?chatId=${encodeURIComponent(selectedChatId)}&host=panel`
-    : chrome.runtime.getURL("home.html") +
-      "?host=panel" +
-      (draftProjectId ? "&projectId=" + encodeURIComponent(draftProjectId) : "");
-  const parked = parkedChats();
+    : "";
   const props: SidePanelProps = {
-    chats: chats.map((chat) => (parked[chat.chatId] ? { ...chat, parked: true } : chat)),
+    chats,
     projects,
     onDeleteChats: (ids) => void deleteChats(ids),
     onMoveChats: (ids, projectId) => void moveChats(ids, projectId),
@@ -89,7 +83,7 @@ function createView() {
     chatFrameSrc: chatUrl,
     onTogglePicker: (open) => setPickerOpen(open),
     onSelect: (chatId) => void selectChat(chatId),
-    onNew: () => void selectChat(""),
+    onNew: () => void createChat(),
     onManage: () => {
       setPickerOpen(false);
       void openManage();
@@ -284,7 +278,6 @@ async function refreshChats(): Promise<void> {
 }
 
 async function selectChat(candidate: string, persist = true): Promise<void> {
-  draftProjectId = "";
   const parsed = ChatIdSchema.safeParse(candidate);
   if (!parsed.success || !chats.some((chat) => chat.chatId === parsed.data)) {
     selectedChatId = "";
@@ -300,7 +293,7 @@ async function selectChat(candidate: string, persist = true): Promise<void> {
   render();
 }
 
-async function createChat(): Promise<void> {
+async function createChat(projectId?: string): Promise<void> {
   try {
     const connected = requireClient();
     const requestId = crypto.randomUUID();
@@ -309,7 +302,7 @@ async function createChat(): Promise<void> {
         kind: "command",
         requestId,
         operation: "chat.create",
-        payload: { title: "New Chat" },
+        payload: { title: "New Chat", ...(projectId ? { projectId } : {}) },
       }),
     );
     const response = await connected.waitFor(

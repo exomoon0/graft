@@ -1,4 +1,3 @@
-import { EmptyChatStart } from "./empty-chat-start.js";
 import type { ChatSummaryDto, PiUiSnapshotDto } from "@graft/protocol";
 import { AnnotationProvider } from "./transcript-annotations.js";
 import type { ReactElement } from "react";
@@ -54,9 +53,6 @@ export interface ChatSurfaceProps {
   onSidebarQuery(value: string): void;
   onSelectChat(chatId: string): void;
   transcriptActionsDisabled?: boolean;
-  /** Set while the user has parked this chat; Resume sends its last request again. */
-  parked?: { title: string; prompt: string; at: string } | undefined;
-  onResumeParked?(prompt: string): void;
   onEditMessage?(entryId: string): Promise<void> | void;
   onBranchMessage?(entryId: string): Promise<void> | void;
   onAnswerOffer?: ((offer: AnswerOffer) => void) | undefined;
@@ -82,7 +78,6 @@ export function ChatSurface(props: ChatSurfaceProps): ReactElement {
       </span>
       <ChatNavigation
         onNewChat={props.onNewChat}
-        snapshot={{ title: props.title, rows: props.rows }}
         switcher={{
           chats: props.chats,
           currentChatId: props.chatId,
@@ -158,35 +153,11 @@ function ChatBanners(props: ChatSurfaceProps): ReactElement {
       {props.userControl && !handoff && (
         <ControlBar tabId={props.userControl.tabId} onGiveBack={props.onGiveBack} />
       )}
-      {props.parked && !props.composer.running && (
-        <div className="parked-banner" role="status">
-          <span>Parked {parkedWhen(props.parked.at)}. The chat is paused until you resume it.</span>
-          <button
-            type="button"
-            className="quiet-button"
-            disabled={!props.onResumeParked || !props.parked.prompt.trim()}
-            onClick={() => props.onResumeParked?.(props.parked?.prompt ?? "")}
-          >
-            Resume
-          </button>
-        </div>
-      )}
     </>
   );
 }
 
-function parkedWhen(at: string): string {
-  const then = Date.parse(at);
-  if (!Number.isFinite(then)) return "";
-  const minutes = Math.max(0, Math.round((Date.now() - then) / 60_000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
-}
-
 function ChatContent(props: ChatSurfaceProps): ReactElement {
-  if (isEmptyChat(props)) return <EmptyChatStart {...props} />;
   return (
     <main className="chat-main">
       <ChatBanners {...props} />
@@ -322,11 +293,6 @@ function ChatQuestions(props: ChatSurfaceProps): ReactElement {
       ))}
     </>
   );
-}
-
-function isEmptyChat(props: ChatSurfaceProps): boolean {
-  if (props.compact) return false;
-  return !props.rows.length && !props.resourcesOpen && !props.notice && !props.composer.running;
 }
 
 function showTranscript(props: ChatSurfaceProps): boolean {

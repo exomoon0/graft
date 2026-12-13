@@ -42,16 +42,3 @@ test("Manage is one sidebar and a page: no landing, no top bar, no composer", ()
   delete globalThis.localStorage;
   delete globalThis.location;
 });
-
-test("the side panel's idle canvas is one quiet line, three examples and the composer", () => {
-  globalThis.localStorage = { getItem: () => null };
-  globalThis.location = { search: "?host=panel", hash: "" };
-  const html = renderToStaticMarkup(createElement(NewTabHome, homeProps));
-  assert.doesNotMatch(html, /manage-sidebar/);
-  assert.match(html, /Do anything on the web/);
-  assert.match(html, /placeholder="Ask Graft to do anything"/);
-  assert.match(html, /Fill this form with my details/);
-  assert.doesNotMatch(html, /role="dialog"|tour-actions|Turn this site into an API/);
-  delete globalThis.localStorage;
-  delete globalThis.location;
-});

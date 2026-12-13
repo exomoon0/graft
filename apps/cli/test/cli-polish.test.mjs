@@ -32,8 +32,14 @@ test("an unknown command is a usage error: exit 2, message on stderr, stdout emp
 test("the launch commands and run's attribution flags are in --help", () => {
   const usage = spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" });
   assert.equal(usage.status, 0);
-  assert.match(usage.stdout, /\botp\b/);
-  assert.match(usage.stdout, /\bremix\b/);
+  assert.doesNotMatch(usage.stdout, /^\s+otp\s/m);
+  assert.doesNotMatch(usage.stdout, /^\s+tool\s/m);
+  assert.doesNotMatch(usage.stdout, /^\s+remix\s/m);
+  for (const name of ["otp", "tool"]) {
+    const sub = spawnSync(process.execPath, [CLI, name, "--help"], { encoding: "utf8" });
+    assert.equal(sub.status, 0, `${name} help still works when hidden`);
+    assert.match(sub.stdout, new RegExp(`Usage: graft ${name}`));
+  }
   assert.doesNotMatch(usage.stdout, /\bbrowserkit\b/);
   const run = spawnSync(process.execPath, [CLI, "run", "--help"], { encoding: "utf8" });
   assert.match(run.stdout, /--agent name\] \[--title text\]/);
