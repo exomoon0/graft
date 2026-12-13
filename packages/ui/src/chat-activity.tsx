@@ -1,16 +1,12 @@
 import { FileLink } from "./file-links.js";
 import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
 import type { ToolGroup, ToolStep } from "./transcript-model.js";
-import {
-  describeToolAction,
-  describeToolGroup,
-  isShellTool,
-  toolKind,
-} from "./chat-activity-summary.js";
+import { describeToolAction, describeToolGroup, toolKind } from "./chat-activity-summary.js";
 import { projectEditDiff, ToolEditDiff } from "./tool-edit-diff.js";
 import { ActivityIcon, DisclosureChevron } from "./activity-icons.js";
 import { BrowserCallRows, browserActionValues } from "./activity-browser-call.js";
-import { ShellToolDetails, CodeToolDetails, ToolStepFooter } from "./activity-tool-details.js";
+import { ToolStepFooter } from "./activity-tool-details.js";
+import { toolUiRendererFor } from "./tool-ui-registry.js";
 import { ToolResultView } from "./tool-result-view.js";
 import { ToolImages } from "./tool-images.js";
 import { ToolNarration } from "./tool-narration.js";
@@ -172,14 +168,14 @@ function ToolActionLabel({ step }: { step: ToolStep }): ReactElement {
 
 function ToolBody({ step }: { step: ToolStep }): ReactElement {
   const editPreview = projectEditDiff(step);
+  // The tool's own registered renderer when it has one (shell/code built-ins included);
+  // otherwise the generic result view, except beside an edit diff where it only shows errors.
+  const renderer = toolUiRendererFor(step.toolName);
   return (
     <>
-      {isShellTool(step.toolName) && <ShellToolDetails step={step} />}
-      {toolKind(step.toolName) === "code" && <CodeToolDetails step={step} />}
+      {renderer?.(step)}
+      {renderer === null && !editPreview && <ToolResultView step={step} compact />}
       {editPreview && <ToolEditDiff step={step} />}
-      {!isShellTool(step.toolName) && toolKind(step.toolName) !== "code" && !editPreview && (
-        <ToolResultView step={step} compact />
-      )}
       {editPreview && step.isError && <ToolResultView step={step} compact />}
     </>
   );

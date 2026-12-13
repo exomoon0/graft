@@ -5,10 +5,28 @@
  */
 
 export const LIST_TOOL_CAP = 20;
+/** The inline codemode catalog never spends more than this many estimated tokens. */
+export const CODEMODE_TOKEN_BUDGET = 3_000;
 export const DEFAULT_SEARCH_LIMIT = 8;
 const MAX_SEARCH_LIMIT = 50;
 /** Names the realm's `mcp` object already uses; a server slug never shadows them. */
-const RESERVED = new Set(["list", "search", "call", "then", "tojson", "constructor", "prototype"]);
+const RESERVED = new Set([
+  "list",
+  "search",
+  "searchtools",
+  "alltools",
+  "all_tools",
+  "call",
+  "then",
+  "tojson",
+  "constructor",
+  "prototype",
+]);
+
+/** Rough token estimate (~4 chars per token), used only to bound catalog size. */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
 
 export interface ToolRef {
   server: string;
@@ -95,7 +113,7 @@ export function indexServers(listed: ListedMcpServer[]): IndexedServer[] {
 
 export function listing(servers: IndexedServer[]): unknown {
   const all = servers.flatMap((server) => server.tools);
-  const tools = all.slice(0, LIST_TOOL_CAP);
+  const { tools, estimatedTokens } = budgetedRefs(all);
   const truncated = all.length > tools.length;
   return {
     servers: servers.map((server) => ({
@@ -107,10 +125,42 @@ export function listing(servers: IndexedServer[]): unknown {
     totalTools: all.length,
     tools,
     truncated,
+    tokenBudget: CODEMODE_TOKEN_BUDGET,
+    estimatedTokens,
     hint: truncated
       ? `Showing ${tools.length} of ${all.length} tools. Use mcp.search(query) to find the right one, then mcp.<server>.<tool>(args).`
       : "Call mcp.<server>.<tool>(args). mcp.search(query) finds tools by purpose.",
   };
+}
+
+/**
+ * Every tool ref, for an explicit `mcp.allTools()` / `ALL_TOOLS` request. Refs stay one-line
+ * and schema-free, so the whole set is still far cheaper than inline declarations; the token
+ * estimate is reported so the caller can see what asking for everything costs.
+ */
+export function allToolsList(servers: IndexedServer[]): unknown {
+  const tools = servers.flatMap((server) => server.tools);
+  return {
+    tools,
+    totalTools: tools.length,
+    tokenBudget: CODEMODE_TOKEN_BUDGET,
+    estimatedTokens: tools.reduce((sum, ref) => sum + estimateTokens(JSON.stringify(ref)), 0),
+    hint: "Every connected MCP tool. Call one as mcp.<server>.<tool>(args); mcp.search(query) narrows by purpose.",
+  };
+}
+
+/** The inline catalog: at most LIST_TOOL_CAP refs and CODEMODE_TOKEN_BUDGET estimated tokens. */
+function budgetedRefs(all: readonly ToolRef[]): { tools: ToolRef[]; estimatedTokens: number } {
+  const tools: ToolRef[] = [];
+  let estimatedTokens = 0;
+  for (const ref of all) {
+    if (tools.length >= LIST_TOOL_CAP) break;
+    const cost = estimateTokens(JSON.stringify(ref));
+    if (tools.length > 0 && estimatedTokens + cost > CODEMODE_TOKEN_BUDGET) break;
+    tools.push(ref);
+    estimatedTokens += cost;
+  }
+  return { tools, estimatedTokens };
 }
 
 /** Lexical ranking over server name, slug, tool name and description; ties keep listing order. */

@@ -2,6 +2,15 @@ import type Database from "better-sqlite3";
 
 export const STORE_SCHEMA_VERSION = 15;
 
+/** The schema version a database is at (0 when no migration has ever run). */
+export function currentSchemaVersion(database: Database.Database): number {
+  try {
+    return readVersion(database);
+  } catch {
+    return 0;
+  }
+}
+
 export function migrate(database: Database.Database): void {
   database.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (

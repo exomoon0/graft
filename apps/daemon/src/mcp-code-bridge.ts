@@ -2,6 +2,7 @@ import type { McpBridge } from "@graft/pi-adapter";
 import { writeOutcomeLine, writeOutcomeOf, type WriteOutcome } from "@graft/protocol";
 import type { McpClientManager } from "./mcp-client-manager.js";
 import {
+  allToolsList,
   indexServers,
   listing,
   searchTools,
@@ -35,6 +36,11 @@ export class McpCodeBridge implements McpBridge {
 
   async list(signal?: AbortSignal): Promise<unknown> {
     return listing(await this.refresh(signal));
+  }
+
+  /** `ALL_TOOLS`: every connected tool ref, schema-free, with its token estimate. */
+  async all(signal?: AbortSignal): Promise<unknown> {
+    return allToolsList(await this.refresh(signal));
   }
 
   async search(

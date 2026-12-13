@@ -81,6 +81,17 @@ export interface DataDir {
   /** Set when the folder is owned by someone else, or reached through an unsafe parent. */
   trustError?: string;
   trustFix?: string;
+  /** Permission bits (& 0o777) before any repair; absent when the folder does not exist yet. */
+  mode?: number;
+}
+
+/** The shape `graft doctor --fix` reports; kept structural so checks stay decoupled. */
+export interface DoctorFixActionLike {
+  name: string;
+  action: string;
+  detail: string;
+  applied: boolean;
+  skipped?: string;
 }
 
 export interface DoctorFacts {
@@ -115,12 +126,18 @@ export function doctorChecks(facts: DoctorFacts): Check[] {
   ];
 }
 
-export function formatDoctor(checks: Check[], json: boolean): string {
+export function formatDoctor(
+  checks: Check[],
+  json: boolean,
+  fixes?: readonly DoctorFixActionLike[],
+  formatFixes?: (fixes: readonly DoctorFixActionLike[]) => string,
+): string {
   if (json) {
     const ok = checks.every((check) => check.status === "ok");
-    return JSON.stringify({ ok, checks }, null, 2) + "\n";
+    return JSON.stringify({ ok, checks, ...(fixes ? { fixes } : {}) }, null, 2) + "\n";
   }
-  return checks.map(formatLine).join("");
+  const lines = checks.map(formatLine).join("");
+  return fixes && formatFixes ? lines + formatFixes(fixes) : lines;
 }
 
 function daemonCheck(report: HealthView | undefined, startError?: string): Check {

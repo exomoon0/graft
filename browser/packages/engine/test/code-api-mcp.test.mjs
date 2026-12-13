@@ -23,6 +23,9 @@ function fakeHost() {
   return (request) => {
     const mcp = request.mcp;
     if (mcp.list) return Promise.resolve([{ name: "wiki.double", description: "Double a number" }]);
+    if (mcp.allTools) return Promise.resolve([{ name: "wiki.double" }, { name: "wiki.boom" }]);
+    if (typeof mcp.search === "string")
+      return Promise.resolve([{ name: "wiki.double", via: mcp.search, limit: mcp.limit }]);
     if (mcp.server === "wiki" && mcp.tool === "double") return Promise.resolve(mcp.args.value * 2);
     if (mcp.server === "wiki" && mcp.tool === "boom")
       return Promise.reject(new Error("tool failed: rate limited"));
@@ -65,6 +68,28 @@ test("an unknown tool names what is available", async () => {
     vm.runInContext("mcp.wiki.missing({})", context),
     /no MCP tool named wiki\.missing.*wiki\.double/,
   );
+});
+
+test("searchTools and ALL_TOOLS reach the host with the budgeted-catalog request shapes", async () => {
+  const { context, calls } = realm(fakeHost());
+  const value = await vm.runInContext(
+    `(async () => ({
+      searched: await mcp.searchTools("double", { limit: 3 }),
+      global: await searchTools("double"),
+      all: await mcp.allTools(),
+      everything: await ALL_TOOLS(),
+    }))()`,
+    context,
+  );
+  const plain = JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain.searched, [{ name: "wiki.double", via: "double", limit: 3 }]);
+  assert.deepEqual(plain.global, [{ name: "wiki.double", via: "double" }]);
+  assert.deepEqual(plain.all, [{ name: "wiki.double" }, { name: "wiki.boom" }]);
+  assert.deepEqual(plain.everything, plain.all);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {
+    mcp: { search: "double", limit: 3 },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2])), { mcp: { allTools: true } });
 });
 
 test("mcp is not a browser tool and cannot call browser_code", async () => {

@@ -33,6 +33,12 @@ export {
   type ChatStatusLineProps,
 } from "./chat-status-line.js";
 export { ChatSwitcher, type ChatSwitcherProps } from "./chat-switcher.js";
+export {
+  registerToolUi,
+  toolUiRendererFor,
+  clearCustomToolUi,
+  type ToolUiRenderer,
+} from "./tool-ui-registry.js";
 export { invokePiCommand, UI_BUILTIN_COMMANDS } from "./pi-native-command.js";
 export {
   ChatComposer,

@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { McpCodeBridge } from "../dist/mcp-code-bridge.js";
-import { assignSlugs, indexServers, listing, searchTools } from "../dist/mcp-tool-index.js";
+import {
+  allToolsList,
+  assignSlugs,
+  CODEMODE_TOKEN_BUDGET,
+  estimateTokens,
+  indexServers,
+  listing,
+  searchTools,
+} from "../dist/mcp-tool-index.js";
 
 function managerWith(servers) {
   const calls = [];
@@ -79,6 +87,43 @@ test("mcp.list caps at 20 tools with per-server counts and a search hint", () =>
   );
   assert.match(listed.hint, /20 of 32.*mcp\.search\(query\)/);
   assert.ok(!("inputSchema" in listed.tools[0]));
+  assert.equal(listed.tokenBudget, CODEMODE_TOKEN_BUDGET);
+  assert.ok(listed.estimatedTokens <= CODEMODE_TOKEN_BUDGET);
+});
+
+test("the inline catalog stops at the token budget before the count cap", () => {
+  const verbose = Array.from({ length: 10 }, (_, i) => ({
+    server: "big",
+    slug: "big",
+    name: `tool_${i}`,
+    description: "word ".repeat(400),
+  }));
+  const listed = listing([
+    { serverId: "cap_big", displayName: "Big", slug: "big", tools: verbose },
+  ]);
+  assert.ok(listed.tools.length < 10, "budget binds before all ten verbose refs fit");
+  assert.ok(listed.truncated);
+  assert.ok(listed.estimatedTokens <= CODEMODE_TOKEN_BUDGET);
+  assert.equal(
+    listed.estimatedTokens,
+    listed.tools.reduce((sum, ref) => sum + estimateTokens(JSON.stringify(ref)), 0),
+  );
+});
+
+test("allToolsList returns every ref with its full token estimate; the bridge exposes it", async () => {
+  const many = Array.from({ length: 30 }, (_, i) => ({ name: `tool_${i}`, description: "x" }));
+  const servers = indexServers([{ serverId: "cap_big", displayName: "Big", tools: many }]);
+  const all = allToolsList(servers);
+  assert.equal(all.tools.length, 30);
+  assert.equal(all.totalTools, 30);
+  assert.ok(all.estimatedTokens > listing(servers).estimatedTokens);
+
+  const bridge = new McpCodeBridge(
+    managerWith([{ serverId: "cap_big", displayName: "Big", tools: many }]).manager,
+  );
+  const viaBridge = await bridge.all();
+  assert.equal(viaBridge.tools.length, 30);
+  assert.equal(viaBridge.tokenBudget, CODEMODE_TOKEN_BUDGET);
 });
 
 test("slugs come from display names, are deterministic, and resolve collisions", () => {

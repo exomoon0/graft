@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RoutineRecord } from "@graft/domain";
+import { WaitRegistry, type RoutineRecord } from "@graft/domain";
 import { appendEventLog } from "@graft/location";
 import { scrubSecrets } from "@graft/protocol";
 import { AttentionQueue, type AttentionEntry, type PendingTab } from "./attention-queue.js";
@@ -87,6 +87,8 @@ function siteOf(url: string): string {
 
 export interface AttentionRuntime {
   queue: AttentionQueue;
+  /** The unified wait table this install feeds (handoff kind). */
+  waits: WaitRegistry;
   /** Answers an entry for the user (Done, or dismiss): its run resumes. False when unknown. */
   resolve(id: string, answer?: "done" | "cancelled"): boolean;
   sync(): void;
@@ -94,7 +96,9 @@ export interface AttentionRuntime {
 }
 
 export function installAttention(deps: AttentionRuntimeDeps): AttentionRuntime {
+  const waits = new WaitRegistry();
   const queue = new AttentionQueue({
+    waits,
     directory: deps.directory,
     routineFor: (chatId) => {
       const routine = deps.routines().find((item) => item.chatId === chatId);
@@ -115,6 +119,7 @@ export function installAttention(deps: AttentionRuntimeDeps): AttentionRuntime {
   sync();
   return {
     queue,
+    waits,
     sync,
     resolve: (id, answer = "done") => {
       const entry = queue.get(id);

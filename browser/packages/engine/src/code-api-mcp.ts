@@ -8,13 +8,18 @@
 
 export const browserMcpApi = `
 var __mcpApi = {
-  // Per-server tool counts and up to 20 one-line tool refs; use search for the rest.
+  // Per-server tool counts and a token-budgeted set of one-line tool refs; use search for the rest.
   list: () => __call({ mcp: { list: true } }),
   // The best-matching tools for a query, as [{server, slug, name, description, inputKeys}].
   search: (query, options) => __call({ mcp: { search: String(query ?? ''), limit: options && typeof options.limit === 'number' ? options.limit : undefined } }),
+  // Every connected tool ref (schema-free), for when the budgeted list is not enough.
+  allTools: () => __call({ mcp: { allTools: true } }),
   // The same as mcp[server][tool](args), for names held in variables.
   call: (server, tool, args) => __call({ mcp: { server: String(server), tool: String(tool), args: args === undefined ? {} : args } }),
 };
+__mcpApi.searchTools = __mcpApi.search;
+globalThis.ALL_TOOLS = () => __call({ mcp: { allTools: true } });
+globalThis.searchTools = __mcpApi.search;
 var mcp = new Proxy(__mcpApi, {
   get: (target, server) => {
     if (Object.prototype.hasOwnProperty.call(target, server)) return target[server];
