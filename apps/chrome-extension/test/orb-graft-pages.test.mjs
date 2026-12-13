@@ -43,7 +43,7 @@ test("a chat tab's cursor box follows that chat; the side panel's framed chat do
 });
 
 test("every Graft tab page loads the cursor's content script itself", async () => {
-  for (const page of ["home", "chat", "viewer", "site-scripts"]) {
+  for (const page of ["home", "chat", "site-scripts"]) {
     const html = await readFile(join(app, page + ".html"), "utf8");
     assert.match(html, /<script src="orb-content\.js"><\/script>/, page);
   }

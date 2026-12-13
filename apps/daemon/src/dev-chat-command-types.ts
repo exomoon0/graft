@@ -11,6 +11,7 @@ export type ReadCommandRequest = Extract<
       | "project.update"
       | "project.pick-folder"
       | "workspace.file"
+      | "workspace.open"
       | "chat.model-catalog"
       | "chat.model-login"
       | "chat.create"
@@ -46,6 +47,7 @@ export type NonSubmitCommand = Exclude<
     operation:
       | "chat.submit"
       | "workspace.file"
+      | "workspace.open"
       | "project.list"
       | "project.create"
       | "project.update"

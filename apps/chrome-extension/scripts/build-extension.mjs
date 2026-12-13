@@ -16,10 +16,8 @@ const STATIC_FILES = [
   "completion-icon.png",
   "graft-icon.svg",
   ...[16, 32, 48, 128].map((size) => "graft-icon-" + size + ".png"),
-  "viewer.html",
   "site-scripts.html",
   "site-scripts.css",
-  "viewer-shell.css",
   "chat.css",
   "home.html",
   "home.css",
@@ -52,7 +50,6 @@ export async function buildExtension() {
   const entries = [
     [join(appRoot, "src/native-worker.ts"), "service-worker.js"],
     [join(appRoot, "src/chat-page.ts"), "chat.js"],
-    [join(appRoot, "src/viewer-page.tsx"), "viewer.js"],
     [join(appRoot, "src/site-scripts-page.ts"), "site-scripts.js"],
     [join(appRoot, "src/home-page.ts"), "home.js"],
     [join(appRoot, "src/sidepanel-page.ts"), "sidepanel.js"],
@@ -60,7 +57,6 @@ export async function buildExtension() {
   ];
   await buildEntries(shared, output, entries);
 
-  await buildViewerWorker(shared, output);
   await Promise.all(
     STATIC_FILES.filter((file) => !file.startsWith("manifest.")).map((file) =>
       copyFile(join(appRoot, file), join(output, file)),
@@ -95,18 +91,9 @@ function cursorPaintPlugin(cursorPage) {
   };
 }
 
-function buildViewerWorker(shared, output) {
-  return build({
-    ...shared,
-    entryPoints: [createRequire(import.meta.url).resolve("monaco-editor/editor/editor.worker.js")],
-    outfile: join(output, "viewer-worker.js"),
-  });
-}
-
 function buildEntry(shared, output, entry, file) {
   return build({
     ...shared,
-    minify: file === "viewer.js",
     entryPoints: [entry],
     outfile: join(output, file),
   });

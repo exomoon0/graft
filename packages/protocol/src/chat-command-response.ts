@@ -5,7 +5,7 @@ import {
   ProjectUpdateResultSchema,
   ProjectPickResultSchema,
 } from "./projects.js";
-import { WorkspaceFileResultSchema } from "./workspace-file.js";
+import { WorkspaceFileResultSchema, WorkspaceOpenResultSchema } from "./workspace-file.js";
 import { z } from "zod";
 import {
   ChatEventCursorSchema,
@@ -28,6 +28,7 @@ const ChatCommandResultSchema = z.discriminatedUnion("kind", [
   ProjectUpdateResultSchema,
   ProjectPickResultSchema,
   WorkspaceFileResultSchema,
+  WorkspaceOpenResultSchema,
   z.object({ kind: z.literal("chat.deleted"), chatId: ChatIdSchema }).strict(),
   z.object({ kind: z.literal("chat.model-catalog"), catalog: PiModelCatalogSchema }).strict(),
   z.object({ kind: z.literal("chat.model-login"), url: z.string().url().max(500) }).strict(),
@@ -211,6 +212,7 @@ export const ChatCommandCompletedSchema = z
       "project.update",
       "project.pick-folder",
       "workspace.file",
+      "workspace.open",
       "chat.model-catalog",
       "chat.model-login",
       "chat.create",
@@ -253,6 +255,7 @@ export const ChatCommandFailedSchema = z
       "project.update",
       "project.pick-folder",
       "workspace.file",
+      "workspace.open",
       "chat.image",
       "chat.model-catalog",
       "chat.model-login",

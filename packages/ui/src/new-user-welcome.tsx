@@ -19,12 +19,9 @@ export const WELCOME_EXAMPLES = [
 export function NewUserWelcome({
   needsModel,
   onExample,
-  onLearn,
 }: {
   needsModel: boolean;
   onExample(text: string): void;
-  /** "What can Graft do?": the Learn page. */
-  onLearn?: (() => void) | undefined;
 }): ReactElement | null {
   const [seen, setSeen] = useState(() => {
     try {
@@ -57,11 +54,6 @@ export function NewUserWelcome({
           </li>
         ))}
       </ul>
-      {onLearn && (
-        <button type="button" className="new-user-learn" onClick={onLearn}>
-          What can Graft do?
-        </button>
-      )}
     </section>
   );
 }

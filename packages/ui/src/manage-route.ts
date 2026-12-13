@@ -1,5 +1,6 @@
 // Manage routes in the hash, so an open Manage tab can be sent somewhere without a reload:
-// `#sites?host=flipkart.com`, `#models`, `#watches`, `#forms`, `#blocked`, `#learn`.
+// `#sites?host=flipkart.com`, `#models`, `#watches`, `#forms`, `#blocked`, `#learn` (the removed
+// Learn page's route, which lands on Sites).
 
 export interface HashRoute {
   page: string;

@@ -1,9 +1,9 @@
-// Graft's own tabs (Home in the new tab, a chat in a tab, the viewer, site scripts) get the cursor
+// Graft's own tabs (Home in the new tab, a chat in a tab, site scripts) get the cursor
 // box too, from the same shortcut. Chrome keeps content scripts and chrome.scripting out of
 // extension pages, so these pages load orb-content.js themselves, and the worker hands them the
 // shared cursor's shape to draw (CURSOR_LOCAL) instead of injecting it.
 
-const GRAFT_TAB_PAGES = new Set(["/home.html", "/chat.html", "/viewer.html", "/site-scripts.html"]);
+const GRAFT_TAB_PAGES = new Set(["/home.html", "/chat.html", "/site-scripts.html"]);
 
 /** Service worker → a Graft page: draw the shared page cursor here. */
 export const CURSOR_LOCAL = "graft.cursor.local";

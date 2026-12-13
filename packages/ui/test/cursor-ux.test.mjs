@@ -112,7 +112,7 @@ test("Manage hash routes and nav order", () => {
   );
 });
 
-test("the welcome has three quiet examples and the Learn link", () => {
+test("the welcome has three quiet examples", () => {
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
   resetWelcome();
   assert.deepEqual(
@@ -124,9 +124,9 @@ test("the welcome has three quiet examples and the Learn link", () => {
     ],
   );
   const html = renderToStaticMarkup(
-    createElement(NewUserWelcome, { needsModel: false, onExample() {}, onLearn() {} }),
+    createElement(NewUserWelcome, { needsModel: false, onExample() {} }),
   );
-  assert.match(html, /What can Graft do\?/);
+  assert.doesNotMatch(html, /What can Graft do\?/);
 });
 
 test("the side panel header is the switcher and New chat; Manage ends the switcher menu", () => {

@@ -137,7 +137,7 @@ export { formatReceipt, pickReceipt, RECEIPT_PRIORITY } from "./answer-receipt.j
 export { hashRoute, parseHashRoute } from "./manage-route.js";
 export { MANAGE_NAV } from "./manage-nav.js";
 export { WELCOME_EXAMPLES } from "./new-user-welcome.js";
-export { seedHomeQuery } from "./learn-page.js";
+export { seedHomeQuery } from "./home-start.js";
 export {
   ACTIVITY_LOG_KEY,
   logApiWrites,
