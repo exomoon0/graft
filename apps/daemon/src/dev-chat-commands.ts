@@ -30,6 +30,8 @@ import {
 } from "./management-commands.js";
 import { executeExtensionUiAnswer, executePiUiAction, sendPiUiSnapshot } from "./pi-ui-commands.js";
 import { sendControls, sendEffectiveResources } from "./dev-chat-read-commands.js";
+import { createChromeRelauncher, verifyChromeFlags } from "./chrome-relaunch.js";
+import { createChromeFlagsProbe, type ChromeFlagsProbe } from "./chrome-flags-probe.js";
 import { type WebSocket } from "ws";
 
 /** Settings → Blocked sites, Forms and outside context. */
@@ -48,6 +50,31 @@ async function answerSettings(
     return answerOutsideContext(socket, service, request);
 }
 
+/** One relauncher for the daemon's life: concurrent clicks share its single-flight guard. */
+const chromeRelauncher = createChromeRelauncher();
+
+function isChromeCommand(
+  request: CommandRequest,
+): request is Extract<CommandRequest, { operation: "chrome.relaunch" | "chrome.verify-flags" }> {
+  return request.operation === "chrome.relaunch" || request.operation === "chrome.verify-flags";
+}
+
+/** Setup & Health: the permanent Chrome relaunch and the flags-probe verification behind Verify. */
+async function answerChromeCommand(
+  socket: WebSocket,
+  request: Extract<CommandRequest, { operation: "chrome.relaunch" | "chrome.verify-flags" }>,
+  chromeFlagsProbe?: ChromeFlagsProbe,
+): Promise<void> {
+  if (request.operation === "chrome.relaunch") {
+    const { status } = await chromeRelauncher.relaunchChromeWithFlags();
+    return completeCommand(socket, request, { kind: "chrome.relaunched", status });
+  }
+  const { verified, missing } = await verifyChromeFlags(
+    chromeFlagsProbe ?? createChromeFlagsProbe(),
+  );
+  return completeCommand(socket, request, { kind: "chrome.flags-verified", verified, missing });
+}
+
 async function answerOutsideContext(
   socket: WebSocket,
   service: ChatService,
@@ -61,6 +88,21 @@ async function answerOutsideContext(
   });
 }
 
+type WorkspaceCommand = Extract<CommandRequest, { operation: "workspace.file" | "workspace.open" }>;
+
+function isWorkspaceCommand(request: CommandRequest): request is WorkspaceCommand {
+  return request.operation === "workspace.file" || request.operation === "workspace.open";
+}
+
+async function sendWorkspaceCommand(
+  socket: WebSocket,
+  service: ChatService,
+  request: WorkspaceCommand,
+): Promise<void> {
+  if (request.operation === "workspace.file") return sendWorkspaceFile(socket, service, request);
+  return sendWorkspaceOpen(socket, service, request);
+}
+
 export async function handleDevChatCommand(
   socket: WebSocket,
   service: ChatService,
@@ -72,10 +114,13 @@ export async function handleDevChatCommand(
   ) => BrowserContextAttachStatus,
   threadCoordination?: ThreadCoordinationService,
   bindChat?: (chatId: string) => void,
+  chromeFlagsProbe?: ChromeFlagsProbe,
 ): Promise<void> {
   try {
     if (request.operation === "chat.create" && request.payload.initialSubmit)
       return await createAndSubmitChat(socket, service, request, attachBrowserContext, bindChat);
+    if (isChromeCommand(request))
+      return await answerChromeCommand(socket, request, chromeFlagsProbe);
     if (request.operation.startsWith("settings."))
       return await answerSettings(socket, service, request);
     if (request.operation === "chat.delete") {
@@ -86,10 +131,7 @@ export async function handleDevChatCommand(
       });
     }
     if (isProjectCommand(request)) return await sendProjectCommand(socket, service, request);
-    if (request.operation === "workspace.file")
-      return await sendWorkspaceFile(socket, service, request);
-    if (request.operation === "workspace.open")
-      return await sendWorkspaceOpen(socket, service, request);
+    if (isWorkspaceCommand(request)) return await sendWorkspaceCommand(socket, service, request);
     if (request.operation === "chat.image") return await sendChatImage(socket, service, request);
     if (request.operation === "chat.submit") beginSubmit(socket, service, request);
     else if (request.operation === "management.action")

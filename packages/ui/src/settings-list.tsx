@@ -98,18 +98,20 @@ export function ActionRow({
   action,
   onClick,
   tone,
+  disabled,
 }: {
   label: ReactNode;
   detail?: ReactNode;
   action: string;
   onClick(): void;
   tone?: "needs";
+  disabled?: boolean;
 }): ReactElement {
   return (
     <li className="settings-row" data-tone={tone}>
       <div>
         <RowText label={label} detail={detail} />
-        <button type="button" className="graft-button" onClick={onClick}>
+        <button type="button" className="graft-button" onClick={onClick} disabled={disabled}>
           {action}
         </button>
       </div>

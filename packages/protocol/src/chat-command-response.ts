@@ -60,6 +60,19 @@ const ChatCommandResultSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("settings.outside-context"), enabled: z.boolean() }).strict(),
+  z
+    .object({
+      kind: z.literal("chrome.relaunched"),
+      status: z.enum(["relaunched", "already-running"]),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("chrome.flags-verified"),
+      verified: z.boolean(),
+      missing: z.array(z.string().max(200)).max(50),
+    })
+    .strict(),
   z.object({ kind: z.literal("chat.pi-ui"), piUi: PiUiSnapshotSchema }).strict(),
   z
     .object({
@@ -240,6 +253,8 @@ export const ChatCommandCompletedSchema = z
       "settings.blocked-sites",
       "settings.form-profile",
       "settings.outside-context",
+      "chrome.relaunch",
+      "chrome.verify-flags",
     ]),
     result: ChatCommandResultSchema,
   })
@@ -285,6 +300,8 @@ export const ChatCommandFailedSchema = z
       "settings.blocked-sites",
       "settings.form-profile",
       "settings.outside-context",
+      "chrome.relaunch",
+      "chrome.verify-flags",
     ]),
     code: z.enum(["CHAT_NOT_FOUND", "PI_UNAVAILABLE", "PI_PROMPT_FAILED", "INVALID_COMMAND"]),
     message: z.string().min(1).max(300),

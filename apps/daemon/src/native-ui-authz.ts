@@ -20,8 +20,17 @@ const CATALOG_OPERATIONS = [
   "settings.form-profile",
   "settings.sign-in",
   "settings.outside-context",
+  // Setup & Health's permanent Chrome relaunch and its flags verification.
+  "chrome.relaunch",
+  "chrome.verify-flags",
 ];
-const MANAGEMENT_OPERATIONS = ["management.home", "management.get", "management.action"];
+const MANAGEMENT_OPERATIONS = [
+  "management.home",
+  "management.get",
+  "management.action",
+  "chrome.relaunch",
+  "chrome.verify-flags",
+];
 
 export function authorizeNativeUiScope(context: GrantContext, request: UiRequest): boolean {
   if (context.role !== "ui" || !context.scope) return false;
