@@ -1,12 +1,19 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CoreHealthResultSchema } from "@graft/protocol";
-import { graftDataDirectory, ensurePrivateDir, UntrustedDirError } from "@graft/location";
+import {
+  graftDataDirectory,
+  ensureOwnerKey,
+  ensurePrivateDir,
+  ownerKeyStatus,
+  UntrustedDirError,
+} from "@graft/location";
 import type { DaemonHost } from "./host.js";
 import type { DataDir, HealthView } from "./doctor-checks.js";
+import { skippedFix, type DoctorFixAction, type DoctorFixOptions } from "./doctor-fix.js";
 import type { StealthFacts } from "./doctor-stealth-checks.js";
 import { gatherStealthFacts } from "./doctor-stealth-io.js";
 import { readUseClientModel } from "./mcp-sampling.js";
@@ -24,6 +31,8 @@ export interface DoctorIo {
   stealthFacts?(): Promise<StealthFacts>;
   /** Optional so existing fakes stay valid; absent means Graft does not prefer the agent's model. */
   mcpUsesClientModel?(): Promise<boolean>;
+  /** Optional so existing fakes stay valid; absent means this context cannot repair anything. */
+  fixDataDirs?(options: DoctorFixOptions): Promise<DoctorFixAction[]>;
 }
 
 export function liveDoctorIo(host: DaemonHost): DoctorIo {
@@ -36,6 +45,7 @@ export function liveDoctorIo(host: DaemonHost): DoctorIo {
     startFailure: readStartFailure,
     stealthFacts: () => gatherStealthFacts(host),
     mcpUsesClientModel: readUseClientModel,
+    fixDataDirs: (options) => fixDataDirsLive(options),
   };
 }
 
@@ -194,6 +204,9 @@ async function readDataDirs(): Promise<DataDir[]> {
 
 async function inspectDataDir(dir: { name: string; path: string }): Promise<DataDir> {
   const fix = trustFix(dir.name);
+  const mode = await lstat(dir.path)
+    .then((stats) => stats.mode & 0o777)
+    .catch(() => undefined);
   try {
     await ensurePrivateDir(dir.path, { fix });
   } catch (error) {
@@ -202,9 +215,130 @@ async function inspectDataDir(dir: { name: string; path: string }): Promise<Data
       writable: false,
       trustError: error instanceof Error ? error.message : String(error),
       trustFix: error instanceof UntrustedDirError ? error.fix : fix,
+      ...(mode !== undefined ? { mode } : {}),
     };
   }
-  return { ...dir, writable: await directoryWritable(dir.path) };
+  const writable = await directoryWritable(dir.path);
+  return { ...dir, writable, ...(mode !== undefined ? { mode } : {}) };
+}
+
+/**
+ * The `--fix` repairs, each safe and idempotent: create or tighten a data directory we own to
+ * 0700 (a foreign or symlinked one is refused untouched), tighten the Graft owner key to 0600
+ * (creating it when missing, never rotating or deleting an existing one), and remove leftover
+ * `.graft-doctor-*` probe files. With `dryRun`, nothing is changed and every action says so.
+ */
+async function fixDataDirsLive(options: DoctorFixOptions): Promise<DoctorFixAction[]> {
+  const dryRun = options.dryRun === true;
+  const actions: DoctorFixAction[] = [];
+  for (const dir of dataDirPaths()) {
+    actions.push(...(await removeStaleProbes(dir, dryRun)));
+    actions.push(await fixDirPermissions(dir, dryRun));
+    if (dir.name === "Graft") actions.push(await fixOwnerKey(dir.path, dryRun));
+  }
+  return actions;
+}
+
+async function removeStaleProbes(
+  dir: { name: string; path: string },
+  dryRun: boolean,
+): Promise<DoctorFixAction[]> {
+  const entries = await readdir(dir.path).catch(() => [] as string[]);
+  const stale = entries.filter((name) => name.startsWith(".graft-doctor-"));
+  if (!stale.length) return [];
+  if (dryRun)
+    return [
+      skippedFix(
+        dir.name,
+        "remove-stale-probes",
+        `would remove ${stale.length} leftover doctor probe file(s) in ${dir.path}`,
+        "dry run",
+      ),
+    ];
+  let removed = 0;
+  for (const name of stale) {
+    const path = join(dir.path, name);
+    const stats = await lstat(path).catch(() => undefined);
+    if (!stats || stats.isDirectory()) continue;
+    await unlink(path).catch(() => undefined);
+    removed += 1;
+  }
+  return [
+    {
+      name: dir.name,
+      action: "remove-stale-probes",
+      detail: `removed ${removed} leftover doctor probe file(s) from ${dir.path}`,
+      applied: removed > 0,
+    },
+  ];
+}
+
+async function fixDirPermissions(
+  dir: { name: string; path: string },
+  dryRun: boolean,
+): Promise<DoctorFixAction> {
+  const fix = trustFix(dir.name);
+  const mode = await lstat(dir.path)
+    .then((stats) => stats.mode & 0o777)
+    .catch(() => undefined);
+  if (mode !== undefined && process.platform !== "win32" && (mode & 0o077) === 0)
+    return {
+      name: dir.name,
+      action: "tighten-dir",
+      detail: `${dir.path} is already mode 700`,
+      applied: false,
+    };
+  const action = mode === undefined ? "create-dir" : "tighten-dir";
+  const detail =
+    mode === undefined
+      ? `create ${dir.path} with mode 700`
+      : `${dir.path} is mode ${mode.toString(8)}; tighten to 700`;
+  if (dryRun) return skippedFix(dir.name, action, detail, "dry run");
+  try {
+    await ensurePrivateDir(dir.path, { fix });
+  } catch (error) {
+    return skippedFix(
+      dir.name,
+      action,
+      error instanceof Error ? error.message : String(error),
+      "unsafe directory left unchanged",
+    );
+  }
+  return { name: dir.name, action, detail, applied: true };
+}
+
+async function fixOwnerKey(path: string, dryRun: boolean): Promise<DoctorFixAction> {
+  const status = await ownerKeyStatus(path);
+  if (status.ok && status.present)
+    return {
+      name: "owner-key",
+      action: "tighten-owner-key",
+      detail: "the owner key is already mode 600",
+      applied: false,
+    };
+  if (status.present && status.problem && !/readable by others/.test(status.problem))
+    return skippedFix(
+      "owner-key",
+      "tighten-owner-key",
+      status.problem,
+      "the key itself is never replaced",
+    );
+  const action = status.present ? "tighten-owner-key" : "create-owner-key";
+  const detail = status.present
+    ? "tighten the owner key to mode 600 (its value is unchanged)"
+    : "create the owner key with mode 600";
+  if (dryRun) return skippedFix("owner-key", action, detail, "dry run");
+  try {
+    await ensureOwnerKey(path);
+  } catch (error) {
+    return skippedFix(
+      "owner-key",
+      action,
+      error instanceof Error ? error.message : String(error),
+      "the key is left unchanged",
+    );
+  }
+  return { name: "owner-key", action, detail, applied: true };
 }
 
 function trustFix(name: string): string {
