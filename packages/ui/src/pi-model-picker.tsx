@@ -8,32 +8,48 @@ import {
 } from "react";
 import type { ComposerModel, EffectiveComposerModel } from "./chat-composer.js";
 import { ModelOptions } from "./pi-model-options.js";
-import { modelKey } from "./pi-model-key.js";
+import { effortLabel, modelKey } from "./pi-model-key.js";
 export { modelKey } from "./pi-model-key.js";
 import { ProviderIcon } from "./provider-icon.js";
+
+export interface PiModelPickerProps {
+  id: string;
+  models: readonly ComposerModel[];
+  selected: EffectiveComposerModel | null;
+  disabled?: boolean;
+  /**
+   * When given, the pill carries the effort as an inline suffix (`Gemini 4 Hydrogen · Medium`)
+   * instead of a second pill. The orb and the side-panel composer both pass this.
+   */
+  thinkingLevel?: string | undefined;
+  /** Cascading thinking submenu (orb popover): a level pick chooses the model and its effort. */
+  onSelectThinking?: ((model: ComposerModel, level: string) => void) | undefined;
+  onSelect(model: ComposerModel): void;
+  /** Opens the model sign-in page, to connect another provider or sign out of one. */
+  onManageModels?: (() => void) | undefined;
+}
 
 export function PiModelPicker({
   id,
   models,
   selected,
   disabled = false,
+  thinkingLevel,
   onSelect,
+  onSelectThinking,
   onManageModels,
-}: {
-  id: string;
-  models: readonly ComposerModel[];
-  selected: EffectiveComposerModel | null;
-  disabled?: boolean;
-  onSelect(model: ComposerModel): void;
-  /** Opens the model sign-in page, to connect another provider or sign out of one. */
-  onManageModels?: (() => void) | undefined;
-}): ReactElement {
+}: PiModelPickerProps): ReactElement {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const details = useRef<HTMLDetailsElement>(null);
   usePickerDismiss(details, open);
   const selectedKey = selected ? modelKey(selected) : "";
   const filtered = filterModels(models, query);
+  const selectedModel = models.find((model) => modelKey(model) === selectedKey);
+  const suffix =
+    thinkingLevel && selectedModel?.thinkingLevels?.length
+      ? ` · ${effortLabel(thinkingLevel)}`
+      : "";
   return (
     <details
       ref={details}
@@ -50,27 +66,67 @@ export function PiModelPicker({
         hint="Model"
         open={open}
         disabled={disabled}
-        value={selected ? selected.name : "Loading model…"}
+        value={selected ? `${selected.name}${suffix}` : "Loading model…"}
         provider={selected?.provider}
         modelId={selected?.id}
       />
-      <ModelOptions
+      <ModelPickerMenu
         models={filtered}
         query={query}
         selectedKey={selectedKey}
+        thinkingLevel={thinkingLevel}
         onQuery={setQuery}
-        onManage={onManageModels && (() => closeThen(details.current, onManageModels))}
-        onSelect={(model) => {
-          onSelect(model);
-          setQuery("");
-          closeThen(details.current, () => {
-            details.current?.querySelector("summary")?.focus();
-            if (details.current) details.current.dataset.hintDismissed = "true";
-          });
-        }}
+        onSelect={onSelect}
+        onSelectThinking={onSelectThinking}
+        onManageModels={onManageModels}
+        details={details}
       />
     </details>
   );
+}
+
+function ModelPickerMenu(props: {
+  models: readonly ComposerModel[];
+  query: string;
+  selectedKey: string;
+  thinkingLevel?: string | undefined;
+  onQuery(value: string): void;
+  onSelect(model: ComposerModel): void;
+  onSelectThinking?: ((model: ComposerModel, level: string) => void) | undefined;
+  onManageModels?: (() => void) | undefined;
+  details: RefObject<HTMLDetailsElement | null>;
+}): ReactElement {
+  const done = (): void => {
+    props.onQuery("");
+    closeThen(props.details.current, () => refocusSummary(props.details.current));
+  };
+  const manage = props.onManageModels;
+  return (
+    <ModelOptions
+      models={props.models}
+      query={props.query}
+      selectedKey={props.selectedKey}
+      thinkingLevel={props.thinkingLevel}
+      onQuery={props.onQuery}
+      onManage={manage && (() => closeThen(props.details.current, manage))}
+      onSelect={(model) => {
+        props.onSelect(model);
+        done();
+      }}
+      onSelectThinking={
+        props.onSelectThinking &&
+        ((model, level) => {
+          props.onSelectThinking?.(model, level);
+          done();
+        })
+      }
+    />
+  );
+}
+
+function refocusSummary(details: HTMLDetailsElement | null): void {
+  details?.querySelector("summary")?.focus();
+  if (details) details.dataset.hintDismissed = "true";
 }
 
 function closeThen(details: HTMLDetailsElement | null, then: () => void): void {
@@ -115,11 +171,6 @@ export function PiThinkingPicker({
       <ThinkingOptions levels={levels} selected={selected} onSelect={onSelect} details={details} />
     </details>
   );
-}
-
-function effortLabel(value: string): string {
-  if (value.toLowerCase() === "xhigh") return "Extra High";
-  return value.replace(/[_-]+/g, " ").replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
 export function usePickerDismiss(

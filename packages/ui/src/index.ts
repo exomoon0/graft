@@ -147,7 +147,7 @@ export {
   markActivityUndone,
   type ActivityEntry,
 } from "./activity-log.js";
-export { ORB_REDUCE_MOTION_KEY, ORB_SOUNDS_KEY, orbFlag } from "./orb-prefs.js";
+export { ORB_SOUNDS_KEY, orbFlag } from "./orb-prefs.js";
 export {
   PrivacySettings,
   type PrivacySettingsProps,
@@ -160,5 +160,6 @@ export {
   piSlashCommandsKey,
   showThinkingKey,
   useAgentFlag,
+  useDeveloperMode,
 } from "./agent-tab-view.js";
 export { WaitingOnYou, type WaitingItem, type WaitingProps } from "./side-panel-waiting.js";

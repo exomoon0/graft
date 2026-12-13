@@ -1,12 +1,23 @@
 import type { ReactElement } from "react";
-import { developerModeKey, notificationEventsKey, useAgentFlag } from "./agent-tab-view.js";
-import { SettingsGroup, SwitchRow, ValueRow } from "./settings-list.js";
+import {
+  humanLikeInputKey,
+  notificationEventsKey,
+  useAgentFlag,
+  useDeveloperMode,
+} from "./agent-tab-view.js";
+import { SettingsGroup, SwitchRow } from "./settings-list.js";
 
-// Advanced: the one place for internals. Notification events, developer mode and the CLI.
+// Advanced: the one place for internals — events, the single Developer mode switch, human-like
+// input, and whether other agents may see this computer's open tabs. Rendered at the foot of
+// Setup / Health (home-surface).
 
-export function AdvancedSettings(): ReactElement {
-  const [developer, setDeveloper] = useAgentFlag(developerModeKey);
+export function AdvancedSettings(props: {
+  outsideContext?: boolean;
+  onOutsideContext?(enabled: boolean): void;
+}): ReactElement {
+  const [developer, setDeveloper] = useDeveloperMode();
   const [notifications, setNotifications] = useAgentFlag(notificationEventsKey);
+  const [humanLike, setHumanLike] = useAgentFlag(humanLikeInputKey);
   return (
     <div className="settings-groups">
       <SettingsGroup
@@ -23,18 +34,36 @@ export function AdvancedSettings(): ReactElement {
       <SettingsGroup title="Developer">
         <SwitchRow
           label="Developer mode"
-          detail="Shows Pi's tools and the context ring in the side panel's composer."
+          detail="Shows Pi's tools and / commands and the context ring in the composers."
           checked={developer}
           onChange={setDeveloper}
         />
+        <SwitchRow
+          label="Human-like mouse and typing"
+          detail="Curved pointer and real keystrokes. Off keeps every action fast."
+          checked={humanLike}
+          onChange={setHumanLike}
+        />
       </SettingsGroup>
       <SettingsGroup
-        title="Command line"
-        footer="The graft command does everything Manage does, from a terminal or another agent."
+        title="Other agents"
+        footer={
+          <>
+            Titles and addresses only, never page contents. Coding agents read them with{" "}
+            <code>graft context</code>.
+          </>
+        }
       >
-        <ValueRow label="Run a skill" value={<code>graft abilities run</code>} />
-        <ValueRow label="Change agent settings" value={<code>graft settings set</code>} />
+        <SwitchRow
+          label="Let other agents see my open tabs"
+          checked={props.outsideContext === true}
+          onChange={(enabled) => props.onOutsideContext?.(enabled)}
+        />
       </SettingsGroup>
+      <p className="settings-footnote">
+        The <code>graft</code> command does everything Manage does, from a terminal or another agent
+        — <code>graft settings set hideAgentCursor=true</code> hides Graft&apos;s cursor.
+      </p>
     </div>
   );
 }

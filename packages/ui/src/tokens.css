@@ -375,6 +375,51 @@
   --graft-home-canvas: var(--graft-canvas);
   --graft-home-text: var(--graft-text);
 }
+/* The side panel pinned the dark shell material (--graft-shell / --ink-void / island ink)
+   while the light block above turned text dark, so light mode was dark text on #141414.
+   The panel shell follows the same light values as Manage; the orb forces data-theme="dark"
+   (theme-preferences.ts), so its always-dark material here is untouched. */
+:root[data-theme="light"],
+:root[data-theme="system"] {
+  --graft-shell: light-dark(#f5f5f5, #141414);
+  --graft-shell-raised: light-dark(#ffffff, #1b1b1b);
+  --graft-hairline: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 7%));
+  --graft-light-catch: inset 0 1px 0 rgb(255 255 255 / 60%);
+  --graft-island-edge: inset 0 1px 0 rgb(255 255 255 / 60%), 0 0 0 1px rgb(0 0 0 / 8%);
+  --graft-island-elev:
+    inset 0 1px 0 rgb(255 255 255 / 60%), 0 0 0 1px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 10%),
+    0 4px 8px -2px rgb(0 0 0 / 12%), 0 8px 12px -6px rgb(0 0 0 / 16%);
+  --graft-island-bg: light-dark(#ffffff, #141414);
+  --graft-island-bg-solid: light-dark(#ffffff, #141414);
+  --graft-island-surface: light-dark(#efefef, #1b1b1b);
+  --graft-island-ink: light-dark(#161616, #f3f3f1);
+  --graft-island-text: light-dark(#161616, #f3f3f1);
+  --graft-island-raise: light-dark(#161616, #f3f3f1);
+  --graft-island-chip: light-dark(rgb(22 22 22 / 62%), rgb(243 243 241 / 62%));
+  --graft-island-muted: light-dark(rgb(22 22 22 / 62%), rgb(243 243 241 / 62%));
+  --graft-island-faint: light-dark(rgb(22 22 22 / 58%), rgb(243 243 241 / 58%));
+  --graft-island-line: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 7%));
+  --graft-island-line-strong: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 12%));
+  --graft-island-line-focus: light-dark(rgb(0 0 0 / 28%), rgb(255 255 255 / 28%));
+  --graft-island-wash: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 8%));
+  --graft-island-wash-5: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 5%));
+  --graft-island-wash-10: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%));
+  --graft-island-wash-strong: light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 16%));
+  --graft-island-wash-24: light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 24%));
+  --graft-island-spin: light-dark(rgb(0 0 0 / 30%), rgb(255 255 255 / 30%));
+  --graft-island-field: light-dark(rgb(0 0 0 / 22%), rgb(255 255 255 / 22%));
+  --graft-island-ink-soft: light-dark(rgb(22 22 22 / 85%), rgb(255 255 255 / 85%));
+  --graft-island-focus: light-dark(rgb(22 22 22 / 60%), rgb(243 243 241 / 60%));
+  --graft-island-needs: light-dark(#ffffff, #141414);
+  --graft-island-done: light-dark(#ffffff, #141414);
+  --graft-island-error: light-dark(#ffffff, #141414);
+  --graft-island-callout: light-dark(#ffffff, #141414);
+  --graft-island-ring: light-dark(rgb(22 22 22 / 55%), rgb(236 235 232 / 55%));
+  --graft-island-trail: light-dark(rgb(22 22 22 / 30%), rgb(236 235 232 / 30%));
+  --fg-1: light-dark(#161616, #f3f3f1);
+  --fg-2: light-dark(rgb(22 22 22 / 64%), #ecebe8a3);
+  --fg-3: light-dark(rgb(22 22 22 / 40%), #ecebe866);
+}
 /* Words for screen readers only, where motion carries the meaning on screen. */
 .graft-sr {
   position: absolute;

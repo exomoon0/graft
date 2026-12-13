@@ -1,12 +1,10 @@
 import { createElement, type ReactNode } from "react";
 import type { PiEntryDto, PiSessionEventDto } from "@graft/protocol";
 import {
-  ORB_REDUCE_MOTION_KEY,
   WRONG_FOLLOW_UP,
   attachFooter,
   logApiWrites,
   mountGraftUi,
-  orbFlag,
   runCardOf,
   type AnswerOffer,
 } from "@graft/ui";
@@ -280,9 +278,8 @@ function listen(): void {
     },
     { capture: true },
   );
-  addEventListener("storage", (event) => {
-    if (event.key === ORB_REDUCE_MOTION_KEY) sendPrefs();
-  });
+  // Motion follows the OS setting; there is no Graft switch to hear afterwards.
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", sendPrefs);
   addEventListener("pagehide", () => void setNeeds(tabId, false));
   chrome.runtime.onMessage.addListener(
     (message: { kind?: string; tabId?: number; control?: string }, sender) => {
@@ -747,7 +744,7 @@ function render(): void {
 }
 
 function sendPrefs(): void {
-  const reduceMotion = orbFlag(ORB_REDUCE_MOTION_KEY);
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   document.documentElement.toggleAttribute("data-reduced-motion", reduceMotion);
   toContent({ kind: "graft.orb.prefs", reduceMotion });
 }

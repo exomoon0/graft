@@ -134,6 +134,23 @@ export interface HandoffAsk {
   placeholder: string;
 }
 
+/**
+ * The prompt worth a line under the label, or null when the ask is generic (empty, or a
+ * synonym of the label itself): a generic ask shows the one label alone, never "Waiting on
+ * you" stacked over "Needs you". A specific ask keeps label + prompt.
+ */
+export function handoffPrompt(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (
+    /^(waiting on you|needs you|graft needs you|graft needs you in this tab|needs your (input|attention|answer))\.?$/i.test(
+      trimmed,
+    )
+  )
+    return null;
+  return trimmed;
+}
+
 /** Waiting on you: compact, never the whole transcript; folds back into the working bar. */
 export function HandoffBar({
   ask,
@@ -150,13 +167,14 @@ export function HandoffBar({
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter") onDone(value.trim());
   };
+  const prompt = handoffPrompt(ask.text);
   return (
     <section className="isl-handoff" role="status" aria-label="Graft needs you">
       <p className="isl-handoff-label">
         <InkDots />
         <span>Waiting on you</span>
       </p>
-      <p className="isl-handoff-text">{ask.text}</p>
+      {prompt && <p className="isl-handoff-text">{prompt}</p>}
       {ask.field ? (
         <input
           className="isl-handoff-field"

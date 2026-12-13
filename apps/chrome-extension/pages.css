@@ -692,7 +692,8 @@
   letter-spacing: 0;
   text-transform: none;
 }
-.settings-group .settings-footnote {
+.settings-group .settings-footnote,
+.settings-groups > .settings-footnote {
   margin: var(--graft-s-2) var(--graft-s-1) 0;
   color: var(--graft-faint);
   font-size: var(--graft-fs-sm);

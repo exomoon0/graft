@@ -41,6 +41,32 @@ test("graft settings leaves password-manager autofill off when set false", async
   assert.deepEqual(seen, [{ passwordManagerAutofill: false }]);
 });
 
+test("graft settings can hide the agent cursor (its switch left the UI, the CLI stays)", async () => {
+  const seen = [];
+  const client = {
+    settings: async (set) => {
+      seen.push(set);
+      return [{ hideAgentCursor: set?.hideAgentCursor === true }];
+    },
+  };
+  const code = await settingsCommand(client, ["set", "hideAgentCursor=true"]);
+  assert.equal(code, 0);
+  assert.deepEqual(seen, [{ hideAgentCursor: true }]);
+});
+
+test("graft settings can show the agent cursor again when set false", async () => {
+  const seen = [];
+  const client = {
+    settings: async (set) => {
+      seen.push(set);
+      return [{ hideAgentCursor: set?.hideAgentCursor === true }];
+    },
+  };
+  const code = await settingsCommand(client, ["set", "hideAgentCursor=false"]);
+  assert.equal(code, 0);
+  assert.deepEqual(seen, [{ hideAgentCursor: false }]);
+});
+
 test("graft settings leaves human-like input off when set false", async () => {
   const seen = [];
   const client = {

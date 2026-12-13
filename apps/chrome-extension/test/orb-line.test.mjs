@@ -19,6 +19,7 @@ async function view() {
       "export function xrayParts() { return []; }",
       'export const piSlashCommandsKey = "graftPiSlashCommands";',
       "export function useAgentFlag() { return [false, () => {}]; }",
+      "export function useDeveloperMode() { return [false, () => {}]; }",
       "export function formatSeconds(s) { return s + 's'; }",
       "export function ChatTranscript(props) {",
       '  return createElement("section", { className: "transcript", "data-rows": props.rows.length, "data-running": String(props.running) });',
@@ -93,7 +94,7 @@ const actions = {
   addContext() {},
 };
 
-test("the compose box carries the restored model row: the pickers, under the field", async () => {
+test("the compose box carries one model pill under the field (effort rides inline, no second pill)", async () => {
   const orb = await view();
   const models = [
     {
@@ -119,8 +120,7 @@ test("the compose box carries the restored model row: the pickers, under the fie
   assert.match(html, /orb-model-meta/, "one small line under the composer");
   assert.match(html, /id="orb-model-picker"/);
   assert.match(html, /Gemini Test/, "the current model shows as the badge");
-  assert.match(html, /id="orb-thinking-picker"/);
-  assert.match(html, />Low</);
+  assert.doesNotMatch(html, /orb-thinking-picker/, "no standalone Medium pill returns");
 });
 
 test("without a catalog the model row is absent and the box is unchanged", async () => {
@@ -222,6 +222,28 @@ test("a hand-off stays a compact bar: the ask, an optional field, I'm done and S
   assert.match(typed, /data-state="handoff"/, "never auto-expands to the transcript");
   assert.match(typed, /<input[^>]*aria-label="Type the answer"/);
   assert.match(typed, />Verify</);
+});
+
+test("a generic hand-off ask shows one label, never Waiting on you stacked over Needs you", async () => {
+  const orb = await view();
+  for (const message of ["Needs you", "Graft needs you in this tab.", ""]) {
+    const html = renderToStaticMarkup(
+      createElement(orb.OrbBox, {
+        model: { ...model, expanded: true, handoff: { message } },
+        actions,
+      }),
+    );
+    assert.match(html, /Waiting on you/, JSON.stringify(message));
+    assert.doesNotMatch(html, /isl-handoff-text/, JSON.stringify(message));
+  }
+  const specific = renderToStaticMarkup(
+    createElement(orb.OrbBox, {
+      model: { ...model, expanded: true, handoff: { message: "Please solve the hCaptcha" } },
+      actions,
+    }),
+  );
+  assert.match(specific, /Waiting on you/);
+  assert.match(specific, /isl-handoff-text">Please solve the hCaptcha/);
 });
 
 test("a turn that ends in an error says so in place, with the composer right below", async () => {
