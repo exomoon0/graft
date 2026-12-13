@@ -21,12 +21,12 @@ import {
 } from "./evidence/dialogs.js";
 import { showAgentCursor, showAgentKeys, type CursorUpdate } from "./native-browser-cursor.js";
 import {
-  cardSecretInForeignFrame,
   fillTextNode,
   isStaleBeforeInsert,
   nodeState,
   onNode,
   readFieldValue,
+  refuseCardSecretFrame,
   staleBeforeInsert,
   type FillVia,
 } from "./native-browser-dom.js";
@@ -148,14 +148,7 @@ export async function fillNode(
   // so emulate focus for the fill or the value lands in an input we never measured.
   return withFocusEmulation(debuggee.tabId, async () => {
     // Card secrets are host-only: never typed into a cross-origin iframe, whatever asked.
-    // Non-secret billing fields in the same iframe are unaffected.
-    if (
-      await onNode<boolean>(debuggee, id, cardSecretInForeignFrame).catch(() => false)
-    )
-      throw new BrowserActionError(
-        "CARD_SECRET_FRAME_REFUSED",
-        "This field is a card secret (number, security code or expiry) inside another site's frame: card details are only ever typed in the top page, never into an iframe. Non-secret billing fields (name, address, country, postal code) can still be filled there.",
-      );
+    await refuseCardSecretFrame(debuggee, id);
     // A page script that refills a credential field on focus can make a planted value look like one
     // the user typed. Clear the field (a re-fill of the same password is legitimate), focus it so
     // any focus handler runs, then re-read: a non-empty value now was planted, so refuse and never

@@ -1,6 +1,6 @@
 import { evalIsolated, resolveNodeIsolated } from "./cdp/isolated-world.js";
 import { send } from "./cdp/send.js";
-import { InputNotAppliedError } from "./native-browser-common.js";
+import { BrowserActionError, InputNotAppliedError } from "./native-browser-common.js";
 import { humanType, paceKey } from "./native-browser-human-input.js";
 
 /** What a filled field holds now: the readback a fill or paste rests on. */
@@ -362,6 +362,18 @@ export function cardSecretInForeignFrame(this: HTMLElement): boolean {
   } catch {
     return true;
   }
+}
+
+/** Refuses a fill of a card-secret field inside a cross-origin iframe; billing fields pass. */
+export async function refuseCardSecretFrame(
+  debuggee: chrome.debugger.Debuggee,
+  id: number,
+): Promise<void> {
+  if (!(await onNode<boolean>(debuggee, id, cardSecretInForeignFrame).catch(() => false))) return;
+  throw new BrowserActionError(
+    "CARD_SECRET_FRAME_REFUSED",
+    "This field is a card secret (number, security code or expiry) inside another site's frame: card details are only ever typed in the top page, never into an iframe. Non-secret billing fields (name, address, country, postal code) can still be filled there.",
+  );
 }
 
 /** Fills a text control and returns the value it read back, or undefined when it could not. */

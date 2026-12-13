@@ -59,19 +59,19 @@ export function resolveControlDetailed(
   controls: readonly PageControl[],
 ): ControlResolution | undefined {
   const exact = exactMatches(target, controls);
-  if (exact.length === 1) return { control: { control: exact[0]!, adapted: false }, tier: "exact" };
+  const exactOne = exact.length === 1 ? exact[0] : undefined;
+  if (exactOne) return { control: { control: exactOne, adapted: false }, tier: "exact" };
   if (exact.length > 1) return { ambiguous: exact, tier: "exact" };
   if (!target.role || !target.name) return undefined;
   const sameRole = controls.filter((control) => same(control.role, target.role));
   const wanted = normalize(target.name);
   const byNormal = sameRole.filter((control) => normalize(control.name) === wanted);
-  if (byNormal.length === 1)
-    return { control: { control: byNormal[0]!, adapted: true }, tier: "normalized" };
+  const normalOne = byNormal.length === 1 ? byNormal[0] : undefined;
+  if (normalOne) return { control: { control: normalOne, adapted: true }, tier: "normalized" };
   if (byNormal.length > 1) return { ambiguous: byNormal, tier: "normalized" };
-  const byWords = sameRole.filter(
-    (control) => overlap(control.name, target.name) >= OVERLAP,
-  );
-  if (byWords.length === 1) return { control: { control: byWords[0]!, adapted: true }, tier: "words" };
+  const byWords = sameRole.filter((control) => overlap(control.name, target.name) >= OVERLAP);
+  const wordsOne = byWords.length === 1 ? byWords[0] : undefined;
+  if (wordsOne) return { control: { control: wordsOne, adapted: true }, tier: "words" };
   if (byWords.length > 1) return { ambiguous: byWords, tier: "words" };
   return undefined;
 }

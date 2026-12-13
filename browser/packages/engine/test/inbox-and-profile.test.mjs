@@ -3,10 +3,7 @@ import test from "node:test";
 import { codeIn } from "../dist/native-browser-inbox-code.js";
 import { profileFieldFor, isCardSecretField } from "../dist/native-browser-profile.js";
 import { isCodeFieldText } from "../dist/native-browser-signin-page.js";
-import {
-  isCardSecretFieldText,
-  cardSecretInForeignFrame,
-} from "../dist/native-browser-dom.js";
+import { isCardSecretFieldText, cardSecretInForeignFrame } from "../dist/native-browser-dom.js";
 
 test("sign-in codes are read from messages, payment approvals are not", () => {
   assert.equal(codeIn("Your GitHub launch code is 482913"), "482913");

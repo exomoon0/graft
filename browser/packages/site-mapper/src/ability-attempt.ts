@@ -3,11 +3,7 @@
 
 import { runNodeScript } from "./ability-node.js";
 import { refuseUnsettled } from "./ability-writes.js";
-import {
-  closestControls,
-  resolveControlDetailed,
-  type FallbackTarget,
-} from "./step-fallbacks.js";
+import { closestControls, resolveControlDetailed, type FallbackTarget } from "./step-fallbacks.js";
 import type {
   Ability,
   AbilityApiStep,
@@ -179,7 +175,16 @@ async function currentTarget(
   if (step.onPageType && page && page !== step.onPageType)
     throw new Error(`ABILITY_DRIFT: page type ${page} is not ${step.onPageType}`);
   if (!target || !host.controls) return target;
-  const controls = await host.controls();
+  return resolvedTarget(step, target, await host.controls(), host, write);
+}
+
+function resolvedTarget(
+  step: SavedStep,
+  target: FallbackTarget,
+  controls: Awaited<ReturnType<NonNullable<AbilityHost["controls"]>>>,
+  host: AbilityHost,
+  write: boolean,
+): FallbackTarget {
   const resolved = resolveControlDetailed(target, controls);
   if (resolved?.ambiguous?.length) {
     if (write) throw new Error(ambiguousWriteMessage(step, target, resolved.ambiguous));
@@ -199,7 +204,9 @@ function ambiguousWriteMessage(
   const wanted = `${target.role ?? "control"} ${JSON.stringify(target.name ?? target.text ?? target.css ?? "")}`;
   const named = candidates
     .slice(0, 5)
-    .map((item) => `${item.role ?? "?"} ${JSON.stringify(item.name ?? item.text ?? item.css ?? "")}`)
+    .map(
+      (item) => `${item.role ?? "?"} ${JSON.stringify(item.name ?? item.text ?? item.css ?? "")}`,
+    )
     .join(", ");
   return (
     `AMBIGUOUS_WRITE_TARGET: step ${JSON.stringify(step.kind)} wanted ${wanted} but ` +

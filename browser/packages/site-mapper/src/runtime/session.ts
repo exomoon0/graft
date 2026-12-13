@@ -99,6 +99,80 @@ interface ParsedSetCookie {
  * ignored: no `=` in the pair, an empty name, a `Domain` the request host does not domain-match,
  * or a broken `__Host-`/`__Secure-` prefix rule. `Max-Age` wins over `Expires` (§5.2.2).
  */
+/**
+ * The attributes half of a Set-Cookie (§5.2): folds Domain/Path/Secure/HttpOnly and the two
+ * expiry clocks into the cookie. Undefined only when Domain is one the request host may not
+ * set cookies for. SameSite and unknown attributes never affect storage here.
+ */
+function applySetCookieAttributes(
+  cookie: SessionCookie,
+  host: string,
+  attributes: readonly string[],
+): { maxAge?: number; expires?: number } | undefined {
+  const expiry: { maxAge?: number; expires?: number } = {};
+  for (const attribute of attributes) {
+    const eq = attribute.indexOf("=");
+    const key = (eq < 0 ? attribute : attribute.slice(0, eq)).trim().toLowerCase();
+    const val = eq < 0 ? "" : attribute.slice(eq + 1).trim();
+    if (!applySetCookieAttribute(cookie, host, key, val, expiry)) return undefined;
+  }
+  return expiry;
+}
+
+function applyDomainAttribute(cookie: SessionCookie, host: string, val: string): boolean {
+  if (!val) return true;
+  const domain = val.replace(/^\./, "").toLowerCase();
+  if (!domainAllowed(host, domain)) return false;
+  cookie.domain = domain;
+  cookie.hostOnly = false;
+  return true;
+}
+
+/** One attribute folded in; false only for a Domain the request host may not set. */
+function applySetCookieAttribute(
+  cookie: SessionCookie,
+  host: string,
+  key: string,
+  val: string,
+  expiry: { maxAge?: number; expires?: number },
+): boolean {
+  if (key === "domain") return applyDomainAttribute(cookie, host, val);
+  if (key === "path" && val.startsWith("/")) cookie.path = val;
+  else if (key === "secure") cookie.secure = true;
+  else if (key === "httponly") cookie.httpOnly = true;
+  else if (key === "max-age" && /^-?\d+$/.test(val)) expiry.maxAge = Number(val);
+  else if (key === "expires" && val) {
+    const parsed = Date.parse(val) / 1000;
+    if (Number.isFinite(parsed)) expiry.expires = parsed;
+  }
+  return true;
+}
+
+function prefixRefused(name: string, cookie: SessionCookie, secureChannel: boolean): boolean {
+  if (/^__host-/i.test(name))
+    return !(
+      cookie.secure === true &&
+      cookie.hostOnly === true &&
+      cookie.path === "/" &&
+      secureChannel
+    );
+  if (/^__secure-/i.test(name)) return !(cookie.secure === true && secureChannel);
+  return false;
+}
+
+function cookiePair(
+  header: string,
+): { name: string; value: string; attributes: string[] } | undefined {
+  const [pair = "", ...attributes] = header.split(";");
+  const index = pair.indexOf("=");
+  if (index <= 0) return undefined;
+  const name = pair.slice(0, index).trim();
+  if (!name || /[\s;,=]/.test(name)) return undefined;
+  let value = pair.slice(index + 1).trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+  return { name, value, attributes };
+}
+
 export function parseSetCookie(
   header: string,
   requestUrl: string,
@@ -106,14 +180,9 @@ export function parseSetCookie(
 ): ParsedSetCookie | undefined {
   const target = new URL(requestUrl);
   const host = target.hostname.toLowerCase();
-  const [pair = "", ...attributes] = header.split(";");
-  const index = pair.indexOf("=");
-  if (index <= 0) return undefined;
-  const name = pair.slice(0, index).trim();
-  if (!name || /[\s;,=]/.test(name)) return undefined;
-  let value = pair.slice(index + 1).trim();
-  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
-    value = value.slice(1, -1);
+  const parsedPair = cookiePair(header);
+  if (!parsedPair) return undefined;
+  const { name, value, attributes } = parsedPair;
   const cookie: SessionCookie = {
     name,
     value,
@@ -121,32 +190,12 @@ export function parseSetCookie(
     path: cookieDefaultPath(target.pathname || "/"),
     hostOnly: true,
   };
-  let maxAge: number | undefined;
-  let expires: number | undefined;
-  for (const attribute of attributes) {
-    const eq = attribute.indexOf("=");
-    const key = (eq < 0 ? attribute : attribute.slice(0, eq)).trim().toLowerCase();
-    const val = eq < 0 ? "" : attribute.slice(eq + 1).trim();
-    if (key === "domain" && val) {
-      const domain = val.replace(/^\./, "").toLowerCase();
-      if (!domainAllowed(host, domain)) return undefined;
-      cookie.domain = domain;
-      cookie.hostOnly = false;
-    } else if (key === "path" && val.startsWith("/")) cookie.path = val;
-    else if (key === "secure") cookie.secure = true;
-    else if (key === "httponly") cookie.httpOnly = true;
-    else if (key === "max-age" && /^-?\d+$/.test(val)) maxAge = Number(val);
-    else if (key === "expires" && val) {
-      const parsed = Date.parse(val) / 1000;
-      if (Number.isFinite(parsed)) expires = parsed;
-    }
-    // SameSite and unknown attributes never affect storage here.
-  }
+  const applied = applySetCookieAttributes(cookie, host, attributes);
+  if (!applied) return undefined;
+  const { maxAge, expires } = applied;
   const secureChannel =
     target.protocol === "https:" || host === "localhost" || host === "127.0.0.1";
-  if (/^__host-/i.test(name) && !(cookie.secure && cookie.hostOnly && cookie.path === "/" && secureChannel))
-    return undefined;
-  if (/^__secure-/i.test(name) && !(cookie.secure && secureChannel)) return undefined;
+  if (prefixRefused(name, cookie, secureChannel)) return undefined;
   const expiry = maxAge !== undefined ? (nowSeconds ?? Date.now() / 1000) + maxAge : expires;
   if (expiry !== undefined) cookie.expires = expiry;
   return { cookie, maxAge, expires };

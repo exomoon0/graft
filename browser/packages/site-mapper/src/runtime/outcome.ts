@@ -51,6 +51,29 @@ function messageOf(value: unknown): string | undefined {
   return undefined;
 }
 
+function flagRefusal(record: Record<string, unknown>): string | undefined {
+  if (record.ok === false) return "ok: false";
+  if (record.success === false) return "success: false";
+  return undefined;
+}
+
+function errorsRefusal(record: Record<string, unknown>, hasData: boolean): string | undefined {
+  if (hasData || !hasEntries(record.errors)) return undefined;
+  const first = Array.isArray(record.errors) ? record.errors[0] : record.errors;
+  return `errors: ${messageOf(first) ?? "an error"}`;
+}
+
+function fieldRefusal(record: Record<string, unknown>): string | undefined {
+  if (carriesData(record)) return undefined;
+  for (const name of ["error", "errorMessage"] as const) {
+    if (hasEntries(record[name])) return `${name}: ${messageOf(record[name]) ?? "an error"}`;
+  }
+  const status = record.status;
+  if (typeof status === "string" && /^(error|failed|failure)$/i.test(status.trim()))
+    return `status: ${status.trim()}`;
+  return undefined;
+}
+
 /** A JSON body in a 2xx answer that is an error payload, not data. Partial GraphQL data
  * (`data` beside `errors`) is data: its errors are the caller's to read, not a refusal. */
 function jsonSoftError(body: unknown): string | undefined {
@@ -58,39 +81,27 @@ function jsonSoftError(body: unknown): string | undefined {
   const record = body as Record<string, unknown>;
   const data = record.data;
   const hasData = data !== null && data !== undefined && !(Array.isArray(data) && !data.length);
-  const refusal =
-    (record.ok === false ? "ok: false" : undefined) ??
-    (record.success === false ? "success: false" : undefined) ??
-    (hasEntries(record.errors) && !hasData
-      ? `errors: ${messageOf(Array.isArray(record.errors) ? record.errors[0] : record.errors) ?? "an error"}`
-      : undefined) ??
-    (hasEntries(record.error) && !carriesData(record)
-      ? `error: ${messageOf(record.error) ?? "an error"}`
-      : undefined) ??
-    (hasEntries(record.errorMessage) && !carriesData(record)
-      ? `errorMessage: ${messageOf(record.errorMessage) ?? "an error"}`
-      : undefined) ??
-    (typeof record.status === "string" &&
-    /^(error|failed|failure)$/i.test(record.status.trim()) &&
-    !carriesData(record)
-      ? `status: ${record.status.trim()}`
-      : undefined);
+  const refusal = flagRefusal(record) ?? errorsRefusal(record, hasData) ?? fieldRefusal(record);
   return refusal ? `the response carries ${refusal}`.slice(0, 200) : undefined;
 }
 
 const LOGIN_PATH = /\/(log[-_]?in|sign[-_]?in|sign[-_]?up|auth|sso)(\/|$|\?)/i;
 const LOGIN_FORM = /type=["']password["']|name=["']password["']|sign (in|on) to|please log in/i;
 
-/** A login wall served with 200: the URL went to a sign-in page and the body is its form. */
-function loginWallSoftError(response: RuntimeResponse): string | undefined {
-  if (!response.url || response.json !== undefined) return undefined;
-  let path = "";
+function pathOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
   try {
-    path = new URL(response.url).pathname;
+    return new URL(url).pathname;
   } catch {
     return undefined;
   }
-  if (!LOGIN_PATH.test(path)) return undefined;
+}
+
+/** A login wall served with 200: the URL went to a sign-in page and the body is its form. */
+function loginWallSoftError(response: RuntimeResponse): string | undefined {
+  if (response.json !== undefined) return undefined;
+  const path = pathOf(response.url);
+  if (!path || !LOGIN_PATH.test(path)) return undefined;
   const text = response.text ?? "";
   return LOGIN_FORM.test(text)
     ? `the call landed on the sign-in page at ${path} with HTTP ${response.status}`

@@ -651,9 +651,7 @@ async function start(tabId: number, options: Params): Promise<unknown> {
     dryRun: dryRunActive(tabId),
     // In-place capture: an already-live tab keeps everything recorded so far and is never
     // navigated or reloaded to start capturing.
-    ...(options.inPlace === true
-      ? { inPlace: true, keptEntries: recorder.entries.size }
-      : {}),
+    ...(options.inPlace === true ? { inPlace: true, keptEntries: recorder.entries.size } : {}),
   };
 }
 

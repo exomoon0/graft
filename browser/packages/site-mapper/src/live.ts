@@ -234,10 +234,7 @@ function noteProof(
   // A 2xx carrying an error payload proves nothing: the page write may have been refused inside
   // a 200, exactly the soft-error case the runtime now classifies.
   const proven = mine.every(
-    (exchange) =>
-      exchange.status >= 200 &&
-      exchange.status < 300 &&
-      !exchangeSoftError(exchange),
+    (exchange) => exchange.status >= 200 && exchange.status < 300 && !exchangeSoftError(exchange),
   );
   if (proven) state.proofs[operation.id] = { at: Date.now(), shape: requestShape(operation), step };
   else delete state.proofs[operation.id];

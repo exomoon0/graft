@@ -248,10 +248,7 @@ export class DirectTransport implements Transport {
       .filter((item) => host.endsWith(item.domain.replace(/^\./, "")));
     Object.assign(
       headers,
-      cookieXsrfHeaders(
-        (name) => jarCookies.find((item) => item.name === name)?.value,
-        headers,
-      ),
+      cookieXsrfHeaders((name) => jarCookies.find((item) => item.name === name)?.value, headers),
     );
     const raw = await followRedirects({
       url: request.url,

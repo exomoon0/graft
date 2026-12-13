@@ -73,11 +73,7 @@ export function createRedactor(rules: Overrides["redact"] = {}): Redactor {
     return out;
   };
   const json = <T>(value: T): T =>
-    redactJson(
-      value,
-      text,
-      (key) => isSensitiveKey(key) || extraKeys.has(key.toLowerCase()),
-    ) as T;
+    redactJson(value, text, (key) => isSensitiveKey(key) || extraKeys.has(key.toLowerCase())) as T;
   const header = (name: string, value: string) =>
     SECRET_HEADERS.test(name) || extraHeaders.includes(name.toLowerCase())
       ? "<redacted>"
