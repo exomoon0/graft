@@ -240,14 +240,33 @@ async function __challengeNote(target, url, scope = 'state') {
 // detectable native tools" and the caller falls back to compiled abilities
 // (site.run / siteMapper.call) through the same page.webmcp.tryCall interface.
 // Precedence: native page WebMCP tool > compiled ability/operation > DOM interaction.
+// Listing bounds (Tier 2 #9): at most 100 tools and 32 KiB of serialized descriptions/
+// schemas; the rest are counted as dropped, never silently sent whole. The contextKey
+// (source + page href) pins a listing to the document it was read from: a navigation
+// between list and call invalidates the call instead of running the new page's tool.
+// Bounds and key are computed inside each page-side function because inspect serializes
+// the function alone; a sibling helper or constant would not travel with it.
 async function __pageWebmcpList() {
   var fromDocument = typeof document !== "undefined" ? document.modelContext : undefined;
   var ctx = fromDocument || (typeof navigator !== "undefined" ? navigator.modelContext : undefined) || null;
   var source = fromDocument ? "document" : (ctx ? "navigator" : null);
-  var unavailable = {available: false, apiPresent: Boolean(ctx), source, tools: [], note: "this page registers no WebMCP tools (WebMCP is Chrome-gated: 149 origin trial on navigator.modelContext, 150+ document.modelContext; fall back to compiled abilities)"};
+  var href = "";
+  try { href = (typeof location !== "undefined" && location.href) || ""; } catch {}
+  var contextKey = String(source || "none") + "@" + href;
+  var unavailable = {available: false, apiPresent: Boolean(ctx), source, contextKey, tools: [], note: "this page registers no WebMCP tools (WebMCP is Chrome-gated: 149 origin trial on navigator.modelContext, 150+ document.modelContext; fall back to compiled abilities)"};
   if (!ctx || typeof ctx.getTools !== "function") return unavailable;
   var tools = await Promise.resolve(ctx.getTools()).catch(() => []);
-  var listed = (tools || []).filter((tool) => tool && tool.name && (!tool.window || tool.window === window));
+  if (!tools || typeof tools.length !== "number") return unavailable;
+  var seen = new Set();
+  var listed = [];
+  for (var tool of tools) {
+    if (!tool || typeof tool.name !== "string" || !tool.name.trim()) continue;
+    if (tool.window && tool.window !== window) continue;
+    var key = tool.name.slice(0, 120);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    listed.push(tool);
+  }
   if (!listed.length) return unavailable;
   var describe = (tool) => {
     var out = {name: String(tool.name).slice(0, 120), description: String(tool.description || "").slice(0, 1000)};
@@ -265,13 +284,32 @@ async function __pageWebmcpList() {
     }
     return out;
   };
-  return {available: true, apiPresent: true, source, tools: listed.slice(0, 100).map(describe)};
+  var described = [];
+  var bytes = 0;
+  var dropped = 0;
+  for (var candidate of listed) {
+    if (described.length >= 100) { dropped += 1; continue; }
+    var entry = describe(candidate);
+    var size;
+    try { size = JSON.stringify(entry).length; } catch { size = 0; }
+    if (described.length && bytes + size > 32768) { dropped += 1; continue; }
+    bytes += size;
+    described.push(entry);
+  }
+  var out = {available: true, apiPresent: true, source, contextKey, tools: described};
+  if (dropped) { out.truncated = true; out.droppedTools = dropped; }
+  return out;
 }
 async function __pageWebmcpCall(arg) {
   var fromDocument = typeof document !== "undefined" ? document.modelContext : undefined;
   var ctx = fromDocument || (typeof navigator !== "undefined" ? navigator.modelContext : undefined) || null;
   var source = fromDocument ? "document" : (ctx ? "navigator" : null);
-  if (!ctx || typeof ctx.getTools !== "function") return {available: false, apiPresent: Boolean(ctx), source, tools: [], error: "WEBMCP_UNAVAILABLE", note: "this page registers no WebMCP tools"};
+  var href = "";
+  try { href = (typeof location !== "undefined" && location.href) || ""; } catch {}
+  var contextKey = String(source || "none") + "@" + href;
+  if (arg && arg.contextKey && arg.contextKey !== contextKey)
+    return {available: Boolean(ctx), source, contextKey, name: arg.name, error: "WEBMCP_CONTEXT_CHANGED", note: "the page navigated since the tool list was read; list tools again before calling"};
+  if (!ctx || typeof ctx.getTools !== "function") return {available: false, apiPresent: Boolean(ctx), source, contextKey, tools: [], error: "WEBMCP_UNAVAILABLE", note: "this page registers no WebMCP tools"};
   try {
     var tools = await Promise.resolve(ctx.getTools());
     var tool = (tools || []).find((item) => item && item.name === arg.name && (!item.window || item.window === window));
@@ -298,7 +336,13 @@ async function __pageWebmcpCall(arg) {
 // Reading changes nothing on either path until a call is made.
 var __WEBMCP_PRECEDENCE = "precedence: native page WebMCP tool > compiled site ability/operation (site.run / siteMapper.call) > DOM interaction";
 async function __webmcpTry(target, name, input = {}, fallback) {
-  var native = await browser.page(target).inspect(__pageWebmcpCall, {name, input}).catch((error) => ({available: false, error: String(error && error.message || error)}));
+  // List first so the call is pinned to this document (contextKey): a navigation between
+  // the two reads surfaces as WEBMCP_CONTEXT_CHANGED and falls back instead of running a
+  // same-named tool on the new page.
+  var listed = await browser.page(target).inspect(__pageWebmcpList).catch(() => null);
+  var native = listed && listed.available
+    ? await browser.page(target).inspect(__pageWebmcpCall, {name, input, contextKey: listed.contextKey}).catch((error) => ({available: false, error: String(error && error.message || error)}))
+    : {available: false, error: listed && listed.available === false && listed.apiPresent ? "tool not found: " + name : "WEBMCP_UNAVAILABLE"};
   if (native && native.available && !("error" in native)) return {via: "webmcp", name, source: native.source || null, result: native.result};
   var why = (native && native.error) || (native && native.note) || "WEBMCP_UNAVAILABLE";
   if (typeof fallback === "function") {
@@ -345,7 +389,7 @@ function __extendPageControls(target, base) {
       // Detect the page's native WebMCP tools: {available, apiPresent, source, tools, precedence, fallback?}.
       detect: () => __webmcpList(target),
       list: () => __webmcpList(target),
-      call: (name, input = {}, options = {}) => browser.page(target).inspect(__pageWebmcpCall, {name, input, timeoutMs: options.timeoutMs}),
+      call: (name, input = {}, options = {}) => browser.page(target).inspect(__pageWebmcpCall, {name, input, timeoutMs: options.timeoutMs, contextKey: options.contextKey}),
       // Native tool first, compiled-ability fallback through the same interface (see __webmcpTry).
       tryCall: (name, input = {}, fallback) => __webmcpTry(target, name, input, fallback),
     }),

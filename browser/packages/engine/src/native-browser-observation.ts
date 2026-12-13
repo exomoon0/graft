@@ -38,6 +38,7 @@ import {
   type CaptureTree,
 } from "./observe/view.js";
 import { changedIds, rememberNodes } from "./observe/baseline.js";
+import { diffAriaSnapshot, type AriaDiffNode } from "./observe/aria-diff.js";
 import { CLICKABLE_NODE_LIMIT, type ResolvedClickable, type TreeNode } from "./observe/types.js";
 import { SignatureIndex, type RefReplacement } from "./observe/ref-signatures.js";
 import { isScopedRead, readScopeKey, shouldDiffOnReread } from "./observe/read-scopes.js";
@@ -440,41 +441,21 @@ export function compareTree(
   key: string,
   documentEpoch: number,
   nodes: readonly Record<string, unknown>[],
-): { added: number[]; removed: number[]; changed: number[]; unchanged: number; reset?: boolean } {
-  const next = new Map<number, string>();
-  for (const node of nodes) {
-    if (typeof node.backendNodeId !== "number") continue;
-    next.set(
-      node.backendNodeId,
-      [
-        node.role,
-        node.name,
-        node.value,
-        node.disabled,
-        node.checked,
-        node.expanded,
-        node.selected,
-        node.pressed,
-      ].join("|"),
-    );
-  }
+): {
+  added: number[];
+  removed: number[];
+  changed: number[];
+  unchanged: number;
+  lines: string[];
+  truncated?: boolean;
+  reset?: boolean;
+} {
   const previous = treeBaseline(key);
-  if (!previous || previous.documentEpoch !== documentEpoch) {
-    keepTreeBaseline(key, { documentEpoch, nodes: next });
-    return { added: [...next.keys()], removed: [], changed: [], unchanged: 0, reset: true };
-  }
-  const added: number[] = [];
-  const changed: number[] = [];
-  let unchanged = 0;
-  for (const [id, fingerprint] of next) {
-    const before = previous.nodes.get(id);
-    if (before === undefined) added.push(id);
-    else if (before === fingerprint) unchanged++;
-    else changed.push(id);
-  }
-  const removed = [...previous.nodes.keys()].filter((id) => !next.has(id));
-  keepTreeBaseline(key, { documentEpoch, nodes: next });
-  return { added, removed, changed, unchanged };
+  const usable = previous && previous.documentEpoch === documentEpoch ? previous.nodes : undefined;
+  const diff = diffAriaSnapshot(usable, nodes as unknown as AriaDiffNode[]);
+  keepTreeBaseline(key, { documentEpoch, nodes: diff.baseline });
+  const { baseline: _baseline, ...result } = diff;
+  return result;
 }
 
 function targetForRequest(request: BrowserExecutorRequest): BrowserTargetKey {
