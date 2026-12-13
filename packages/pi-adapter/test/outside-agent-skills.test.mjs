@@ -14,7 +14,7 @@ async function skill(root, name) {
   );
 }
 
-test("Graft's own agent never sees outside-agent or personal Pi skills and extensions", async () => {
+test("Graft inherits the user's Pi skills, prompts, extensions and AGENTS.md, minus the outside graft skill", async () => {
   assert.deepEqual(
     withoutOutsideAgentSkills([{ name: "graft" }, { name: "pdf" }]).map((item) => item.name),
     ["pdf"],
@@ -31,16 +31,34 @@ test("Graft's own agent never sees outside-agent or personal Pi skills and exten
       join(agent, "extensions", "personal.ts"),
       'export default (pi) => pi.registerTool({ name: "personal_tool" });\n',
     );
-    // Graft owns its tool surface: the user's own Pi skills and extensions never load.
+    await mkdir(join(agent, "prompts"), { recursive: true });
+    await writeFile(join(agent, "prompts", "greet.md"), "Say hello.\n");
+    await writeFile(join(agent, "AGENTS.md"), "Be kind.\n");
+    // Like a normal Pi session: the user's own skills, prompts, extensions and context
+    // files load. Only the shell-`graft` skill (written for outside agents) is filtered.
     const loader = createPiResourceLoader({
       workingDirectory: cwd,
       agentDirectory: agent,
       settingsManager: SettingsManager.create(cwd, agent),
     });
     await loader.reload();
-    assert.deepEqual(loader.getSkills().skills, []);
+    const skillNames = loader.getSkills().skills.map((item) => item.name);
+    assert.ok(skillNames.includes("notes"), skillNames.join(", "));
+    assert.ok(!skillNames.includes("graft"), skillNames.join(", "));
+    const promptNames = loader.getPrompts().prompts.map((item) => item.name);
+    assert.ok(promptNames.includes("greet"), promptNames.join(", "));
+    const contextFiles = loader.getAgentsFiles().agentsFiles;
+    assert.ok(
+      contextFiles.some((file) => file.content.includes("Be kind.")),
+      JSON.stringify(contextFiles),
+    );
     const paths = loader.getExtensions().extensions.map((item) => item.path);
-    assert.ok(!paths.some((path) => path.includes("personal.ts")), paths.join(", "));
+    assert.ok(paths.some((path) => path.includes("personal.ts")), paths.join(", "));
+    // Pi's built-in extensions still load alongside the user's own.
+    assert.ok(
+      paths.some((path) => path.startsWith("builtin:")),
+      paths.join(", "),
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
