@@ -298,10 +298,8 @@ export async function performExtra(
         };
       }
       if (step.op === "readiness") {
-        const snapshot = ((await evaluate(
-          debuggee,
-          readinessSnapshotExpression,
-        )) ?? {}) as ReadinessSnapshot;
+        const snapshot = ((await evaluate(debuggee, readinessSnapshotExpression)) ??
+          {}) as ReadinessSnapshot;
         const readiness = classifyReadiness(snapshot);
         // A gate or a bot vendor switches this tab to human-paced input; a gate carries the pause.
         armVendorKinematics(tabId, readiness);

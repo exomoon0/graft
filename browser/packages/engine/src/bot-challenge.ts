@@ -198,8 +198,7 @@ export async function waitOutBotChallenge(
         },
       };
     }
-    if (challenge.kind === "block")
-      return { outcome: "blocked", challenge, polls, waitedMs };
+    if (challenge.kind === "block") return { outcome: "blocked", challenge, polls, waitedMs };
     if (challenge.kind === "none") return { outcome: "cleared", challenge, polls, waitedMs };
     if (waitedMs >= timeoutMs) return { outcome: "timeout", challenge, polls, waitedMs };
     await sleep(Math.min(intervalMs, timeoutMs - waitedMs));
@@ -235,9 +234,7 @@ export const botChallengeSnapshotExpression = `(() => {
 })()`;
 
 /** Probes the tab in its isolated world and classifies what stands there. Never throws. */
-export async function probeBotChallenge(
-  debuggee: chrome.debugger.Debuggee,
-): Promise<BotChallenge> {
+export async function probeBotChallenge(debuggee: chrome.debugger.Debuggee): Promise<BotChallenge> {
   const result = (await evalIsolated(
     debuggee,
     { expression: botChallengeSnapshotExpression, returnByValue: true, silent: true },

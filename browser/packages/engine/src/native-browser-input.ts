@@ -541,9 +541,8 @@ export async function performAction(
         if (silent && dispatched?.nodeId)
           childPoint = await childHandlerPoint(dispatched.frame ?? debuggee, dispatched.nodeId);
       } else {
-        // A fill skips the DOM settle (its read-back is its verification) but still outwaits
-        // a glide the typing started, so the returned state is read at rest (150 ms quiet,
-        // 3 s cap, in the isolated world).
+        // A fill skips the DOM settle (read-back verifies it) but outwaits any glide it
+        // started: 150 ms scroll-quiet, 3 s cap, probed in the isolated world.
         await waitForScrollQuiet(() => probeWindowScroll(debuggee));
       }
       return undefined;
@@ -726,8 +725,7 @@ async function dispatchAction(
     point: { x: top.x, y: top.y },
     tAct: Date.now(),
   });
-  // The DevTools overlay flashes the target box (never in a screenshot, nothing left in the
-  // page); the cursor paint above stays the fallback when Overlay is unavailable.
+  // DevTools overlay flashes the target (never in screenshots); cursor paint is the fallback.
   if (measured)
     void flashHighlight(debuggee, {
       x: measured.x + top.offsetX,

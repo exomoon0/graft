@@ -166,10 +166,8 @@ export async function settleBrowserPage(
     try {
       state = await probe(debuggee);
       const net = networkState(debuggee.tabId ?? -1, since);
-      const scrolling =
-        state?.scrollIdle !== undefined && state.scrollIdle < scrollQuietMs;
-      if (state?.ready === "loading" || net.navigating || scrolling)
-        limit = Math.max(capMs, 3000);
+      const scrolling = state?.scrollIdle !== undefined && state.scrollIdle < scrollQuietMs;
+      if (state?.ready === "loading" || net.navigating || scrolling) limit = Math.max(capMs, 3000);
       pending = net.pending;
       if (isQuiet(state, net, since, minQuietMs, scrollQuietMs))
         return {

@@ -33,7 +33,13 @@ globalThis.chrome = {
     onEvent: sink(),
   },
   tabs: {
-    get: async (id) => ({ id, active: tabActive, discarded: false, status: "complete", url: "https://example.test/" }),
+    get: async (id) => ({
+      id,
+      active: tabActive,
+      discarded: false,
+      status: "complete",
+      url: "https://example.test/",
+    }),
     onRemoved: sink(),
     onReplaced: sink(),
     onActivated: sink(),
@@ -169,12 +175,16 @@ test("overlay flash falls back cleanly when the domain is unavailable or the box
     throw new Error("Overlay domain not available");
   };
   assert.equal(
-    await flashHighlight({ tabId: 72 }, { x: 0, y: 0, width: 5, height: 5 }, {
-      sendFn: failing,
-      schedule: () => {
-        scheduled = true;
+    await flashHighlight(
+      { tabId: 72 },
+      { x: 0, y: 0, width: 5, height: 5 },
+      {
+        sendFn: failing,
+        schedule: () => {
+          scheduled = true;
+        },
       },
-    }),
+    ),
     false,
   );
   assert.equal(scheduled, false, "nothing was shown, so nothing is hidden later");
@@ -198,7 +208,10 @@ test("Overlay is a lazy domain: its enable precedes the first highlight call", a
   sent.length = 0;
   await beginLazyDomain({ tabId: 7199 }, "Overlay.highlightRect");
   await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(sent.some((call) => call.method === "Overlay.enable"), JSON.stringify(sent));
+  assert.ok(
+    sent.some((call) => call.method === "Overlay.enable"),
+    JSON.stringify(sent),
+  );
 });
 
 // --- Bot-challenge classifier (item 2) ---
@@ -214,10 +227,7 @@ const passivePage = {
 
 test("a silent check is non-interactive; a widget or press-and-hold is interactive", () => {
   assert.equal(classifyBotChallenge(passivePage).kind, "non-interactive");
-  assert.equal(
-    classifyBotChallenge({ ...passivePage, captchaWidget: true }).kind,
-    "interactive",
-  );
+  assert.equal(classifyBotChallenge({ ...passivePage, captchaWidget: true }).kind, "interactive");
   assert.equal(
     classifyBotChallenge({
       title: "Check",
@@ -241,7 +251,7 @@ test("a hard refusal on a short page is block; the same words in a long article 
   const article = {
     title: "Why sites say access denied",
     heading: "Access denied and Cloudflare, explained",
-    textSample: "access denied cloudflare captcha press and hold " .repeat(4),
+    textSample: "access denied cloudflare captcha press and hold ".repeat(4),
     textLength: 9000,
   };
   assert.equal(classifyBotChallenge(article).kind, "none");
@@ -265,7 +275,11 @@ function fakeClock() {
 
 test("waitOutBotChallenge waits out a passive check within the bound, then clears", async () => {
   const clock = fakeClock();
-  const pages = [passivePage, passivePage, { title: "Shop", textLength: 900, textSample: "Deals." }];
+  const pages = [
+    passivePage,
+    passivePage,
+    { title: "Shop", textLength: 900, textSample: "Deals." },
+  ];
   const result = await waitOutBotChallenge(async () => pages.shift() ?? pages.at(-1), {
     now: clock.now,
     sleep: clock.sleep,
@@ -331,10 +345,7 @@ test("Page.enable at attach carries the 25 s timeout", async () => {
   try {
     // The first enable times out at the scaled limit, wakes the tab, and the retry meets the
     // still-held single flight: attach fails clean instead of hanging.
-    await assert.rejects(
-      session.ensureBrowserAttachment(tabId, "chat-w2a"),
-      /TAB_UNRESPONSIVE/,
-    );
+    await assert.rejects(session.ensureBrowserAttachment(tabId, "chat-w2a"), /TAB_UNRESPONSIVE/);
   } finally {
     engineConfig.cdpLimitFactor = 1;
   }
