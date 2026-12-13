@@ -73,6 +73,7 @@ import {
   rebindBrowserCodeSocket,
   resetRealm,
 } from "@browserkit/engine/code-runtime-host";
+import { clearAgentCursors } from "@browserkit/engine/native-browser-cursor";
 import {
   getBrowserIdentity,
   hostErrorCode,
@@ -541,6 +542,11 @@ function dropExecutor(connection: ExecutorConnection, event?: CloseEvent): void 
   logNativeLink("native link dropped", { ...reason, wasCurrent: executor === connection });
   if (executor === connection) {
     executor = undefined;
+    // The daemon link is gone: no cell result will rest these tabs, so the extension removes
+    // its own cursor and glow now instead of leaving them stranded on the page.
+    void clearAgentCursors().catch((error: unknown) =>
+      logNativeLink("cursor cleanup on link drop failed", { error: String(error) }),
+    );
     reportLink("reconnecting", "browser link closed");
     if (linkDownTimer !== undefined) globalThis.clearTimeout(linkDownTimer);
     linkDownTimer = globalThis.setTimeout(() => {

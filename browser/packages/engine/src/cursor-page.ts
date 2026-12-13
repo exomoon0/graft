@@ -37,11 +37,13 @@ export function cursorVisible(paint: CursorPaint): boolean {
   return paint.cursorShown === true && paint.opacity !== "0";
 }
 
+// The controlled-tab glow is steady: constant purple from the --graft-island-glow-* tokens
+// (319d08b4), never an opacity pulse. A shimmer reads as flashing and is left behind as a strobe.
 const PAGE_STYLE = [
   ".g{position:fixed;inset:0;border-radius:var(--graft-r-18);pointer-events:none;opacity:0;transform:none;",
   "box-shadow:inset 0 0 0 1.5px var(--graft-island-glow-line),inset 0 0 22px var(--graft-island-glow-mid),inset 0 0 80px var(--graft-island-glow-soft);",
-  "transition:opacity .3s ease;animation:edge 2.8s ease-in-out infinite}",
-  ".g.on{opacity:1}.g.user{animation:none;opacity:.35}@keyframes edge{50%{opacity:.7}}",
+  "transition:opacity .3s ease}",
+  ".g.on{opacity:1}.g.user{opacity:.35}",
   ".needs .g{opacity:0!important}.needs .p{background:var(--graft-island-bg)!important;color:var(--graft-island-ink)}",
   ".needs .s{border-color:var(--graft-island-needs-line)}",
   // A hand-off has one owner on the page: the isolated-world card beside the ring (or, with the
@@ -454,6 +456,14 @@ const PAGE_BODY = `
   function rest(state, node) {
     state.agent = false;
     state.summoned = false;
+    // Letting go hides the glyph itself: while it stayed shown, restSoon kept the host (and its
+    // glow) on the page forever. Hidden, the host removes itself once nothing else is shown; a
+    // live summon paints it back before that timer fires.
+    state.cursorShown = false;
+    state.cursor.style.opacity = "0";
+    cancelAnimationFrame(state.frame);
+    clearInterval(state.needsTick);
+    clearInterval(state.type);
     state.wrap.classList.remove("needs");
     state.wrap.removeAttribute("data-needs-kind");
     state.wrap.removeAttribute("data-needs-action");
@@ -464,6 +474,7 @@ const PAGE_BODY = `
     state.callout.classList.remove("on");
     state.keys.classList.remove("on");
     state.publish();
+    state.restSoon();
   }
 `;
 

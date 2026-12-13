@@ -1,6 +1,11 @@
 import { onEngineInstall } from "./native-engine-install.js";
 import { onBrowserDebuggerAttached, browserSessionOwner } from "./native-browser-session.js";
-import { dimAgentGlow, showAgentCaption, showAgentGlow } from "./native-browser-cursor.js";
+import {
+  dimAgentGlow,
+  resumeAgentGlow,
+  showAgentCaption,
+  showAgentGlow,
+} from "./native-browser-cursor.js";
 
 // Who is driving a tab. CDP's Input events are trusted, just like a real click, so the engine
 // records the moments it is dispatching input; a trusted event outside those moments came from
@@ -277,7 +282,8 @@ onEngineInstall(() => {
   chrome.webNavigation?.onCommitted?.addListener((details) => {
     if (details.tabId < 0 || details.frameId !== 0 || !browserSessionOwner(details.tabId)) return;
     void injectWatcher(details.tabId);
-    void showAgentGlow(details.tabId, controlOf(details.tabId) === "user");
+    // Only a tab live work still owns gets its glow back on the new document.
+    resumeAgentGlow(details.tabId, controlOf(details.tabId) === "user");
   });
   chrome.tabs.onRemoved.addListener((tabId) => forgetControl(tabId));
   // Every Input.dispatch* opens a window in which a trusted event belongs to the agent. The

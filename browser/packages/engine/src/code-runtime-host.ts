@@ -262,6 +262,29 @@ function writesOf(cell: Cell, used: Set<number>): string {
 
 function finalize(cell: Cell, result: CellOutcome): void {
   if (cells.delete(cell.run.cellId)) browserRun(cell.run.chatId, false);
+  // The cell is over: its cursor, glow and pill leave its tabs now. First and failure-isolated,
+  // so nothing below throws the teardown away; a tab another live cell drives keeps its own.
+  try {
+    const others = [
+      ...cells.values(),
+      ...[...jobs.values()].filter((job) => job.status === "running"),
+    ];
+    for (const tabId of restedTabIds(cell, others)) {
+      try {
+        void removeAgentCursor(tabId);
+      } catch (error) {
+        engineDebug("cursor", "rest-failed", {
+          tabId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  } catch (error) {
+    engineDebug("cursor", "rest-failed", {
+      cellId: cell.run.cellId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   void releaseTabs(cell.guarded);
   // A failed cell's opened tabs stay with the chat until the normal end-of-run tidy.
   if (result.error) keepStepsTabs(cell.run.chatId, cell.steps);
@@ -271,13 +294,6 @@ function finalize(cell: Cell, result: CellOutcome): void {
     const target = (entry.action as { target?: { tabId?: unknown } } | undefined)?.target;
     if (typeof target?.tabId === "number") used.add(target.tabId);
   }
-  // The cell is over: its synthetic cursor and working pill leave its tabs now, not at some
-  // later turn-end or detach pass. A tab another live cell still drives keeps its own.
-  const others = [
-    ...cells.values(),
-    ...[...jobs.values()].filter((job) => job.status === "running"),
-  ];
-  for (const tabId of restedTabIds(cell, others)) void removeAgentCursor(tabId);
   const tabs = currentInventoryTabs();
   const live = new Set(tabs.map((tab) => tab.target.tabId));
   const unused = [...cell.opened.values()].filter(
