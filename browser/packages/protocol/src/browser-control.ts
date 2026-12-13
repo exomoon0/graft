@@ -260,6 +260,9 @@ const SemanticObservationSchema = z
         removed: z.array(z.number().int()),
         changed: z.array(z.number().int()),
         unchanged: z.number().int(),
+        /** Compact `+`/`-` snapshot lines for the change, capped; id lists stay exact. */
+        lines: z.array(z.string().max(400)).max(220).optional(),
+        truncated: z.boolean().optional(),
         reset: z.boolean().optional(),
       })
       .strict()

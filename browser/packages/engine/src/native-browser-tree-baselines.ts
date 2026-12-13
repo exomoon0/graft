@@ -2,9 +2,12 @@
 // changed. A large page's tree is thousands of fingerprints, so the store is bounded (least
 // recently used goes first) and a closed or detached tab's entries are dropped with it.
 
+import type { AriaBaselineEntry } from "./observe/aria-diff.js";
+
 export interface TreeBaseline {
   documentEpoch: number;
-  nodes: Map<number, string>;
+  /** Backend node id → the fingerprint and snapshot line the diff compares and prints. */
+  nodes: Map<number, AriaBaselineEntry>;
 }
 
 /** Targets whose baseline is kept; past this, the one used longest ago is dropped. */

@@ -3,6 +3,7 @@
 // No process, require, module, Buffer or file and child-process access is ever placed in a realm.
 import vm from "node:vm";
 import { webcrypto } from "node:crypto";
+import { assertRealmMembrane, HOST_DENYLIST, freezeHostSurface } from "./code-realm-membrane.js";
 
 /** Timers one realm set, so dropping the realm stops every one of them. */
 export interface RealmTimers {
@@ -61,6 +62,13 @@ export function hardenHost(): void {
       writable: false,
       configurable: false,
     });
+  // The platform objects handed to realms are host objects: freeze each constructor and
+  // its prototype so cell code cannot mutate the host process's shared intrinsics
+  // (the membrane in code-realm-membrane.ts). Worker-thread only: hardenHost runs there.
+  const host = globalThis as unknown as Record<string, unknown>;
+  for (const name of PLATFORM) freezeHostSurface(host[name]);
+  freezeHostSurface(webcrypto);
+  freezeHostSurface(webcrypto.subtle);
 }
 
 function timers(sandbox: Record<string, unknown>, owned: RealmTimers): void {
@@ -118,7 +126,14 @@ export function createRealmContext(owned: RealmTimers): vm.Context {
   const host = globalThis as unknown as Record<string, unknown>;
   for (const name of PLATFORM) if (host[name] !== undefined) sandbox[name] = host[name];
   sandbox.crypto = webcrypto;
-  sandbox.performance = { now: () => performance.now(), timeOrigin: performance.timeOrigin };
+  sandbox.performance = Object.freeze({
+    now: () => performance.now(),
+    timeOrigin: performance.timeOrigin,
+  });
+  // Membrane: no denylisted host name is ever placed in a realm, even if a future Node
+  // global or platform edit adds one (code-realm-membrane.ts).
+  for (const name of HOST_DENYLIST) delete sandbox[name];
+  assertRealmMembrane(sandbox);
   timers(sandbox, owned);
   const context = vm.createContext(sandbox, {
     name: "graft-browser-code",

@@ -3,6 +3,9 @@ import type { BrowserExecutorRequest, BrowserTargetKey } from "@browserkit/proto
 import { send } from "./cdp/send.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { forgetStealth, tapsNeedRuntime } from "./stealth.js";
+import { forgetProtectedFrames, redactorForTab } from "./cdp/protected-frames.js";
+
+export { setProtectedFrameMode, protectedFrameMode } from "./cdp/protected-frames.js";
 
 interface EventItem {
   method: string;
@@ -23,6 +26,20 @@ interface Subscription {
 }
 const subscriptions = new Map<string, Subscription>();
 export function publishBrowserEvent(
+  tabId: number,
+  method: string,
+  params: Record<string, unknown>,
+  sessionId?: string,
+): void {
+  // Agent-visible stream only: protected frames are redacted here (suppress by default);
+  // the engine's own internal listeners keep their events. Retract/restore synthetics
+  // are published through the same queue below, never re-filtered.
+  const redactor = redactorForTab(tabId);
+  const admitted = redactor.handle({ method, params });
+  for (const event of admitted) enqueueBrowserEvent(tabId, event.method, event.params, sessionId);
+}
+
+function enqueueBrowserEvent(
   tabId: number,
   method: string,
   params: Record<string, unknown>,
@@ -86,6 +103,7 @@ onEngineInstall(() => {
   });
 });
 export function invalidateBrowserEvents(tabId: number, reason: string): void {
+  forgetProtectedFrames(tabId);
   for (const entry of subscriptions.values())
     if (entry.target.tabId === tabId) {
       entry.error = reason;
