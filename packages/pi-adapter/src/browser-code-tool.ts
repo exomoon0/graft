@@ -48,8 +48,10 @@ const CELL_TIMEOUT_MS = 60_000;
 
 /** The chat's connected MCP tools, exposed inside browser_code as mcp.<server>.<tool>(args). The daemon owns this. */
 export interface McpBridge {
-  /** Per-server counts and a capped set of one-line tool refs, with a hint to search for more. */
+  /** Per-server counts and a token-budgeted set of one-line tool refs, with a hint to search. */
   list(signal?: AbortSignal): Promise<unknown>;
+  /** Every tool ref (`ALL_TOOLS`), schema-free; absent bridges say to use list/search instead. */
+  all?(signal?: AbortSignal): Promise<unknown>;
   /** The tools that best match a query, as one-line refs; `limit` defaults to 8. */
   search?(query: string, options?: { limit?: number }, signal?: AbortSignal): Promise<unknown>;
   /** Call one tool with JSON args; throws the tool's text on error. */
@@ -603,6 +605,11 @@ async function serveMcp(
   if (!mcp)
     throw new Error("No MCP tools are connected to this chat; there is nothing for mcp.* to call.");
   if (request.list === true) return mcp.list(signal);
+  if (request.allTools === true) {
+    if (!mcp.all)
+      throw new Error("mcp.allTools is unavailable here; use mcp.list() or mcp.search(query).");
+    return mcp.all(signal);
+  }
   if (typeof request.search === "string") {
     if (!mcp.search) throw new Error("mcp.search is unavailable here; use mcp.list().");
     const limit = typeof request.limit === "number" ? request.limit : undefined;
