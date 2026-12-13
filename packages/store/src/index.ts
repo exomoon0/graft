@@ -1,5 +1,13 @@
 export { openChatStore } from "./sqlite-chat-store.js";
-export { STORE_SCHEMA_VERSION, migrate } from "./migrations.js";
+export { STORE_SCHEMA_VERSION, currentSchemaVersion, migrate } from "./migrations.js";
+export {
+  STATE_BACKUP_KEEP,
+  STATE_BACKUPS_DIR,
+  backupStateFile,
+  backupStateFiles,
+  pruneStateBackups,
+  type StateBackupOptions,
+} from "./state-backup.js";
 export { SqliteProductStore } from "./sqlite-product-store.js";
 
 export { SqliteProjectStore } from "./sqlite-project-store.js";

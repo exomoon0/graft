@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   graftDataDirectory,
+  ensureOwnerKey,
   ensurePrivateDir,
   foreignSocket,
   UntrustedDirError,
@@ -19,6 +20,8 @@ export async function acquireCoreLock(
   const fix = "Set GRAFT_DATA_DIR to a directory you own with mode 700.";
   if (process.platform === "win32") await mkdir(directory, { recursive: true });
   else await ensurePrivateDir(directory, { fix });
+  // Verified before the socket is claimed: 0700 directory + 0600 owner-key, owned by this user.
+  await ensureOwnerKey(directory, { fix });
   const identity = createHash("sha256").update(resolve(directory).toLowerCase()).digest("hex");
   const address =
     process.platform === "win32"

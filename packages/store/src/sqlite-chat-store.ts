@@ -21,7 +21,8 @@ import {
   type GraftProductStore,
 } from "@graft/domain";
 import { type ChatRow, toChatRecord } from "./chat-row.js";
-import { migrate } from "./migrations.js";
+import { currentSchemaVersion, migrate, STORE_SCHEMA_VERSION } from "./migrations.js";
+import { backupStateFile } from "./state-backup.js";
 import { SqliteThreadStore } from "./sqlite-thread-store.js";
 import { SqliteThreadForkStore } from "./sqlite-thread-fork-store.js";
 import { SqliteProductStore } from "./sqlite-product-store.js";
@@ -37,6 +38,15 @@ export function openChatStore(
   const database = new Database(join(appData, "graft.sqlite"));
   tuneDatabase(database);
   database.pragma("foreign_keys = ON");
+  // An existing database below the current schema gets a keep-3 backup before migrate()
+  // writes. A fresh database (version 0) has nothing to lose and is not backed up.
+  const version = currentSchemaVersion(database);
+  if (version > 0 && version < STORE_SCHEMA_VERSION) {
+    database.pragma("wal_checkpoint(TRUNCATE)");
+    backupStateFile(join(appData, "graft.sqlite"), {
+      label: `v${version}-to-v${STORE_SCHEMA_VERSION}`,
+    });
+  }
   migrate(database);
   return Object.assign(new SqliteChatStore(database), new SqliteProductStore(database), {
     watcherHistory: new SqliteWatcherHistoryStore(database),

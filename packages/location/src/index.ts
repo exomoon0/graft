@@ -3,6 +3,14 @@ import { posix, win32 } from "node:path";
 
 export { ensurePrivateDir, foreignSocket, UntrustedDirError } from "./private-dir.js";
 export type { PrivateDirOptions } from "./private-dir.js";
+export {
+  OWNER_KEY_FILE,
+  ensureOwnerKey,
+  ownerKeyPath,
+  ownerKeyStatus,
+  type OwnerKeyOptions,
+  type OwnerKeyStatus,
+} from "./owner-key.js";
 
 /** Where Graft keeps its configuration and data on this OS. */
 export interface GraftLocationOptions {
