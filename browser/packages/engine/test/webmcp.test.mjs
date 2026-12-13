@@ -15,6 +15,7 @@ function runInPage(fn, arg) {
     navigator: pageGlobals.navigator ?? {},
     document: pageGlobals.document ?? {},
     window: pageGlobals.window ?? {},
+    location: pageGlobals.location ?? { href: "" },
     setTimeout,
     clearTimeout,
   });
@@ -211,6 +212,74 @@ test("tryCall falls back to the compiled ability when native is unavailable, mis
   const errored = plain(await page.webmcp.tryCall("search", { q: "mug" }, fallback));
   assert.equal(errored.via, "fallback");
   assert.match(errored.webmcpError, /page exploded/);
+});
+
+test("listing enforces tool-count and byte bounds, dedupes names, and counts drops", async () => {
+  const many = Array.from({ length: 150 }, (_, index) => ({
+    name: `tool_${index}`,
+    description: "d".repeat(1000),
+  }));
+  many.push({ name: "tool_0", description: "duplicate" }, { name: 42 }, { description: "nameless" });
+  pageGlobals = {
+    navigator: {},
+    document: { modelContext: { getTools: () => many } },
+    window: {},
+    location: { href: "https://shop.example.test/list" },
+  };
+  const page = realmPage();
+  const listed = plain(await page.webmcp.list());
+  assert.equal(listed.available, true);
+  assert.ok(listed.tools.length <= 100);
+  assert.ok(JSON.stringify(listed.tools).length <= 32768 + 4000);
+  assert.equal(listed.truncated, true);
+  assert.ok(listed.droppedTools >= 50);
+  assert.equal(new Set(listed.tools.map((tool) => tool.name)).size, listed.tools.length);
+  assert.match(listed.contextKey, /document@https:\/\/shop\.example\.test\/list/);
+});
+
+test("a call pinned to a stale context (navigation since listing) is refused", async () => {
+  pageGlobals = {
+    navigator: {},
+    document: {
+      modelContext: {
+        getTools: () => [{ name: "echo", execute: async () => "ran" }],
+      },
+    },
+    window: {},
+    location: { href: "https://shop.example.test/before" },
+  };
+  const page = realmPage();
+  const listed = plain(await page.webmcp.list());
+  pageGlobals.location.href = "https://shop.example.test/after";
+  const stale = plain(await page.webmcp.call("echo", {}, { contextKey: listed.contextKey }));
+  assert.equal(stale.error, "WEBMCP_CONTEXT_CHANGED");
+  const fresh = plain(
+    await page.webmcp.call("echo", {}, { contextKey: listed.contextKey.replace("before", "after") }),
+  );
+  assert.equal(fresh.result, "ran");
+});
+
+test("tryCall falls back when the page navigates between its list and its call", async () => {
+  let reads = 0;
+  pageGlobals = {
+    navigator: {},
+    document: {
+      modelContext: {
+        getTools: () => {
+          reads += 1;
+          if (reads === 1) pageGlobals.location.href = "https://shop.example.test/navigated";
+          return [{ name: "echo", execute: async () => "ran" }];
+        },
+      },
+    },
+    window: {},
+    location: { href: "https://shop.example.test/start" },
+  };
+  const page = realmPage();
+  const tried = plain(await page.webmcp.tryCall("echo", {}, async () => "compiled"));
+  assert.equal(tried.via, "fallback");
+  assert.equal(tried.webmcpError, "WEBMCP_CONTEXT_CHANGED");
+  assert.equal(tried.result, "compiled");
 });
 
 test("tryCall without a fallback reports via none with the compiled-ability route named; call errors never throw", async () => {
