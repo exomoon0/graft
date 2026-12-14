@@ -1,6 +1,6 @@
 ## Hand Graft a whole task: `graft run`
 
-**Run `graft tools` once:** every tool's API and guidance; this is the overview.
+**Run `graft tools` once** for every tool's API and guidance.
 
 ```sh
 graft run "Find the cheapest flight from Delhi to Goa next Friday and give me the link"
@@ -13,16 +13,12 @@ graft search "screen recording" --from user --json   # titles, messages, answers
 graft review <chatId> @findings.md   # mark it reviewed, save what you found
 ```
 
-Each task is a full Graft chat in a background tab; the command blocks until every task finishes.
-Use it for goals ("find", "compare", "book"); single steps are faster with `graft tool`. `--max-steps`, `--max-minutes` and `--max-cost` cap each chat; at the limit
-the agent stops using tools and answers with what it has (`graft_run` takes `budget`). `--from` takes `user`, `cli`, `mcp`, `companion`, `agent`,
-`routine` or `unknown`. Over MCP (`graft mcp`, stdio): `graft_run` returns a run id for
-`graft_run_status` and `graft_result`; `graft_search` searches chats.
+Each task is a full chat in a background tab; the command blocks until tasks finish.
+Use it for goals; single steps are faster with `graft tool`. `--max-steps/minutes/cost` cap a chat
+(`graft_run` takes `budget`); at the limit it answers with what it has. `--from`: `user|cli|mcp|companion|agent|routine|unknown`. Over MCP: `graft_run` returns a run id for
+`graft_run_status`/`graft_result`; `graft_search` searches chats.
 
-**Keep talking to a chat.** `graft send <chatId> "<message>"` adds a message (a follow-up while it
-works, `--steer` to change the current turn, a new turn when idle; `--wait` follows it). When the
-chat's agent asks something, `graft watch <chatId>` prints it (`{question}` with its id, kind and
-choices) with each step and the answer, as JSON lines; reply with
-`graft answer <chatId> "<answer>"` (yes/no for confirm, a choice or its number for select). Over
-MCP: `graft_send`, `graft_answer`, and `graft_wait` (blocks until new steps, a question or the end;
-pass back `steps` as `since`); `graft_run_status` lists chats waiting on a question.
+**Keep talking to a chat.** `graft send <chatId> "<message>"` adds one (`--steer` mid-turn,
+`--wait` follows). `graft watch <chatId>` streams `{question}` (id, kind, choices) and steps as
+JSON lines; answer with `graft answer <chatId> "<answer>"`. MCP: `graft_send`, `graft_answer`,
+`graft_wait` (pass `steps` back as `since`); `graft_run_status` lists chats waiting on a question.
