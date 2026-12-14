@@ -118,16 +118,42 @@ img.addEventListener("touchstart", (e) => { e.preventDefault(); send({ type: "to
 img.addEventListener("touchmove", (e) => { e.preventDefault(); send({ type: "touch", action: "move", points: touchPoints(e.changedTouches) }); }, { passive: false });
 img.addEventListener("touchend", (e) => { e.preventDefault(); send({ type: "touch", action: "end", points: touchPoints(e.changedTouches) }); }, { passive: false });
 img.addEventListener("touchcancel", (e) => { e.preventDefault(); send({ type: "touch", action: "cancel", points: touchPoints(e.changedTouches) }); }, { passive: false });
+// Modifier state rides every key message as the DevTools bit field
+// (Alt=1, Ctrl=2, Meta/Command=4, Shift=8), or a bare Meta/Ctrl+V reaching the
+// remote tab inserts nothing. The paste chord is the one exception: it is not
+// forwarded as a key at all (and its keydown is not prevented, which would
+// suppress the paste event) because the paste event below carries the actual
+// clipboard text to the daemon, which inserts it with Input.insertText. That
+// path is OS-independent (Mac viewer -> Linux tab, phone -> Mac, Mac -> Mac)
+// and never sends the same gesture twice. The pasted text is never logged.
+function modifierBits(e) {
+  return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+}
+function isPasteChord(e) {
+  return (e.metaKey || e.ctrlKey) && typeof e.key === "string" && e.key.toLowerCase() === "v";
+}
 addEventListener("keydown", (e) => {
   if (e.target !== document.body && e.target !== img) return;
+  if (isPasteChord(e)) return;
   e.preventDefault();
   const body = { type: "key", action: "down", key: e.key, code: e.code };
+  const modifiers = modifierBits(e);
+  if (modifiers) body.modifiers = modifiers;
   if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) body.text = e.key;
   send(body);
 });
 addEventListener("keyup", (e) => {
   if (e.target !== document.body && e.target !== img) return;
-  send({ type: "key", action: "up", key: e.key, code: e.code });
+  if (isPasteChord(e)) return;
+  const body = { type: "key", action: "up", key: e.key, code: e.code };
+  const modifiers = modifierBits(e);
+  if (modifiers) body.modifiers = modifiers;
+  send(body);
+});
+addEventListener("paste", (e) => {
+  if (e.target !== document.body && e.target !== img && e.target !== document) return;
+  const text = e.clipboardData ? e.clipboardData.getData("text") : "";
+  if (text) send({ type: "paste", text });
 });
 `;
 
