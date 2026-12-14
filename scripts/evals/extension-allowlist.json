@@ -1,5 +1,9 @@
 {
-  "forbiddenHostPermissions": ["<all_urls>", "file:///*", "*://*/*"],
+  "forbiddenHostPermissions": [
+    "<all_urls>",
+    "file:///*",
+    "*://*/*"
+  ],
   "manifests": {
     "apps/chrome-extension/manifest.native.json": {
       "permissions": [
@@ -13,14 +17,16 @@
         "notifications",
         "offscreen",
         "scripting",
-        "sidePanel",
         "storage",
         "tabGroups",
         "tabs",
         "userScripts",
         "webNavigation"
       ],
-      "host_permissions": ["http://*/*", "https://*/*"]
+      "host_permissions": [
+        "http://*/*",
+        "https://*/*"
+      ]
     },
     "browser/apps/extension/manifest.json": {
       "permissions": [
@@ -40,7 +46,10 @@
         "userScripts",
         "webNavigation"
       ],
-      "host_permissions": ["http://*/*", "https://*/*"]
+      "host_permissions": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   },
   "requiredArtifacts": [

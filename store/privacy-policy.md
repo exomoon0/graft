@@ -2,15 +2,15 @@
 
 Last updated: 2026-11-27
 
-Graft is a Chrome extension and a small program on your own computer. Together they let an AI
-model you choose do tasks in your Chrome. This page explains, in plain words, what happens to
-your data.
+Graft is a Chrome extension and a small program on your own computer. Together they let your
+coding agent do tasks in your Chrome. This page explains, in plain words, what happens to your
+data.
 
 ## The short version
 
 - Your data stays on your computer. The extension talks only to the Graft program installed on
   the same computer, through Chrome's built-in native messaging.
-- Graft runs no server. We do not receive your pages, chats, passwords, cookies or files.
+- Graft runs no server. We do not receive your pages, passwords, cookies or files.
 - Graft has no analytics, no tracking, no ads and no telemetry.
 - We never sell, rent or share your data with anyone.
 
@@ -20,23 +20,22 @@ To do a task you ask for, Graft can read and act on the pages it works on: page 
 fields, screenshots, network requests, cookies, downloads and tabs. This is used only to carry
 out your request, on your computer.
 
-Chats, settings, saved site maps, Boosts and run history are stored locally, in Chrome's
-extension storage and in Graft's data folder on your computer.
+Settings, saved site maps, Boosts, watcher routines and run history are stored locally, in
+Chrome's extension storage and in Graft's data folder on your computer.
 
-## AI providers
+## Your agent's model
 
-You pick the AI provider and connect your own account or key. When a task runs, Graft sends that
-provider what it needs for the task (your message and the parts of pages the model asks to see).
-That traffic goes straight from your computer to the provider you chose, under that provider's
-own privacy policy. Graft does not pass it through any server of ours.
+Graft has no model and no account of its own. Your coding agent (for example Claude Code or
+Codex, connected over MCP) drives Graft, and your agent's model provider receives whatever your
+agent chooses to send it — as with any MCP server, under that provider's own privacy policy.
+Graft itself sends nothing anywhere.
 
 ## Your controls
 
-- You see every step Graft takes, in the side panel and with the on-screen cursor, and you can
-  stop a run at any time.
+- You see every step Graft takes, with the on-screen cursor, and you can stop work at any time.
 - Extra permissions (history, bookmarks, clipboard reading, site settings, privacy settings, tab
   recording) are asked for only when a task first needs them, and you can say no.
-- You can delete chats and history from the side panel, or delete Graft's data folder.
+- You can delete Graft's data folder at any time; it holds everything Graft stored.
 
 ## Uninstalling
 

@@ -232,8 +232,9 @@ async function alwaysOnFiles() {
   const files = [
     { path: join(repo, "docs", "agent", "guidance.md") },
     { path: join(repo, "docs", "agent", "primer-browserkit.md") },
-    { path: join(graftRepo, "packages", "pi-adapter", "guidance-extra.md") },
   ];
+  const guidanceExtra = join(graftRepo, "packages", "pi-adapter", "guidance-extra.md");
+  if (existsSync(guidanceExtra)) files.push({ path: guidanceExtra });
   if (existsSync(packDir)) {
     for (const name of [...packs.keys()]) files.push({ path: join(packDir, `${name}.md`) });
   }

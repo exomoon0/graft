@@ -3,7 +3,7 @@
 // Pointer/touch/keyboard capture maps clicks through the painted image rect (see below).
 // No external scripts, styles or fonts, and no stored credentials:
 // the one-time token stays in this page's URL path and is spent by the socket upgrade below.
-// Styling carries Graft's own design tokens by name and value from packages/ui/src/tokens.css
+// Styling carries Graft's own design tokens by name and value
 // (the final material block: type, spacing, radii, neutrals and accent),
 // so the page reads as a Graft surface; the daemon boundary rules keep it from importing the
 // UI package, which is why the same custom properties are spelled out here instead. A waiting
@@ -12,7 +12,7 @@
 const escapeHtml = (text: string): string =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-// Token values mirror packages/ui/src/tokens.css; keep them in step with that file.
+// Token values are kept in step with approvals-html.ts.
 const STYLE = `
 :root{color-scheme:dark;
 --graft-font:Geist,-apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",sans-serif;

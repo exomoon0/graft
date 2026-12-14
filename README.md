@@ -1,6 +1,6 @@
 # Graft
 
-**Graft is a compiling browser runtime and CLI for humans and agents.** Use it directly inside your real Chrome (side panel, full chat, and Pi's built-in coding, file and shell tools), or call it from any agent over the CLI or MCP.
+**Graft is a compiling browser runtime and CLI for humans and agents.** It drives your real Chrome through its CLI and MCP server, so any coding agent you already use can run browser code with your tabs and logins. Graft has no embedded agent and needs no API key or model of its own — your agent brings the model.
 
 It does not run in a sandbox, a cloud VM or a headless copy. It drives the Chrome you already use, signed in to everything, in background tabs you can watch or take over.
 
@@ -15,20 +15,20 @@ graft call shop.example search '{"q":"iphone 16"}'
 graft heal shop.example --repair # probe every operation for drift, sign-out or a bot wall
 ```
 
-**2. Real Chrome, real sessions, clean handoff.** A native extension in your own Chrome profile. Input is real input events, paced and curved like a person's. Interstitial checks are waited out passively. When a check or a login really needs you, Graft takes a `widgetShot` of the widget and returns a structured `humanHandoff` instead of guessing. Graft keeps no passwords of its own: a saved login is filled by Chrome's own password manager, and a one-time code or magic link is read by the **Fast OTP skill** straight from the webmail tab you are already signed in to (Gmail, Outlook or Proton) or Google Messages for web, then typed into the page. Nothing is connected or stored, and the code is never shown to the model. Optionally, an unlocked local password-manager CLI can answer sign-in instead (`GRAFT_VAULT_CLI=op`, `bw` or `pass-cli`; off by default): the item is matched strictly to the tab's origin, and the secret is typed into the page by the engine — never returned to agent code, logged, or written to disk by that path.
+**2. Real Chrome, real sessions, clean handoff.** A native extension in your own Chrome profile. Input is real input events, paced and curved like a person's. Interstitial checks are waited out passively. When a check or a login really needs you, Graft takes a `widgetShot` of the widget and returns a structured `humanHandoff` instead of guessing. Graft keeps no passwords of its own: a saved login is filled by Chrome's own password manager, and a one-time code or magic link is read by the **Fast OTP skill** straight from the webmail tab you are already signed in to (Gmail, Outlook or Proton) or Google Messages for web, then typed into the page. Nothing is connected or stored, and the code is never returned to agent code. Optionally, an unlocked local password-manager CLI can answer sign-in instead (`GRAFT_VAULT_CLI=op`, `bw` or `pass-cli`; off by default): the item is matched strictly to the tab's origin, and the secret is typed into the page by the engine — never returned to agent code, logged, or written to disk by that path.
 
 ```sh
 graft otp fill          # put the code the site just mailed into the page
 graft otp link          # open the verification link from the site's own domain
 ```
 
-**3. Watchers and boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code and wakes the model only when the condition is met. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed under Settings → Site customizations. Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally.
+**3. Watchers and boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code with no model at all; when it passes, Graft alerts you, fires the watcher event over MCP and POSTs your webhook if you set one. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed from browser code (`browser.boosts`). Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally.
 
 **4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json`) for demos and bug reports.
 
-**5. File and diff viewer.** Click any file or diff link in chat and it opens in one reusable Viewer tab: syntax view with jump-to-line, rendered Markdown / CSV / HTML preview next to the raw source, inline diffs, copy-path, and a strip of recently opened files.
+**5. A cursor, nothing more.** While an agent works, its tabs show only the subtle Obsidian cursor and a click ripple — no floating chat box, no working pill. The extension itself is a background worker plus a tiny toolbar popup (connection, tab count, and the approvals link).
 
-**6. Live hand-off and approvals.** When a tab needs you, `graft handoff <tabId>` opens one tab in a live viewer at a single-use link: drive it yourself while the agent pauses on that tab, then Hand Back and the agent resumes on the exact tab. `--tunnel` additionally puts that link behind an ephemeral public tunnel (share it like a password — anyone holding it can drive the tab until it is spent or expires). Every tab paused on you — sign-in, human check, go-ahead — also collects in one approvals inbox served by the daemon on loopback at `/approvals` (its link, with token, is saved as `approvals-connection.json` in Graft's data folder), where Approve or Cancel answers the waiting tab.
+**6. Live hand-off and approvals.** When a tab needs you, `graft handoff <tabId>` opens one tab in a live viewer at a single-use link: drive it yourself while the agent pauses on that tab, then Hand Back and the agent resumes on the exact tab. `--tunnel` additionally puts that link behind an ephemeral public tunnel (share it like a password — anyone holding it can drive the tab until it is spent or expires). Every tab paused on you — sign-in, human check, go-ahead — also collects in one approvals inbox served by the daemon on loopback at `/approvals` (its link, with token, is saved as `approvals-connection.json` in Graft's data folder and in the extension popup), where Approve or Cancel answers the waiting tab.
 
 ```sh
 graft handoff 12            # live viewer for tab 12; hand it back when done
@@ -38,20 +38,19 @@ graft handoff list
 
 **7. Forms in one call.** In browser code, `await page.form()` lists a page's visible forms as typed fields (name, label, type, current value, options, required, submit control), and `await page.fillForm({Email: "a@b.c", Country: "India"}, {submit: true})` fills them — matching by name, then label — and submits, instead of a step per field.
 
-**8. CLI and MCP bridge.** Everything the chat can do, a terminal or another agent can do.
+**8. CLI and MCP bridge.** Everything browser_code can do, a terminal or another agent can do.
 
 ```sh
-graft run "Find the cheapest iPhone 16 128GB on Amazon.in" --json
-graft run --file tasks.txt --parallel 5
+graft repl                                       # browser code, one cell at a time
+graft tool browser_code '{"code":"await browser.tabs()"}' --session s
 graft abilities            # list, run, test and version saved abilities
 graft doctor               # check every piece; names the one fix if something is missing
-graft login                # connect a model account
 graft mcp                  # stdio MCP server
 graft mcp --http           # the same server over Streamable HTTP, for web clients (docs/web-mcp.md)
 graft read https://example.com/story   # a page as clean Markdown, in a hidden background tab
 ```
 
-The MCP server's default surface is two tools: `browser_code` runs JavaScript in the user's Chrome (and continues a paused handle with `{resume}`), and `catalog_search` finds a mapped operation or saved ability to call from code. `--tools five` serves the older five-tool surface; `--tools all` (same as `--surface full`) adds every chat tool (`browser_tabs`, `browser_context`, `crawl`, `site_mapper`, `extract`) and one tool per mapped operation; `--memory` is read-only over tabs, history, bookmarks, downloads and saved sites. Calls with the same `session` share variables, tabs and files. When the client supports MCP sampling, Graft can use the client's model for its own calls (`graft settings set mcpUseClientModel=true`).
+The MCP server's default surface is two tools: `browser_code` runs JavaScript in the user's Chrome to completion (a cell that needs the user waits in Chrome until they finish, then continues), and `catalog_search` finds a mapped operation or saved ability to call from code. `--tools five` serves the older surface (`browser_code`, `graft_find`, `graft_call`); `--tools all` (same as --surface full) adds every browser tool (`browser_tabs`, `browser_context`, `crawl`, `site_mapper`) and one tool per mapped operation; `--memory` is read-only over tabs, history, bookmarks, downloads and saved sites. Calls with the same `session` share variables, tabs and files.
 
 ### Add Graft to your agent
 
@@ -77,7 +76,7 @@ Failed browser calls say whether a change may have reached the site (`writeStatu
 | Windows (PowerShell) | `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 \| iex`      |
 | macOS / Linux        | `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh \| sh` |
 
-The installer builds Graft, installs the background service and the `graft` command, then runs `graft setup`, which opens `chrome://extensions` with the extension folder on your clipboard. Chrome requires three clicks, once:
+The installer builds Graft, installs the background service and the `graft` command, then runs `graft setup`, which opens `chrome://extensions` with the extension folder on your clipboard. Chrome requires three clicks, once. That is the whole setup — no API key and no model configuration, because Graft has no embedded agent: your coding agent drives it over the CLI or MCP:
 
 1. Turn on **Developer mode** (top right).
 2. Click **Load unpacked**.
@@ -109,37 +108,34 @@ Where a measurement could not be made, [docs/evals.md](docs/evals.md) says so in
 
 ```mermaid
 flowchart LR
-  you([You]) --> panel
+  you([You]) --> popup
   agents([Agents: CLI, MCP]) --> cli
   subgraph chrome [Your Chrome]
-    panel[Side panel, chat, Home, Viewer] --- ext[Extension]
+    popup[Toolbar popup] --- ext[Extension worker + engine]
     ext --- engine[Engine: tabs, page map, input, network]
     engine --- tabs[(Your signed-in tabs)]
   end
   subgraph local [This computer, 127.0.0.1 only]
-    daemon[Daemon: chats, agent, tools, routines] --- store[(Local data)]
+    daemon[Daemon: browser control, tools, watchers] --- store[(Local data)]
     cli[graft CLI and MCP server]
   end
   ext <-- native messaging grant --> daemon
   cli --> daemon
-  daemon <--> model[Your model account]
 ```
 
 - **The agent writes code, not clicks.** It runs short scripts against a Playwright-style API in a sandboxed realm, so a whole form or a 50-row table is one step.
-- **Extension:** the UI and the engine. The engine drives tabs through Chrome's debugger API with a compact page map, real input events, iframes, network capture and replay.
-- **Daemon:** each chat's agent loop, the tools, routines and watchers, and local storage.
+- **Extension:** a background executor worker, the engine and a tiny popup. The engine drives tabs through Chrome's debugger API with a compact page map, real input events, iframes, network capture and replay.
+- **Daemon:** browser control, the tools, watcher routines, the approvals inbox and local storage. There is no agent loop: outside agents call the same tools over the CLI and MCP.
 
 ```
 apps/
-  daemon            chats, the agent, every tool it runs
+  daemon            browser control, tools, watchers, approvals
   cli               the graft command and MCP server
   native-host       connects Chrome to the daemon
-  chrome-extension  side panel, chat, Home, Viewer, cursor
+  chrome-extension  executor worker, popup, cursor
 packages/
   protocol          Graft's messages
-  pi-adapter        Pi sessions, browser tools, guidance
-  domain, store     chat state and local storage
-  ui                the shared React UI
+  domain, store     routines, watchers and local storage
 browser/            engine, site API, crawl, boosts and the browser CLI; builds first
 benchmarks/         kernel, chaos, stealth and installed-host benches
 ```
@@ -153,7 +149,7 @@ benchmarks/         kernel, chaos, stealth and installed-host benches
 - A cross-site top-level navigation carrying a valid hand-off token may load the (read-only) viewer page; state-changing requests and the socket upgrade keep strict host and cross-site refusal, so the token alone navigates but does not drive the tab.
 - The extension socket accepts only this install's own `chrome-extension://` origin plus a short-lived connection grant delivered by the native messaging host; any other origin is refused, and a web page cannot mint a grant or complete the handshake.
 - The CLI socket accepts only clients that send no `Origin`; local pages that carry a token (approvals, viewer) check it on every state-changing request.
-- Secrets are resolved on this machine and matched to the tab's real origin before any read; they are typed or filled into the page by the engine and are not returned to agent code or the model.
+- Secrets are resolved on this machine and matched to the tab's real origin before any read; they are typed or filled into the page by the engine and are not returned to agent code.
 - Graft keeps no passwords of its own; the optional local vault CLI bridge is off unless you name it in the environment, and the Chrome flags that hide the debugger banner or keep background timers warm are opt-in (`--quiet-bar`) and off by default.
 - Bringing a tab to the front is opt-in per call (for example sign-in with a password-manager extension); reads, watchers and hand-offs otherwise stay in background tabs and never activate the tab.
 - These boundaries cover Graft's local surfaces, not the sites you sign in to: whatever is typed into a page — by you, or by an agent holding a hand-off link — that page receives.

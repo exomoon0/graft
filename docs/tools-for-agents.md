@@ -38,12 +38,12 @@ Any tool call may carry an optional `intent` string (your purpose, in your words
 
 - `--browser <name>` pins the connected Chrome profile the check and the run use.
 - `--webhook <url>` POSTs `{id, routineId, title, value, firedAt}` as JSON when the check passes, with `X-Graft-Delivery: <id>` so a receiver can drop a repeat. `--webhook-secret` adds `X-Graft-Signature: t=<unix>,v1=<hex>`, where `<hex>` is HMAC-SHA256 of the string `<t>.<body>` keyed by the secret (reject an old `t` and a seen `id`). A first try is immediate, then 10 s, 1 m, 5 m, 30 m and 2 h later before it gives up; a 3xx is not followed. The run records delivered or failed.
-- `--webhook-only` delivers the webhook and does not start the agent.
+- `--webhook-only` delivers the webhook silently (no attention alert).
 - `--effect read|write|irreversible` overrides the inferred effect.
 
-The webhook fires when the check passes. A routine with no check runs the agent on its schedule and does not POST. The same fields exist on `create_routine` and `update_routine`.
+The webhook fires when the check passes. A routine with no check has nothing to run without an agent and is recorded unavailable. The same fields exist on `create_routine` and `update_routine`.
 
-Every check, pass or fail, also records its values in a SQLite time series (`watcher_history` in the daemon's `graft.sqlite`, indexed by watcher and time). Each scalar field of a check value is a point under its field name, so `{price: 2499}` answers `field: "price"` long after the pin on home moved on.
+Every check, pass or fail, also records its values in a SQLite time series (`watcher_history` in the daemon's `graft.sqlite`, indexed by watcher and time). Each scalar field of a check value is a point under its field name, so `{price: 2499}` answers `field: "price"` long after the check last ran.
 
 - `watcher_history {routineId, field?, since?, until?, lastN?, bucketMs?}` (the chat's own routines only): raw points oldest first by default (100 points, the store caps any reply at 1000), the newest N with `lastN`, or `count`/`min`/`max`/`mean` per `bucketMs` bucket. `since` is inclusive and `until` exclusive, both ISO times.
 - Retention: points are kept until pruned explicitly; deleting a routine (soft delete) retains its history, like its runs. There is no automatic background prune.

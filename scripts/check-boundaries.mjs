@@ -11,13 +11,11 @@ const packageRules = new Map([
   ["@graft/store", ["@graft/domain"]],
   [
     "@graft/daemon",
-    ["@graft/protocol", "@graft/domain", "@graft/location", "@graft/store", "@graft/pi-adapter"],
+    ["@graft/protocol", "@graft/domain", "@graft/location", "@graft/store"],
   ],
-  ["@graft/pi-adapter", ["@graft/domain", "@graft/protocol"]],
   ["@graft/native-host", []],
-  ["@graft/cli", ["@graft/location", "@graft/protocol", "@graft/pi-adapter"]],
-  ["@graft/chrome-extension", ["@graft/protocol", "@graft/ui"]],
-  ["@graft/ui", ["@graft/protocol"]],
+  ["@graft/cli", ["@graft/location", "@graft/protocol"]],
+  ["@graft/chrome-extension", ["@graft/protocol"]],
 ]);
 const packagePaths = new Map([
   ["@graft/protocol", "packages/protocol"],
@@ -25,11 +23,9 @@ const packagePaths = new Map([
   ["@graft/location", "packages/location"],
   ["@graft/store", "packages/store"],
   ["@graft/daemon", "apps/daemon"],
-  ["@graft/pi-adapter", "packages/pi-adapter"],
   ["@graft/native-host", "apps/native-host"],
   ["@graft/cli", "apps/cli"],
   ["@graft/chrome-extension", "apps/chrome-extension"],
-  ["@graft/ui", "packages/ui"],
 ]);
 const violations = [];
 

@@ -33,7 +33,9 @@ function agentText() {
     read(join(docs, "guidance.md")),
     read(join(docs, "primer-browserkit.md")),
     ...readdirSync(parts).map((name) => read(join(parts, name))),
-    read(join(repo, "packages", "pi-adapter", "guidance-extra.md")),
+    ...(existsSync(join(repo, "packages", "pi-adapter", "guidance-extra.md"))
+      ? [read(join(repo, "packages", "pi-adapter", "guidance-extra.md"))]
+      : []),
     read(join(engine, "src", "code-api-help.ts")),
     packText(),
   ].join("\n");
@@ -112,9 +114,10 @@ test("every error code named in the agent text is one the engine can raise", () 
   );
 });
 
-// Outside agents read the skill sections; Graft's own agent reads guidance.md, its extra text and
-// help(). Whatever the skill teaches must reach Graft's agent too, by one of those.
-test("every call the skill teaches reaches Graft's own agent (guidance or help)", () => {
+// Outside agents read the skill sections; the guidance every browser_code surface carries is
+// guidance.md, its extra text (when the pi-adapter surface exists) and help(). Whatever the
+// skill teaches must reach that guidance too, by one of those.
+test("every call the skill teaches reaches the browser_code guidance (guidance or help)", () => {
   const docs = join(browserRoot, "docs", "agent");
   const sections = join(docs, "sections");
   const skill = readdirSync(sections)
@@ -122,12 +125,14 @@ test("every call the skill teaches reaches Graft's own agent (guidance or help)"
     .join("\n");
   const own = [
     read(join(docs, "guidance.md")),
-    read(join(repo, "packages", "pi-adapter", "guidance-extra.md")),
+    ...(existsSync(join(repo, "packages", "pi-adapter", "guidance-extra.md"))
+      ? [read(join(repo, "packages", "pi-adapter", "guidance-extra.md"))]
+      : []),
     read(join(engine, "src", "code-api-help.ts")),
     packText(),
   ].join("\n");
   const missing = [...namedCalls(skill).keys()].filter((call) => !own.includes(call));
-  assert.deepEqual(missing, [], `the skill teaches calls Graft's agent never hears of: ${missing}`);
+  assert.deepEqual(missing, [], `the skill teaches calls the guidance never hears of: ${missing}`);
 });
 
 // help(topic) names in the agent text are real topics (or aliases), and the topic list the tool

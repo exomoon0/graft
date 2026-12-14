@@ -6,16 +6,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Styles that must take colour from tokens.css or the cursor token group. */
 export const RAW_COLOR_FILES = [
-  "apps/chrome-extension/chat.css",
-  "apps/chrome-extension/home.css",
-  "apps/chrome-extension/orb.css",
-  "apps/chrome-extension/orb-ink.css",
-  "apps/chrome-extension/atmosphere.css",
-  "apps/chrome-extension/pages.css",
-  "apps/chrome-extension/sidebar-layout.css",
-  "apps/chrome-extension/site-scripts.css",
-  "apps/chrome-extension/sidepanel.css",
-  "apps/chrome-extension/src/orb/orb-overlay-style.ts",
+  "apps/chrome-extension/popup.css",
   "browser/packages/engine/src/native-browser-cursor.ts",
   "browser/packages/engine/src/cursor-page.ts",
 ];
