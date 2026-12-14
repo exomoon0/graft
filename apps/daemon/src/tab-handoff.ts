@@ -458,12 +458,18 @@ export class TabHandoffHub {
   }
 
   private page(req: IncomingMessage, res: ServerResponse): void {
-    const refused = this.refusal(req);
-    if (refused) return sendJson(res, refused.status, { error: refused.error });
+    // Read-only peek: the URL token is the capability, and a clicked sent link arrives cross-site.
+    // Serve a valid-token GET navigation (mode `navigate`, or none); host/socket/mutations strict.
+    if (!this.hostAllowed(req))
+      return sendJson(res, 421, { error: "wrong host for this hand-off link" });
     const token = handoffToken(new URL(req.url ?? "/", "http://127.0.0.1").pathname);
     const session = token ? this.sessionForToken(token, false) : undefined;
     if (!session)
       return sendJson(res, 410, { error: "this hand-off link has expired or been used" });
+    const mode = req.headers["sec-fetch-mode"];
+    const navigation = req.method === "GET" && (mode === undefined || mode === "navigate");
+    if (req.headers["sec-fetch-site"] === "cross-site" && !navigation)
+      return sendJson(res, 403, { error: "cross-site request refused" });
     res.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",

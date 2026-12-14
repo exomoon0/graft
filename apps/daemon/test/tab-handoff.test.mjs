@@ -4,6 +4,7 @@
 // the DevTools channel is faked, so frames and commands are asserted at the relay boundary.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { request as httpRequest } from "node:http";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -65,13 +66,28 @@ const resolver = async (tabId) => ({
   title: "Example <Tab>",
 });
 
-function viewerSocket(url) {
+function viewerSocket(url, options) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url);
+    const socket = new WebSocket(url, options);
     const messages = [];
     socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
     socket.on("error", reject);
     socket.on("open", () => resolve({ socket, messages }));
+  });
+}
+
+/** One raw HTTP page request, so Fetch Metadata headers reach the relay exactly as written. */
+const CROSS_SITE_NAVIGATION = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" };
+function pageRequest(url, { method = "GET", headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method, headers }, (res) => {
+      res.setEncoding("utf8");
+      let body = "";
+      res.on("data", (chunk) => (body += chunk));
+      res.on("end", () => resolve({ status: res.statusCode, body }));
+    });
+    req.on("error", reject);
+    req.end();
   });
 }
 
@@ -334,6 +350,76 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
     assert.ok(channel.commands.some(([m]) => m === "Page.stopScreencast"));
     assert.ok(channel.sent.some(([kind]) => kind === "release"));
     assert.equal((await fetch(handle.url)).status, 410, "the spent link reads as used");
+  } finally {
+    await hub.closeAll();
+  }
+});
+
+test("a cross-site top-level navigation with a valid token loads the viewer page", async () => {
+  const hub = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget: resolver });
+  try {
+    const handle = await hub.start({ tabId: 21 });
+    // What a browser sends when a person clicks the hand-off link in chat or mail.
+    const clicked = await pageRequest(handle.url, { headers: CROSS_SITE_NAVIGATION });
+    assert.equal(clicked.status, 200, "the click-through path loads the page");
+    assert.match(clicked.body, /Hand Back/);
+    const bare = await pageRequest(handle.url, { headers: { "sec-fetch-site": "cross-site" } });
+    assert.equal(bare.status, 200, "no Fetch Metadata mode: token-gated, not a web page");
+    const key = `${CLIENT}/${RUN}/21/${INCARNATION}`;
+    assert.equal(hub.gate.state(key), "awaiting-viewer", "page loads peek, never spend");
+  } finally {
+    await hub.closeAll();
+  }
+});
+
+test("the viewer page still refuses missing, invalid and spent tokens", async () => {
+  const hub = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget: resolver });
+  try {
+    const handle = await hub.start({ tabId: 23 });
+    const base = handle.url.slice(0, handle.url.indexOf("/handoff/"));
+    assert.equal((await pageRequest(`${base}/handoff/`)).status, 410, "no token");
+    assert.equal((await pageRequest(`${base}/handoff/nope`)).status, 410, "an invalid token");
+    const crossed = await pageRequest(`${base}/handoff/nope`, { headers: CROSS_SITE_NAVIGATION });
+    assert.equal(crossed.status, 410, "cross-site navigation without a valid token fails");
+    const { socket } = await viewerSocket(handle.url.replace("http://", "ws://"));
+    assert.equal((await pageRequest(handle.url)).status, 410, "a spent token reads as used");
+    socket.send(JSON.stringify({ type: "handback" }));
+    await wait(50);
+  } finally {
+    await hub.closeAll();
+  }
+});
+
+test("non-navigation cross-site page requests, including mutations, are still refused", async () => {
+  const hub = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget: resolver });
+  try {
+    const handle = await hub.start({ tabId: 25 });
+    const cors = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors" };
+    assert.equal((await pageRequest(handle.url, { headers: cors })).status, 403, "fetch load");
+    const posted = await pageRequest(handle.url, {
+      method: "POST",
+      headers: CROSS_SITE_NAVIGATION,
+    });
+    assert.equal(posted.status, 403, "a cross-site form post is a mutation, not a page load");
+    const navigated = await pageRequest(handle.url, { headers: CROSS_SITE_NAVIGATION });
+    assert.equal(navigated.status, 200, "the refusals left the ticket unspent");
+  } finally {
+    await hub.closeAll();
+  }
+});
+
+test("a cross-site socket upgrade is still refused and does not spend the ticket", async () => {
+  const hub = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget: resolver });
+  try {
+    const handle = await hub.start({ tabId: 27 });
+    const wsUrl = handle.url.replace("http://", "ws://");
+    const evil = { headers: { origin: "https://evil.test", "sec-fetch-site": "cross-site" } };
+    await assert.rejects(viewerSocket(wsUrl, evil), /403/, "the socket path stays origin-strict");
+    const { socket, messages } = await viewerSocket(wsUrl);
+    await nextMessage(messages, "state");
+    await assert.rejects(viewerSocket(wsUrl), /401/, "the legitimate upgrade spends the ticket");
+    socket.send(JSON.stringify({ type: "handback" }));
+    await wait(50);
   } finally {
     await hub.closeAll();
   }
