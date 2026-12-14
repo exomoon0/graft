@@ -270,6 +270,15 @@ function headerText(header: Uint8Array, start: number, length: number): string {
 type SpawnFn = (command: string, args: string[]) => ChildProcess;
 
 /**
+ * The quick-tunnel host in `cloudflared` stderr, or undefined. The banner prints other
+ * `https://` URLs first (the Cloudflare terms and account pages), so a first-URL match
+ * hands back the terms page; only a `trycloudflare.com` host is the tunnel.
+ */
+export function extractTunnelUrl(text: string): string | undefined {
+  return /https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi.exec(text)?.[0];
+}
+
+/**
  * Spawns the tunnel binary against a loopback URL and resolves with the public URL it prints.
  * The quick-tunnel URL needs no account or config. A missing binary rejects; callers treat
  * that as "no tunnel" (ensureTunnelBinary normally resolves the binary beforehand).
@@ -305,9 +314,13 @@ export function spawnEphemeralTunnel(
       clearTimeout(timer);
       reject(new Error(`tunnel binary not available: ${error.message}`));
     });
+    // The banner arrives in pieces and prints the terms URL before the tunnel host, so
+    // search the accumulated output for the trycloudflare host on every chunk.
+    let output = "";
     child.stderr?.on("data", (chunk: Buffer | string) => {
       if (settled) return;
-      const publicUrl = /https:\/\/[^\s"']+/.exec(chunk.toString())?.[0];
+      output += chunk.toString();
+      const publicUrl = extractTunnelUrl(output);
       if (!publicUrl) return;
       settled = true;
       clearTimeout(timer);

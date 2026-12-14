@@ -268,6 +268,7 @@ export class TabHandoffHub {
   private readonly now: () => number;
   private readonly sessions = new Map<string, Session>();
   private server: RelayServer | undefined;
+  private serverClose: Promise<void> | undefined;
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private readonly unsubscribe: () => void;
 
@@ -381,15 +382,31 @@ export class TabHandoffHub {
     this.unsubscribe();
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
+    await this.closeServerIfIdle(true);
+    await this.serverClose;
+  }
+
+  /**
+   * Unbinds the relay once no session is left, so the next hand-off binds afresh (a later
+   * `--bind` or `--tunnel` must not meet HANDOFF_BIND_IN_USE until a daemon restart). The
+   * server slot is cleared synchronously, before the close settles, so a new `start` can
+   * bind a new listener while the old one drains; the captured close only ever touches the
+   * server it captured. `force` is the hub shutdown path, which closes even mid-session.
+   */
+  private closeServerIfIdle(force = false): Promise<void> {
+    if (!force && this.sessions.size > 0) return Promise.resolve();
     const server = this.server;
+    if (!server) return this.serverClose ?? Promise.resolve();
     this.server = undefined;
-    if (!server) return;
-    for (const client of server.sockets.clients) client.terminate();
-    await new Promise<void>((resolve) => server.sockets.close(() => resolve()));
-    await new Promise<void>((resolve) => {
-      server.http.close(() => resolve());
-      server.http.closeAllConnections?.();
-    });
+    this.serverClose = (async () => {
+      for (const client of server.sockets.clients) client.terminate();
+      await new Promise<void>((resolve) => server.sockets.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.http.close(() => resolve());
+        server.http.closeAllConnections?.();
+      });
+    })();
+    return this.serverClose;
   }
 
   /** The daemon data directory, set at startup so the tunnel cache lands beside daemon data. */
@@ -655,6 +672,8 @@ export class TabHandoffHub {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
     }
+    // Last session gone: unbind the relay so the next hand-off starts clean (see above).
+    void this.closeServerIfIdle();
   }
 
   private send(session: Session, body: Record<string, unknown>): void {

@@ -28,10 +28,9 @@ pace:{perSecond:5}, clear429:true}})`, or `browserkit restrictions <site> ...`.
   abilities and `[api]` its mapped reads; a `[site]` line repeats them when you open the site.
   Run the one that fits instead of clicking through the pages, and when it covers the request
   with the inputs given, it is the whole job.
-- **Routes are saved silently** after a successful run. Do not ask the user to save the task.
-  The daemon offers to learn a slow site and to save an ability after a run that needed retries or a
-  correction; those offers are not yours to write. Learning a site maps what it can do; an ability
-  is one task saved to run in one call.
+- **Routes are saved silently** after a successful run; do not ask the user, and leave the
+  daemon's learn/ability offers to it. Learning a site maps what it can do; an ability is one
+  task saved to run in one call.
 - **Built-in abilities** come with AI sites, Gemini and X (`ask`, `make_image`, `thread`,
   `research`…; see AI sites below). A saved ability with the same name replaces one.
 - **Anything can be an ability:** an API call or chain, a workflow of steps, a script (node or in
@@ -57,15 +56,19 @@ limit, cursor})` or `site.<name>(inputs)`. An ability is not a mapped operation:
   read may say `partial` when a way saw only part; `{complete: true}` skips those ways. Saving
   runs the new way's tests first: a failure names the reason and leaves the old ways in place.
   Details: `help('abilities')`.
-- **Test values only when asked:** use a plausible value in the site's required format as this
-  run's input, never a literal in the ability and never a credential, one-time code, payment
-  detail or signature. A bare mention of test data authorizes nothing.
-- **Visited pages stay reads:** opening a page a site marks visited, with no answer or form
-  submitted, is still a read unless the request asks to change that progress.
+- **Test values only when asked:** a plausible value in the site's required format as this
+  run's input; never a literal in the ability, and never a credential, code, payment detail or
+  signature. A bare mention authorizes nothing.
+- **Visited pages stay reads:** opening a visited-marked page, with no answer or form
+  submitted, is still a read unless asked to change that progress.
 - **Site APIs** (or `siteMapper` in browser code) only work on sites that are mapped: a mapped
   site shows `[api]` on the first turn, and a `[site]` line when you open it. `browserkit sites`
-  lists them when nothing on the turn matches. To map a site: `map`, `describe`, `learn`, or use
-  it in `browser_code` so its requests are learned as you go.
+  lists them when nothing on the turn matches. On an unmapped site you will query more than
+  once, so start mapping at the beginning of the task (`map <url> --until-idle 3`, or
+  `--until-idle 0` once the page is already driven; in `browser_code`, record from the first
+  step): do the first pass normally, and build as soon as the first useful responses arrive —
+  zero idle wait. To map a site: `map`, `describe`, `learn`, or use it in `browser_code` so its
+  requests are learned as you go.
 - **The operations list is the contract:** pass only the inputs it lists; one marked optional
   is filled with what the site sent, an id input names the read that returns it, and `maxItems`
   works only on a paginated operation (otherwise `NO_PAGINATION`). A call that answers with

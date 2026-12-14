@@ -134,7 +134,20 @@ function mouse(input: Record<string, unknown>, viewport: HandoffViewport): Hando
       }),
     ];
   }
-  if (action === "move") return [command("Input.dispatchMouseEvent", { type: "mouseMoved", x, y })];
+  if (action === "move") {
+    // A drag move must carry the held-button bitmask (`buttons: 1` for the left button the
+    // viewer pressed): a button-less mouseMoved reads as hover, so a press-hold-drag on a
+    // slider or handle never engages. Absent `buttons` keeps the plain hover shape.
+    const buttons = nonNegativeInt(input.buttons);
+    return [
+      command("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x,
+        y,
+        ...(buttons !== undefined ? { buttons } : {}),
+      }),
+    ];
+  }
   const button =
     typeof input.button === "string" && BUTTONS.has(input.button) ? input.button : "left";
   const clickCount = positiveInt(input.clickCount) ?? 1;

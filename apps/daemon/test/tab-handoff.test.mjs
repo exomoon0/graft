@@ -356,7 +356,9 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
     assert.equal(hub.list().length, 0);
     assert.ok(channel.commands.some(([m]) => m === "Page.stopScreencast"));
     assert.ok(channel.sent.some(([kind]) => kind === "release"));
-    assert.equal((await fetch(handle.url)).status, 410, "the spent link reads as used");
+    // Last session gone: the relay unbinds, so the old link is refused outright (no listener).
+    await wait(100);
+    await assert.rejects(fetch(handle.url), "the unbound relay refuses the spent link");
   } finally {
     await hub.closeAll();
   }
@@ -481,7 +483,9 @@ test("an expired hand-off ends on sweep and resumes the agent", async () => {
     now += 6_000;
     assert.deepEqual(hub.sweep(), [handle.id]);
     assert.equal(hub.gate.state(key), "running");
-    assert.equal((await fetch(handle.url)).status, 410);
+    // The expired last session unbinds the relay: the old port refuses connections.
+    await wait(100);
+    await assert.rejects(fetch(handle.url));
   } finally {
     await hub.closeAll();
   }
@@ -561,7 +565,7 @@ test("spawnEphemeralTunnel spawns tunnel --url and parses the printed public URL
     child.stderr = new EventEmitter();
     child.kill = () => undefined;
     void Promise.resolve().then(() =>
-      child.stderr.emit("data", Buffer.from("INF https://abc.try.example ready\n")),
+      child.stderr.emit("data", Buffer.from("INF https://abc-def.trycloudflare.com ready\n")),
     );
     return child;
   };
@@ -570,7 +574,7 @@ test("spawnEphemeralTunnel spawns tunnel --url and parses the printed public URL
     "cloudflared",
     fakeSpawn,
   );
-  assert.equal(tunnel.publicUrl, "https://abc.try.example");
+  assert.equal(tunnel.publicUrl, "https://abc-def.trycloudflare.com");
   assert.deepEqual(calls, [
     ["cloudflared", ["tunnel", "--url", "http://127.0.0.1:9999/handoff/t"]],
   ]);
