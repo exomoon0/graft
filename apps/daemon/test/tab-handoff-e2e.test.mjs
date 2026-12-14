@@ -3,6 +3,7 @@
 // hand-off is open, and Hand Back revokes the link and resumes the held step.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer, request as httpRequest } from "node:http";
 import test from "node:test";
 import WebSocket, { WebSocketServer } from "ws";
 import { BrowserInventoryFullSchema } from "@graft/protocol";
@@ -173,6 +174,65 @@ test("end to end over the browser socket: cast, input, pause, hand-back, resume"
       "the spent link cannot upgrade again",
     );
   } finally {
+    await hub.closeAll();
+    extension.close();
+    harness.browserSocket.close();
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
+test("human path: a link on another origin navigates to the viewer and goes live", async () => {
+  const harness = await createHarness();
+  const { service, extension, cdpCommands } = harness;
+  const hub = service.tabHandoffs();
+  let linkerHandle = "";
+  const linker = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(`<a href="${linkerHandle}">Open the shared tab</a>`);
+  });
+  try {
+    const handle = await hub.start({ tabId: 19 });
+    linkerHandle = handle.url;
+    await new Promise((resolve) => linker.listen(0, "127.0.0.1", resolve));
+    const linkPage = await (await fetch(`http://127.0.0.1:${linker.address().port}/`)).text();
+    const href = /href="([^"]+)"/.exec(linkPage)?.[1];
+    assert.equal(href, handle.url, "the other origin links straight to the viewer");
+    // Following that link is a cross-site top-level navigation; a real browser sends
+    // exactly this Fetch Metadata, and the relay must serve the page for the click. A
+    // raw request carries the headers verbatim (fetch() would rewrite the mode).
+    const navigation = await new Promise((resolve, reject) => {
+      const req = httpRequest(
+        href,
+        {
+          headers: {
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () =>
+            resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(navigation.status, 200, "the clicked-through navigation loads the viewer");
+    assert.match(navigation.body, /Hand Back/);
+    const { socket, messages } = await viewerSocket(handle.url.replace("http://", "ws://"));
+    await nextMessage(messages, "state");
+    assert.ok(
+      cdpCommands.some((m) => m.method === "Page.startScreencast"),
+      "the cast starts once the clicked-through viewer connects",
+    );
+    socket.send(JSON.stringify({ type: "handback" }));
+    await wait(50);
+  } finally {
+    await new Promise((resolve) => linker.close(resolve));
     await hub.closeAll();
     extension.close();
     harness.browserSocket.close();
