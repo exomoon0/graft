@@ -278,7 +278,6 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
     const key = `${CLIENT}/${RUN}/7/${INCARNATION}`;
     assert.equal(hub.gate.state(key), "awaiting-viewer");
     assert.deepEqual(channel.sent, [["bind", 7]]);
-
     const page = await fetch(handle.url);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /Hand Back/);
@@ -301,7 +300,6 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
       everyNthFrame: 1,
     });
     assert.ok(channel.commands.some(([m]) => m === "Emulation.setFocusEmulationEnabled"));
-
     channel.emit(
       CLIENT,
       7,
@@ -634,7 +632,6 @@ test("ensureTunnelBinary: PATH hit short-circuits, download is verified, cache i
     });
     assert.deepEqual(found, { command: "/usr/bin/cloudflared", source: "path" });
     assert.equal(onPathFetch.calls.length, 0);
-
     const bytes = Buffer.from("FAKE-BINARY");
     const fetchImpl = fakeFetch({
       assets: [
@@ -661,7 +658,6 @@ test("ensureTunnelBinary: PATH hit short-circuits, download is verified, cache i
     assert.ok((await stat(installed.command)).mode & 0o100, "installed executable");
     assert.match(logs.join("\n"), /verified sha256/);
     assert.match(logs.join("\n"), /downloading cloudflared-linux-amd64 \(11 bytes\)/);
-
     const callsBefore = fetchImpl.calls.length;
     const cached = await ensureTunnelBinary({
       binDir: dir,
