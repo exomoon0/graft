@@ -255,8 +255,7 @@ export class BrowserControlService {
   }
   /** CDP, browser_code realm, cell and popup frames, each owned by its own handler. */
   private routedFrame(candidate: unknown, socket: WebSocket): boolean {
-    if (this.cdpLink.tapHandoffFrame(candidate, socket)) return true;
-    if (this.cdpLink.handleEndpoint(candidate)) return true;
+    if (this.cdpLink.handleCdpFrame(candidate, socket)) return true;
     if (this.realmOf.get(socket)?.handle(candidate, socket)) return true;
     if (this.cells.handle(candidate, socket)) return true;
     return this.adoptPopup(candidate, socket);
