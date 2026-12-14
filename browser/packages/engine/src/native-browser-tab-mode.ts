@@ -21,19 +21,34 @@ export function tabModeSpace(mode: TabMode): "window" | "tabs" {
   return mode === "separate-window" ? "window" : "tabs";
 }
 
-/**
- * The mode in force. An unset profile is "shared-group"; the older placement and group-mode
- * keys still in storage resolve onto the mode they meant, so a profile that already chose
- * "background-window" or per-chat groups keeps that choice until tabMode is set.
- */
-export async function tabMode(): Promise<TabMode> {
-  const saved = (await chrome.storage.local
+async function savedKeys(): Promise<Record<string, unknown>> {
+  return (await chrome.storage.local
     .get([TAB_MODE_KEY, TAB_PLACEMENT_KEY, TAB_GROUP_MODE_KEY])
     .catch(() => ({}))) as Record<string, unknown>;
+}
+
+/**
+ * The mode a stored choice resolves onto, or undefined when nothing was ever chosen. The
+ * older placement and group-mode keys count as choices too, so a profile that already picked
+ * "background-window" or per-chat groups keeps that choice until tabMode is set.
+ */
+export async function storedTabMode(): Promise<TabMode | undefined> {
+  const saved = await savedKeys();
   if (isTabMode(saved[TAB_MODE_KEY])) return saved[TAB_MODE_KEY];
   if (saved[TAB_PLACEMENT_KEY] === "background-window") return "separate-window";
+  if (saved[TAB_PLACEMENT_KEY] === "current-window-group")
+    return saved[TAB_GROUP_MODE_KEY] === "chat" ? "per-agent-group" : "shared-group";
   if (saved[TAB_GROUP_MODE_KEY] === "chat") return "per-agent-group";
-  return DEFAULT_TAB_MODE;
+  if (saved[TAB_GROUP_MODE_KEY] === "shared") return "shared-group";
+  return undefined;
+}
+
+/**
+ * The mode in force: the stored choice, or "shared-group" on an untouched profile, so reads
+ * (settings get) always name a mode instead of an absent key.
+ */
+export async function tabMode(): Promise<TabMode> {
+  return (await storedTabMode()) ?? DEFAULT_TAB_MODE;
 }
 
 /** Writes the mode and the older keys it maps onto, so every reader sees one choice. */

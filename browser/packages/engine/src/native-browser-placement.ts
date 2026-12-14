@@ -8,6 +8,7 @@ import { registerSetting } from "./native-browser-settings.js";
 import {
   TAB_MODES,
   isTabMode,
+  storedTabMode,
   tabMode,
   tabModeSpace,
   writeTabMode,
@@ -29,16 +30,21 @@ export async function tabPlacement(): Promise<TabPlacement> {
 }
 
 /**
- * The space a new tab opens in: an explicit space wins, then the tabMode. The host fallback
- * is only for when this browser cannot read the mode at all.
+ * The space a new tab opens in: an explicit space wins, then a stored tabMode choice. With
+ * nothing stored, a background tab takes this window's agent group (the historical
+ * tabPlacement default, shared-group's space) and any other tab takes the host's fallback —
+ * Graft's host leaves that at "tabs", so its untouched default is the existing window and the
+ * shared group; a host that configured its own default space keeps it until the user stores
+ * a mode.
  */
 export async function placementSpace(
   step: { space?: "window" | "tabs" | undefined; background?: boolean | undefined },
   fallback: () => "window" | "tabs",
 ): Promise<"window" | "tabs"> {
   if (step.space) return step.space;
-  const mode = await tabMode().catch(() => undefined);
-  return mode === undefined ? fallback() : tabModeSpace(mode);
+  const stored = await storedTabMode().catch(() => undefined);
+  if (stored !== undefined) return tabModeSpace(stored);
+  return step.background ? "tabs" : fallback();
 }
 
 registerSetting("tabPlacement", {
@@ -56,7 +62,8 @@ registerSetting("tabMode", {
   values: [...TAB_MODES],
   read: tabMode,
   write: async (value) => {
-    if (!isTabMode(value)) throw new Error(`INVALID_SETTING: tabMode takes ${TAB_MODES.join(" | ")}`);
+    if (!isTabMode(value))
+      throw new Error(`INVALID_SETTING: tabMode takes ${TAB_MODES.join(" | ")}`);
     await writeTabMode(value);
   },
 });

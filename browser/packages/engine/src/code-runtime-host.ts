@@ -1,5 +1,4 @@
 import { stepTrace, takeActionTiming } from "./native-browser-action-timing.js";
-import { settleWithin } from "./settle-within.js";
 import { recordStep } from "./evidence/step-record.js";
 import { enrichTimeoutResult, progressSteps, retrySafetyFields } from "./code-runtime-progress.js";
 import {
@@ -39,7 +38,7 @@ import { jobs } from "./code-runtime-jobs.js";
 import { finishJob, cancelJobs, loseJob } from "./code-runtime-job-control.js";
 import { executeLocalBrowserStep } from "./native-browser-executor.js";
 import { noteIsolatedBridgeSocket } from "./native-browser-isolated-contexts.js";
-import { agentTypedIn, noteAgentText } from "./native-browser-password-lock.js";
+import { noteAgentText } from "./native-browser-password-lock.js";
 import { scrubError } from "./native-browser-secrets.js";
 import { releaseCall, releaseStep, sealCallResult, sealStepResult } from "./code-runtime-seal.js";
 import { browserRun, browserSessionOwner } from "./native-browser-session.js";
@@ -47,20 +46,13 @@ import { sendToBridge as send } from "./code-runtime-socket.js";
 import { currentInventoryTabs } from "./native-inventory-client.js";
 import { notePreviewActivity } from "./native-browser-preview.js";
 import {
-  captureTypedPassword,
-  failedSave,
-  finishVaultCapture,
-  VAULT_PENDING,
-  MANAGER_DID_NOT_SAVE,
-  retryVaultSave,
-  SAVE_IN_CHROME,
-  SAVED_AFTER_UNLOCK,
-  unlockToSave,
-  UNSAVED_LOGIN_NOTE,
-  UNSAVED_LOGIN_SAVED,
-  VAULT_SAVED,
-  vaultCandidate,
-} from "./native-browser-vault.js";
+  beforeSubmit,
+  hideTypedPassword,
+  saveUserLogin,
+  vaultAfterSubmit,
+  type StartedHandoff,
+  type VaultHooks,
+} from "./code-runtime-vault.js";
 import {
   NO_RULES,
   assertAllowed,
@@ -433,7 +425,8 @@ async function serve(cell: Cell, request: unknown): Promise<unknown> {
           ? step.target.tabId
           : undefined);
     if (tabId !== undefined) {
-      if (isSubmitLike(step) && "target" in step) await vaultAfterSubmit(cell, step.target, result);
+      if (isSubmitLike(step) && "target" in step)
+        await vaultAfterSubmit(cell, step.target, result, vaultHooks);
       void notePreviewActivity(cell.run.chatId, tabId);
       // Only work in a tab (not reads) brings its chat and the tab together in Split View.
       if (presentsBrowserTask(step.op) && !("present" in step && step.present === false))
@@ -473,96 +466,6 @@ async function serve(cell: Cell, request: unknown): Promise<unknown> {
   }
 }
 
-/** Keeps a password a person typed, so the run can tell whether Chrome saved it. */
-async function beforeSubmit(_cell: Cell, tabId: number): Promise<void> {
-  // Probing attaches the debugger, which costs a click its popup: skip tabs the agent typed nothing
-  // in (a person's login during a hand-off is caught by the hand-off itself).
-  if (agentTypedIn(tabId) && !vaultCandidate(tabId))
-    await captureTypedPassword(tabId).catch(() => undefined);
-  // Keyboard typing carries the value in its step; the trace never keeps a password.
-  hideTypedPassword(_cell, tabId);
-}
-
-/**
- * Replaces the password a step typed (fill, keyboard.type, pressSequentially, paste) with a marker
- * in the trace. The value is learned when the submit probes the form, so this runs over the steps
- * already recorded, not only the current one.
- */
-function hideTypedPassword(cell: Cell, tabId: number): void {
-  const secret = vaultCandidate(tabId)?.password;
-  if (!secret) return;
-  const holds = (text: string) => text === secret || (secret.length >= 4 && text.includes(secret));
-  for (const entry of cell.steps) {
-    if (entry.disposition === "running") continue;
-    const action = entry.action as Record<string, unknown> | undefined;
-    if (!action) continue;
-    for (const field of ["value", "keys", "text"])
-      if (typeof action[field] === "string" && holds(action[field]))
-        action[field] = "[hidden password]";
-  }
-}
-
-/**
- * Saves a login the agent typed once its form went through. The capture waits for the page's own
- * answer (a form that stays a few seconds before it moves still counts), because the host call
- * that saves belongs to this cell: returning first and saving later lost slow successes when the
- * cell was already gone. When no password manager took it, only Chrome's own "Save password?"
- * prompt can keep it, and agent code cannot click browser UI, so the kernel asks the user itself
- * and no model can skip it. With no manager set up the answer is instant: the click waits for the
- * user and its note says how it went.
- */
-async function vaultAfterSubmit(
-  cell: Cell,
-  target: { tabId: number },
-  result: unknown,
-): Promise<void> {
-  if (!vaultCandidate(target.tabId)) return;
-  const outcome = await finishVaultCapture(target.tabId, (request) =>
-    callCore(cell, request),
-  ).catch(() => undefined);
-  engineDebug("vault", "after-submit-outcome", { tab: target.tabId, outcome });
-  if (outcome === "saved") return addNote(result, VAULT_SAVED);
-  if (outcome === "pending") return addNote(result, VAULT_PENDING);
-  if (outcome === "failed") return addNote(result, await askToUnlock(cell, target));
-  if (outcome !== "unsaved") return;
-  // Wait at most 20s for Chrome's save prompt so an away user does not hold the run until timeout.
-  await handoff(cell, { target, message: SAVE_IN_CHROME, start: true }).catch(() => undefined);
-  const run = startedHandoffs.get(target.tabId)?.run;
-  const asked = run ? await settleWithin(run, SAVE_PROMPT_WAIT_MS) : "failed";
-  if (asked !== "done") startedHandoffs.delete(target.tabId);
-  addNote(result, asked === "done" ? UNSAVED_LOGIN_SAVED : UNSAVED_LOGIN_NOTE);
-}
-const SAVE_PROMPT_WAIT_MS = 20_000;
-
-/**
- * The password manager is set up but could not save (locked, or its CLI did not answer). Chrome's
- * prompt is off while a manager is set up, so the login would be lost: the kernel asks the user to
- * unlock it and saves it again on Done.
- */
-async function askToUnlock(cell: Cell, target: { tabId: number }): Promise<string> {
-  const provider = failedSave(target.tabId);
-  engineDebug("vault", "ask-unlock", { tab: target.tabId, provider });
-  if (!provider) return MANAGER_DID_NOT_SAVE;
-  const asked = await handoff(cell, { target, message: unlockToSave(provider) }).catch(
-    () => "cancelled",
-  );
-  if (asked !== "done") return MANAGER_DID_NOT_SAVE;
-  const saved = await retryVaultSave(target.tabId, (request) => callCore(cell, request));
-  return saved ? SAVED_AFTER_UNLOCK : MANAGER_DID_NOT_SAVE;
-}
-
-/**
- * A login the user finished themselves during a hand-off (the agent asked them to sign in) is
- * saved like one the agent made; with no manager, Chrome's own prompt already asked them.
- */
-async function saveUserLogin(cell: Cell, target: { tabId: number }): Promise<void> {
-  if (vaultCandidate(target.tabId)?.source !== "user") return;
-  const outcome = await finishVaultCapture(target.tabId, (request) =>
-    callCore(cell, request),
-  ).catch(() => undefined);
-  if (outcome === "failed") await askToUnlock(cell, target);
-}
-
 // Steps whose trace entries carry input timing, pixel ratio included.
 const INPUT_OPS = new Set([
   "click",
@@ -578,15 +481,8 @@ const INPUT_OPS = new Set([
 
 // A hand-off started ahead ({start}: before a click that opens a passkey, 2FA or payment prompt
 // the page then blocks on) keeps waiting after its cell; the next bu.handoff on the tab waits for it.
-const startedHandoffs = new Map<
-  number,
-  {
-    token: object;
-    run: Promise<"done" | "cancelled">;
-    cellId: string;
-    protect: { meta: HandoffMeta; field?: unknown };
-  }
->();
+const startedHandoffs = new Map<number, StartedHandoff>();
+const vaultHooks: VaultHooks = { callCore, handoff, startedHandoffs };
 // A started hand-off nobody waits for ends on its own after this long.
 const STARTED_LIMIT_MS = 10 * 60_000;
 
@@ -656,7 +552,7 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
     const outcome = await handOffToUser(target.tabId, text, () => !cell.done, box, meta);
     Object.assign(entry, { disposition: outcome === "done" ? "completed" : "failed" });
     // The user already answered: a detached debugger while saving their login never fails it.
-    if (outcome === "done") await saveUserLogin(cell, target).catch(() => undefined);
+    if (outcome === "done") await saveUserLogin(cell, target, vaultHooks).catch(() => undefined);
     return await answeredHandoff(target.tabId, outcome, protect);
   } catch (error) {
     Object.assign(entry, { disposition: "failed", code: describeCellError(error) });
@@ -675,7 +571,7 @@ async function waitForStarted(
   setWaiting(cell, true);
   try {
     const outcome = await run;
-    if (outcome === "done") await saveUserLogin(cell, { tabId });
+    if (outcome === "done") await saveUserLogin(cell, { tabId }, vaultHooks);
     return await answeredHandoff(tabId, outcome, protect);
   } finally {
     setWaiting(cell, false);

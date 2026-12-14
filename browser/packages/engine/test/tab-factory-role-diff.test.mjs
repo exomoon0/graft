@@ -71,8 +71,12 @@ test("tabMode: unset resolves to the shared-group default, in the user's window"
   assert.equal(DEFAULT_TAB_MODE, "shared-group");
   assert.equal(await tabMode(), "shared-group");
   assert.equal(await tabPlacement(), "current-window-group");
-  // Even a host whose fallback is a window, and a non-background open, stay in this window.
-  assert.equal(await placementSpace({}, () => "window"), "tabs");
+  // Nothing stored: a background tab takes this window's group whatever the host fallback,
+  // and a normal open takes the host fallback (Graft's host leaves it at "tabs", so its
+  // untouched default is this window; a host that configured a window default keeps it
+  // until the user stores a mode).
+  assert.equal(await placementSpace({}, () => "window"), "window");
+  assert.equal(await placementSpace({}, () => "tabs"), "tabs");
   assert.equal(await placementSpace({ background: true }, () => "window"), "tabs");
 });
 

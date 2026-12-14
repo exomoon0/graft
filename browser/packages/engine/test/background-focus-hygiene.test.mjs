@@ -388,7 +388,7 @@ test("the default tab placement opens no window of its own and steals no focus",
   // Resolving it must also issue zero focus calls and paint zero notices.
   assert.equal(await tabMode(), "shared-group");
   assert.equal(await placementSpace({ background: true }, () => "window"), "tabs");
-  assert.equal(await placementSpace({}, () => "window"), "tabs");
+  assert.equal(await placementSpace({}, () => "tabs"), "tabs");
   assert.deepEqual(focusCalls, []);
   assert.deepEqual(notices, []);
 });
