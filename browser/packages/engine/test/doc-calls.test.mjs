@@ -1165,3 +1165,24 @@ test("bu.handoff passes a kind and an action label to the host, and a plain call
   assert.match(String(wrong.result.error?.message), /INVALID_INPUT.*auth, captcha, cliff-edge/);
   assert.equal(wrong.call, undefined, "a wrong kind never reaches the host");
 });
+
+test("bu.signIn sends bringToFront only for an explicit true", async () => {
+  const source = await sandboxSource();
+  const sent = async (form) => {
+    const box = await realm(source);
+    const result = await box.cell(form);
+    return { result, call: box.requests.find((request) => request.signIn)?.signIn };
+  };
+  const opted = await sent(`return await bu.signIn({target: ${TAB_ID}, bringToFront: true})`);
+  assert.equal(opted.result.error, undefined, opted.result.error?.message);
+  assert.equal(opted.call.bringToFront, true);
+  for (const form of [
+    `return await bu.signIn({target: ${TAB_ID}})`,
+    `return await bu.signIn({target: ${TAB_ID}, bringToFront: false})`,
+    `return await bu.signIn({target: ${TAB_ID}, bringToFront: 1})`,
+  ]) {
+    const plain = await sent(form);
+    assert.equal(plain.result.error, undefined, plain.result.error?.message);
+    assert.equal("bringToFront" in plain.call, false, form);
+  }
+});

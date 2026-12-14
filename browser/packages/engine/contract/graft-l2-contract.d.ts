@@ -84,7 +84,7 @@ declare const site: { // compiled site APIs: zero-model on repeat
 declare const human: { // the user, when only a person can do the step
   handoff(why: string, o?: { page?: Page; kind?: "cliff-edge" | "auth" | "captcha" | "question";
     target?: Target; actionLabel?: string; options?: string[]; input?: string }): Promise<"done" | string>;
-  signIn(o?: { page?: Page; account?: string }): Promise<{ signedIn: boolean; reason?: string }>;
+  signIn(o?: { page?: Page; account?: string; bringToFront?: boolean }): Promise<{ signedIn: boolean; reason?: string }>;
   fillProfile(o?: { page?: Page }): Promise<Receipt>; fillCode(o?: { page?: Page }): Promise<Receipt>;
 };
 declare const browser: {

@@ -22,7 +22,16 @@ test("help('effects') names every effect's call, its needs and its errors", () =
   for (const doc of EFFECTS) assert.ok(help.includes(`${doc.call}: ${doc.does}.`), doc.name);
   assert.match(
     help,
-    /bu\.signIn\(\{account\?, method\?\}\) \/ bu\.signInWithGoogle\(\{account\?\}\): .*Needs a tab this chat may use, on an allowed site\. May raise INVALID_TARGET, TAB_DEAD, SITE_BLOCKED, SIGNED_OUT/,
+    /bu\.signIn\(\{account\?, method\?, bringToFront\?\}\) \/ bu\.signInWithGoogle\(\{account\?\}\): .*Needs a tab this chat may use, on an allowed site\. May raise INVALID_TARGET, TAB_DEAD, SITE_BLOCKED, SIGNED_OUT/,
+  );
+});
+
+test("bringToFront reaches sign-in and the front effect only as an explicit true", () => {
+  assert.match(source, /const \{ account, method, challenge, bringToFront \} = value\.signIn/);
+  assert.match(source, /\{ account, method, challenge, bringToFront \}/);
+  assert.match(
+    source,
+    /currentFocusPolicy\(value\.bringToFront === true \? \{ explicitForeground: true \} : \{\}\)/,
   );
 });
 

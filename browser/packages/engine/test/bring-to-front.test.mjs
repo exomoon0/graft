@@ -10,7 +10,12 @@ const { browserPlaywrightApi } = await import("../dist/code-api-playwright.js");
 const { backgroundModeFromStored, mayBringToFront } =
   await import("../dist/native-browser-focus.js");
 
-function fakeChrome({ groupId = 7, collapsed = true, missing = false } = {}) {
+function fakeChrome({
+  groupId = 7,
+  collapsed = true,
+  missing = false,
+  visibility = "hidden",
+} = {}) {
   const calls = [];
   return {
     calls,
@@ -24,6 +29,9 @@ function fakeChrome({ groupId = 7, collapsed = true, missing = false } = {}) {
         update: async (id, change) => calls.push(["group", id, change]),
       },
       windows: { update: async (id, change) => calls.push(["window", id, change]) },
+      scripting: {
+        executeScript: async () => [{ result: visibility }],
+      },
     },
   };
 }
@@ -31,7 +39,13 @@ function fakeChrome({ groupId = 7, collapsed = true, missing = false } = {}) {
 test("bringToFront unfolds the collapsed group, activates the tab and focuses its window", async () => {
   const { api, calls } = fakeChrome();
   const result = await bringTabToFront({ tabs: "front", target: { tabId: 42 } }, api);
-  assert.deepEqual(result, { tabId: 42, windowId: 3, active: true, expanded: true });
+  assert.deepEqual(result, {
+    tabId: 42,
+    windowId: 3,
+    active: true,
+    expanded: true,
+    previousVisibilityState: "hidden",
+  });
   assert.deepEqual(calls, [
     ["group", 7, { collapsed: false }],
     ["tab", 42, { active: true }],
@@ -101,6 +115,60 @@ test("Work in front and an explicit foreground need still bring the tab forward"
   );
 });
 
+test("only {bringToFront: true} fronts past background mode, exactly once", async () => {
+  const { api, calls } = fakeChrome();
+  const result = await bringTabToFront({ target: { tabId: 42 }, bringToFront: true }, api, {
+    backgroundMode: true,
+    agentInFront: false,
+  });
+  assert.equal(result.active, true);
+  assert.equal(result.previousVisibilityState, "hidden");
+  // Exactly one activation of this tab and one focus of its window: the sanctioned steal.
+  assert.deepEqual(calls, [
+    ["group", 7, { collapsed: false }],
+    ["tab", 42, { active: true }],
+    ["window", 3, { focused: true }],
+  ]);
+});
+
+test("bringToFront absent, false or merely truthy never activates under background mode", async () => {
+  for (const request of [
+    { target: { tabId: 42 } },
+    { target: { tabId: 42 }, bringToFront: false },
+    { target: { tabId: 42 }, bringToFront: 1 },
+    { target: { tabId: 42 }, bringToFront: "true" },
+  ]) {
+    const { api, calls } = fakeChrome();
+    const result = await bringTabToFront(request, api, {
+      backgroundMode: true,
+      agentInFront: false,
+    });
+    assert.equal(result.heldInBackground, true, JSON.stringify(request));
+    assert.equal(result.active, false, JSON.stringify(request));
+    assert.deepEqual(calls, [], JSON.stringify(request));
+  }
+});
+
+test("previousVisibilityState is omitted when the tab cannot be asked", async () => {
+  for (const scripting of [
+    undefined,
+    {
+      executeScript: () => {
+        throw new Error("no scripting");
+      },
+    },
+  ]) {
+    const { api } = fakeChrome();
+    api.scripting = scripting;
+    const result = await bringTabToFront({ target: { tabId: 42 }, bringToFront: true }, api, {
+      backgroundMode: true,
+      agentInFront: false,
+    });
+    assert.equal(result.active, true);
+    assert.equal("previousVisibilityState" in result, false);
+  }
+});
+
 test("the focus policy is default-on and only an explicit off turns it off", () => {
   assert.equal(backgroundModeFromStored(undefined), true);
   assert.equal(backgroundModeFromStored(true), true);
@@ -113,5 +181,8 @@ test("the focus policy is default-on and only an explicit off turns it off", () 
 
 test("page.bringToFront goes through the browser instead of resolving as a no-op", () => {
   assert.doesNotMatch(browserPlaywrightApi, /bringToFront: async \(\) => undefined/);
-  assert.match(browserPlaywrightApi, /bringToFront: \(\) => __call\(\{tabs:'front', target\}\)/);
+  assert.match(
+    browserPlaywrightApi,
+    /bringToFront: \(options = \{\}\) => __call\(\{tabs:'front', target, \.\.\.\(options && options\.bringToFront === true \? \{bringToFront:true\} : \{\}\)\}\)/,
+  );
 });

@@ -7,6 +7,8 @@ export interface FrontApi {
   tabs: Pick<typeof chrome.tabs, "get" | "update">;
   tabGroups?: Pick<typeof chrome.tabGroups, "get" | "update">;
   windows?: Pick<typeof chrome.windows, "update">;
+  /** Optional: reads the tab's visibilityState before the switch, when cheaply readable. */
+  scripting?: Pick<typeof chrome.scripting, "executeScript">;
 }
 
 export interface FrontResult {
@@ -17,6 +19,26 @@ export interface FrontResult {
   expanded: boolean;
   /** Background mode kept the tab where it was; the caller asked for no focus, so nothing failed. */
   heldInBackground?: boolean;
+  /** The tab's visibilityState before the switch, when it could be read without extra machinery. */
+  previousVisibilityState?: string;
+}
+
+function visibilityStateOf(): string {
+  return document.visibilityState;
+}
+
+/** The tab's current visibilityState, or undefined when the tab cannot be asked cheaply. */
+async function readVisibilityState(api: FrontApi, tabId: number): Promise<string | undefined> {
+  try {
+    if (!api.scripting?.executeScript) return undefined;
+    const frames = await api.scripting
+      .executeScript({ target: { tabId }, world: "ISOLATED", func: visibilityStateOf })
+      .catch(() => undefined);
+    const value = frames?.[0]?.result;
+    return typeof value === "string" && value ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The tab id a page.bringToFront() request names: its bound target, or a bare tabId. */
@@ -39,6 +61,10 @@ function frontTabId(request: object): number {
  * In background mode a normal run's request is held back instead: the tab stays put and the
  * result says so, so a background run never yanks Chrome to the front. Callers pass the
  * current policy; with none given the call itself is the explicit request and it fronts.
+ * The one opt-in past the hold is a request that itself carries `bringToFront: true`: the
+ * caller is asking for this one switch (a sign-in whose password manager only offers
+ * autofill on a visible tab), so it fronts even in background mode. Nothing else is read
+ * as that ask: the flag must be exactly true, and no other path sets it implicitly.
  * A switch that does happen paints a banner in the tab first, so it is never silent.
  */
 export async function bringTabToFront(
@@ -50,8 +76,11 @@ export async function bringTabToFront(
   const tab = await api.tabs.get(tabId).catch(() => undefined);
   if (!tab) throw new Error(`TARGET_LOST: tab ${tabId} is closed`);
   const windowId = tab.windowId;
-  if (policy && !mayBringToFront(policy))
+  const optedIn = (request as { bringToFront?: unknown }).bringToFront === true;
+  if (policy && !mayBringToFront(policy) && !optedIn)
     return { tabId, windowId, active: false, expanded: false, heldInBackground: true };
+  const previousVisibilityState = await readVisibilityState(api, tabId);
+  const seen = previousVisibilityState ? { previousVisibilityState } : {};
   // A switch that happens is never silent: say why before the tab comes forward.
   const reason: FocusReason = policy?.agentInFront ? "work-in-front" : "explicit";
   await announceForeground(tabId, reason);
@@ -67,6 +96,6 @@ export async function bringTabToFront(
     }
     await api.tabs.update(tabId, { active: true });
     await api.windows?.update(windowId, { focused: true }).catch(() => undefined);
-    return { tabId, windowId, active: true, expanded };
+    return { tabId, windowId, active: true, expanded, ...seen };
   });
 }
