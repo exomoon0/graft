@@ -57,6 +57,7 @@ coverage/
 !/browser/packages/crawl/THIRD_PARTY_NOTICES.md
 
 core-connection.json
+approvals-connection.json
 core-attention.json*
 **/*.sqlite*
 **/pi-sessions/

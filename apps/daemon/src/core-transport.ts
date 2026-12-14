@@ -19,6 +19,7 @@ import { attachDevChatCommands } from "./dev-chat-connection.js";
 import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
 import { relayAgentSettings } from "./agent-settings.js";
+import { startApprovalsServer, type ApprovalsServer } from "./approvals.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
 import { useChangeSets, useDecisions, useLiveViews } from "@graft/pi-adapter";
@@ -42,7 +43,7 @@ export async function startCoreTransport(
   threads: ThreadCoordinationService,
   attention: CoreAttention,
   activity: () => ActivityCounts = idleActivity,
-): Promise<{ close(): Promise<void> }> {
+): Promise<{ close(): Promise<void>; approvalsUrl?: string }> {
   const token = randomBytes(32).toString("base64url");
   useLiveViews(liveViewCall);
   const changeSets = new SqliteChangeSetsStore(directory);
@@ -106,9 +107,13 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
+  const approvals = await startApprovalsInbox(directory, browser, attention.waiting);
   return {
+    ...(approvals ? { approvalsUrl: approvals.url } : {}),
     close: async () => {
       await unlink(path).catch(() => undefined);
+      await unlink(join(directory, "approvals-connection.json")).catch(() => undefined);
+      await approvals?.close().catch(() => undefined);
       // Viewers belong to this daemon: they close with it.
       await liveViews.closeAll();
       useChangeSets(undefined);
@@ -122,6 +127,43 @@ export async function startCoreTransport(
     },
   };
 }
+/**
+ * The approvals inbox rides this daemon: it reads the waiting runtime the production runtime
+ * installs, and its link is left beside the core connection file (mode 0600, like that file).
+ * Hand Back asks the entry's browser to bring its tab forward; the entry stays waiting.
+ */
+async function startApprovalsInbox(
+  directory: string,
+  browser: BrowserControlService,
+  waiting: CoreAttention["waiting"],
+): Promise<ApprovalsServer | undefined> {
+  if (!waiting) return undefined;
+  const approvals = await startApprovalsServer({
+    waiting,
+    focus: (entry) => {
+      const socket = browser.executorSocket(entry.clientInstanceId);
+      if (socket?.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify({ kind: "browser.code.handoff-focus", tabId: entry.tabId }));
+      return true;
+    },
+  }).catch(() => undefined);
+  if (!approvals) return undefined;
+  const approvalsPath = join(directory, "approvals-connection.json");
+  await writeFile(
+    approvalsPath + ".tmp",
+    JSON.stringify({
+      url: approvals.url,
+      origin: approvals.origin,
+      port: approvals.port,
+      pid: process.pid,
+    }),
+    { mode: 0o600 },
+  )
+    .then(() => rename(approvalsPath + ".tmp", approvalsPath))
+    .catch(() => undefined);
+  return approvals;
+}
+
 function authenticate(
   socket: WebSocket,
   token: string,

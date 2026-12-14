@@ -75,13 +75,33 @@ onEngineInstall(() => {
 /**
  * Core answers a hand-off for the user: `graft attention resolve <id>` or Done in another surface
  * marks it done (or dismissed), and the waiting cell resumes as if the card's button was clicked.
+ * The focus frame (Hand Back) routes here too, so the code host keeps one hand-off entry point.
  */
 export function handleHandoffAnswer(candidate: unknown): boolean {
   const frame = candidate as { kind?: unknown; tabId?: unknown; answer?: unknown } | null;
+  if (frame?.kind === "browser.code.handoff-focus") return handleHandoffFocus(candidate);
   if (frame?.kind !== "browser.code.handoff-answer") return false;
   const tabId = Number(frame.tabId);
   if (!Number.isSafeInteger(tabId) || !handoffFor(tabId)) return true;
   if (frame.answer === "done" || frame.answer === "cancelled") answers.set(tabId, frame.answer);
+  return true;
+}
+
+/**
+ * The user asked from the approvals inbox to be handed back to a pending hand-off's tab: bring
+ * it forward (the explicit foreground path, banner included) and keep waiting — the send that
+ * ends the wait is still Done/Cancel on the tab's own card, or an answer from the inbox.
+ */
+export function handleHandoffFocus(candidate: unknown): boolean {
+  const frame = candidate as { kind?: unknown; tabId?: unknown } | null;
+  if (frame?.kind !== "browser.code.handoff-focus") return false;
+  const tabId = Number(frame.tabId);
+  const pending = Number.isSafeInteger(tabId) ? handoffFor(tabId) : undefined;
+  if (!pending) return true;
+  void chrome.tabs
+    .get(tabId)
+    .then((tab) => switchToForeground(tabId, tab.windowId, "explicit", pending.message))
+    .catch(() => undefined);
   return true;
 }
 

@@ -1,0 +1,279 @@
+import { randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { scrubSecrets } from "@graft/protocol";
+import type { AttentionEntry } from "./attention-queue.js";
+import type { AttentionRuntime } from "./attention-runtime.js";
+import { approvalsHtml } from "./approvals-html.js";
+import { loopbackHosts, loopbackRefusal } from "./loopback-guard.js";
+import { HttpError, readJsonBody, sameToken, sendJson } from "./model-accounts/http.js";
+
+// The approvals inbox: a loopback page listing every tab paused on the user. Rows are derived
+// from the daemon's existing waiting queue (AttentionQueue entries fed by each browser's pending
+// hand-offs) — no parallel state. Approve and Cancel answer through the same runtime resolve
+// the CLI uses (`graft attention resolve`), which sends the answer to the tab's browser and ends
+// the queue entry. Hand Back leaves the entry waiting and only brings its tab forward on the
+// user's explicit click; when a live tab viewer relay is wired it supplies a viewer link per
+// row instead, and the focus fallback is unused.
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const TICK_MS = 1_000;
+
+export interface ApprovalRow {
+  id: string;
+  site: string;
+  url: string;
+  message: string;
+  kind: string;
+  kindLabel: string;
+  since: string;
+  elapsedMs: number;
+  tabId: number;
+  chatId?: string;
+  routineTitle?: string;
+  viewerUrl?: string;
+}
+
+/** A live tab viewer relay, when one is available; absent means the focus-local-tab fallback. */
+export interface ApprovalsViewer {
+  viewerUrlFor(entry: AttentionEntry): string | undefined;
+}
+
+export interface ApprovalsDeps {
+  /** The existing waiting runtime: queue rows in, resolve answers out. Nothing new is stored. */
+  waiting: Pick<AttentionRuntime, "queue" | "resolve" | "sync">;
+  /** Brings a waiting entry's tab forward; only ever called from the Hand Back action. */
+  focus?: (entry: AttentionEntry) => boolean;
+  viewer?: ApprovalsViewer;
+  now?: () => number;
+  port?: number;
+}
+
+export interface ApprovalsServer {
+  /** The page link: carries the access token in its fragment (`#token=`). */
+  url: string;
+  origin: string;
+  port: number;
+  token: string;
+  close(): Promise<void>;
+}
+
+const KIND_LABELS: Record<string, string> = {
+  auth: "Sign-in",
+  captcha: "Human check",
+  "cliff-edge": "Your go-ahead",
+  handoff: "Hand-off",
+};
+
+function siteOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/** One queue entry as one inbox row: site from its page address, elapsed from when it paused. */
+export function approvalRow(
+  entry: AttentionEntry,
+  nowMs: number,
+  viewer?: ApprovalsViewer,
+): ApprovalRow {
+  const viewerUrl = viewer?.viewerUrlFor(entry);
+  return {
+    id: entry.id,
+    site: siteOf(entry.url),
+    url: scrubSecrets(entry.url),
+    message: scrubSecrets(entry.message),
+    kind: entry.kind,
+    kindLabel: KIND_LABELS[entry.kind] ?? "Hand-off",
+    since: entry.since,
+    elapsedMs: Math.max(0, nowMs - Date.parse(entry.since)),
+    tabId: entry.tabId,
+    ...(entry.chatId ? { chatId: entry.chatId } : {}),
+    ...(entry.routineTitle ? { routineTitle: entry.routineTitle } : {}),
+    ...(viewerUrl ? { viewerUrl } : {}),
+  };
+}
+
+export function approvalRows(
+  entries: readonly AttentionEntry[],
+  nowMs: number,
+  viewer?: ApprovalsViewer,
+): ApprovalRow[] {
+  return entries.map((entry) => approvalRow(entry, nowMs, viewer));
+}
+
+function tokenOf(request: IncomingMessage, query?: URLSearchParams): string {
+  const header = request.headers["x-graft-approvals-token"];
+  if (typeof header === "string" && header) return header;
+  const authorization = request.headers.authorization ?? "";
+  if (authorization.startsWith("Bearer ")) return authorization.slice(7).trim();
+  return query?.get("t") ?? query?.get("token") ?? "";
+}
+
+/** Pages on loopback may post actions; other web origins may not (same rule as live viewers). */
+function originAllowed(origin: string | undefined): boolean {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === "http:" && LOOPBACK.has(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function sendHtml(response: ServerResponse, html: string): void {
+  response.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  });
+  response.end(html);
+}
+
+interface Ctx {
+  deps: ApprovalsDeps;
+  token: string;
+  now: () => number;
+  clients: Set<ServerResponse>;
+  hosts: Set<string>;
+  signature: string;
+}
+
+type Snapshot = { entries: ApprovalRow[]; count: number; now: number };
+
+function snapshot(ctx: Ctx): Snapshot {
+  ctx.deps.waiting.sync();
+  const at = ctx.now();
+  const entries = approvalRows(ctx.deps.waiting.queue.list(), at, ctx.deps.viewer);
+  return { entries, count: entries.length, now: at };
+}
+
+function signatureOf(ctx: Ctx): string {
+  return ctx.deps.waiting.queue
+    .list()
+    .map((entry) => entry.id)
+    .join(",");
+}
+
+function broadcast(ctx: Ctx): void {
+  const body = snapshot(ctx);
+  ctx.signature = body.entries.map((entry) => entry.id).join(",");
+  const chunk = `event: snapshot\ndata: ${JSON.stringify(body)}\n\n`;
+  for (const client of ctx.clients) client.write(chunk);
+}
+
+function serveEvents(ctx: Ctx, request: IncomingMessage, response: ServerResponse): void {
+  response.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store",
+    connection: "keep-alive",
+  });
+  response.write(`event: snapshot\ndata: ${JSON.stringify(snapshot(ctx))}\n\n`);
+  ctx.clients.add(response);
+  request.on("close", () => ctx.clients.delete(response));
+}
+
+function handBack(ctx: Ctx, id: string): { focused: boolean; viewerUrl?: string } {
+  ctx.deps.waiting.sync();
+  const entry = ctx.deps.waiting.queue.get(id);
+  if (!entry) throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
+  const viewerUrl = ctx.deps.viewer?.viewerUrlFor(entry);
+  if (viewerUrl) return { focused: false, viewerUrl };
+  return { focused: ctx.deps.focus?.(entry) ?? false };
+}
+
+async function serveAction(
+  ctx: Ctx,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  if (!originAllowed(request.headers.origin)) throw new HttpError(403, "Origin not allowed");
+  const body = await readJsonBody(request);
+  const id = typeof body.id === "string" ? body.id : "";
+  const action = body.action;
+  if (!id || (action !== "approve" && action !== "cancel" && action !== "handback"))
+    throw new HttpError(400, "Expected JSON {id, action: approve|cancel|handback}");
+  if (action === "handback") {
+    const { focused, viewerUrl } = handBack(ctx, id);
+    return sendJson(response, 200, {
+      ok: true,
+      action,
+      focused,
+      ...(viewerUrl ? { viewerUrl } : {}),
+    });
+  }
+  const answer = action === "approve" ? "done" : "cancelled";
+  if (!ctx.deps.waiting.resolve(id, answer))
+    throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
+  broadcast(ctx);
+  return sendJson(response, 200, { ok: true, action, resolved: true, answer });
+}
+
+function is(request: IncomingMessage, method: string, path: string, url: URL): boolean {
+  return request.method === method && url.pathname === path;
+}
+
+async function route(ctx: Ctx, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const refused = loopbackRefusal(request, ctx.hosts);
+  if (refused) throw new HttpError(refused.status === 421 ? 403 : refused.status, refused.error);
+  if (is(request, "GET", "/approvals", url)) return sendHtml(response, approvalsHtml());
+  if (!sameToken(tokenOf(request, url.searchParams), ctx.token))
+    throw new HttpError(401, "Missing or wrong token");
+  if (is(request, "GET", "/approvals/state", url)) return sendJson(response, 200, snapshot(ctx));
+  if (is(request, "GET", "/approvals/events", url)) return serveEvents(ctx, request, response);
+  if (is(request, "POST", "/approvals/action", url)) return serveAction(ctx, request, response);
+  throw new HttpError(404, "Not found");
+}
+
+export async function startApprovalsServer(deps: ApprovalsDeps): Promise<ApprovalsServer> {
+  const ctx: Ctx = {
+    deps,
+    token: randomBytes(24).toString("base64url"),
+    now: deps.now ?? Date.now,
+    clients: new Set(),
+    hosts: new Set(),
+    signature: "",
+  };
+  // The queue notifies only new entries; a one-second tick notices departures too, so the
+  // page stays live over Server-Sent Events without the client polling.
+  const tick = setInterval(() => {
+    if (signatureOf(ctx) !== ctx.signature) broadcast(ctx);
+  }, TICK_MS);
+  tick.unref?.();
+  const server = createServer((request, response) => {
+    void route(ctx, request, response).catch((error: unknown) => {
+      if (response.headersSent) return void response.end();
+      if (error instanceof HttpError)
+        return sendJson(response, error.status, { error: error.message });
+      sendJson(response, 500, {
+        error: error instanceof Error ? error.message : "Unexpected error",
+      });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(deps.port ?? 0, "127.0.0.1", () => {
+      ctx.hosts = loopbackHosts((server.address() as AddressInfo).port);
+      resolve();
+    });
+  });
+  const port = (server.address() as AddressInfo).port;
+  const origin = `http://127.0.0.1:${port}`;
+  return {
+    url: `${origin}/approvals#token=${ctx.token}`,
+    origin,
+    port,
+    token: ctx.token,
+    close: async () => {
+      clearInterval(tick);
+      for (const client of ctx.clients) client.end();
+      ctx.clients.clear();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

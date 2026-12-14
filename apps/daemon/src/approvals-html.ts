@@ -1,0 +1,167 @@
+// The approvals page: every tab paused on the user, in one place. No external scripts, styles
+// or fonts; rows arrive over Server-Sent Events and actions post back as JSON. Loading the page
+// only reads state — nothing here focuses a tab; only the explicit Hand Back button (or an
+// Open viewer link, when a viewer relay is wired) moves anyone anywhere.
+//
+// Style values mirror the shared design tokens in packages/ui/src/tokens.css (final cascade):
+// the Dynamic Ink block (--fg-*, --fs-*, --r-*, --ink-*) and the one-material block
+// (--graft-shell, --graft-surface, --graft-hairline, --graft-needs, --graft-error, --graft-s-*).
+// Like the engine's cursor tokens, this daemon-served page inlines the same values because it
+// cannot load the extension's stylesheet. Layout rules follow the existing hand-off surfaces:
+// the chat hand-off card (chat.css .handoff-card) and the side panel's waiting rows
+// (sidepanel.css .panel-waiting) — quiet type and hairlines, ochre only as the text of Approve,
+// the one control that finishes the wait.
+
+const TOKENS = `
+:root{
+--graft-s-1: 4px;--graft-s-2: 8px;--graft-s-3: 12px;--graft-s-4: 16px;--graft-s-5: 20px;--graft-s-6: 24px;--graft-s-8: 32px;--graft-s-10: 40px;
+--graft-font: Geist, -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
+--graft-font-body: 13.5px/1.5 var(--graft-font);
+--graft-r-sm: 8px;--graft-r-md: 10px;--graft-r-lg: 14px;--graft-r-full: 999px;
+--graft-shell: #141414;--graft-surface: #171717;--graft-surface-raised: #1f1f1f;
+--graft-hairline: rgb(255 255 255 / 7%);--graft-line: var(--graft-hairline);
+--graft-text: #f2f2f2;--graft-muted: #9b9b9b;--graft-faint: #8f8f8f;
+--graft-needs: #f5a623;--graft-error: #c98b7e;
+--graft-focus-ring: 0 0 0 2px var(--graft-shell), 0 0 0 4px color-mix(in srgb, var(--graft-needs) 70%, transparent);
+--fg-1: #f3f3f1;--fg-2: #ecebe8a3;--fg-3: #ecebe866;
+--ink-dry: #ffffff1f;--ink-wet-hi: #ffffff33;
+--fs-xs: 11.5px;--fs-sm: 12.5px;--fs-md: 13.5px;--fs-lg: 15px;--lh: 1.5;
+--fw-reg: 400;--fw-med: 500;
+--r-pill: 999px;--r-card: 12px;--r-row: 8px;--hair: 1px;
+--t-fast: 120ms;--ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+color-scheme: dark;
+}`;
+
+const STYLE = `
+*{box-sizing:border-box}
+body{margin:0;background:var(--graft-shell);color:var(--fg-1);font:var(--graft-font-body);-webkit-text-size-adjust:100%}
+header{position:sticky;top:0;background:var(--graft-shell);display:flex;flex-wrap:wrap;gap:var(--graft-s-1) var(--graft-s-3);align-items:baseline;padding:var(--graft-s-4);border-bottom:var(--hair) solid var(--graft-line);z-index:1}
+h1{font-size:var(--fs-lg);font-weight:var(--fw-med);margin:0;flex:1 1 auto}
+.meta{color:var(--fg-3);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
+#status.live{color:var(--fg-2)}
+main{padding:var(--graft-s-4) var(--graft-s-4) var(--graft-s-10);max-width:1080px;margin:0 auto}
+#list{display:grid;grid-template-columns:1fr;gap:var(--graft-s-3)}
+.card{display:grid;gap:var(--graft-s-3);background:var(--graft-surface);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-card);padding:var(--graft-s-3) var(--graft-s-4);color:var(--fg-1);font-size:var(--fs-md);line-height:var(--lh);min-width:0}
+.card-top{display:flex;flex-wrap:wrap;gap:var(--graft-s-1) var(--graft-s-2);align-items:baseline}
+.site{font-weight:var(--fw-med);overflow-wrap:anywhere}
+.chip{font-size:var(--fs-xs);font-weight:var(--fw-med);color:var(--fg-2);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-pill);padding:1px var(--graft-s-2);white-space:nowrap}
+.elapsed{margin-left:auto;color:var(--fg-3);font-size:var(--fs-xs);font-variant-numeric:tabular-nums;white-space:nowrap}
+.message{margin:0;overflow-wrap:anywhere}
+.sub{color:var(--fg-3);font-size:var(--fs-xs);overflow-wrap:anywhere}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--graft-s-2)}
+.actions button,.actions a.btn{height:30px;padding:0 var(--graft-s-3);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-row);background:transparent;color:var(--fg-1);font:inherit;font-weight:var(--fw-med);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;transition:border-color var(--t-fast) var(--ease)}
+.actions button:hover:not(:disabled),.actions a.btn:hover{border-color:var(--ink-wet-hi)}
+.actions .approve{color:var(--graft-needs)}
+.actions .cancel{border-color:transparent;color:var(--fg-3);font-weight:var(--fw-reg)}
+.actions button:disabled{opacity:.5;cursor:default}
+.actions button:focus-visible,.actions a.btn:focus-visible{outline:none;box-shadow:var(--graft-focus-ring)}
+.err{color:var(--graft-error);font-size:var(--fs-sm)}
+.empty{text-align:center;color:var(--fg-3);padding:var(--graft-s-8) var(--graft-s-4);font-size:var(--fs-sm)}
+.empty strong{display:block;color:var(--fg-1);font-size:var(--fs-lg);font-weight:var(--fw-med);margin-bottom:var(--graft-s-1)}
+[hidden]{display:none!important}
+@media (pointer:coarse){.actions button,.actions a.btn{min-height:44px}}
+@media (min-width:760px){#list{grid-template-columns:1fr 1fr}header{padding:var(--graft-s-4) var(--graft-s-6)}main{padding:var(--graft-s-6)}}
+@media (min-width:1080px){#list{grid-template-columns:1fr 1fr 1fr}}
+`;
+
+const SCRIPT = `
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.hash.slice(1));
+const token = params.get("token") || params.get("t") || new URLSearchParams(location.search).get("t") || "";
+if (token) history.replaceState(null, "", location.pathname);
+function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
+function elapsedText(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return "waiting just now";
+  const m = Math.floor(s / 60);
+  if (m < 60) return "waiting " + m + "m";
+  const h = Math.floor(m / 60);
+  return m % 60 ? "waiting " + h + "h " + (m % 60) + "m" : "waiting " + h + "h";
+}
+function act(id, action, card) {
+  const buttons = card.querySelectorAll("button");
+  buttons.forEach((b) => { b.disabled = true; });
+  const note = card.querySelector(".err");
+  if (note) note.textContent = "";
+  fetch("/approvals/action", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-graft-approvals-token": token },
+    body: JSON.stringify({ id, action }),
+  }).then(async (res) => {
+    const body = await res.json().catch(() => ({}));
+    if (action === "handback" && body.viewerUrl) window.open(body.viewerUrl, "_blank", "noopener");
+    if (!res.ok) throw new Error(body.error || ("request failed (" + res.status + ")"));
+    if (action === "handback") {
+      buttons.forEach((b) => { b.disabled = false; });
+      const sub = card.querySelector(".sub");
+      if (sub) sub.textContent = (sub.textContent ? sub.textContent + " · " : "") + "handed back to you in its tab";
+      return;
+    }
+    card.remove();
+    renderCount();
+  }).catch((e) => {
+    buttons.forEach((b) => { b.disabled = false; });
+    if (note) note.textContent = String(e.message || e);
+  });
+}
+function renderCount() {
+  const n = document.querySelectorAll("#list .card").length;
+  $("count").textContent = n === 1 ? "1 waiting" : n + " waiting";
+  $("empty").hidden = n > 0;
+}
+function render(entries) {
+  const list = $("list");
+  list.replaceChildren();
+  for (const e of entries) {
+    const card = el("article", undefined, "card");
+    const top = el("div", undefined, "card-top");
+    top.append(el("span", e.site || "unknown site", "site"), el("span", e.kindLabel || "Hand-off", "chip"));
+    top.append(el("span", elapsedText(e.elapsedMs || 0), "elapsed"));
+    card.append(top);
+    card.append(el("p", e.message || "Graft needs you in this tab.", "message"));
+    const details = [e.routineTitle ? "routine " + e.routineTitle : "", e.url || "", "tab " + e.tabId].filter(Boolean);
+    card.append(el("div", details.join(" · "), "sub"));
+    card.append(el("div", undefined, "err"));
+    const actions = el("div", undefined, "actions");
+    const approve = el("button", "Approve", "approve"); approve.type = "button";
+    approve.addEventListener("click", () => act(e.id, "approve", card));
+    actions.append(approve);
+    if (e.viewerUrl) {
+      const view = el("a", "Open viewer", "btn"); view.href = e.viewerUrl; view.target = "_blank"; view.rel = "noopener";
+      actions.append(view);
+    } else {
+      const back = el("button", "Hand Back"); back.type = "button";
+      back.addEventListener("click", () => act(e.id, "handback", card));
+      actions.append(back);
+    }
+    const cancel = el("button", "Cancel", "cancel"); cancel.type = "button";
+    cancel.addEventListener("click", () => act(e.id, "cancel", card));
+    actions.append(cancel);
+    card.append(actions);
+    list.append(card);
+  }
+  $("empty").hidden = entries.length > 0;
+  $("count").textContent = entries.length === 1 ? "1 waiting" : entries.length + " waiting";
+}
+const source = new EventSource("/approvals/events?t=" + encodeURIComponent(token));
+source.addEventListener("open", () => { $("status").textContent = "live"; $("status").className = "live"; });
+source.addEventListener("error", () => { $("status").textContent = "reconnecting"; $("status").className = ""; });
+source.addEventListener("snapshot", (e) => { try { render(JSON.parse(e.data).entries || []); } catch { /* keep last list */ } });
+fetch("/approvals/state?t=" + encodeURIComponent(token), { headers: { "x-graft-approvals-token": token } })
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error("approvals state (" + r.status + ")"))))
+  .then((s) => render(s.entries || []))
+  .catch((e) => { const n = $("loaderr"); n.hidden = false; n.textContent = String(e.message || e) + " — reopen the approvals link from Graft."; });
+`;
+
+export function approvalsHtml(): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waiting on you · Graft approvals</title><style>${TOKENS}${STYLE}</style></head>
+<body><header><h1>Waiting on you</h1><span class="meta" id="status">connecting</span>
+<span class="meta" id="count">…</span></header>
+<main><p class="err" id="loaderr" hidden></p>
+<div id="list" role="list" aria-label="Tabs waiting on you"></div>
+<div class="empty" id="empty" hidden><strong>Nothing is waiting on you</strong>
+Every paused tab will appear here with what it needs.</div></main>
+<script>${SCRIPT}</script></body></html>`;
+}
