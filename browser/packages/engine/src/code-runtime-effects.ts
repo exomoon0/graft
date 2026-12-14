@@ -93,13 +93,16 @@ function secretEffects(host: EffectHost): Effect<Cell>[] {
       tab: inner("signIn"),
       run: async (cell, value, tabId = 0) => {
         void notePreviewActivity(cell.run.chatId, tabId);
-        const { account, method, challenge } = value.signIn as {
+        const { account, method, challenge, bringToFront } = value.signIn as {
           account?: unknown;
           method?: unknown;
           challenge?: unknown;
+          bringToFront?: unknown;
         };
-        const result = await signInToPage(tabId, { account, method, challenge }, (ask) =>
-          host.callCore(cell, ask),
+        const result = await signInToPage(
+          tabId,
+          { account, method, challenge, bringToFront },
+          (ask) => host.callCore(cell, ask),
         );
         if (result.signedIn === true) {
           cell.steps.push({
@@ -381,7 +384,14 @@ function browserEffects(host: EffectHost): Effect<Cell>[] {
       name: "tab.front",
       match: named("tabs", "front"),
       // Background mode holds a normal run's bringToFront back; Work in front still fronts.
-      run: async (_, value) => bringTabToFront(value, undefined, await currentFocusPolicy()),
+      // Only an explicit {bringToFront: true} from the caller fronts past the hold: the one
+      // sanctioned focus-steal, for sign-in / password-manager autofill, never implied.
+      run: async (_, value) =>
+        bringTabToFront(
+          value,
+          undefined,
+          await currentFocusPolicy(value.bringToFront === true ? { explicitForeground: true } : {}),
+        ),
     },
     {
       name: "browser.settings",

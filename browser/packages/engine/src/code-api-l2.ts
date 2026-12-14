@@ -67,7 +67,7 @@ var human = Object.freeze({
       ...(options.start === true ? {start: true} : {}), ...(options.wait === true ? {wait: true} : {}),
     });
   },
-  signIn: (options = {}) => bu.signIn(__l2Pass(options, options.account ? {account: options.account} : {})),
+  signIn: (options = {}) => bu.signIn(__l2Pass(options, {...(options.account ? {account: options.account} : {}), ...(options.bringToFront === true ? {bringToFront: true} : {})})),
   fillProfile: (options = {}) => bu.fillProfile(__l2Pass(options, Array.isArray(options.fields) ? {fields: options.fields} : {})),
   fillCode: (options = {}) => bu.fillCode(__l2Pass(options, options.waitMs ? {waitMs: options.waitMs} : {})),
 });

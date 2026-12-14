@@ -36,6 +36,8 @@ import {
   authErrorShown,
   type SubmitMark,
 } from "./native-browser-signin-find.js";
+import { bringTabToFront } from "./code-tab-front.js";
+import { currentFocusPolicy } from "./engine-config.js";
 
 // bu.signIn(): sign in to the page the agent is on with the login Chrome saved
 // (accounts the agent made or the user granted it, kept in the OS keychain). The machine looks
@@ -53,6 +55,8 @@ export interface SignInResult {
   method?: AuthMethod;
   /** For NEEDS_CODE: the second-step method the user picked on this site before. */
   challengeMethod?: string;
+  /** With {bringToFront: true}: the tab's visibilityState before the opt-in switch to front. */
+  previousVisibilityState?: string;
   /** A one-touch check was clicked once on the way: whether it let the form through. */
   check?: OneTouchOutcome;
   /** Why it stopped short: the agent decides what to do next (often bu.handoff). */
@@ -113,13 +117,15 @@ interface Attempt {
   account?: string | undefined;
   /** Set once the one-touch check got its one click: never a second. */
   check?: OneTouchOutcome;
+  /** The caller already fronted this tab with {bringToFront: true}: Chrome's path must not front it again. */
+  fronted?: boolean;
 }
 const MAX_STAGES = 4;
 const APPROVE_WAIT_MS = 60_000;
 
 export async function signInToPage(
   tabId: number,
-  options: { account?: unknown; method?: unknown; challenge?: unknown },
+  options: { account?: unknown; method?: unknown; challenge?: unknown; bringToFront?: unknown },
   ask: Ask,
 ): Promise<SignInResult> {
   try {
@@ -133,7 +139,7 @@ export async function signInToPage(
 
 async function signInOnce(
   tabId: number,
-  options: { account?: unknown; method?: unknown },
+  options: { account?: unknown; method?: unknown; bringToFront?: unknown },
   ask: Ask,
 ): Promise<SignInResult> {
   const tab = await chrome.tabs.get(tabId);
@@ -141,11 +147,28 @@ async function signInOnce(
   const site = siteOf(url);
   if (!site) throw new Error("INVALID_TARGET: sign-in needs an http(s) page");
   const account = typeof options.account === "string" ? options.account : undefined;
+  // Opt-in only: {bringToFront: true} shows the tab first and leaves it there for the
+  // sign-in. Third-party password managers skip hidden tabs (visibilityState 'hidden'),
+  // so without this the tab stays in the background and no manager offers autofill.
+  // Absent or false, nothing here activates the tab: the sign-in runs exactly as before.
+  let fronted = false;
+  let previousVisibilityState: string | undefined;
+  if (options.bringToFront === true) {
+    const front = await bringTabToFront(
+      { target: { tabId }, bringToFront: true },
+      undefined,
+      await currentFocusPolicy({ explicitForeground: true }),
+    ).catch(() => undefined);
+    fronted = front?.active === true;
+    previousVisibilityState = front?.previousVisibilityState;
+  }
+  const seen = <T extends SignInResult>(result: T): T =>
+    previousVisibilityState ? { ...result, previousVisibilityState } : result;
   // The site's saved method first: a passwordless site never hunts for a password field.
   const method = chooseMethod(await savedMethods(ask, url), account, options.method);
   if (method && method.authMethod !== "password") {
     const done = await signInByMethod(tabId, method, { site, url, ask });
-    if (done) return done;
+    if (done) return seen(done);
   }
   // Texts already in Google Messages before signing in, so only a code sent now counts.
   const inbox: Inbox = { since: Date.now(), before: await messagesSnapshot() };
@@ -153,19 +176,21 @@ async function signInOnce(
     LoginAnswer | undefined;
   const chosen = pickLogin(site, answer, account);
   if (!("login" in chosen))
-    return CHROME_FALLBACK.has(chosen.reason)
-      ? signInWithChrome(tabId, { ask, url, inbox, account }, chosen)
-      : chosen;
+    return seen(
+      CHROME_FALLBACK.has(chosen.reason)
+        ? await signInWithChrome(tabId, { ask, url, inbox, account, fronted }, chosen)
+        : chosen,
+    );
   const { login, provider } = chosen;
   const base = { site, provider, account: login.username || login.name };
   const scripts = await prepareSignIn(tabId, url);
   if (scripts)
-    return { ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") };
+    return seen({ ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") });
   rememberSecrets([login.password]);
   markVaultFill(tabId);
   const result = await fill(tabId, { login, ask, url, inbox, account }, base);
   if (result.signedIn) await finishSignIn(tabId);
-  return result;
+  return seen(result);
 }
 
 /** No agent login for the site: Chrome's own saved passwords get a turn. */
@@ -181,7 +206,11 @@ async function signInWithChrome(
   if (scripts)
     return { ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") };
   markVaultFill(tabId);
-  const result = await inFront(tabId, () => fill(tabId, attempt, base));
+  // Already fronted by the caller's {bringToFront: true}: fronting again would be a second
+  // activation of the same tab, so the fill just runs where the tab already is.
+  const result = attempt.fronted
+    ? await fill(tabId, attempt, base)
+    : await inFront(tabId, () => fill(tabId, attempt, base));
   if (result.reason === "NO_SAVED_LOGIN")
     // No saved login for the site: answer as before.
     return {

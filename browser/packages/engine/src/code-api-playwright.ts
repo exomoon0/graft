@@ -561,7 +561,9 @@ function __extendPage(target, base) {
     hoverSelector: (selector) => css(selector).first().hover(),
     waitForSelector: (selector, options = {}) => base.locator(selector).first().waitFor({state: options.state, timeout: options.timeout ?? options.timeoutMs ?? 5000}),
     // Shows this tab to the person: unfolds its tab group, activates it, focuses its window.
-    bringToFront: () => __call({tabs:'front', target}),
+    // In background mode a plain call is held back; {bringToFront: true} is the explicit
+    // opt-in for a sign-in or password-manager step, the only sanctioned focus-steal.
+    bringToFront: (options = {}) => __call({tabs:'front', target, ...(options && options.bringToFront === true ? {bringToFront:true} : {})}),
     selectOption: (selector, value) => css(selector).first().selectOption(value),
     // Playwright's frame locator: the engine reaches into frames itself, so this scopes nothing.
     frameLocator: (selector) => __frameLocator(target, selector),

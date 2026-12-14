@@ -24,8 +24,8 @@ export const EFFECTS = [
   },
   {
     name: "secret.signIn",
-    call: "bu.signIn({account?, method?}) / bu.signInWithGoogle({account?})",
-    does: "signs in with Chrome's own saved login and a one-time code from the user's webmail, by the site's method (password, email code or link, Google, phone hand-off), clicking a one-touch check once; the model never sees the password",
+    call: "bu.signIn({account?, method?, bringToFront?}) / bu.signInWithGoogle({account?})",
+    does: "signs in with Chrome's own saved login and a one-time code from the user's webmail, by the site's method (password, email code or link, Google, phone hand-off), clicking a one-touch check once; the model never sees the password; {bringToFront: true} is the only opt-in that shows its tab first (password managers skip hidden tabs), and without it the sign-in never activates its tab on the normal path",
     needs: ["tab"],
     errors: ["SIGNED_OUT", "PROTECTED_UI"],
   },
@@ -250,8 +250,8 @@ export const EFFECTS = [
   },
   {
     name: "tab.front",
-    call: "page.bringToFront()",
-    does: "shows a tab: opens its folded agent group, makes it active and focuses its window (in background mode a normal run's request is held back with heldInBackground: true instead of stealing focus)",
+    call: "page.bringToFront({bringToFront?})",
+    does: "shows a tab: opens its folded agent group, makes it active and focuses its window (in background mode a normal run's request is held back with heldInBackground: true instead of stealing focus, unless the caller passes {bringToFront: true} for a sign-in or password-manager step; the result names the previous visibilityState when readable)",
     needs: [],
     errors: ["INVALID_TARGET", "TARGET_LOST"],
   },

@@ -34,6 +34,18 @@ mailed code), `magic-link` (it opens the mailed link), `google` (it clicks the s
 Google button and answers Google's chooser and consent with the Google account this Chrome profile
 is signed into; no password) or `phone-only` (reason `PHONE_ONLY`: hand off with `kind: 'auth'`).
 `await bu.signInWithGoogle({account?})` is the same as `bu.signIn({method: 'google'})`.
+
+**Password-manager autofill needs a visible tab.** Third-party password managers (Proton
+Pass, 1Password, Bitwarden) deliberately skip background tabs (`visibilityState`
+`hidden`), even with the vault unlocked, so they never offer autofill there. For a sign-in
+that depends on one, pass the explicit opt-in: `await bu.signIn({ bringToFront: true })`
+shows the tab first and leaves it there for the sign-in, returning
+`previousVisibilityState` when it could be read. `page.bringToFront({ bringToFront: true })`
+is the same opt-in on its own. It is the one sanctioned focus-steal and belongs only to
+sign-in, password-manager autofill and human hand-off flows: without the option, sign-in
+runs exactly as before and never activates its tab on the normal path, a plain
+`page.bringToFront()` is held back in background mode, and reads, opens, detections,
+watchers and follows never front a tab.
 `GOOGLE_SIGN_IN_NEEDED` means this profile is not signed into Google: hand off. A one-touch check
 (Cloudflare Turnstile or a reCAPTCHA checkbox) holding the form back gets exactly one human-like
 click inside `bu.signIn()` and one more submit (`check: 'passed'|'waiting'|'puzzle'` says how it

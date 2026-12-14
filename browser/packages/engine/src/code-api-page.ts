@@ -657,7 +657,7 @@ var bu = Object.freeze({
   signIn: async (options = {}) => {
     var target = options.target || __lastTarget;
     if (!target) throw Error('Use bu.use(attachedTarget) or browser.page(target) first');
-    var result = await __call({signIn: {target, ...(options.account ? {account: String(options.account)} : {}), ...(options.method ? {method: String(options.method)} : {}), ...(options.challenge ? {challenge: String(options.challenge)} : {})}});
+    var result = await __call({signIn: {target, ...(options.account ? {account: String(options.account)} : {}), ...(options.method ? {method: String(options.method)} : {}), ...(options.challenge ? {challenge: String(options.challenge)} : {}), ...(options.bringToFront === true ? {bringToFront: true} : {})}});
     __states.delete(__key(target));
     return result;
   },

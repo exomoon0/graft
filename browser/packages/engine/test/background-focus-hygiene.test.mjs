@@ -266,6 +266,51 @@ test("background mode holds page.bringToFront back without a switch or a banner"
   assert.deepEqual(notices, []);
 });
 
+test("the sign-in opt-in fronts exactly once, and only with {bringToFront: true}", async () => {
+  const frontApi = () => {
+    const calls = [];
+    return {
+      calls,
+      api: {
+        tabs: {
+          get: async (id) => tabInfo(id),
+          update: async (id, change) => calls.push(["tab", id, change]),
+        },
+        tabGroups: { get: async () => undefined, update: async () => undefined },
+        windows: { update: async (id, change) => calls.push(["window", id, change]) },
+      },
+    };
+  };
+  // Absent or false: background mode holds it, zero activation, zero window focus.
+  for (const request of [
+    { target: { tabId: 42 } },
+    { target: { tabId: 42 }, bringToFront: false },
+  ]) {
+    const { calls, api } = frontApi();
+    const held = await bringTabToFront(request, api, {
+      backgroundMode: true,
+      agentInFront: false,
+    });
+    assert.equal(held.heldInBackground, true, JSON.stringify(request));
+    assert.deepEqual(calls, [], JSON.stringify(request));
+    assert.deepEqual(notices, [], JSON.stringify(request));
+  }
+  // {bringToFront: true}: the one sanctioned steal (sign-in / password-manager autofill),
+  // exactly one tab activation and one window focus, and the banner still paints first.
+  const { calls, api } = frontApi();
+  const opted = await bringTabToFront({ target: { tabId: 42 }, bringToFront: true }, api, {
+    backgroundMode: true,
+    agentInFront: false,
+  });
+  assert.equal(opted.active, true);
+  assert.deepEqual(calls, [
+    ["tab", 42, { active: true }],
+    ["window", 3, { focused: true }],
+  ]);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /^Graft is switching this tab to front because you asked to see it\.$/);
+});
+
 test("an explicit foreground switch fronts and says why", async () => {
   const calls = [];
   const api = {
