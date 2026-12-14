@@ -19,7 +19,7 @@ import { SetupReadinessSettings, setupReadinessCards } from "./setup-readiness.j
 import { platformName } from "./platform.js";
 import { ActionRow, MenuRow, SettingsGroup, SwitchRow, ValueRow } from "./settings-list.js";
 
-// Two of Manage's four tabs live here. Browser & Privacy is everything about how Graft runs in
+// Two of Manage's tabs live here. Browser & Privacy is everything about how Graft runs in
 // this browser (appearance, agent tabs, site customizations, permissions, privacy). Setup /
 // Health is setup readiness and the helper, collapsed to one status row while healthy. Provider
 // sign-ins and API keys have their own top-level tab (ModelAccounts), and My Details folds into

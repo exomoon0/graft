@@ -6,6 +6,7 @@ import { SitesPage } from "./management-site-page.js";
 import { ResourcesPanel } from "./management-resources.js";
 import { CapabilitiesPanel } from "./management-capabilities.js";
 import { BrowserPrivacySettings, SetupHealthSettings } from "./management-settings.js";
+import { RoutinesPanel } from "./management-routines.js";
 import { usePageTitle } from "./page-title.js";
 
 export type { ManagementSurfaceProps } from "./management-surface-props.js";
@@ -21,6 +22,7 @@ export function ManagementSurface(props: ManagementSurfaceProps): ReactElement {
     capabilities: "CLIs & MCP servers",
     browser: "Browser & Privacy",
     health: "Setup / Health",
+    routines: "Watchers & Routines",
   };
   usePageTitle(titles[props.section], props.subsection !== true);
   const sub = props.subsection === true;
@@ -39,12 +41,18 @@ export function ManagementSurface(props: ManagementSurfaceProps): ReactElement {
           {props.error}
         </p>
       )}
-      {props.section === "skills" && <AbilitiesPanel {...props} />}
-      {props.section === "sites" && <SitesPage {...props} />}
-      {props.section === "resources" && <ResourcesPanel {...props} />}
-      {props.section === "capabilities" && <CapabilitiesPanel {...props} />}
-      {props.section === "browser" && <BrowserPrivacySettings {...props} />}
-      {props.section === "health" && <SetupHealthSettings {...props} />}
+      <SectionBody {...props} />
     </section>
   );
+}
+
+function SectionBody(props: ManagementSurfaceProps): ReactElement | null {
+  if (props.section === "skills") return <AbilitiesPanel {...props} />;
+  if (props.section === "sites") return <SitesPage {...props} />;
+  if (props.section === "resources") return <ResourcesPanel {...props} />;
+  if (props.section === "capabilities") return <CapabilitiesPanel {...props} />;
+  if (props.section === "browser") return <BrowserPrivacySettings {...props} />;
+  if (props.section === "health") return <SetupHealthSettings {...props} />;
+  if (props.section === "routines") return <RoutinesPanel {...props} />;
+  return null;
 }

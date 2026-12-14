@@ -107,7 +107,7 @@ test("Manage hash routes and nav order", () => {
   assert.deepEqual(parseHashRoute(""), { page: "", host: "" });
   assert.deepEqual(
     MANAGE_NAV.map((item) => item.label),
-    ["Providers & API Keys", "Browser & Privacy", "Sites", "Setup / Health"],
+    ["Providers & API Keys", "Browser & Privacy", "Sites", "Watchers & Routines", "Setup / Health"],
   );
 });
 

@@ -201,6 +201,7 @@ function ManagePage({
   if (view === "chats" || view === "activity")
     return <ChatsPage view={view} props={props} activity={activity} onView={onView} />;
   if (view === "sites") return <Management props={props} section="sites" />;
+  if (view === "routines") return <Management props={props} section="routines" />;
   if (view === "providers") return <ProvidersPage props={props} />;
   if (view === "health") return <HealthPage props={props} />;
   return <BrowserPage props={props} />;

@@ -1,5 +1,5 @@
 export type ManagementSection =
-  "sites" | "skills" | "resources" | "capabilities" | "browser" | "health";
+  "sites" | "skills" | "resources" | "capabilities" | "browser" | "health" | "routines";
 export type ManagementActionName =
   | "create_routine"
   | "automation_create"
