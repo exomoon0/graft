@@ -364,6 +364,8 @@ function __extendPageControls(target, base) {
       directory: (options = {}) => __controlsList(target, {...(typeof options === 'string' ? {query: options} : options), actions: true}),
     }),
     batch: (steps, options = {}) => __batch(target, steps, options),
+    // Typed forms in one call: [{selector, id, name, action, method, fields: [{name, label, labelSource, type, currentValue, options, checked, required, placeholder, group}], submit: {text, name, type, tag, disabled} | null}]. Visible, enabled forms and fields only (open shadow roots included); {hidden, disabled} include the rest flagged, {selector|id|name} picks one form. Distinct from page.forms(), which returns JSON Schema.
+    form: (options = {}) => __formListPage(target, options || {}),
     fillForm: (values, options = {}) => __fillForm(target, values, options),
     // The same as bu.signIn/fillProfile/fillCode, aimed at this tab.
     signIn: (options = {}) => bu.signIn({...options, target}),

@@ -10,9 +10,25 @@ Use the site's own search, filters and sort (or its filter URL once seen). Autoc
 type, wait for the suggestion list, then click the matching option; read each field's value back
 before the next.
 
-A whole form is one call: `await page.fillForm({Email: 'a@b.c', Country: 'India', 'I agree': true},
-{submit: 'Continue', expect: 'Thank you'})`; each key is a field's label and the field picks fill,
-select or check (an autocomplete is typed into, then its matching option clicked). A form that
+First read the form itself: `await page.form()` returns every visible, enabled form as typed
+fields — `{selector, id, name, action, method, fields: [{name, label, labelSource, type,
+currentValue, options, checked, required, placeholder, group}], submit: {text, type, disabled}}`
+— with any fields outside a `<form>` grouped in one entry (`selector: null`). Labels come from
+`aria-labelledby`, then `aria-label`, then an associated or wrapping `<label>`, then placeholder,
+title and name; open shadow roots are included, hidden and disabled forms and fields are not
+(`{hidden: true, disabled: true}` lists them flagged). A whole form is then one call:
+`await page.fillForm({Email: 'a@b.c', Country: 'India', 'I agree': true},
+{submit: 'Continue', expect: 'Thank you'})`. Each key matches a field by name first, then by
+normalized label or placeholder (case, spacing and `_`/`-` ignored; a radio group takes an
+option's value or label, so `plan: 'pro'` picks that radio). A key matching several fields fails
+`FORM_FIELD_AMBIGUOUS` before anything is filled — use a name or a more specific label, or
+`{exact: true}`. The field picks fill, select or check (an autocomplete is typed into, then its
+matching option clicked), and each field is scrolled into view before it is filled. `submit` is a
+button name, or `true` for the form's own submit control from `page.form()` (a disabled one fails
+`FORM_SUBMIT_DISABLED`). That click runs a ladder: if it changes nothing — same URL, same DOM
+fingerprint and no new request within 1.5 s — the control's centre gets one coordinate pointer
+click, and if that also changes nothing the call fails `FORM_SUBMIT_NO_RESPONSE` instead of
+claiming success; a submit that already worked is never sent twice. A form that
 scores typing speed (a strict anti-bot wall): `page.fill(field, value, {pace: 'human'})` types real
 keystrokes at about 130 words a minute, with natural pauses at spaces and punctuation. `page.controls.inspect()` gives every field's state; `page.batch(steps)` mixes
 any steps in one call (`help("forms")`). Fields about the
