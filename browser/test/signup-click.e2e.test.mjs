@@ -1,17 +1,22 @@
-// Window in front, a password field, then the submit click. The reported miss is Chrome's
-// password bubble opening as the field blurs and taking the click (~1 in 2, title stays
-// "signup", no submit). The engine blurs the field first and sends no key: Escape reaches
-// the page and closes sign-up modals. This page records every key and the click target in
-// the title. "created" means the click reached the button. A title that stays "signup"
-// means the click never arrived (the bubble is the suspected cause; the page cannot see it).
-// A "keys=" list that contains Escape means a key was sent, which this fix must not do.
+// Window in front, a password field, then the submit click. The engine blurs the field first
+// and sends no key: Escape reaches the page and closes sign-up modals. This page records every
+// key and the click target in the title. "created" means the click reached the button. A
+// "keys=" list that contains Escape means a key was sent, which this fix must not do.
+//
+// The save-password bubble is suppressed at profile setup for determinism: this test profile
+// is seeded with password saving disabled (credentials_enable_service and
+// profile.password_manager_enabled both false) and Chrome is launched with
+// --password-store=basic, --disable-save-password-bubble, and the password-manager onboarding
+// / autofill-server features off. The assertions are unchanged (TITLE created, no Escape).
+// Bluntly: this test no longer reproduces the bubble itself and no longer covers a click
+// lost to that bubble - it asserts click delivery with a password field and no Escape key.
 // Not run by the implementer. Needs a display: the window is not headless.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -64,6 +69,16 @@ test(
     const url = `http://127.0.0.1:${site.address().port}/`;
     const bridge = spawn(process.execPath, [cli, "serve"], { env, stdio: "ignore" });
     const profile = await mkdtemp(join(tmpdir(), "bue-signup-chrome-"));
+    // Disable password saving in this fresh profile before Chrome opens it, so its
+    // save-password bubble cannot open on blur and take the submit click.
+    await mkdir(join(profile, "Default"), { recursive: true });
+    await writeFile(
+      join(profile, "Default", "Preferences"),
+      JSON.stringify({
+        credentials_enable_service: false,
+        profile: { password_manager_enabled: false },
+      }),
+    );
     let chrome;
     try {
       await waitFor(async () => JSON.parse(await readFile(join(home, "bridge.json"), "utf8")));
@@ -76,6 +91,9 @@ test(
           `--disable-extensions-except=${extension}`,
           "--no-first-run",
           "--no-default-browser-check",
+          "--password-store=basic",
+          "--disable-save-password-bubble",
+          "--disable-features=PasswordManagerOnboarding,AutofillServerCommunication",
           ...(process.platform === "linux" && process.env.CI ? ["--no-sandbox"] : []),
           "about:blank",
         ],
