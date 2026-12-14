@@ -21,6 +21,7 @@
   "evaluate-timeout.e2e.test.mjs": 10.7,
   "file-input-click.e2e.test.mjs": 15.3,
   "fill-speed.e2e.test.mjs": 11.2,
+  "form-extract-fill.e2e.test.mjs": 15,
   "frame-input.e2e.test.mjs": 9.9,
   "harvest.e2e.test.mjs": 3,
   "hold.e2e.test.mjs": 4.7,
