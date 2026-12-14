@@ -13,6 +13,7 @@ import { install } from "./install.js";
 import { applyChromeFlags, defaultFlagEnv, undoChromeFlags, type FlagEnv } from "./chrome-flags.js";
 import { login, modelLoginStatus } from "./model-login-cmd.js";
 import { setupPrompts, terminalAsk } from "./setup-prompts.js";
+import { firstRunSmoke, mcpRegistrationLines } from "./setup-smoke.js";
 
 // `graft setup` installs the shim and the skill, then guides the user through the only manual step:
 // loading the unpacked extension in Chrome. The script opens chrome://extensions, copies the folder
@@ -110,6 +111,10 @@ async function finishSetup(
   // Chats need a model; say how to connect one instead of letting the first chat fail.
   if (!interactive && (await connectedModels().catch(() => undefined)) === 0)
     say("Next: connect an AI model with `graft login` (or Providers & API Keys in Graft).");
+  // The whoa check, last because it needs the finished install: one real background-tab read.
+  // Skippable with --no-smoke and never fatal -- a failed check is a warning, setup stays done.
+  if (!has(args, "no-smoke")) await firstRunSmoke(host, say);
+  for (const line of mcpRegistrationLines()) say(line);
 }
 
 async function doctor(host: DaemonHost): Promise<number> {
@@ -213,12 +218,15 @@ export function setupCommands(host: DaemonHost): Command[] {
       name: "setup",
       group: "Browser",
       summary: "finish setup by loading the Graft extension in Chrome",
-      help: `Usage: graft setup [--connect-agents] [--again] [--yes] [--no-wait] [--quiet-bar] [--undo-flags]
+      help: `Usage: graft setup [--connect-agents] [--again] [--yes] [--no-wait] [--no-smoke] [--quiet-bar] [--undo-flags]
 
 Installs the graft command and the Graft skill, opens chrome://extensions, puts the extension
 folder on your clipboard, prints the three clicks and waits until Graft connects. No Chrome
 flags are needed. --again repeats any missing install step (native host, service, extension).
 --no-wait prints the clicks without waiting; --yes is the short, non-interactive wait for CI.
+When a browser is connected it ends with a first-run check -- one real read in a hidden
+background tab, timed -- and copy-paste MCP lines for other agents. --no-smoke skips that read;
+a failed read warns but never fails setup.
 On a terminal it then offers three opt-ins, each off unless you say yes: Chrome launch flags,
 adding Graft's MCP server to your coding agents' configs, model sign-in. Graft never edits another
 agent's config without that yes or --connect-agents.

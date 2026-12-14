@@ -1,7 +1,4 @@
 import { chatLine, routineLine, withLiveStatus, type ListedChat } from "./list-lines.js";
-import { execFileSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import { COMMANDS as BROWSERKIT_COMMANDS } from "browserkit/dist/commands/index.js";
 import { flag, has, type Args } from "browserkit/dist/args.js";
@@ -34,7 +31,7 @@ import { rollbackCommand } from "./rollback.js";
 import { reCommand } from "./re-cmd.js";
 import { listTools, runTool } from "./tools.js";
 import { abilitiesCommand } from "./abilities-cmd.js";
-import { probeDaemonActivity, runUpdateWhenIdle } from "./update-idle.js";
+import { updateGraft } from "./update-flow.js";
 import { recordCommand } from "./record-cmd.js";
 import { pdfCommand } from "./pdf-cmd.js";
 import { otpCommand } from "./otp-cmd.js";
@@ -686,12 +683,14 @@ connect({browserURL: url}). Tabs opened through the endpoint close when the clie
     summary: "update Graft, rebuild, and set everything up again",
     help: `Usage: graft update
 
-Waits until no chat, ability, or routine is running, then runs scripts/setup.mjs in this checkout
-after pulling it (fast-forward only). A chat that is still working is left running; Ctrl+C stops
-only the update. If Graft is not running, the update starts at once. Setup pulls and builds
-browserkit, rebuilds Graft, updates the native host and waits for the extension to reconnect
-(reload it in chrome://extensions).`,
-    run: () => updateGraft(),
+Waits until no chat, ability, or routine is running, fast-forwards this checkout (a dirty tree
+stops the update untouched), rebuilds, restarts the daemon through the setup script, then runs
+graft doctor. A chat that is still working is left running; Ctrl+C stops only the update. If the
+extension folder on disk is not the daemon's new build, update opens chrome://extensions, copies
+that folder to your clipboard and prints one line telling you to click Reload on the Graft card;
+it does not report success until the extension is reloaded. A failed build stops before any
+restart.`,
+    run: () => updateGraft(host),
   });
   const abilities = BROWSERKIT_COMMANDS.find((command) => command.name === "abilities");
   if (abilities) overrides.set("abilities", abilitiesCommand(abilities));
@@ -750,29 +749,3 @@ export const CORE: ReadonlySet<string> = new Set([
 const SCOPED = new Set(["boosts", "map", "cookies"]);
 const BROWSER_NOTE =
   "--browser <name> runs it in one connected Chrome profile (a name from graft browsers).";
-
-/** graft update: wait until nothing is running, then pull and run the one-command setup again. */
-function updateGraft(): Promise<number> {
-  return runUpdateWhenIdle({
-    probe: probeDaemonActivity,
-    update: rebuildCheckout,
-    write: (line) => process.stdout.write(line),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  });
-}
-
-function rebuildCheckout(): number {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-  const git = (args: string[]): string =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  if (git(["status", "--porcelain"])) {
-    process.stdout.write(`Local changes in ${root}; commit or stash them first.\n`);
-    return 1;
-  }
-  git(["pull", "--ff-only"]);
-  execFileSync(process.execPath, [join(root, "scripts", "setup.mjs"), "--no-agents"], {
-    cwd: root,
-    stdio: "inherit",
-  });
-  return 0;
-}

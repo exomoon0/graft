@@ -15,7 +15,7 @@ graft call shop.example search '{"q":"iphone 16"}'
 graft heal shop.example --repair # probe every operation for drift, sign-out or a bot wall
 ```
 
-**2. Real Chrome, real sessions, clean handoff.** A native extension in your own Chrome profile. Input is real input events, paced and curved like a person's. Interstitial checks are waited out passively. When a check or a login really needs you, Graft takes a `widgetShot` of the widget and returns a structured `humanHandoff` instead of guessing. Graft keeps no passwords of its own: a saved login is filled by Chrome's own password manager, and a one-time code or magic link is read by the **Fast OTP skill** straight from the webmail tab you are already signed in to (Gmail, Outlook or Proton) or Google Messages for web, then typed into the page. Nothing is connected or stored, and the code is never shown to the model.
+**2. Real Chrome, real sessions, clean handoff.** A native extension in your own Chrome profile. Input is real input events, paced and curved like a person's. Interstitial checks are waited out passively. When a check or a login really needs you, Graft takes a `widgetShot` of the widget and returns a structured `humanHandoff` instead of guessing. Graft keeps no passwords of its own: a saved login is filled by Chrome's own password manager, and a one-time code or magic link is read by the **Fast OTP skill** straight from the webmail tab you are already signed in to (Gmail, Outlook or Proton) or Google Messages for web, then typed into the page. Nothing is connected or stored, and the code is never shown to the model. Optionally, an unlocked local password-manager CLI can answer sign-in instead (`GRAFT_VAULT_CLI=op`, `bw` or `pass-cli`; off by default): the item is matched strictly to the tab's origin, and the secret is typed into the page by the engine — never returned to agent code, logged, or written to disk by that path.
 
 ```sh
 graft otp fill          # put the code the site just mailed into the page
@@ -28,7 +28,17 @@ graft otp link          # open the verification link from the site's own domain
 
 **5. File and diff viewer.** Click any file or diff link in chat and it opens in one reusable Viewer tab: syntax view with jump-to-line, rendered Markdown / CSV / HTML preview next to the raw source, inline diffs, copy-path, and a strip of recently opened files.
 
-**6. CLI and MCP bridge.** Everything the chat can do, a terminal or another agent can do.
+**6. Live hand-off and approvals.** When a tab needs you, `graft handoff <tabId>` opens one tab in a live viewer at a single-use link: drive it yourself while the agent pauses on that tab, then Hand Back and the agent resumes on the exact tab. `--tunnel` additionally puts that link behind an ephemeral public tunnel (share it like a password — anyone holding it can drive the tab until it is spent or expires). Every tab paused on you — sign-in, human check, go-ahead — also collects in one approvals inbox served by the daemon on loopback at `/approvals` (its link, with token, is saved as `approvals-connection.json` in Graft's data folder), where Approve or Cancel answers the waiting tab.
+
+```sh
+graft handoff 12            # live viewer for tab 12; hand it back when done
+graft handoff 12 --tunnel   # same, behind an ephemeral public tunnel link
+graft handoff list
+```
+
+**7. Forms in one call.** In browser code, `await page.form()` lists a page's visible forms as typed fields (name, label, type, current value, options, required, submit control), and `await page.fillForm({Email: "a@b.c", Country: "India"}, {submit: true})` fills them — matching by name, then label — and submits, instead of a step per field.
+
+**8. CLI and MCP bridge.** Everything the chat can do, a terminal or another agent can do.
 
 ```sh
 graft run "Find the cheapest iPhone 16 128GB on Amazon.in" --json
@@ -73,7 +83,7 @@ The installer builds Graft, installs the background service and the `graft` comm
 2. Click **Load unpacked**.
 3. Paste the folder (Ctrl+V / Cmd+V) and choose it.
 
-No Chrome flags are needed. Re-run the install command to update; your data is kept. Chrome shows a _Disable developer mode extensions_ banner for any unpacked extension; dismiss it and leave Developer mode on.
+No Chrome flags are needed. Re-run the install command to update; your data is kept. Once installed, `graft update` is the one update command: it waits for running work to finish, fast-forwards the checkout, rebuilds, restarts the daemon, then runs `graft doctor` — and if the extension folder on disk is not the new build, it opens `chrome://extensions` and tells you the one click (Reload) that finishes the update. `graft setup` ends with a first-run check (one real read in a hidden background tab, skipped with `--no-smoke`) and copy-paste MCP lines for other agents. Chrome shows a _Disable developer mode extensions_ banner for any unpacked extension; dismiss it and leave Developer mode on.
 
 - Data lives in `~/.local/share/graft` (Linux), `~/Library/Application Support/Graft` (macOS) or `%LOCALAPPDATA%\Graft` (Windows).
 - Linux: `sudo loginctl enable-linger "$USER"` keeps the service running while you are logged out (optional).
@@ -84,15 +94,16 @@ Setup also installs a Graft skill in `~/.agents/skills` and `~/.claude/skills`, 
 
 ## Measured
 
-Each release runs against our own eval suite: real tasks on local copies of real sites, graded by the final state of the page, not by asking a model how it went.
+Latest run: 14 Dec 2026, post-Wave-2 build (`2c915946`), graded by the final state of the page, not by asking a model how it went. Full method, failures and caveats in [docs/evals.md](docs/evals.md); model-free benches in [benchmarks/](benchmarks/README.md).
 
-| Suite (Nov 2026)                                                                         | Result                                   |
-| ---------------------------------------------------------------------------------------- | ---------------------------------------- |
-| Lane A: 23 everyday tasks (shopping, forms, sign-in, inboxes, watchers)                  | **18/23 (78%)**, $0.93 model cost for 23 |
-| Bot detectors: BrowserScan, CreepJS, Cloudflare, DataDome, HUMAN, Fingerprint, Sannysoft | **6 of 7 decided pass**                  |
-| First-tool choice across 115 situations (×3)                                             | 43% first call, 49% within 3 steps       |
+| Suite                                             | Result                                                                                                              |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Real-Chrome fixture eval (27 tasks)               | **19/23 decided (83%)**; 4 harness errors excluded, $1.74 model cost at list prices for the run                     |
+| Bot detectors in real Chrome (no model involved)  | CreepJS pass (headless 0%, stealth 0%); Sannysoft 20/20; Pixelscan "You're Definitely a Human", every check clear |
+| Site API vs clicking through pages (5 tasks)      | API path **0.4–2.5 s, 0 tokens**; agent clicking through pages **6.8–56.3 s**                                       |
+| Idle watchers (5 watchers armed for 10 minutes)   | **0 model tokens**; daemon 322 MB RSS at the reading (+45 MB supervisor; varies with GC)                            |
 
-Lane A failures cluster on timing-critical watcher tasks ("grab tickets the second they open"). Sannysoft fails only on WebGL, because the test machine has no GPU. Details in [docs/evals.md](docs/evals.md); model-free benches in [benchmarks/](benchmarks/README.md).
+Where a measurement could not be made, [docs/evals.md](docs/evals.md) says so instead of estimating — for this run: the BotD demo host did not resolve from either machine, and two of the five API-vs-page tasks returned different answers because the listing rotated between runs, not because either path failed to extract.
 
 ## How it works
 
@@ -133,9 +144,18 @@ browser/            engine, site API, crawl, boosts and the browser CLI; builds 
 benchmarks/         kernel, chaos, stealth and installed-host benches
 ```
 
-## Local connections
+## Threat Model & Security Boundaries
 
-The daemon listens on `127.0.0.1` only. The extension socket (`/graft/v1`) accepts a connection only when its `Origin` is this install's `chrome-extension://` id; any other origin, including a web page, gets `ORIGIN_NOT_ALLOWED`. The first message must carry a connection grant minted for that extension, delivered by the native messaging host (`com.graft.native_host`), which expires and is checked with a constant-time compare. A page cannot open the native host, mint a grant or complete the handshake. The CLI socket (`/core/v1`) accepts only clients that send no `Origin`. The grant is not a prompt: Graft never asks permission to run.
+- Graft drives your real Chrome profile and its signed-in sessions; there is no separate sandbox identity, and pages see the actions you or an agent you run take.
+- The daemon, approvals inbox and hand-off viewer listen on loopback (`127.0.0.1`) only by default; a hand-off may bind one named private address of this machine, and goes public only with the explicit `--tunnel` flag.
+- Hand-off links carry a random token that is spent by the first socket connection, expires after a short TTL (default 10 minutes, at most 60), and cannot be reused; expiry, hand-back or stop revokes it.
+- A cross-site top-level navigation carrying a valid hand-off token may load the (read-only) viewer page; state-changing requests and the socket upgrade keep strict host and cross-site refusal, so the token alone navigates but does not drive the tab.
+- The extension socket accepts only this install's own `chrome-extension://` origin plus a short-lived connection grant delivered by the native messaging host; any other origin is refused, and a web page cannot mint a grant or complete the handshake.
+- The CLI socket accepts only clients that send no `Origin`; local pages that carry a token (approvals, viewer) check it on every state-changing request.
+- Secrets are resolved on this machine and matched to the tab's real origin before any read; they are typed or filled into the page by the engine and are not returned to agent code or the model.
+- Graft keeps no passwords of its own; the optional local vault CLI bridge is off unless you name it in the environment, and the Chrome flags that hide the debugger banner or keep background timers warm are opt-in (`--quiet-bar`) and off by default.
+- Bringing a tab to the front is opt-in per call (for example sign-in with a password-manager extension); reads, watchers and hand-offs otherwise stay in background tabs and never activate the tab.
+- These boundaries cover Graft's local surfaces, not the sites you sign in to: whatever is typed into a page — by you, or by an agent holding a hand-off link — that page receives.
 
 ## License
 
