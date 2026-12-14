@@ -1,5 +1,7 @@
-// The hand-off viewer page: one frame image, pointer/touch/keyboard capture, a status line
-// and the Hand Back button. No external scripts, styles or fonts, and no stored credentials:
+// The hand-off viewer page: the live cast fills the whole tab edge-to-edge, with one small
+// floating pill (connection dot, status word, Hand Back) that collapses to just the dot.
+// Pointer/touch/keyboard capture maps clicks through the painted image rect (see below).
+// No external scripts, styles or fonts, and no stored credentials:
 // the one-time token stays in this page's URL path and is spent by the socket upgrade below.
 // Styling carries Graft's own design tokens by name and value from packages/ui/src/tokens.css
 // (the final material block: type, spacing, radii, neutrals, accent and needs-you colours),
@@ -14,7 +16,7 @@ const STYLE = `
 :root{color-scheme:dark;
 --graft-font:Geist,-apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",sans-serif;
 --graft-font-body:13.5px/1.5 var(--graft-font);
---graft-s-2:8px;--graft-s-3:12px;--graft-s-4:16px;
+--graft-s-1:4px;--graft-s-2:8px;--graft-s-3:12px;--graft-s-4:16px;
 --graft-fs-sm:12px;--graft-fs-lg:16px;
 --graft-r-sm:8px;--graft-r-lg:14px;
 --graft-shell:#141414;--graft-canvas:var(--graft-shell);
@@ -23,58 +25,94 @@ const STYLE = `
 --graft-line:rgb(255 255 255 / 7%);
 --graft-accent:#f2f2f2;--graft-accent-ink:var(--graft-shell);
 --graft-needs:#f5a623;
+--graft-r-full:999px;
+--graft-elev-2:0 1px 0 rgb(255 255 255 / 5%) inset,0 8px 24px rgb(0 0 0 / 35%);
+--ink-glass-blur:saturate(140%) blur(18px);
 --graft-focus-ring:0 0 0 2px var(--graft-bg-0,#141414),0 0 0 4px color-mix(in srgb,var(--graft-accent) 70%,transparent)}
 *{box-sizing:border-box}
-body{margin:0;background:var(--graft-canvas);color:var(--graft-text);font:var(--graft-font-body)}
-header{display:flex;flex-wrap:wrap;gap:var(--graft-s-3);align-items:center;padding:var(--graft-s-3) var(--graft-s-4);border-bottom:1px solid var(--graft-line)}
-h1{font-size:var(--graft-fs-lg);font-weight:600;margin:0;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#status{color:var(--graft-muted);font-size:var(--graft-fs-sm)}
+html,body{height:100%}
+body{margin:0;overflow:hidden;background:var(--graft-canvas);color:var(--graft-text);font:var(--graft-font-body)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#screen{position:fixed;inset:0;width:100vw;height:100vh;display:block;object-fit:contain;background:var(--graft-surface-raised);touch-action:none;user-select:none;-webkit-user-select:none}
+.pill{position:fixed;right:var(--graft-s-4);bottom:var(--graft-s-4);z-index:2;display:flex;align-items:center;gap:var(--graft-s-2);padding:var(--graft-s-1);border:1px solid var(--graft-line);border-radius:var(--graft-r-full);background:color-mix(in srgb,var(--graft-surface-raised) 72%,transparent);backdrop-filter:var(--ink-glass-blur);-webkit-backdrop-filter:var(--ink-glass-blur);box-shadow:var(--graft-elev-2)}
+#pill-toggle{display:grid;place-items:center;width:28px;height:28px;flex:none;padding:0;border:0;border-radius:var(--graft-r-full);background:transparent;cursor:pointer}
+#pill-toggle:focus-visible{box-shadow:var(--graft-focus-ring);outline:none}
+.dot{width:8px;height:8px;border-radius:var(--graft-r-full);background:var(--graft-muted)}
+.dot.live{background:var(--graft-accent)}
+.dot.needs{background:var(--graft-needs)}
+#pill-body{display:flex;align-items:center;gap:var(--graft-s-2)}
+.pill[data-collapsed="true"] #pill-body{display:none}
+#status{color:var(--graft-muted);font-size:var(--graft-fs-sm);white-space:nowrap}
 #status.needs{color:var(--graft-needs)}
-#handback{background:var(--graft-accent);color:var(--graft-accent-ink);border:0;border-radius:var(--graft-r-sm);padding:var(--graft-s-2) var(--graft-s-4);font:inherit;font-weight:600;cursor:pointer}
+#handback{background:var(--graft-accent);color:var(--graft-accent-ink);border:0;border-radius:var(--graft-r-full);padding:var(--graft-s-1) var(--graft-s-3);font:inherit;font-size:var(--graft-fs-sm);font-weight:600;cursor:pointer;white-space:nowrap}
 #handback:focus-visible{box-shadow:var(--graft-focus-ring);outline:none}
-main{padding:var(--graft-s-3)}
-.screen{width:100%;height:auto;display:block;background:var(--graft-surface-raised);border:1px solid var(--graft-line);border-radius:var(--graft-r-lg);padding:var(--graft-s-2);touch-action:none;user-select:none;-webkit-user-select:none}
+@media (max-width:480px){.pill{right:var(--graft-s-3);bottom:var(--graft-s-3)}}
 `;
 
 const SCRIPT = `
 const img = document.getElementById("screen");
 const status = document.getElementById("status");
+const dot = document.getElementById("dot");
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 const socket = new WebSocket(scheme + "//" + location.host + location.pathname);
 const send = (body) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body)); };
-function showStatus(text, needs) { status.textContent = text; status.className = needs ? "needs" : ""; }
-socket.addEventListener("open", () => showStatus("connected — the agent is paused on this tab", false));
-socket.addEventListener("close", () => showStatus("session ended; the agent has this tab again", false));
+function showStatus(text, tone) {
+  status.textContent = text;
+  status.className = tone === "needs" ? "needs" : "";
+  dot.className = "dot" + (tone ? " " + tone : "");
+}
+socket.addEventListener("open", () => showStatus("Live", "live"));
+socket.addEventListener("close", () => showStatus("Ended", ""));
 socket.addEventListener("message", (event) => {
   let msg; try { msg = JSON.parse(event.data); } catch { return; }
   if (msg.type === "frame") {
     img.src = "data:image/" + (msg.format || "jpeg") + ";base64," + msg.data;
-    showStatus("connected — the agent is paused on this tab", false);
+    showStatus("Live", "live");
   } else if (msg.type === "state") {
-    if (msg.state === "browser-disconnected") showStatus("waiting for the browser to reconnect", true);
-    else showStatus("connected — the agent is paused on this tab", false);
+    if (msg.state === "browser-disconnected") showStatus("Reconnecting", "needs");
+    else showStatus("Live", "live");
   } else if (msg.type === "error") {
-    showStatus("input refused: " + msg.message, true);
+    showStatus("Refused: " + msg.message, "needs");
   }
 });
 document.getElementById("handback").addEventListener("click", () => send({ type: "handback" }));
-function fraction(event) {
+const pill = document.getElementById("pill");
+const pillToggle = document.getElementById("pill-toggle");
+pillToggle.addEventListener("click", () => {
+  const collapsed = pill.dataset.collapsed !== "true";
+  pill.dataset.collapsed = String(collapsed);
+  pillToggle.setAttribute("aria-expanded", String(!collapsed));
+});
+// The cast is letterboxed (object-fit: contain, never cropped), so the image element's box is
+// the viewport, not the picture. Coordinates map through the painted picture rect inside it:
+// the same fractions the old sized-to-fit layout produced, with clicks in the bars clamped
+// to the picture edge. No frame yet (natural size 0) means no coordinate space, so no input.
+function paintedRect() {
   const rect = img.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
+  if (!rect.width || !rect.height || !img.naturalWidth || !img.naturalHeight) return null;
+  const scale = Math.min(rect.width / img.naturalWidth, rect.height / img.naturalHeight);
+  const width = img.naturalWidth * scale;
+  const height = img.naturalHeight * scale;
+  return { left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2, width, height };
+}
+function fractionFrom(clientX, clientY) {
+  const rect = paintedRect();
+  if (!rect) return null;
   return {
-    fx: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
-    fy: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
+    fx: Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)),
+    fy: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)),
   };
 }
+function fraction(event) { return fractionFrom(event.clientX, event.clientY); }
 img.addEventListener("pointerdown", (e) => { const p = fraction(e); if (p) send({ type: "mouse", action: "down", ...p, button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left" }); });
 img.addEventListener("pointermove", (e) => { if (e.buttons) { const p = fraction(e); if (p) send({ type: "mouse", action: "move", ...p }); } });
 img.addEventListener("pointerup", (e) => { const p = fraction(e); if (p) send({ type: "mouse", action: "up", ...p, button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left" }); });
 img.addEventListener("contextmenu", (e) => e.preventDefault());
 img.addEventListener("wheel", (e) => { e.preventDefault(); const p = fraction(e); if (p) send({ type: "mouse", action: "wheel", ...p, deltaX: e.deltaX, deltaY: e.deltaY }); }, { passive: false });
 function touchPoints(list) {
-  return Array.from(list).map((t) => {
-    const rect = img.getBoundingClientRect();
-    return { fx: Math.min(1, Math.max(0, (t.clientX - rect.left) / rect.width)), fy: Math.min(1, Math.max(0, (t.clientY - rect.top) / rect.height)), id: t.identifier };
+  return Array.from(list).flatMap((t) => {
+    const p = fractionFrom(t.clientX, t.clientY);
+    return p ? [{ ...p, id: t.identifier }] : [];
   });
 }
 img.addEventListener("touchstart", (e) => { e.preventDefault(); send({ type: "touch", action: "start", points: touchPoints(e.changedTouches) }); }, { passive: false });
@@ -99,8 +137,12 @@ export function tabHandoffHtml(title: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${safe}</title><style>${STYLE}</style></head>
-<body><header><h1>${safe}</h1><span id="status">connecting…</span>
-<button id="handback" type="button">Hand Back</button></header>
-<main><img id="screen" class="screen" alt="The shared tab, live"></main>
+<body><img id="screen" alt="The shared tab, live">
+<h1 class="sr-only">${safe}</h1>
+<div id="pill" class="pill">
+<button id="pill-toggle" type="button" aria-expanded="true" aria-controls="pill-body" aria-label="Toggle hand-off controls"><span id="dot" class="dot" aria-hidden="true"></span></button>
+<div id="pill-body"><span id="status" role="status" aria-live="polite">Connecting</span>
+<button id="handback" type="button">Hand Back</button></div>
+</div>
 <script>${SCRIPT}</script></body></html>`;
 }

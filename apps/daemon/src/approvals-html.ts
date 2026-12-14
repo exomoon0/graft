@@ -1,7 +1,7 @@
 // The approvals page: every tab paused on the user, in one place. No external scripts, styles
 // or fonts; rows arrive over Server-Sent Events and actions post back as JSON. Loading the page
 // only reads state — nothing here focuses a tab; only the explicit Hand Back button (or an
-// Open viewer link, when a viewer relay is wired) moves anyone anywhere.
+// Open Live Tab link, when a viewer relay is wired) moves anyone anywhere.
 //
 // Style values mirror the shared design tokens in packages/ui/src/tokens.css (final cascade):
 // the Dynamic Ink block (--fg-*, --fs-*, --r-*, --ink-*) and the one-material block
@@ -9,8 +9,9 @@
 // Like the engine's cursor tokens, this daemon-served page inlines the same values because it
 // cannot load the extension's stylesheet. Layout rules follow the existing hand-off surfaces:
 // the chat hand-off card (chat.css .handoff-card) and the side panel's waiting rows
-// (sidepanel.css .panel-waiting) — quiet type and hairlines, ochre only as the text of Approve,
-// the one control that finishes the wait.
+// (sidepanel.css .panel-waiting) — quiet type and hairlines, ochre only on Approve (its text
+// and a tinted fill), the one control that finishes the wait. Rows are one centred 720px
+// column of hairline rows, not boxed cards; Cancel sits apart, text-only and restrained.
 
 const TOKENS = `
 :root{
@@ -35,13 +36,13 @@ color-scheme: dark;
 const STYLE = `
 *{box-sizing:border-box}
 body{margin:0;background:var(--graft-shell);color:var(--fg-1);font:var(--graft-font-body);-webkit-text-size-adjust:100%}
-header{position:sticky;top:0;background:var(--graft-shell);display:flex;flex-wrap:wrap;gap:var(--graft-s-1) var(--graft-s-3);align-items:baseline;padding:var(--graft-s-4);border-bottom:var(--hair) solid var(--graft-line);z-index:1}
+header{position:sticky;top:0;background:var(--graft-shell);display:flex;flex-wrap:wrap;gap:var(--graft-s-1) var(--graft-s-3);align-items:baseline;padding:var(--graft-s-4);border-bottom:var(--hair) solid var(--graft-line);z-index:1;max-width:720px;margin:0 auto}
 h1{font-size:var(--fs-lg);font-weight:var(--fw-med);margin:0;flex:1 1 auto}
 .meta{color:var(--fg-3);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
 #status.live{color:var(--fg-2)}
-main{padding:var(--graft-s-4) var(--graft-s-4) var(--graft-s-10);max-width:1080px;margin:0 auto}
-#list{display:grid;grid-template-columns:1fr;gap:var(--graft-s-3)}
-.card{display:grid;gap:var(--graft-s-3);background:var(--graft-surface);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-card);padding:var(--graft-s-3) var(--graft-s-4);color:var(--fg-1);font-size:var(--fs-md);line-height:var(--lh);min-width:0}
+main{padding:var(--graft-s-2) var(--graft-s-4) var(--graft-s-10);max-width:720px;margin:0 auto}
+#list{display:block}
+.card{display:grid;gap:var(--graft-s-2);background:transparent;border:0;border-bottom:var(--hair) solid var(--graft-line);padding:var(--graft-s-4) 0;color:var(--fg-1);font-size:var(--fs-md);line-height:var(--lh);min-width:0}
 .card-top{display:flex;flex-wrap:wrap;gap:var(--graft-s-1) var(--graft-s-2);align-items:baseline}
 .site{font-weight:var(--fw-med);overflow-wrap:anywhere}
 .chip{font-size:var(--fs-xs);font-weight:var(--fw-med);color:var(--fg-2);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-pill);padding:1px var(--graft-s-2);white-space:nowrap}
@@ -52,7 +53,10 @@ main{padding:var(--graft-s-4) var(--graft-s-4) var(--graft-s-10);max-width:1080p
 .actions button,.actions a.btn{height:30px;padding:0 var(--graft-s-3);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-row);background:transparent;color:var(--fg-1);font:inherit;font-weight:var(--fw-med);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;transition:border-color var(--t-fast) var(--ease)}
 .actions button:hover:not(:disabled),.actions a.btn:hover{border-color:var(--ink-wet-hi)}
 .actions .approve{color:var(--graft-needs)}
-.actions .cancel{border-color:transparent;color:var(--fg-3);font-weight:var(--fw-reg)}
+.actions .approve{background:color-mix(in srgb,var(--graft-needs) 16%,transparent);border-color:color-mix(in srgb,var(--graft-needs) 45%,transparent)}
+.actions .approve:hover{background:color-mix(in srgb,var(--graft-needs) 24%,transparent)}
+.actions .cancel{border-color:transparent;background:transparent;color:var(--fg-3);font-weight:var(--fw-reg);margin-left:auto}
+.actions .cancel:hover{border-color:transparent;background:transparent;color:var(--fg-2)}
 .actions button:disabled{opacity:.5;cursor:default}
 .actions button:focus-visible,.actions a.btn:focus-visible{outline:none;box-shadow:var(--graft-focus-ring)}
 .err{color:var(--graft-error);font-size:var(--fs-sm)}
@@ -60,8 +64,7 @@ main{padding:var(--graft-s-4) var(--graft-s-4) var(--graft-s-10);max-width:1080p
 .empty strong{display:block;color:var(--fg-1);font-size:var(--fs-lg);font-weight:var(--fw-med);margin-bottom:var(--graft-s-1)}
 [hidden]{display:none!important}
 @media (pointer:coarse){.actions button,.actions a.btn{min-height:44px}}
-@media (min-width:760px){#list{grid-template-columns:1fr 1fr}header{padding:var(--graft-s-4) var(--graft-s-6)}main{padding:var(--graft-s-6)}}
-@media (min-width:1080px){#list{grid-template-columns:1fr 1fr 1fr}}
+@media (min-width:760px){header{padding:var(--graft-s-4) var(--graft-s-6)}main{padding:var(--graft-s-3) var(--graft-s-6) var(--graft-s-10)}}
 `;
 
 const SCRIPT = `
@@ -127,7 +130,7 @@ function render(entries) {
     approve.addEventListener("click", () => act(e.id, "approve", card));
     actions.append(approve);
     if (e.viewerUrl) {
-      const view = el("a", "Open viewer", "btn"); view.href = e.viewerUrl; view.target = "_blank"; view.rel = "noopener";
+      const view = el("a", "Open Live Tab", "btn"); view.href = e.viewerUrl; view.target = "_blank"; view.rel = "noopener";
       actions.append(view);
     } else {
       const back = el("button", "Hand Back"); back.type = "button";

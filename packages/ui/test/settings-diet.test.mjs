@@ -132,6 +132,12 @@ test("Browser & Privacy: one Agent tabs menu, site customizations here, pruned t
   assert.match(html, /Separate window/);
   assert.match(html, /In front/);
   assert.match(html, /Site customizations/);
+  // Footers and row details are one short line each now, not walls of text.
+  assert.match(html, /Read-only can&#x27;t click, type or submit\. Guard asks first\./);
+  assert.doesNotMatch(html, /Read-only is enforced/);
+  assert.match(html, /Reasoning shown between steps\./);
+  assert.doesNotMatch(html, /Graft&#x27;s reasoning sits between its tool calls/);
+  assert.match(html, /Background tabs never take over yours\./);
   // The Handle-with-Graft pill surface is removed, so no row for it here.
   assert.doesNotMatch(html, /Handle with Graft/);
   assert.match(html, /Privacy/);

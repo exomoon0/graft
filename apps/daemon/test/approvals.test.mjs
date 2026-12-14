@@ -347,6 +347,13 @@ test("the page takes its colours, type and spacing from the shared token file", 
   assert.match(html, /\.approve\{color:var\(--graft-needs\)\}/);
   assert.match(html, /border:var\(--hair\) solid var\(--ink-dry\)/);
   assert.match(html, /border-radius:var\(--r-pill\)/);
+  // One centred 720px column of hairline rows (no card grid), with a clear action hierarchy:
+  // Approve carries a tinted fill, Open Live Tab is the quiet outline, Cancel rests apart.
+  assert.match(html, /max-width:720px/);
+  assert.doesNotMatch(html, /grid-template-columns:1fr 1fr/);
+  assert.match(html, /\.actions \.approve\{background:color-mix\(in srgb,var\(--graft-needs\)/);
+  assert.match(html, /\.actions \.cancel\{[^}]*margin-left:auto/);
+  assert.match(html, /Open Live Tab/);
 });
 
 test("the core transport starts the inbox beside the connection file and closes it", async () => {

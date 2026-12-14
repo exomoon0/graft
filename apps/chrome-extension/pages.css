@@ -1,5 +1,5 @@
 /* Graft's pages (Chats, Routines, Activity, Settings, Models) share one layout with the new-tab
-   home: a centred 680px column, a quiet title, small uppercase section labels, hairlines instead
+   home: a centred 720px column, a quiet title, small uppercase section labels, hairlines instead
    of boxes, and round quiet buttons. Loaded last so it settles the older page styles. */
 
 .home-main[data-screen="management"],
@@ -15,7 +15,7 @@
 .management-main,
 .home-catalog,
 .graft-page {
-  width: min(680px, 100%);
+  width: min(720px, 100%);
   min-height: 0;
   margin: 0 auto;
   padding: var(--graft-s-10) 0 var(--graft-s-16);
@@ -692,6 +692,13 @@
   letter-spacing: 0;
   text-transform: none;
 }
+/* Settings rows sit on hairlines directly — no boxed list inside the page. */
+.settings-list {
+  border: 0;
+  border-radius: var(--graft-r-0);
+  background: none;
+  overflow: visible;
+}
 .settings-group .settings-footnote,
 .settings-groups > .settings-footnote {
   margin: var(--graft-s-2) var(--graft-s-1) 0;
@@ -1155,4 +1162,106 @@
 }
 .site-detail [role="tabpanel"] button:not(.graft-button, .management-disclosure):hover {
   filter: brightness(1.08);
+}
+
+/* ---- Watchers: one compact toolbar, single-line rows, details expand in place ---- */
+
+.routines-toolbar {
+  margin: var(--graft-s-3) 0 var(--graft-s-2);
+}
+.routine-row {
+  flex-direction: column;
+  align-items: stretch;
+  cursor: default;
+}
+.routine-row-line {
+  display: flex;
+  align-items: center;
+  gap: var(--graft-s-2);
+  min-width: 0;
+  min-height: 40px;
+}
+.routine-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--graft-r-full);
+  background: var(--graft-faint);
+}
+.routine-dot[data-enabled="true"] {
+  background: var(--graft-diff-add-fg);
+}
+.routine-open {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.routine-open:focus-visible {
+  outline: 2px solid var(--graft-accent);
+  outline-offset: 2px;
+}
+.routine-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.routine-row[data-enabled="false"] .routine-title {
+  color: var(--graft-muted);
+}
+.routine-host,
+.routine-cadence,
+.routine-next {
+  flex: none;
+  overflow: hidden;
+  color: var(--graft-muted);
+  font-size: var(--graft-fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.routine-host {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 180px;
+}
+.routine-toggle {
+  flex: none;
+}
+.routine-details {
+  padding: var(--graft-s-2) 0 var(--graft-s-3) var(--graft-s-4);
+  color: var(--graft-muted);
+  font-size: var(--graft-fs-sm);
+  line-height: 1.5;
+}
+.routine-detail-line {
+  margin: 0 0 var(--graft-s-1);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  /* The cadence segment yields on narrow screens; the full schedule is in the details. */
+  .routine-cadence {
+    display: none;
+  }
+  .routine-host {
+    max-width: 96px;
+  }
+  /* One toolbar, wrapped: search full width, then pills and the two menus share rows. */
+  .routines-toolbar {
+    flex-direction: row;
+    align-items: center;
+  }
+  .routines-toolbar > input {
+    flex: 1 1 100%;
+  }
+  .routines-toolbar select {
+    flex: 1 1 140px;
+    width: auto;
+  }
 }
