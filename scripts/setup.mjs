@@ -19,7 +19,7 @@ import {
   nativeDist,
   stableFolder,
 } from "../apps/native-host/scripts/extension-folder.mjs";
-import { pnpmCommand, runCommand } from "./setup-process.mjs";
+import { pnpmMissingMessage, resolvePnpm, runCommand } from "./setup-process.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = new Set(process.argv.slice(2));
@@ -50,9 +50,16 @@ const built = () =>
 
 if (!extensionOnly) {
   if (!again || !built()) {
+    // Resolve pnpm before building anything: a bare PATH (non-login shell) must fail here with a
+    // named cause, not as a spawn ENOENT after earlier steps have run.
+    const pnpm = resolvePnpm();
+    if (!pnpm) {
+      say(pnpmMissingMessage());
+      process.exit(1);
+    }
     say("1/4 Building Graft…");
-    run(pnpmCommand(), ["install", "--ignore-scripts"]);
-    run(pnpmCommand(), ["build"]);
+    run(pnpm.command, [...pnpm.args, "install", "--ignore-scripts"]);
+    run(pnpm.command, [...pnpm.args, "build"]);
   } else say("1/4 Build is already in place.");
 
   say("2/4 Installing the native host and the background service…");
@@ -77,7 +84,9 @@ copyToStableFolder(nativeDist, extension);
 if (!existsSync(join(extension, "manifest.json"))) throw new Error("The extension did not build.");
 if ((await extensionConnected()) && !args.has("--no-wait")) {
   say(connectedMessage());
-  say("The extension files were updated; Chrome reloads them on its next check with Graft.");
+  say(
+    "The extension files were updated. If Chrome is still running the old build, click Reload on the Graft card in chrome://extensions.",
+  );
   process.exit(0);
 }
 await presentExtension(extension);

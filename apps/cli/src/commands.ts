@@ -683,12 +683,14 @@ connect({browserURL: url}). Tabs opened through the endpoint close when the clie
     summary: "update Graft, rebuild, and set everything up again",
     help: `Usage: graft update
 
-Waits until no chat, ability, or routine is running, fast-forwards this checkout (a dirty tree
-stops the update untouched), rebuilds, restarts the daemon through the setup script, then runs
-graft doctor. A chat that is still working is left running; Ctrl+C stops only the update. If the
-extension folder on disk is not the daemon's new build, update opens chrome://extensions, copies
-that folder to your clipboard and prints one line telling you to click Reload on the Graft card;
-it does not report success until the extension is reloaded. A failed build stops before any
+Waits until no chat, ability, or routine is running, checks pnpm is reachable, fast-forwards this
+checkout (a dirty tree stops the update untouched), rebuilds, restarts the daemon through the
+setup script, then runs graft doctor; doctor's verdict is the update's verdict. A chat that is
+still working is left running; Ctrl+C stops only the update. If the running extension reports the
+new build, nothing more is needed; if it reports an older build it reloads itself on the next
+heartbeat (about 20 seconds); if it reports no build, update opens chrome://extensions and prints
+the Reload instruction, exiting non-zero until the extension is reloaded. When the update crossed
+to a new revision, the newly built graft runs the final check. A failed build stops before any
 restart.`,
     run: () => updateGraft(host),
   });

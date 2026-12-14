@@ -26,6 +26,7 @@ import { BrowserCdpLink, HANDOFF_PAUSED_DETAIL } from "./browser-cdp-link.js";
 import type { TabHandoffHub } from "./tab-handoff.js";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
 import { HealthPings, type HealthReport } from "./health-ping.js";
+import { reportedExtensionBuild } from "./extension-build.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
 import {
   activeOwnerChats,
@@ -133,8 +134,7 @@ export class BrowserControlService {
     this.pins.set(chatId, clientInstanceId);
   }
   /**
-   * The one browser a chat works in: its pin, else the only connected browser its tabs are in.
-   * Routines created in the chat inherit it, so their checks never hit AMBIGUOUS_BROWSER.
+   * The one browser a chat works in: its pin, else the only connected browser its tabs are in. Routines created in the chat inherit it, so their checks never hit AMBIGUOUS_BROWSER.
    */
   browserForChat(chatId: string): string | undefined {
     const pinned = this.pins.get(chatId);
@@ -192,9 +192,7 @@ export class BrowserControlService {
     return connected.length === 1 ? connected[0] : undefined;
   }
   /**
-   * The browser this chat's own browser code would run in right now: its pin, else the browser
-   * its attached tabs are in. A worker chat started by this one (site_mapper, crawl) copies it,
-   * so it never meets AMBIGUOUS_BROWSER where its parent did not.
+   * The browser this chat's own browser code would run in right now: its pin, else the browser its attached tabs are in. A worker chat started by this one (site_mapper, crawl) copies it, so it never meets AMBIGUOUS_BROWSER where its parent did not.
    */
   codeBrowserOf(chatId: string): string | undefined {
     return this.pickCodeClient(chatId).clientInstanceId;
@@ -438,16 +436,19 @@ export class BrowserControlService {
     return this.executors.get(clientInstanceId);
   }
   /**
-   * Daemon, then extension, then engine. No open executor answers at once as extension-down;
-   * the engine must echo the nonce on a later turn.
+   * Daemon, then extension, then engine; the engine must echo the nonce on a later turn. The answering socket identifies the executor for its reported-build lookup.
    */
   pingHealth(budgetMs?: number): Promise<HealthReport> {
-    return this.health.ping((body) => {
-      const socket = this.executorSockets().find((item) => item.readyState === WebSocket.OPEN);
-      if (!socket) return false;
-      socket.send(JSON.stringify(body));
-      return true;
-    }, budgetMs);
+    return this.health.ping(
+      (body) => {
+        const socket = this.executorSockets().find((item) => item.readyState === WebSocket.OPEN);
+        if (!socket) return false;
+        socket.send(JSON.stringify(body));
+        return socket;
+      },
+      budgetMs,
+      (socket) => reportedExtensionBuild(socket),
+    );
   }
   /** An engine health reply. Other host results are consumed so they do not drop the socket. */
   handleHealthReply(candidate: unknown): boolean {
@@ -473,8 +474,7 @@ export class BrowserControlService {
     (result: { ok: boolean; recording?: boolean; error?: string }) => void
   >();
   /**
-   * graft run --typed: one browser opens the chat's tab and types the prompt into its composer;
-   * resolves once it is typed (the caller then submits it, so it never counts as the user typing).
+   * graft run --typed: one browser opens the chat's tab and types the prompt into its composer; resolves once it is typed (the caller then submits it, so it never counts as the user typing).
    */
   openTypedChat(
     chatId: string,
