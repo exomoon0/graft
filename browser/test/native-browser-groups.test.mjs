@@ -23,7 +23,12 @@ globalThis.chrome = {
       },
     },
     local: {
-      get: async (key) => (local.has(key) ? { [key]: local.get(key) } : {}),
+      get: async (key) =>
+        Object.fromEntries(
+          (Array.isArray(key) ? key : [key])
+            .filter((name) => local.has(name))
+            .map((name) => [name, local.get(name)]),
+        ),
       set: async (values) => {
         for (const [key, value] of Object.entries(values)) local.set(key, value);
       },

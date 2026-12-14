@@ -9,6 +9,7 @@ import {
   humanLikeInputOn,
 } from "@browserkit/engine/native-browser-human-input";
 import { AUTOFILL_KEY } from "@browserkit/engine/native-browser-autofill";
+import { tabMode, writeTabMode } from "@browserkit/engine/native-browser-tab-mode";
 import {
   AGENT_IN_FRONT_KEY,
   HIDE_AGENT_CURSOR_KEY,
@@ -44,6 +45,8 @@ async function applySettings(set: {
     changes[AUTOFILL_KEY] = set.passwordManagerAutofill;
   if (set.permissionMode !== undefined) changes[PERMISSION_MODE_KEY] = set.permissionMode;
   if (Object.keys(changes).length) await chrome.storage.local.set(changes);
+  // tabMode writes its own keys (and the older keys it maps onto) through the engine leaf.
+  if (set.tabMode !== undefined) await writeTabMode(set.tabMode);
   if (set.humanLikeInput !== undefined) applyHumanLikeInput(humanLikeInputOn(set.humanLikeInput));
   const stored = (await chrome.storage.local.get(PERMISSION_MODE_KEY).catch(() => ({}))) as Record<
     string,
@@ -59,5 +62,7 @@ async function applySettings(set: {
     recordAgentTabs: await readAgentFlag(RECORD_AGENT_TABS_KEY),
     humanLikeInput: humanLikeInputOn(await readAgentFlag(HUMAN_LIKE_INPUT_KEY)),
     passwordManagerAutofill: await readAgentFlag(AUTOFILL_KEY),
+    // Always resolved, never absent: an untouched profile reports the default shared-group.
+    tabMode: await tabMode().catch(() => "shared-group" as const),
   };
 }

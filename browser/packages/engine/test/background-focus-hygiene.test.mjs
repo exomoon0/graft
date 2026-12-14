@@ -126,6 +126,8 @@ const { bringTabToFront } = await import("../dist/code-tab-front.js");
 const { announceForeground, focusReasonText, FOCUS_NOTICE_SELECTOR } =
   await import("../dist/native-browser-focus-notice.js");
 const { bringTabForward } = await import("../dist/cdp/send.js");
+const { placementSpace } = await import("../dist/native-browser-placement.js");
+const { tabMode } = await import("../dist/native-browser-tab-mode.js");
 
 configureEngine({
   agentGlow: () => Promise.resolve(false),
@@ -377,6 +379,18 @@ test("announcing a hand-off paints the tab's banner without moving any tab", asy
   assert.deepEqual(focusCalls, []);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /needs you here: Approve the payment$/);
+});
+
+test("the default tab placement opens no window of its own and steals no focus", async () => {
+  // Nothing stored: the mode in force is the shared-group default, so a new background tab
+  // goes inactive into the user's existing window — placementSpace returning "tabs" is the
+  // branch openTab takes chrome.tabs.create in the current window on, never spaceWindow().
+  // Resolving it must also issue zero focus calls and paint zero notices.
+  assert.equal(await tabMode(), "shared-group");
+  assert.equal(await placementSpace({ background: true }, () => "window"), "tabs");
+  assert.equal(await placementSpace({}, () => "window"), "tabs");
+  assert.deepEqual(focusCalls, []);
+  assert.deepEqual(notices, []);
 });
 
 test.after(() => {

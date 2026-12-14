@@ -234,7 +234,8 @@ function bindChatLabels(
   store: ReturnType<typeof openChatStore>,
 ): void {
   browser.useOwnerTitles((chatId) => ownerTitle(store, chatId));
-  browser.useDefaultSpaces((chatId) => defaultSpace(store, chatId));
+  // No default space is bound: new tabs go where the browser's tabMode says (the user's
+  // window and its shared group by default), whatever the chat's origin.
 }
 
 function ownerTitle(store: ReturnType<typeof openChatStore>, chatId: string): string | undefined {
@@ -242,13 +243,6 @@ function ownerTitle(store: ReturnType<typeof openChatStore>, chatId: string): st
   if (!chat) return undefined;
   const title = chat.title.trim().slice(0, 80) || "Chat";
   return chat.origin === "routine" ? `Routine · ${title}` : title;
-}
-
-/** Agent chats stay in the user's window. Routines and outside sessions get their own window. */
-function defaultSpace(store: ReturnType<typeof openChatStore>, chatId: string): "window" | "tabs" {
-  const chat = store.getChat(chatId as import("@graft/domain").ChatId);
-  if (!chat) return "window";
-  return ["user", "agent", "cli", "mcp"].includes(chat.origin) ? "tabs" : "window";
 }
 
 function readDaemonActivity(

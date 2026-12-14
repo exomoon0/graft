@@ -2,6 +2,7 @@ import { engineConfig } from "./engine-config.js";
 import { ownerTitle as storedOwnerTitle } from "./native-browser-owner.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { settleAgentGroups } from "./native-browser-group-placement.js";
+import { TAB_GROUP_MODE_KEY, tabMode } from "./native-browser-tab-mode.js";
 
 // Tabs an agent opens are kept together in tab groups, so the user can see, collapse or close
 // agents' work at once: by default one shared group per window for every agent ("Graft · 3"), or
@@ -35,7 +36,7 @@ interface GroupRecord {
 }
 const STORAGE_KEY = "browserkit-agent-groups";
 const SETTING_KEY = "browserkit-agent-tab-groups";
-export const GROUP_MODE_KEY = "browserkit-agent-tab-group-mode";
+export const GROUP_MODE_KEY = TAB_GROUP_MODE_KEY;
 /** The owner key of the one group every agent shares. */
 const SHARED = "shared--";
 // Which chat each tab in a shared group works for, so its title can count the agents.
@@ -82,11 +83,14 @@ export function groupAgentTab(
   return run;
 }
 
-/** One shared group, or one per chat. */
+/**
+ * One shared group, or one per chat, following the tabMode in force: per-agent-group groups
+ * per chat; shared-group and separate-window share the one group. The older group-mode key
+ * alone still resolves through tabMode(), so a stored "chat" keeps per-chat groups.
+ */
 export async function groupMode(): Promise<"shared" | "chat"> {
-  const stored = (await chrome.storage?.local?.get(GROUP_MODE_KEY).catch(() => ({}))) as
-    Record<string, unknown> | undefined;
-  return stored?.[GROUP_MODE_KEY] === "chat" ? "chat" : "shared";
+  const mode = await tabMode().catch(() => "shared-group");
+  return mode === "per-agent-group" ? "chat" : "shared";
 }
 
 /** "Graft · 3": the host's name and how many agents have tabs in the shared group. */

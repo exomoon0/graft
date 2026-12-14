@@ -721,11 +721,13 @@ async function prepare(cell: Cell, value: Record<string, unknown>): Promise<Brow
     );
   if (value.op === "openTab" && !value.clientInstanceId)
     value.clientInstanceId = cell.identity.clientInstanceId;
-  if (value.op === "openTab" && value.space === undefined && value.background !== true)
-    value.space =
-      value.quiet === true
-        ? "window"
-        : (cell.run.space ?? engineConfig.defaultSpace(cell.run.chatId));
+  // A quiet tab and a cell that named its space are explicit choices and keep them. Anything
+  // else leaves the space unset for the tabMode placement in openTab: the user's window and
+  // its agent group by default, never a window of its own unless the mode says so.
+  if (value.op === "openTab" && value.space === undefined && value.background !== true) {
+    if (value.quiet === true) value.space = "window";
+    else if (cell.run.space) value.space = cell.run.space;
+  }
   if (value.op === "upload" && Array.isArray(value.files))
     value.files = uploadPaths(await callCore(cell, { validateUpload: value.files }));
   const parsed = BrowserStepSchema.safeParse(value);
