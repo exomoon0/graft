@@ -1,4 +1,4 @@
-// Hand-off fix batch: quick-tunnel banner parsing, relay unbind at zero sessions, and
+// Hand-off fix batch: quick-tunnel banner parsing, relay lazy rebind at zero sessions, and
 // drag/double-click/right/wheel/touch/DPR mapping. No real browser here: the DevTools
 // channel and the viewer socket are faked, exactly as in tab-handoff.test.mjs.
 import assert from "node:assert/strict";
@@ -108,7 +108,7 @@ test("spawnEphemeralTunnel picks the trycloudflare host, not the terms URL print
   tunnel.stop();
 });
 
-test("the relay unbinds when the last session ends: a new bind and tunnel start clean", async () => {
+test("the relay stays bound at zero sessions (spent links answer cleanly) and lazily rebinds on a new address", async () => {
   const spawned = [];
   const hub = new TabHandoffHub({
     cdp: fakeChannel(),
@@ -126,9 +126,22 @@ test("the relay unbinds when the last session ends: a new bind and tunnel start 
     assert.equal((await fetch(first.url)).status, 200);
     assert.equal(hub.stop(first.id), true);
     await wait(100);
-    await assert.rejects(fetch(first.url), "the relay unbound when the last session ended");
-    // A different bind plus a tunnel: before the fix this threw HANDOFF_BIND_IN_USE.
+    // Zero sessions: the relay stays bound, so the spent link answers 410 on the page
+    // (and 401 on a socket upgrade, see tab-handoff-e2e) instead of ECONNREFUSED.
+    assert.equal(
+      (await fetch(first.url)).status,
+      410,
+      "the bound relay answers the spent link cleanly at zero sessions",
+    );
+    await assert.rejects(
+      viewerSocket(first.url.replace("http://", "ws://")),
+      /401|410/,
+      "the spent link cannot upgrade again at zero sessions",
+    );
+    // A different bind plus a tunnel: lazily closes the idle relay and rebinds, instead
+    // of throwing HANDOFF_BIND_IN_USE.
     const second = await hub.start({ tabId: 32, bind: "::1", tunnel: true });
+    await assert.rejects(fetch(first.url), "the lazy rebind closed the old listener");
     assert.equal(second.bind, "::1");
     assert.equal(second.tunnel, "https://lonely-river-42.trycloudflare.com");
     assert.match(second.url, /^https:\/\/lonely-river-42\.trycloudflare\.com\/handoff\//);

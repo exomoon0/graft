@@ -356,9 +356,10 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
     assert.equal(hub.list().length, 0);
     assert.ok(channel.commands.some(([m]) => m === "Page.stopScreencast"));
     assert.ok(channel.sent.some(([kind]) => kind === "release"));
-    // Last session gone: the relay unbinds, so the old link is refused outright (no listener).
+    // Last session gone: the relay stays bound (lazy rebind only on a new address), so the
+    // spent link answers 410 on the page instead of refusing the connection outright.
     await wait(100);
-    await assert.rejects(fetch(handle.url), "the unbound relay refuses the spent link");
+    assert.equal((await fetch(handle.url)).status, 410, "the bound relay answers the spent link");
   } finally {
     await hub.closeAll();
   }
@@ -483,9 +484,9 @@ test("an expired hand-off ends on sweep and resumes the agent", async () => {
     now += 6_000;
     assert.deepEqual(hub.sweep(), [handle.id]);
     assert.equal(hub.gate.state(key), "running");
-    // The expired last session unbinds the relay: the old port refuses connections.
+    // The expired last session leaves the relay bound: the old link answers 410 cleanly.
     await wait(100);
-    await assert.rejects(fetch(handle.url));
+    assert.equal((await fetch(handle.url)).status, 410);
   } finally {
     await hub.closeAll();
   }

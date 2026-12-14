@@ -383,22 +383,17 @@ export class TabHandoffHub {
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
     await this.closeServerIfIdle(true);
-    await this.serverClose;
   }
 
   /**
-   * Unbinds the relay once no session is left, so the next hand-off binds afresh (a later
-   * `--bind` or `--tunnel` must not meet HANDOFF_BIND_IN_USE until a daemon restart). The
-   * server slot is cleared synchronously, before the close settles, so a new `start` can
-   * bind a new listener while the old one drains; the captured close only ever touches the
-   * server it captured. `force` is the hub shutdown path, which closes even mid-session.
+   * Closes one relay server. The server slot is cleared synchronously, before the close
+   * settles, and the in-flight close is recorded so a concurrent `ensureServer` can await
+   * it instead of binding over a draining listener. The captured close only ever touches
+   * the server it captured.
    */
-  private closeServerIfIdle(force = false): Promise<void> {
-    if (!force && this.sessions.size > 0) return Promise.resolve();
-    const server = this.server;
-    if (!server) return this.serverClose ?? Promise.resolve();
-    this.server = undefined;
-    this.serverClose = (async () => {
+  private async closeServer(server: RelayServer): Promise<void> {
+    if (this.server === server) this.server = undefined;
+    const closing = (async () => {
       for (const client of server.sockets.clients) client.terminate();
       await new Promise<void>((resolve) => server.sockets.close(() => resolve()));
       await new Promise<void>((resolve) => {
@@ -406,7 +401,26 @@ export class TabHandoffHub {
         server.http.closeAllConnections?.();
       });
     })();
-    return this.serverClose;
+    this.serverClose = closing;
+    try {
+      await closing;
+    } finally {
+      if (this.serverClose === closing) this.serverClose = undefined;
+    }
+  }
+
+  /**
+   * Shutdown path only: unbinds the relay even when a session is somehow left. Ending the
+   * last session deliberately does NOT close the server (see `ensureServer`): the relay
+   * stays bound at zero sessions so a spent link still answers cleanly (401 on upgrade,
+   * 410 on the page) instead of ECONNREFUSED, and it is lazily closed + rebound only when
+   * a new hand-off asks for a different address.
+   */
+  private async closeServerIfIdle(force = false): Promise<void> {
+    if (!force && this.sessions.size > 0) return;
+    const server = this.server;
+    if (server) return this.closeServer(server);
+    if (this.serverClose) await this.serverClose;
   }
 
   /** The daemon data directory, set at startup so the tunnel cache lands beside daemon data. */
@@ -465,12 +479,25 @@ export class TabHandoffHub {
   }
 
   private async ensureServer(listen: string): Promise<RelayServer> {
-    if (this.server) {
-      if (this.server.bind !== listen)
+    // Lazy rebind: the relay stays bound at zero sessions (spent links answer 401/410,
+    // never ECONNREFUSED) and is closed + rebound only here, when a new hand-off wants a
+    // different address (`--bind 100.x` -> end -> `--tunnel` on 127.0.0.1 must not meet
+    // HANDOFF_BIND_IN_USE). While any session is live the current bind still wins.
+    for (;;) {
+      if (this.serverClose) {
+        const closing = this.serverClose;
+        await closing;
+        if (this.serverClose === closing) this.serverClose = undefined;
+        continue;
+      }
+      const current = this.server;
+      if (!current) break;
+      if (current.bind === listen) return current;
+      if (this.sessions.size > 0)
         throw new Error(
           "HANDOFF_BIND_IN_USE: hand-offs are already serving on another address; stop them first",
         );
-      return this.server;
+      await this.closeServer(current);
     }
     const http = createServer((req, res) => this.page(req, res));
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
@@ -672,8 +699,8 @@ export class TabHandoffHub {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
     }
-    // Last session gone: unbind the relay so the next hand-off starts clean (see above).
-    void this.closeServerIfIdle();
+    // Last session gone: the relay stays bound (see ensureServer lazy rebind) so the spent
+    // link answers 401/410 cleanly instead of refusing the connection outright.
   }
 
   private send(session: Session, body: Record<string, unknown>): void {

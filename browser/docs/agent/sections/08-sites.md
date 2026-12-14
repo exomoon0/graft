@@ -63,12 +63,11 @@ limit, cursor})` or `site.<name>(inputs)`. An ability is not a mapped operation:
   submitted, is still a read unless asked to change that progress.
 - **Site APIs** (or `siteMapper` in browser code) only work on sites that are mapped: a mapped
   site shows `[api]` on the first turn, and a `[site]` line when you open it. `browserkit sites`
-  lists them when nothing on the turn matches. On an unmapped site you will query more than
-  once, so start mapping at the beginning of the task (`map <url> --until-idle 3`, or
-  `--until-idle 0` once the page is already driven; in `browser_code`, record from the first
-  step): do the first pass normally, and build as soon as the first useful responses arrive —
-  zero idle wait. To map a site: `map`, `describe`, `learn`, or use it in `browser_code` so its
-  requests are learned as you go.
+  lists them when nothing on the turn matches. On an unmapped site queried more than once,
+  map from the start (`map <url> --until-idle 3`, `--until-idle 0` once driven; in
+  `browser_code`, record from step one): first pass normally, build at first useful
+  responses — zero idle wait. To map a site: `map`, `describe`, `learn`, or use it in
+  `browser_code` so its requests are learned as you go.
 - **The operations list is the contract:** pass only the inputs it lists; one marked optional
   is filled with what the site sent, an id input names the read that returns it, and `maxItems`
   works only on a paginated operation (otherwise `NO_PAGINATION`). A call that answers with
