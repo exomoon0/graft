@@ -14,6 +14,8 @@ export interface HealthReport {
   daemon: true;
   extension: boolean;
   engine: boolean;
+  /** Running extension's reported build; null = answered but reports none; absent = unknown. */
+  extensionBuild?: string | null;
   protocolVersion: ProtocolVersion;
   engineProtocol?: ProtocolVersion;
   ms: number;
@@ -27,28 +29,38 @@ interface HostResult {
   result?: unknown;
 }
 
-type Send = (body: Record<string, unknown>) => boolean;
+/** Sends one ping; a returned object identifies who answered (for the reported-build lookup). */
+type Send = (body: Record<string, unknown>) => boolean | object;
+type ReportedBuild = (answeredBy: object) => string | null | undefined;
 
 /** Pending engine replies, keyed by the request the daemon just sent. */
 export class HealthPings {
   private readonly pending = new Map<string, (reply: HostResult) => void>();
 
-  ping(send: Send, budgetMs = HEALTH_BUDGET_MS): Promise<HealthReport> {
+  ping(
+    send: Send,
+    budgetMs = HEALTH_BUDGET_MS,
+    reportedBuild?: ReportedBuild,
+  ): Promise<HealthReport> {
     const requestId = randomUUID();
     const nonce = randomUUID();
     const started = Date.now();
     return new Promise((resolve) => {
       let settled = false;
+      let answeredBy: object | undefined;
       const finish = (report: HealthReport): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         this.pending.delete(requestId);
-        resolve(report);
+        const build = report.extension && answeredBy ? reportedBuild?.(answeredBy) : undefined;
+        resolve(build === undefined ? report : { ...report, extensionBuild: build });
       };
       const timer = setTimeout(() => finish(miss(started)), budgetMs);
       this.pending.set(requestId, (reply) => finish(fromReply(reply, nonce, started)));
-      if (!send(healthRequest(requestId, nonce))) finish(miss(started));
+      const sent = send(healthRequest(requestId, nonce));
+      if (!sent) finish(miss(started));
+      else if (typeof sent === "object") answeredBy = sent;
     });
   }
 

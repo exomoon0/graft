@@ -9,6 +9,7 @@ import {
   SUPPORTED_PROTOCOL_VERSION,
 } from "@graft/protocol";
 import { BrowserControlService } from "../dist/browser-control-service.js";
+import { noteReportedExtensionBuild } from "../dist/extension-build.js";
 import { HealthPings, isSupervisorHealthLine, supervisorHealthLine } from "../dist/health-ping.js";
 
 test("a health reply counts only when the engine echoes this ping's nonce", async () => {
@@ -106,6 +107,58 @@ test("pingHealth waits for the executor to answer as the engine", async () => {
     assert.equal(report.ok, true);
     assert.equal(report.engine, true);
     assert.deepEqual(report.engineProtocol, ENGINE_PROTOCOL_VERSION);
+  } finally {
+    extension.close();
+    daemonSide.close();
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("pingHealth carries the answering executor's reported build state", async () => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const extension = new WebSocket(`ws://127.0.0.1:${port}`);
+  const [daemonSide] = await once(server, "connection");
+  await once(extension, "open");
+  const clientId = randomUUID();
+  const service = new BrowserControlService();
+  service.connectExecutor(clientId, daemonSide);
+  extension.on("message", (raw) => {
+    const message = JSON.parse(String(raw));
+    if (message.kind !== "browser.host.health") return;
+    setTimeout(() => {
+      service.handleHealthReply({
+        kind: "browser.host.result",
+        requestId: message.requestId,
+        ok: true,
+        result: { nonce: message.nonce, protocolVersion: ENGINE_PROTOCOL_VERSION },
+      });
+    }, 0);
+  });
+  try {
+    // No heartbeat noted yet: unknown, not "reports no build".
+    assert.equal((await service.pingHealth(1000)).extensionBuild, undefined);
+    // A heartbeat with no build field (predates the field): explicitly null.
+    noteReportedExtensionBuild(daemonSide, undefined);
+    assert.equal((await service.pingHealth(1000)).extensionBuild, null);
+    // A reported build passes through, and the wire schema accepts the tri-state.
+    noteReportedExtensionBuild(daemonSide, "build-9");
+    const report = await service.pingHealth(1000);
+    assert.equal(report.extensionBuild, "build-9");
+    const parsed = CoreHealthResultSchema.parse({
+      kind: "core.health.result",
+      requestId: randomUUID(),
+      ok: report.ok,
+      daemon: true,
+      extension: report.extension,
+      engine: report.engine,
+      extensionBuild: report.extensionBuild,
+      protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+      ms: report.ms,
+    });
+    assert.equal(parsed.extensionBuild, "build-9");
   } finally {
     extension.close();
     daemonSide.close();

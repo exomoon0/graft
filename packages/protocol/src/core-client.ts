@@ -406,6 +406,12 @@ export const CoreHealthResultSchema = z
     daemon: z.literal(true),
     extension: z.boolean(),
     engine: z.boolean(),
+    /**
+     * The build the running extension reported in its heartbeat: a string when it reports one,
+     * null when it answered but reports none (it predates the build field and cannot reload
+     * itself), absent when unknown (no extension answered, or none has reported yet).
+     */
+    extensionBuild: z.string().max(8192).nullable().optional(),
     protocolVersion: ProtocolVersionSchema,
     engineProtocol: ProtocolVersionSchema.optional(),
     ms: z.number().int().nonnegative(),

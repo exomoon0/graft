@@ -22,7 +22,7 @@ import { handleCompanionMessage } from "./companion-requests.js";
 import { handleAgentSettingsReply } from "./agent-settings.js";
 import { handleFilmReply } from "./film-relay.js";
 import { handleBlockedSitesReply } from "./core-blocked-sites.js";
-import { installedExtensionBuild } from "./extension-build.js";
+import { installedExtensionBuild, noteReportedExtensionBuild } from "./extension-build.js";
 
 export function attachNativeExecutor(
   socket: WebSocket,
@@ -82,6 +82,9 @@ function handleExecutorHeartbeat(
     socket.close(1008, "Invalid executor heartbeat identity");
     return true;
   }
+  // Remember what this extension reported (or that it reported no build at all): health exposes
+  // it so `graft update` can tell a worker that reloads itself from one that never will.
+  noteReportedExtensionBuild(socket, heartbeat.data.build);
   void installedExtensionBuild().then((build) => {
     if (socket.readyState !== WebSocket.OPEN) return;
     // An extension from before this handshake has no build field and a strict ack parser:

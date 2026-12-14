@@ -55,6 +55,7 @@ function healthResult(requestId: string, report: HealthReport): Record<string, u
     daemon: report.daemon,
     extension: report.extension,
     engine: report.engine,
+    ...(report.extensionBuild !== undefined ? { extensionBuild: report.extensionBuild } : {}),
     protocolVersion: report.protocolVersion,
     ms: report.ms,
     ...(report.engineProtocol ? { engineProtocol: report.engineProtocol } : {}),

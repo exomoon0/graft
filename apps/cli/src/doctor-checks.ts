@@ -71,6 +71,8 @@ export interface HealthView {
   engine: boolean;
   protocolVersion: ProtocolVersion;
   engineProtocol?: ProtocolVersion;
+  /** Running extension's reported build; null = connected but reports none; absent = unknown. */
+  extensionBuild?: string | null;
   cdpFailures?: { label: string; count: number }[];
 }
 

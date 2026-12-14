@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dataDirectory } from "./client.js";
 import { runDoctor } from "./doctor.js";
@@ -8,14 +9,79 @@ import { liveDoctorIo } from "./doctor-io.js";
 import type { DaemonHost } from "./host.js";
 import { probeDaemonActivity, runUpdateWhenIdle } from "./update-idle.js";
 
-// `graft update` in one pass: wait until Graft is idle, fast-forward this checkout, run the setup
-// script (it builds, reinstalls the native host and login service -- which restarts the daemon --
-// and copies the new extension into its stable folder), then run `graft doctor`. A failed build
-// stops before any restart, and a dirty checkout stops before anything is pulled or discarded.
+// `graft update` in one pass: wait until Graft is idle, preflight the toolchain, fast-forward this
+// checkout, run the setup script (it builds, reinstalls the native host and login service -- which
+// restarts the daemon -- and copies the new extension into its stable folder), then verify: when
+// the pull crossed to a new revision, the just-built CLI itself runs the verify step (this process
+// still runs the old code); otherwise this process verifies. Verification checks the stable copy
+// and what build the running extension reports (an older reported build reloads itself; no
+// reported build needs a manual Reload), then runs `graft doctor`, whose verdict is the update's
+// verdict unless a manual reload is outstanding. A failed build stops before any restart, and a
+// dirty checkout stops before anything is pulled or discarded.
 
-/** The one line the user acts on when the extension on disk is not the daemon's build. */
+/** The one line the user acts on when the extension folder on disk is not the daemon's build. */
 export const EXTENSION_RELOAD_LINE =
   "Click Reload on the Graft card in chrome://extensions to load the new build.";
+
+/**
+ * What happens to a running extension that DID report a build: the daemon sends its installed
+ * build (and `reload: true`) in every heartbeat acknowledgement whose reported build differs,
+ * and the worker reloads itself then, reloading the just-copied stable folder. The heartbeat
+ * interval is 20 seconds in the engine lifecycle, hence "about 20 seconds". The fallback covers
+ * a worker whose self-reload is disabled after one failure. An extension that reports NO build
+ * never gets `reload: true` (the daemon answers only in kind), so it needs the Reload line above.
+ */
+export const EXTENSION_SELF_RELOAD_LINE =
+  "The running extension reported a different build, so it reloads itself on the next heartbeat (about 20 seconds). " +
+  "If it has not reloaded within a minute, reload it at chrome://extensions.";
+
+/** Env var the re-executed verify child carries so it verifies instead of rebuilding again. */
+export const UPDATE_VERIFY_DEPTH_ENV = "GRAFT_UPDATE_VERIFY_DEPTH";
+/** Re-exec may nest once: parent (depth 0) spawns the newly built verify child (depth 1), never more. */
+export const MAX_VERIFY_REEXEC_DEPTH = 1;
+
+export function verifyDepth(env: NodeJS.ProcessEnv = process.env): number {
+  const parsed = Number.parseInt(env[UPDATE_VERIFY_DEPTH_ENV] ?? "", 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/** Re-exec only on a real crossing, and only below the depth cap (the recursion guard). */
+export function shouldReexecVerify(crossed: boolean, depth: number): boolean {
+  return crossed && depth < MAX_VERIFY_REEXEC_DEPTH;
+}
+
+/** How the newly built CLI is re-invoked for the verify step: same `update`, depth bumped by one. */
+export function verifyReexecPlan(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+  return {
+    file: process.execPath,
+    args: [join(root, "apps", "cli", "dist", "cli.js"), "update"],
+    env: { ...env, [UPDATE_VERIFY_DEPTH_ENV]: String(verifyDepth(env) + 1) },
+  };
+}
+
+/**
+ * Runs the newly built CLI for verification. A child that ran and failed verification returns its
+ * exit code; only a failure to start the child at all (missing cli.js/node) throws, so the caller
+ * can fall back to verifying in-process instead of masking a real verify failure.
+ */
+export function spawnVerify(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+  run: (file: string, args: string[], options: object) => unknown = execFileSync as never,
+): number {
+  const plan = verifyReexecPlan(root, env);
+  try {
+    run(plan.file, plan.args, { cwd: root, env: plan.env, stdio: "inherit" });
+    return 0;
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status;
+    if (typeof status === "number") return status;
+    throw error;
+  }
+}
 
 /** The build stamp from a build-info.json text; undefined when it carries no stamp. */
 export function buildStampOf(text: string | undefined): string | undefined {
@@ -48,35 +114,47 @@ export function extensionReloadLines(folder: string, copied: boolean): string[] 
   ];
 }
 
-export interface UpdateFlowDeps {
-  /** Pulls and rebuilds; on success the setup script has also restarted the daemon service. */
-  rebuild: () => Promise<number> | number;
+export interface RebuildResult {
+  code: number;
+  /** True when the pull moved HEAD: the running code is not the code just built. */
+  crossed: boolean;
+}
+
+export interface UpdateVerifyDeps {
   doctor: () => Promise<number> | number;
   readStableBuild: () => Promise<string | undefined> | string | undefined;
   readDaemonBuild: () => Promise<string | undefined> | string | undefined;
+  /**
+   * The build the RUNNING extension reports, per the daemon's health view: its string when it
+   * reports one, null when it is connected but reports none (it predates the build field, so the
+   * daemon never asks it to reload), undefined when unknown. In-process callers that cannot ask
+   * omit it and verification falls back to the copy check alone.
+   */
+  readRunningBuild?: () => Promise<string | null | undefined> | string | null | undefined;
   stableFolder: string;
   /** Opens chrome://extensions and puts the folder on the clipboard; both best effort. */
   presentExtension: (folder: string) => Promise<{ copied: boolean }> | { copied: boolean };
   write: (line: string) => void;
 }
 
+export interface UpdateFlowDeps extends UpdateVerifyDeps {
+  /** Pulls and rebuilds; on success the setup script has also restarted the daemon service. */
+  rebuild: () => Promise<number | RebuildResult> | number | RebuildResult;
+  /** Runs the just-built CLI's verification step; its exit code becomes the update's verdict. */
+  reexecVerify?: () => Promise<number> | number;
+  verifyDepth?: number;
+}
+
 /**
- * Runs rebuild, the extension-build check, then doctor -- in that order, and never doctor after a
- * failed rebuild. A build mismatch is presented and reported as unfinished (exit 1), not as
- * success, even when doctor itself passes on the still-loaded old extension.
+ * The post-build verification step, whoever runs it. Two extension states, two messages:
+ * a running extension that reports a different build reloads itself (EXTENSION_SELF_RELOAD_LINE),
+ * while one connected but reporting NO build can never be asked to reload -- it needs the Reload
+ * instruction and the update is unfinished (exit 1). Setup copies the new extension into the
+ * stable folder before this runs, so stable-vs-daemon equality is a copy-integrity check on top
+ * of the running-build check. Doctor always runs; its verdict is the result unless the extension
+ * still needs a manual reload.
  */
-export async function runUpdateFlow(deps: UpdateFlowDeps): Promise<number> {
-  let code: number;
-  try {
-    code = await deps.rebuild();
-  } catch (error) {
-    deps.write(`Update failed (${messageOf(error)}); the daemon was not restarted.\n`);
-    return 1;
-  }
-  if (code !== 0) {
-    deps.write("Update stopped: the build failed, so the daemon was not restarted.\n");
-    return code;
-  }
+export async function runUpdateVerifyFlow(deps: UpdateVerifyDeps): Promise<number> {
   const readOrUndefined = async (
     read: () => Promise<string | undefined> | string | undefined,
   ): Promise<string | undefined> => {
@@ -86,18 +164,33 @@ export async function runUpdateFlow(deps: UpdateFlowDeps): Promise<number> {
       return undefined;
     }
   };
-  const [stableBuild, daemonBuild] = await Promise.all([
+  const readRunning = async (): Promise<string | null | undefined> => {
+    if (!deps.readRunningBuild) return undefined;
+    try {
+      return await deps.readRunningBuild();
+    } catch {
+      return undefined;
+    }
+  };
+  const [stableBuild, daemonBuild, runningBuild] = await Promise.all([
     readOrUndefined(deps.readStableBuild),
     readOrUndefined(deps.readDaemonBuild),
+    readRunning(),
   ]);
+  const copyMismatch = needsExtensionReload(stableBuild, daemonBuild);
+  const noBuildReported = deps.readRunningBuild !== undefined && runningBuild === null;
+  const staleReported =
+    typeof runningBuild === "string" && daemonBuild !== undefined && runningBuild !== daemonBuild;
   let mismatch = false;
-  if (needsExtensionReload(stableBuild, daemonBuild)) {
+  if (copyMismatch || noBuildReported) {
     mismatch = true;
     const presented = await Promise.resolve(deps.presentExtension(deps.stableFolder)).catch(() => ({
       copied: false,
     }));
     for (const line of extensionReloadLines(deps.stableFolder, presented.copied))
       deps.write(line + "\n");
+  } else if (staleReported || (deps.readRunningBuild === undefined && daemonBuild !== undefined)) {
+    deps.write(EXTENSION_SELF_RELOAD_LINE + "\n");
   }
   const doctorCode = await Promise.resolve(deps.doctor()).catch(() => 1);
   if (mismatch) {
@@ -105,6 +198,37 @@ export async function runUpdateFlow(deps: UpdateFlowDeps): Promise<number> {
     return 1;
   }
   return doctorCode;
+}
+
+/**
+ * Runs rebuild, then verification -- in that order, and never verification after a failed rebuild.
+ * On a crossing (HEAD moved), the verification step is re-executed by the newly built CLI
+ * (`reexecVerify`) instead of this process, whose code predates the pull; the child's verdict is
+ * the update's verdict. Without a crossing the running code already is the built code, so
+ * verification stays in-process. A re-exec that cannot start falls back to in-process.
+ */
+export async function runUpdateFlow(deps: UpdateFlowDeps): Promise<number> {
+  let result: number | RebuildResult;
+  try {
+    result = await deps.rebuild();
+  } catch (error) {
+    deps.write(`Update failed (${messageOf(error)}); the daemon was not restarted.\n`);
+    return 1;
+  }
+  const code = typeof result === "number" ? result : result.code;
+  const crossed = typeof result === "number" ? false : result.crossed;
+  if (code !== 0) {
+    deps.write("Update stopped: the build failed, so the daemon was not restarted.\n");
+    return code;
+  }
+  if (deps.reexecVerify && shouldReexecVerify(crossed, deps.verifyDepth ?? 0)) {
+    try {
+      return await deps.reexecVerify();
+    } catch {
+      deps.write("Could not re-run the new build's check; verifying with this process instead.\n");
+    }
+  }
+  return runUpdateVerifyFlow(deps);
 }
 
 type GitRunner = (args: string[]) => string;
@@ -153,37 +277,148 @@ function checkoutRoot(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 }
 
+export interface PnpmProbeDeps {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  /** Existence probe, injectable for tests; defaults to the filesystem. */
+  exists?: (path: string) => boolean;
+}
+
+function pnpmExecutableNames(platform: NodeJS.Platform): string[] {
+  return platform === "win32" ? ["pnpm.cmd", "pnpm.exe", "pnpm"] : ["pnpm"];
+}
+
+function toolExecutableNames(tool: string, platform: NodeJS.Platform): string[] {
+  return platform === "win32" ? [`${tool}.cmd`, `${tool}.exe`, tool] : [tool];
+}
+
+/** Folders pnpm commonly lives in when PATH is bare (a non-login shell); mirrors setup-process.mjs. */
+export function pnpmKnownDirs(deps: PnpmProbeDeps = {}): string[] {
+  const platform = deps.platform ?? process.platform;
+  const env = deps.env ?? process.env;
+  const homeDir = deps.homeDir ?? homedir();
+  const dirs: string[] = [];
+  if (env.PNPM_HOME) dirs.push(env.PNPM_HOME);
+  if (platform === "win32") {
+    if (env.LOCALAPPDATA) dirs.push(join(env.LOCALAPPDATA, "pnpm"));
+    if (env.APPDATA) dirs.push(join(env.APPDATA, "npm"));
+  } else {
+    dirs.push(join(homeDir, ".local", "bin"), join(homeDir, ".local", "share", "pnpm"));
+    if (platform === "darwin") dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+    else dirs.push(join(homeDir, ".npm-global", "bin"));
+  }
+  return dirs;
+}
+
 /**
- * The live rebuild: refuse a dirty tree, fast-forward, then run scripts/setup.mjs, which builds
- * Graft, reinstalls the native host and login service (restarting the daemon) and copies the new
- * extension into its stable folder. Any failure is a clean exit 1 before a restart can happen.
+ * Finds a runnable pnpm (or corepack, which can stand in for it) the way setup-process.mjs does:
+ * PATH first, then known install folders. Undefined when pnpm is absent everywhere. The update
+ * preflight runs this before pulling, so a missing toolchain can never strand the checkout at the
+ * new source with the old build still running.
  */
-export function rebuildCheckout(root: string = checkoutRoot()): number {
-  const git: GitRunner = (args) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+export function findPnpm(deps: PnpmProbeDeps = {}): string | undefined {
+  const platform = deps.platform ?? process.platform;
+  const env = deps.env ?? process.env;
+  const exists = deps.exists ?? existsSync;
+  const pathDirs = String(env.PATH ?? "")
+    .split(platform === "win32" ? ";" : delimiter)
+    .filter(Boolean);
+  const findIn = (dirs: string[], names: string[]): string | undefined => {
+    for (const dir of dirs)
+      for (const name of names) {
+        const candidate = join(dir, name);
+        if (exists(candidate)) return candidate;
+      }
+    return undefined;
+  };
+  const pnpm =
+    findIn(pathDirs, pnpmExecutableNames(platform)) ??
+    findIn(pnpmKnownDirs(deps), pnpmExecutableNames(platform));
+  if (pnpm) return pnpm;
+  return (
+    findIn(pathDirs, toolExecutableNames("corepack", platform)) ??
+    findIn(
+      [dirname(process.execPath), ...pnpmKnownDirs(deps)],
+      toolExecutableNames("corepack", platform),
+    )
+  );
+}
+
+/** The preflight verdict: undefined when pnpm is reachable, else the message naming what is missing. */
+export function pnpmPreflightError(deps: PnpmProbeDeps = {}): string | undefined {
+  if (findPnpm(deps)) return undefined;
+  return (
+    "pnpm was not found on PATH, in ~/.local/bin, or via corepack, so the update stopped before pulling anything. " +
+    "Install pnpm (or run `graft update` from a login shell that has it on PATH), then try again. Nothing was changed.\n"
+  );
+}
+
+export interface RebuildOverrides extends PnpmProbeDeps {
+  runGit?: GitRunner;
+  runSetup?: (root: string) => void;
+  write?: (line: string) => void;
+}
+
+function pullFailureLine(root: string, reason: "dirty" | "pull" | "git"): string {
+  if (reason === "dirty") return `Local changes in ${root}; commit or stash them first.\n`;
+  if (reason === "pull")
+    return "Could not fast-forward this checkout (it has diverged from its remote); nothing was changed. Resolve it by hand, then run `graft update` again.\n";
+  return `Could not run git in ${root}; nothing was changed.\n`;
+}
+
+function headRevision(git: GitRunner): string | undefined {
+  try {
+    const sha = git(["rev-parse", "HEAD"]).trim();
+    return sha || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The live rebuild: preflight the toolchain, refuse a dirty tree, fast-forward, then run
+ * scripts/setup.mjs, which builds Graft, reinstalls the native host and login service
+ * (restarting the daemon) and copies the new extension into its stable folder. The preflight
+ * runs before the pull, so a missing pnpm leaves the checkout untouched instead of stranding it
+ * at the new source with the old build. Reports whether HEAD crossed, so the caller can hand
+ * verification to the newly built code. Any failure is a clean exit 1 before a restart.
+ */
+export function rebuildCheckout(
+  root: string = checkoutRoot(),
+  overrides: RebuildOverrides = {},
+): RebuildResult {
+  const write = overrides.write ?? ((line: string) => process.stdout.write(line));
+  const git: GitRunner =
+    overrides.runGit ??
+    ((args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim());
+  const toolchainError = pnpmPreflightError(overrides);
+  if (toolchainError) {
+    write(toolchainError);
+    return { code: 1, crossed: false };
+  }
+  const before = headRevision(git);
   const pulled = pullFastForwardOnly(git);
   if (!pulled.ok) {
-    if (pulled.reason === "dirty")
-      process.stdout.write(`Local changes in ${root}; commit or stash them first.\n`);
-    else if (pulled.reason === "pull")
-      process.stdout.write(
-        "Could not fast-forward this checkout (it has diverged from its remote); nothing was changed. Resolve it by hand, then run `graft update` again.\n",
-      );
-    else process.stdout.write(`Could not run git in ${root}; nothing was changed.\n`);
-    return 1;
+    write(pullFailureLine(root, pulled.reason));
+    return { code: 1, crossed: false };
   }
+  const after = headRevision(git);
+  const crossed = before !== undefined && after !== undefined && before !== after;
+  const runSetup =
+    overrides.runSetup ??
+    ((target: string) =>
+      execFileSync(process.execPath, [join(target, "scripts", "setup.mjs"), "--no-agents"], {
+        cwd: target,
+        stdio: "inherit",
+      }));
   try {
-    execFileSync(process.execPath, [join(root, "scripts", "setup.mjs"), "--no-agents"], {
-      cwd: root,
-      stdio: "inherit",
-    });
+    runSetup(root);
   } catch (error) {
-    process.stdout.write(
-      `Setup/build failed (${messageOf(error)}); the daemon was not restarted.\n`,
-    );
-    return 1;
+    write(`Setup/build failed (${messageOf(error)}); the daemon was not restarted.\n`);
+    return { code: 1, crossed };
   }
-  return 0;
+  return { code: 0, crossed };
 }
 
 async function presentStableExtension(folder: string): Promise<{ copied: boolean }> {
@@ -194,22 +429,64 @@ async function presentStableExtension(folder: string): Promise<{ copied: boolean
   return presentExtension(folder);
 }
 
+/** One heartbeat interval (20s) plus reconnect margin: how long verification polls for a build report. */
+export const RUNNING_BUILD_POLL_MS = 45_000;
+export const RUNNING_BUILD_POLL_INTERVAL_MS = 2_000;
+
+/**
+ * Polls the daemon's health view until the running extension's build state is known. The daemon
+ * learns it from heartbeats (every 20s), and the daemon just restarted, so an immediate read can
+ * legitimately be "not reported yet" for a current extension too; polling one interval past a
+ * reconnect separates "has not reported yet" from "reports no build". Unknown after the deadline
+ * (e.g. no extension connected) stays undefined and doctor delivers the verdict.
+ */
+export async function pollRunningExtensionBuild(
+  readView: () => Promise<{ extensionBuild?: string | null } | undefined>,
+  sleep: (ms: number) => Promise<void>,
+  budgetMs: number = RUNNING_BUILD_POLL_MS,
+  intervalMs: number = RUNNING_BUILD_POLL_INTERVAL_MS,
+): Promise<string | null | undefined> {
+  for (let waited = 0; ; waited += intervalMs) {
+    const view = await readView().catch(() => undefined);
+    if (view?.extensionBuild !== undefined) return view.extensionBuild;
+    if (waited >= budgetMs) return undefined;
+    await sleep(intervalMs);
+  }
+}
+
 /** `graft update` wired to this checkout, the daemon doctor and the extension presenter. */
-export function updateGraft(host: DaemonHost): Promise<number> {
+export function updateGraft(
+  host: DaemonHost,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<number> {
   const root = checkoutRoot();
   const stableFolder = stableExtensionFolder();
+  const verifyDeps: UpdateVerifyDeps = {
+    doctor: () => runDoctor(false, liveDoctorIo(host)),
+    readRunningBuild: () =>
+      pollRunningExtensionBuild(
+        () => liveDoctorIo(host).daemon(),
+        (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      ),
+    readStableBuild: () => readBuildStamp(join(stableFolder, "build-info.json")),
+    readDaemonBuild: () =>
+      readBuildStamp(join(root, "apps", "chrome-extension", "native-dist", "build-info.json")),
+    stableFolder,
+    presentExtension: (folder) => presentStableExtension(folder),
+    write: (line) => process.stdout.write(line),
+  };
+  const depth = verifyDepth(env);
+  // The re-executed child is the newly built CLI verifying the crossing that produced it: it must
+  // not rebuild (or wait for idle) again, and the depth cap keeps it from re-executing further.
+  if (depth >= 1) return runUpdateVerifyFlow(verifyDeps);
   return runUpdateWhenIdle({
     probe: probeDaemonActivity,
     update: () =>
       runUpdateFlow({
+        ...verifyDeps,
         rebuild: () => rebuildCheckout(root),
-        doctor: () => runDoctor(false, liveDoctorIo(host)),
-        readStableBuild: () => readBuildStamp(join(stableFolder, "build-info.json")),
-        readDaemonBuild: () =>
-          readBuildStamp(join(root, "apps", "chrome-extension", "native-dist", "build-info.json")),
-        stableFolder,
-        presentExtension: (folder) => presentStableExtension(folder),
-        write: (line) => process.stdout.write(line),
+        reexecVerify: () => spawnVerify(root, env),
+        verifyDepth: depth,
       }),
     write: (line) => process.stdout.write(line),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
