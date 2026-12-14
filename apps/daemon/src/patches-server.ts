@@ -1,7 +1,8 @@
-// Static patches: the daemon serves the patches directory at `GET /patches/<slug>/...` on its
-// own loopback HTTP origin (the live-view / approvals pattern: bind 127.0.0.1, Host guard, no
-// non-loopback interface). An agent composes a page there in plain HTML/JS; refreshes re-read
-// the page's own data sources locally at zero model tokens. No directory listing, no dotfiles.
+// Patches: the daemon serves the patches directory at `GET /patches/<slug>/...` on its own
+// loopback HTTP origin (the live-view / approvals pattern: bind 127.0.0.1, Host guard, no
+// non-loopback interface), plus the dynamic api in patches-api.ts on the same origin. An
+// agent composes a page there in plain HTML/JS; refreshes re-read the page's own data sources
+// locally at zero model tokens. No directory listing, no dotfiles.
 //
 // Slug rule (one anchored regex, reject don't sanitise): 1-64 chars, lowercase alphanumerics
 // plus `-`/`_`, must start and end alphanumeric:
@@ -18,6 +19,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { extname, join, resolve, sep } from "node:path";
 import { loopbackHosts, loopbackRefusal } from "./loopback-guard.js";
+import {
+  PATCH_SITE_CALL_PATH,
+  PATCH_WATCHERS_PATH,
+  defaultPatchApiDeps,
+  handlePatchSiteCall,
+  handlePatchWatchers,
+  type PatchApiDeps,
+} from "./patches-api.js";
 
 /** The one URL prefix segment every patches route starts with. Rename here only. */
 export const PATCH_ROUTE_SEGMENT = "patches";
@@ -60,6 +69,8 @@ export interface PatchesServerOptions {
   dataDirectory: string;
   /** Fixed port (tests); 0 picks a free loopback port. */
   port?: number;
+  /** The dynamic api deps (tests inject fakes); defaults to the daemon's own stores/bridge. */
+  api?: PatchApiDeps;
 }
 
 export interface PatchesServer {
@@ -190,12 +201,17 @@ export async function startPatchesServer(options: PatchesServerOptions): Promise
       else res.end();
     });
   });
+  const api = options.api ?? defaultPatchApiDeps(options.dataDirectory);
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const refused = loopbackRefusal(req, hosts);
     if (refused) return sendJson(res, refused.status === 421 ? 403 : refused.status, refused.error);
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    // The dynamic api rides the same origin/port as the static mount. `api` is a reserved
+    // first segment: a patch slug named "api" is not served statically.
+    if (url.pathname === PATCH_SITE_CALL_PATH) return handlePatchSiteCall(api, req, res);
+    if (url.pathname === PATCH_WATCHERS_PATH) return handlePatchWatchers(api, req, res, url);
     if (req.method !== "GET" && req.method !== "HEAD")
       return sendJson(res, 405, "patches are read-only: GET only");
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const resolved = await resolvePatchFile(patchesRoot, url.pathname);
     if (resolved.status !== 200) return sendJson(res, resolved.status, resolved.error);
     const body = await readFile(resolved.file);
