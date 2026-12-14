@@ -4,6 +4,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { handleToolRequest } from "../dist/core-transport.js";
@@ -16,11 +19,20 @@ function socket() {
   return ws;
 }
 
-function service(work) {
-  return {
-    externalTools: () => ["browser_code"],
-    callExternalTool: (tool, session, input, signal) => work({ tool, session, input, signal }),
-  };
+// The slim tool path: browser_code runs a cell through the browser control's execute, with the
+// call's signal threaded through. The fake browser records that signal and stays pending (or
+// finishes at once) exactly as the test needs.
+function deps(t, work) {
+  return mkdtemp(join(tmpdir(), "graft-tool-disconnect-")).then((directory) => {
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const browser = {
+      execute: (_chatId, _id, _input, signal) => work(signal),
+    };
+    return {
+      deps: { browserControl: browser, store: {} },
+      directory,
+    };
+  });
 }
 
 const call = (overrides = {}) => ({
@@ -34,21 +46,26 @@ const call = (overrides = {}) => ({
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
 
-test("closing the client mid-tool aborts the work and sends nothing", async () => {
+async function untilSignal(get) {
+  for (let i = 0; i < 100 && !get(); i++) await tick();
+}
+
+test("closing the client mid-tool aborts the work and sends nothing", async (t) => {
   const ws = socket();
   let signal;
-  const browser = service(
-    (run) =>
+  const { deps: d, directory } = await deps(
+    t,
+    (runSignal) =>
       new Promise((resolve) => {
-        signal = run.signal;
-        signal.addEventListener("abort", () => resolve({ content: [] }));
+        signal = runSignal;
+        runSignal.addEventListener("abort", () => resolve(JSON.stringify({ value: 1 })));
       }),
   );
   assert.equal(
-    handleToolRequest(ws, call(), browser, async () => {}),
+    handleToolRequest(ws, call(), d, directory, async () => {}),
     true,
   );
-  await tick();
+  await untilSignal(() => signal);
   assert.equal(signal.aborted, false);
   ws.readyState = WebSocket.CLOSED;
   ws.emit("close");
@@ -57,38 +74,42 @@ test("closing the client mid-tool aborts the work and sends nothing", async () =
   assert.equal(ws.sent.length, 0, "nothing is sent to a closed client");
 });
 
-test("a finished tool leaves nothing to abort when the client later closes", async () => {
+test("a finished tool leaves nothing to abort when the client later closes", async (t) => {
   const ws = socket();
   let signal;
-  const browser = service(async (run) => {
-    signal = run.signal;
-    return { content: [{ type: "text", text: "ok" }] };
+  const { deps: d, directory } = await deps(t, async (runSignal) => {
+    signal = runSignal;
+    return JSON.stringify({ value: 1 });
   });
-  handleToolRequest(ws, call(), browser, async () => {});
+  handleToolRequest(ws, call(), d, directory, async () => {});
+  await tick();
   await tick();
   assert.equal(ws.sent[0].kind, "core.tool.result");
   ws.emit("close");
   assert.equal(signal.aborted, false);
 });
 
-test("core.tool.cancel still stops a running tool", async () => {
+test("core.tool.cancel still stops a running tool", async (t) => {
   const ws = socket();
   let signal;
-  const browser = service(
-    (run) =>
+  const { deps: d, directory } = await deps(
+    t,
+    (runSignal) =>
       new Promise((resolve) => {
-        signal = run.signal;
-        signal.addEventListener("abort", () => resolve({ content: [] }));
+        signal = runSignal;
+        runSignal.addEventListener("abort", () => resolve(JSON.stringify({ value: 1 })));
       }),
   );
   const request = call();
-  handleToolRequest(ws, request, browser, async () => {});
+  handleToolRequest(ws, request, d, directory, async () => {});
+  await tick();
   await tick();
   assert.equal(
     handleToolRequest(
       ws,
       { kind: "core.tool.cancel", requestId: request.requestId },
-      browser,
+      d,
+      directory,
       async () => {},
     ),
     true,

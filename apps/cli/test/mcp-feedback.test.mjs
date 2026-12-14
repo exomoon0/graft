@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ParkingLot } from "../dist/mcp-code-mode.js";
 import { codeSurfaceCall } from "../dist/mcp-code-tools.js";
 import {
   INTENT_MAX_LENGTH,
@@ -159,7 +158,6 @@ test("codeSurfaceCall strips intent before a cell runs", async () => {
   let seen;
   const deps = {
     graft: async () => ({ browserRun: async () => ({ value: [] }) }),
-    parking: new ParkingLot(),
     catalog: () => [],
     catalogReady: async () => {},
     session: "test",

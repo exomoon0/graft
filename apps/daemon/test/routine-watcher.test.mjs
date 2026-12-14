@@ -53,27 +53,11 @@ async function runWatcher(checkResult, options = {}) {
       return JSON.stringify(checkResult);
     },
   };
-  const invoked = [];
-  const runs = [];
-  const chats = {
-    getChat: () => ({ status: "ready" }),
-    beginRoutineRun: (chatId, runId, instruction, sites) =>
-      runs.push({ chatId, runId, instruction, sites }),
-    endRoutineRun: (chatId, runId) => runs.push({ ended: true, chatId, runId }),
-    withSession: async (_chatId, action) =>
-      action({
-        subscribeRoutineRuns: () => () => undefined,
-        findRoutineRun: () =>
-          options.settledAfterInvoke && invoked.length
-            ? { state: "completed", piEntryId: "entry-1", acceptedTurnId: "turn-1" }
-            : { state: "not-found" },
-        invokeRoutine: async (invocation) => {
-          invoked.push(invocation);
-          return { piEntryId: "entry-1" };
-        },
-      }),
-  };
-  const scheduler = new RoutineScheduler(store, chats, browser, "data");
+  const fired = [];
+  const alerts = [];
+  const scheduler = new RoutineScheduler(store, browser);
+  scheduler.onFired = (_routine, value) => fired.push(value);
+  scheduler.onAlert = (chatId, title, message) => alerts.push({ chatId, title, message });
   try {
     // start() reports ready before the tick finishes, so a fast check is seen on the next turn.
     await scheduler.start();
@@ -81,53 +65,37 @@ async function runWatcher(checkResult, options = {}) {
   } finally {
     scheduler.close();
   }
-  return { updates, checks, invoked, routine, runs, closed };
+  return { updates, checks, fired, alerts, routine, closed };
 }
 
-test("a watcher whose check is falsy is skipped without opening Pi", async () => {
-  const { updates, checks, invoked } = await runWatcher({ value: false, output: "" });
+test("a watcher whose check is falsy is skipped without firing", async () => {
+  const { updates, checks, fired } = await runWatcher({ value: false, output: "" });
   assert.equal(checks.length, 1);
   assert.match(
     checks[0].chatId,
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/,
   );
   assert.notEqual(checks[0].chatId, "chat-watch", "checks run in their own realm");
-  assert.equal(invoked.length, 0);
+  assert.equal(fired.length, 0);
   assert.equal(updates.at(-1).state, "skipped");
 });
 
 test("a failing check is recorded as failed, not run", async () => {
-  const { updates, invoked } = await runWatcher({ error: "BROWSER_OFFLINE" });
-  assert.equal(invoked.length, 0);
+  const { updates, fired } = await runWatcher({ error: "BROWSER_OFFLINE" });
+  assert.equal(fired.length, 0);
   assert.equal(updates.at(-1).state, "failed");
   assert.match(updates.at(-1).lastError, /CHECK_FAILED: BROWSER_OFFLINE/);
 });
 
-test("a run that settled by the time invokeRoutine returned stays completed", async () => {
-  const { updates, invoked } = await runWatcher(
-    { value: { price: 380 }, output: "" },
-    { settledAfterInvoke: true },
-  );
-  assert.equal(invoked.length, 1);
+test("a truthy check fires the watcher with the value it found and completes the run", async () => {
+  const { updates, fired, alerts } = await runWatcher({ value: { price: 380 }, output: "" });
+  assert.deepEqual(fired, [{ price: 380 }]);
+  assert.deepEqual(alerts, [{ chatId: "chat-watch", title: "Flight price", message: "380" }]);
   assert.equal(updates.at(-1).state, "completed");
-  assert.equal(updates.at(-1).piEntryId, "entry-1");
-});
-
-test("a truthy check wakes the agent with the value it found", async () => {
-  const { updates, invoked, runs } = await runWatcher({ value: { price: 380 }, output: "" });
-  assert.equal(invoked.length, 1);
-  assert.match(invoked[0].instruction, /^Tell me the price dropped\./);
-  assert.match(invoked[0].instruction, /check passed with: \{"price":380\}/);
-  assert.equal(updates.at(-1).state, "accepted");
-  // Only this routine's own run is restricted, and only by the instruction the user wrote.
-  assert.deepEqual(runs, [
-    {
-      chatId: "chat-watch",
-      runId: "run-watch",
-      instruction: "Tell me the price dropped.",
-      sites: [],
-    },
-  ]);
+  assert.ok(
+    updates.at(-1).completedAt,
+    "the run completes at the check, with no agent turn after it",
+  );
 });
 
 test("a skipped run records why it was skipped", async () => {

@@ -44,10 +44,7 @@
     "clipboardRead",
     "topSites"
   ],
-  "host_permissions": [
-    "http://*/*",
-    "https://*/*"
-  ],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "icons": {
     "16": "graft-icon-16.png",
     "32": "graft-icon-32.png",

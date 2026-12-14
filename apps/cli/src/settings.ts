@@ -57,8 +57,7 @@ function parsePairs(pairs: string[]): Record<string, Setting> {
 }
 
 function parsePair(key: string, value: string, pair: string): Setting | undefined {
-  if (FLAGS.includes(key) && (value === "true" || value === "false"))
-    return value === "true";
+  if (FLAGS.includes(key) && (value === "true" || value === "false")) return value === "true";
   if (key === "agentTabView" && VIEWS.includes(value)) return value;
   if (key === "tabMode") {
     if (TAB_MODES.includes(value)) return value;

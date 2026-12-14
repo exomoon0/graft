@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { runMcpServer as runSiteMcpServer, siteName } from "@browserkit/tools/site-to-api";
 import { GraftClient } from "./client.js";
@@ -164,11 +163,7 @@ function learnConnection(params: Json, method: string, conn: McpConnection): voi
   if (method === "initialize") conn.modern = false;
 }
 
-function cancelMcpCall(
-  message: Json,
-  params: Json,
-  pending: Map<string, AbortController>,
-): void {
+function cancelMcpCall(message: Json, params: Json, pending: Map<string, AbortController>): void {
   // Notifications need no answer. A 2026-07-28 cancel stops the in-flight call; its answer is
   // dropped, so a cancelled write is never replayed.
   if (message.method === "notifications/cancelled" && params.requestId !== undefined) {

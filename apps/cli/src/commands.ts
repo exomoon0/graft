@@ -10,7 +10,6 @@ import { fetchCommand } from "./fetch-cmd.js";
 import { readCommand } from "./read-cmd.js";
 import { liveCommand } from "./live-cmd.js";
 import { tabHandoffCommand } from "./tab-handoff-cmd.js";
-import { dataDirectory } from "./client.js";
 import type { DaemonHost } from "./host.js";
 import { install } from "./install.js";
 import { skillCommand } from "./skill-cmd.js";

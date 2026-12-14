@@ -46,7 +46,6 @@ function sessionChatId(chatId: string, session: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-
 /** The CLI session whose cells collect takes; its own tab is never a requested recording target. */
 export const RECORD_SESSION = "graft-record";
 

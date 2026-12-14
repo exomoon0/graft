@@ -9,10 +9,7 @@ const packageRules = new Map([
   ["@graft/domain", []],
   ["@graft/location", []],
   ["@graft/store", ["@graft/domain"]],
-  [
-    "@graft/daemon",
-    ["@graft/protocol", "@graft/domain", "@graft/location", "@graft/store"],
-  ],
+  ["@graft/daemon", ["@graft/protocol", "@graft/domain", "@graft/location", "@graft/store"]],
   ["@graft/native-host", []],
   ["@graft/cli", ["@graft/location", "@graft/protocol"]],
   ["@graft/chrome-extension", ["@graft/protocol"]],

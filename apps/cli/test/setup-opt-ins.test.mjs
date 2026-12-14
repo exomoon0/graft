@@ -109,8 +109,6 @@ const deps = (answers, over = {}) => {
       applyFlags: () => (done.push("flags"), { done: true, detail: "ok" }),
       detectAgents: async () => ["codex"],
       connectAgents: async () => void done.push("agents"),
-      connectedModels: async () => 0,
-      login: async () => (done.push("login"), 0),
       ...over,
     },
   };
@@ -125,22 +123,21 @@ test("non-interactive (--yes / no TTY) asks nothing and does nothing", async () 
   assert.deepEqual(done, []);
 });
 
-test("defaults: flags off, other agents' configs untouched, login on", async () => {
-  const { done, deps: d } = deps(["", "", ""]);
-  assert.equal((await setupPrompts(d)).length, 3);
-  assert.deepEqual(done, ["login"]);
+test("defaults: flags off, other agents' configs untouched, and nothing else is asked", async () => {
+  const { done, deps: d } = deps(["", ""]);
+  assert.equal((await setupPrompts(d)).length, 2);
+  assert.deepEqual(done, []);
 });
 
 test("other agents' configs change only on an explicit yes", async () => {
-  const { done, deps: d } = deps(["", "y", "n"]);
+  const { done, deps: d } = deps(["", "y"]);
   await setupPrompts(d);
   assert.deepEqual(done, ["agents"]);
 });
 
-test("no agents and a connected model skip those questions", async () => {
+test("no agents on this machine skips that question", async () => {
   const { done, deps: d } = deps(["y"], {
     detectAgents: async () => [],
-    connectedModels: async () => 1,
   });
   assert.equal((await setupPrompts(d)).length, 1);
   assert.deepEqual(done, ["flags"]);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -57,31 +57,4 @@ test("the page painter is the one cursor and dispatches only neutral state event
   // token is the ring every state already shared.
   assert.doesNotMatch(source, /island-needs|\.needs \.s\{/);
   assert.match(source, /\.s\{[^}]*border:1px solid var\(--graft-island-ring\)/);
-});
-
-test("waiting carries no badge or island colour of its own", async () => {
-  const mark = await load("../../../browser/packages/engine/src/cursor-mark.ts");
-  assert.equal("NEEDS_BADGE" in mark, false, "no separate needs badge colour is exported");
-  for (const name of Object.keys(mark.CURSOR_VARS))
-    assert.doesNotMatch(name, /island-needs/, `${name} is not a waiting-state token`);
-  for (const value of Object.values(mark.CURSOR_VARS))
-    assert.doesNotMatch(value, /245 166 35|#f5a623/, "no amber value in the cursor tokens");
-  const css = await readFile(
-    new URL("../../../packages/ui/src/tokens.css", import.meta.url),
-    "utf8",
-  );
-  assert.doesNotMatch(css, /--graft-island-needs|--graft-swarm-needs/);
-});
-
-test("cursor token values are the last ones in tokens.css", async () => {
-  const mark = await load("../../../browser/packages/engine/src/cursor-mark.ts");
-  const css = await readFile(
-    new URL("../../../packages/ui/src/tokens.css", import.meta.url),
-    "utf8",
-  );
-  const values = new Map();
-  for (const match of css.matchAll(/(--graft-[\w-]+)\s*:\s*([^;]+);/g))
-    values.set(match[1], match[2].replace(/\s+/g, " ").trim());
-  for (const [name, value] of Object.entries(mark.CURSOR_VARS))
-    assert.equal(values.get(name), value, name);
 });

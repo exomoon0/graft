@@ -64,7 +64,9 @@ function browserCode(args: Json, deps: CodeToolDeps): Promise<unknown> {
   if (typeof args.code !== "string" || !args.code.trim()) {
     if (typeof args.resume === "string" && args.resume.trim())
       return Promise.reject(
-        new Error("browser_code no longer parks cells: there is no resume handle. Run the code again."),
+        new Error(
+          "browser_code no longer parks cells: there is no resume handle. Run the code again.",
+        ),
       );
     return Promise.reject(new Error("browser_code needs {code}"));
   }

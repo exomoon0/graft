@@ -14,11 +14,7 @@ import { pinInherited } from "./core-browsers.js";
 import { migrateGraftSettings } from "./settings-migration.js";
 import { McpClientManager } from "./mcp-client-manager.js";
 import { McpCodeBridge } from "./mcp-code-bridge.js";
-import {
-  browserNamedFor,
-  browserParentChat,
-  installGraftBrowser,
-} from "./site-browser.js";
+import { browserNamedFor, browserParentChat, installGraftBrowser } from "./site-browser.js";
 
 // The slim daemon runtime: browser control, watcher routines (0-token checks), the waiting /
 // approvals runtime, the capability registry with its MCP bridge, and site scripts. There is no
@@ -46,8 +42,13 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
   // site-to-api and browser-crawl browser calls run through Graft's executor, in the named
   // browser a crawl worker was asked for (or its parent session's), as before.
   installGraftBrowser((chatId, toolCallId, input, signal) =>
-    pinInherited(browserControl, dataRoot, chatId, browserParentChat(), browserNamedFor(chatId))
-      .then(() => browserControl.execute(chatId, toolCallId, input, signal)),
+    pinInherited(
+      browserControl,
+      dataRoot,
+      chatId,
+      browserParentChat(),
+      browserNamedFor(chatId),
+    ).then(() => browserControl.execute(chatId, toolCallId, input, signal)),
   );
   // mcp.<server>.<tool>(args) inside browser_code reaches the registered MCP servers through
   // this bridge. Only MCP capabilities are listed, never Graft's own browser tools.

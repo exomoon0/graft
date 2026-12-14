@@ -90,7 +90,7 @@ async function mapped(home, origin) {
 test("help lists the core commands and every command keeps its own help", async () => {
   const commands = await run(process.execPath, [cli, "--help"]).then(({ stdout }) => stdout);
   // The launch surface is a short, curated list; the rest stay callable but unlisted.
-  for (const name of ["run", "map", "call", "abilities", "mcp"])
+  for (const name of ["map", "call", "abilities", "mcp"])
     assert.match(commands, new RegExp(`\\b${name}\\b`), `${name} is missing`);
   for (const name of ["tool", "otp", "remix"])
     assert.doesNotMatch(commands, new RegExp(`^\\s+${name}\\s`, "m"), `${name} is not listed`);
@@ -110,8 +110,10 @@ test("help groups commands, and every command has its own help", async () => {
     const single = await graft(home, ["call", "--help"]);
     assert.equal(single.code, 0);
     assert.match(single.stdout, /Usage: graft call/);
-    const hidden = await graft(home, ["chats", "--help"]);
-    assert.equal(hidden.code, 0, "a hidden command still has its own help");
+    for (const retired of ["run", "chats", "login"]) {
+      const gone = await graft(home, [retired, "--help"]);
+      assert.equal(gone.code, 2, `${retired} is retired, not hidden`);
+    }
     for (const name of ["tool", "otp"]) {
       const sub = await graft(home, [name, "--help"]);
       assert.equal(sub.code, 0, `${name} still works when invoked directly`);
@@ -123,23 +125,6 @@ test("help groups commands, and every command has its own help", async () => {
     const unknown = await graft(home, ["nonsense"]);
     assert.equal(unknown.code, 2, "an unknown command is a usage error");
     assert.match(unknown.stderr, /Unknown command 'nonsense'/);
-  } finally {
-    await rm(home, { recursive: true, force: true });
-  }
-});
-
-test("chat listings reject an unknown origin or a malformed day", async () => {
-  const home = await mkdtemp(join(tmpdir(), "graft-cli-"));
-  try {
-    const origin = await graft(home, ["chats", "--from", "robot"]);
-    assert.equal(origin.code, 1);
-    assert.match(origin.stderr, /--from must be one of/);
-    const day = await graft(home, ["chats", "--since", "2026/10/01"]);
-    assert.equal(day.code, 1);
-    assert.match(day.stderr, /--since must be YYYY-MM-DD/);
-    const until = await graft(home, ["chats", "--until", "yesterday"]);
-    assert.equal(until.code, 1);
-    assert.match(until.stderr, /--until must be YYYY-MM-DD/);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -398,11 +383,4 @@ test("repl prints what the cell logged, then its value", async () => {
   assert.equal(replText({ output: "only a log" }), "only a log");
   // bu.state() logs its text and returns it: printed once.
   assert.equal(replText({ output: "[1] link Home", value: "[1] link Home" }), "[1] link Home");
-});
-
-// `graft stop` used to say "Stopped." even for a chat that had already finished.
-test("stop tells an already finished chat apart from one it cancelled", async () => {
-  const { stopMessage } = await import("../dist/commands.js");
-  assert.equal(stopMessage(true), "Stopped.");
-  assert.equal(stopMessage(false), "Already finished (not running).");
 });

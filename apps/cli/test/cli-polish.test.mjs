@@ -7,29 +7,28 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { suggestCommand, unknownCommandLine } from "../dist/suggest.js";
 import { installSkill, skillName } from "../dist/skill-cmd.js";
-import { chatTitle } from "../dist/run.js";
 
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const names = ["run", "chats", "search", "install", "skill", "doctor"];
+const names = ["tabs", "status", "install", "skill", "doctor"];
 
 test("a typo gets the nearest command, nonsense gets none", () => {
-  assert.equal(suggestCommand("chast", names), "chats");
+  assert.equal(suggestCommand("tabz", names), "tabs");
   assert.equal(suggestCommand("docter", names), "doctor");
   assert.equal(suggestCommand("insta", names), "install");
   assert.equal(suggestCommand("zzzzzz", names), undefined);
-  assert.match(unknownCommandLine("serch", names), /Did you mean 'graft search'\?/);
+  assert.match(unknownCommandLine("statsu", names), /Did you mean 'graft status'\?/);
 });
 
 test("an unknown command is a usage error: exit 2, message on stderr, stdout empty", () => {
-  const result = spawnSync(process.execPath, [CLI, "chast"], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [CLI, "docter"], { encoding: "utf8" });
   assert.equal(result.status, 2);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /Did you mean 'graft chats'\?/);
-  const help = spawnSync(process.execPath, [CLI, "help", "chast"], { encoding: "utf8" });
+  assert.match(result.stderr, /Did you mean 'graft doctor'\?/);
+  const help = spawnSync(process.execPath, [CLI, "help", "docter"], { encoding: "utf8" });
   assert.equal(help.status, 2);
 });
 
-test("the launch commands and run's attribution flags are in --help", () => {
+test("the launch commands are in --help, and retired chat commands are unknown", () => {
   const usage = spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" });
   assert.equal(usage.status, 0);
   assert.doesNotMatch(usage.stdout, /^\s+otp\s/m);
@@ -41,17 +40,12 @@ test("the launch commands and run's attribution flags are in --help", () => {
     assert.match(sub.stdout, new RegExp(`Usage: graft ${name}`));
   }
   assert.doesNotMatch(usage.stdout, /\bbrowserkit\b/);
-  const run = spawnSync(process.execPath, [CLI, "run", "--help"], { encoding: "utf8" });
-  assert.match(run.stdout, /--agent name\] \[--title text\]/);
+  for (const retired of ["run", "login", "chats"]) {
+    const gone = spawnSync(process.execPath, [CLI, retired, "--help"], { encoding: "utf8" });
+    assert.equal(gone.status, 2, `${retired} is retired`);
+  }
   const skill = spawnSync(process.execPath, [CLI, "skill", "--help"], { encoding: "utf8" });
   assert.match(skill.stdout, /graft skill install \[<folder>\]/);
-});
-
-test("chat titles carry --title and --agent", () => {
-  assert.equal(chatTitle("find lamps", {}, 0), "find lamps");
-  assert.equal(chatTitle("find lamps", { title: "Lamps" }, 0), "Lamps");
-  assert.equal(chatTitle("find lamps", { title: "Lamps" }, 2), "Lamps (3)");
-  assert.equal(chatTitle("find lamps", { agent: "codex" }, 0), "[codex] find lamps");
 });
 
 test("graft skill install links a skill folder for every agent", async (t) => {

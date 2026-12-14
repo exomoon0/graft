@@ -14,7 +14,7 @@ import {
   doctorChecks,
   formatDoctor,
 } from "../dist/doctor-checks.js";
-import { directoryWritable, modelSignedIn, supervisorServiceActive } from "../dist/doctor-io.js";
+import { directoryWritable, supervisorServiceActive } from "../dist/doctor-io.js";
 import { runDoctor } from "../dist/doctor.js";
 
 const version = SUPPORTED_PROTOCOL_VERSION;
@@ -51,25 +51,24 @@ function facts(overrides = {}) {
       engineProtocol: ENGINE_PROTOCOL_VERSION,
     },
     chromeCommandLines: [`chrome.exe ${flags}`],
-    modelSignedIn: true,
     loginTask: true,
     dirs: [{ name: "Graft", path: "C:\\Graft\\data", writable: true }],
     ...overrides,
   };
 }
 
-test("doctor is all ok when the ping, flags, model, task and folders agree", () => {
+test("doctor is all ok when the ping, flags, task and folders agree (no model to sign in)", () => {
   const checks = doctorChecks(facts());
   assert.deepEqual(
     checks.map((check) => check.status),
-    ["ok", "ok", "ok", "ok", "ok", "ok", "ok"],
+    ["ok", "ok", "ok", "ok", "ok", "ok"],
   );
   assert.match(formatDoctor(checks, false), /daemon +ok +The daemon answered/);
   assert.match(checks.find((check) => check.name === "supervisor").detail, /is running\./);
   assert.equal(formatDoctor(checks, false).includes("Fix:"), false);
   const json = JSON.parse(formatDoctor(checks, true));
   assert.equal(json.ok, true);
-  assert.equal(json.checks.length, 7);
+  assert.equal(json.checks.length, 6);
   assert.ok(json.checks.every((check) => check.fix));
 });
 
@@ -78,7 +77,6 @@ test("each failed check names the one fix", () => {
     facts({
       daemon: undefined,
       chromeCommandLines: ["chrome.exe --silent-debugger-extension-api"],
-      modelSignedIn: false,
       loginTask: false,
       dirs: [{ name: "Graft", path: "C:\\Graft\\data", writable: false }],
     }),
@@ -92,7 +90,6 @@ test("each failed check names the one fix", () => {
   assert.equal(byName.flags.status, "ok");
   assert.match(byName.flags.detail, /normal Chrome launch/);
   assert.match(byName.flags.fix, /Optional: quit Chrome, then relaunch/);
-  assert.match(byName.model.fix, /Sign in to a model/);
   assert.match(byName.supervisor.detail, /is not running\./);
   assert.match(byName.supervisor.fix, /Graft/);
   assert.match(byName.data.fix, /C:\\Graft\\data/);
@@ -200,14 +197,8 @@ test("the supervisor check follows the service manager, not the unit file", asyn
   }
 });
 
-test("a model credential is signed in, and a writable folder is", async () => {
+test("a writable folder is writable, and a file is not a folder", async () => {
   const root = await mkdtemp(join(tmpdir(), "graft-doctor-"));
-  const auth = join(root, "auth.json");
-  await writeFile(auth, JSON.stringify({ anthropic: { type: "api_key", key: "secret" } }));
-  assert.equal(await modelSignedIn(auth), true);
-  assert.equal(await modelSignedIn(join(root, "missing.json")), false);
-  await writeFile(join(root, "empty.json"), "{}");
-  assert.equal(await modelSignedIn(join(root, "empty.json")), false);
   assert.equal(await directoryWritable(join(root, "data")), true);
   await mkdir(join(root, "file-as-dir"));
   await writeFile(join(root, "blocked"), "x");
@@ -225,14 +216,13 @@ test("runDoctor exits 1 and prints json when the daemon is down", async () => {
     const code = await runDoctor(true, {
       daemon: async () => undefined,
       chromeCommandLines: async () => [],
-      modelSignedIn: async () => false,
       loginTask: async () => false,
       dataDirs: async () => [{ name: "Graft", path: "x", writable: false }],
     });
     assert.equal(code, 1);
     const parsed = JSON.parse(written);
     assert.equal(parsed.ok, false);
-    assert.equal(parsed.checks.length, 7);
+    assert.equal(parsed.checks.length, 6);
   } finally {
     process.stdout.write = write;
   }

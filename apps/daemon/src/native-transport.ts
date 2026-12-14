@@ -149,8 +149,7 @@ function authenticateSocket(
     if (!check.ok) return rejectSocket(socket, check.code);
     // The slim extension connects one role only: its service worker as the executor. A hello
     // for the retired UI role (an older extension's page) is refused rather than attached.
-    if (check.context.role !== "extension-executor")
-      return rejectSocket(socket, "MALFORMED_HELLO");
+    if (check.context.role !== "extension-executor") return rejectSocket(socket, "MALFORMED_HELLO");
 
     const ready = AuthReplySchema.parse({
       kind: "auth.ready",

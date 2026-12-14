@@ -156,7 +156,9 @@ export async function serveMcpCall(
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (!mcp)
-    throw new Error("No MCP tools are connected to this session; there is nothing for mcp.* to call.");
+    throw new Error(
+      "No MCP tools are connected to this session; there is nothing for mcp.* to call.",
+    );
   const discovery = serveMcpDiscovery(request, mcp, signal);
   if (discovery !== MCP_NOT_DISCOVERY) return discovery;
   const server = String(request.server ?? "");

@@ -158,28 +158,15 @@ function harness(options = {}) {
     },
     updateRoutineRun: () => undefined,
   };
-  const invoked = [];
-  const chats = {
-    getChat: () => ({ status: "ready" }),
-    beginRoutineRun: () => undefined,
-    endRoutineRun: () => undefined,
-    withSession: async (_chatId, action) =>
-      action({
-        subscribeRoutineRuns: () => () => undefined,
-        findRoutineRun: () => ({ state: "not-found" }),
-        invokeRoutine: async (invocation) => {
-          invoked.push(invocation);
-          return { piEntryId: "entry-1" };
-        },
-      }),
-  };
-  const scheduler = new RoutineScheduler(store, chats, browser, "data");
-  return { scheduler, executed, invoked, routine };
+  const fired = [];
+  const scheduler = new RoutineScheduler(store, browser);
+  scheduler.onFired = (_routine, value) => fired.push(value);
+  return { scheduler, executed, fired, routine };
 }
 
 test("a live response fires the routine; a repeat (deduped by the check) does not", async () => {
   let liveCalls = 0;
-  const { scheduler, invoked, executed } = harness({
+  const { scheduler, fired, executed } = harness({
     // The live check returns truthy once (a new item) then falsy (the same item again). That is the
     // same "new since last time" result a timer check's browser.changes would produce.
     answer: (input) => {
@@ -193,8 +180,8 @@ test("a live response fires the routine; a repeat (deduped by the check) does no
   try {
     await scheduler.start();
     await settle(900); // two listener passes
-    assert.equal(invoked.length, 1, "fires once on the new item");
-    assert.match(invoked[0].instruction, /check passed with: \[\{"id":"a"\}\]/);
+    assert.equal(fired.length, 1, "fires once on the new item");
+    assert.deepEqual(fired[0], [{ id: "a" }]);
     assert.ok(executed.filter((c) => c.code.includes("__liveIdle")).length >= 2);
     // All live checks ran in the routine's own persistent realm.
     assert.ok(executed.every((c) => /^[0-9a-f]{8}-/.test(c.chatId)));
@@ -204,7 +191,7 @@ test("a live response fires the routine; a repeat (deduped by the check) does no
 });
 
 test("with no matching tab the live listener idles and the timer check runs", async () => {
-  const { scheduler, invoked, executed } = harness({
+  const { scheduler, fired, executed } = harness({
     dueRun: true,
     answer: (input) => {
       if (input.code.includes("__liveIdle")) return JSON.stringify({ value: { __liveIdle: true } });
@@ -214,13 +201,13 @@ test("with no matching tab the live listener idles and the timer check runs", as
   try {
     await scheduler.start();
     await tick();
-    assert.equal(invoked.length, 1, "the timer fired");
-    assert.match(invoked[0].instruction, /check passed with: \{"price":380\}/);
+    assert.equal(fired.length, 1, "the timer fired");
+    assert.deepEqual(fired[0], { price: 380 });
     const timerChecks = executed.filter((c) => !c.code.includes("__liveIdle"));
     assert.ok(timerChecks.length >= 1, "the plain check code ran");
     assert.ok(timerChecks.every((c) => c.code.includes("browser.changes")));
-    // The live check never produced a firing value, so no extra agent run happened.
-    assert.equal(invoked.length, 1);
+    // The live check never produced a firing value, so nothing extra fired.
+    assert.equal(fired.length, 1);
   } finally {
     scheduler.close();
   }

@@ -267,8 +267,7 @@ export class RoutineScheduler {
     run: RoutineRunRecord,
     value: unknown,
   ): Promise<void> {
-    if (!routine.webhookOnly)
-      this.onAlert?.(routine.chatId, routine.title, describeCheck(value));
+    if (!routine.webhookOnly) this.onAlert?.(routine.chatId, routine.title, describeCheck(value));
     this.onFired?.(routine, value);
     const delivery = routine.webhook ? await this.webhookDeliver(routine, value) : undefined;
     const failed = delivery?.status === "failed";

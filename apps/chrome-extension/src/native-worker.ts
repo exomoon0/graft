@@ -175,7 +175,11 @@ function handleRuntimeMessage(
   return true;
 }
 
-async function popupStatus(): Promise<{ connected: boolean; tabs: number; approvalsUrl: string | null }> {
+async function popupStatus(): Promise<{
+  connected: boolean;
+  tabs: number;
+  approvalsUrl: string | null;
+}> {
   const tabs = (await chrome.tabs.query({}).catch(() => [])).length;
   const connection = await ensureExecutor().catch(() => undefined);
   if (!connection || connection.socket.readyState !== WebSocket.OPEN)

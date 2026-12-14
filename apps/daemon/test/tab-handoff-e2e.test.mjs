@@ -262,15 +262,7 @@ async function createNativeHarness() {
     browserRunId: RUN,
   };
   server.on("connection", (socket) =>
-    attachNativeExecutor(
-      socket,
-      executor,
-      { getChat: () => undefined },
-      "ws://127.0.0.1/graft/v1",
-      grants,
-      inventory,
-      service,
-    ),
+    attachNativeExecutor(socket, executor, "ws://127.0.0.1/graft/v1", grants, inventory, service),
   );
   const extension = new WebSocket(`ws://127.0.0.1:${server.address().port}`);
   await once(extension, "open");

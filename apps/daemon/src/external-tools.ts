@@ -25,7 +25,12 @@ import {
   type ToolText,
 } from "./site-tool-output.js";
 import { runCheck } from "./crawl-check.js";
-import { inChat, sessionChatId, siteMapperRequest, type BrowserToolRunner } from "./site-browser.js";
+import {
+  inChat,
+  sessionChatId,
+  siteMapperRequest,
+  type BrowserToolRunner,
+} from "./site-browser.js";
 import { cellWorkspaceCall } from "./workspace-call.js";
 
 // The browser tools for agents outside Graft, through the Graft MCP server and `graft tool`:
@@ -214,17 +219,22 @@ async function browserCode(
   });
   const run: BrowserToolRunner = (id, toolCallId, input, runSignal) =>
     deps.browser.execute(id, toolCallId, input, runSignal);
-  const output = await run(chatId, `external-${randomUUID()}`, {
-    codeCell: {
-      code,
-      timeoutMs,
-      ownerTitle: "Session · " + chatId.slice(0, 8),
-      onCall: (request) =>
-        host(request, { source: "external", scope: chatId }) ??
-        Promise.resolve({ error: "UNSUPPORTED" }),
-      onProgress: () => undefined,
+  const output = await run(
+    chatId,
+    `external-${randomUUID()}`,
+    {
+      codeCell: {
+        code,
+        timeoutMs,
+        ownerTitle: "Session · " + chatId.slice(0, 8),
+        onCall: (request) =>
+          host(request, { source: "external", scope: chatId }) ??
+          Promise.resolve({ error: "UNSUPPORTED" }),
+        onProgress: () => undefined,
+      },
     },
-  }, signal);
+    signal,
+  );
   return cellResult(output);
 }
 
@@ -243,14 +253,11 @@ function skillRequest(request: unknown, skills: string): Promise<unknown> | unde
   return siteHelperCall(skills, request);
 }
 
-function savedReadRequest(
-  request: unknown,
-  savedReads: string,
-): Promise<unknown> | undefined {
+function savedReadRequest(request: unknown, savedReads: string): Promise<unknown> | undefined {
   if (!isSavedReadRequest(request)) return undefined;
-  return putSavedRead(savedReads, request.savedRead.url, request.savedRead.text).then(
-    (saved) => ({ saved }),
-  );
+  return putSavedRead(savedReads, request.savedRead.url, request.savedRead.text).then((saved) => ({
+    saved,
+  }));
 }
 
 function cellResult(output: string): ExternalToolResult {

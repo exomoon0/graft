@@ -163,7 +163,7 @@ export async function runExternalRoutine(options: ExternalRoutineOptions): Promi
 async function create(options: ExternalRoutineOptions, origin: Origin): Promise<unknown> {
   const instruction = requiredString(options.args.instruction, "instruction");
   const title = optionalString(options.args.title).slice(0, 120) || instruction.slice(0, 60);
-  const check = optionalString(options.args.check) || null;
+  const check = checkedCheck(optionalString(options.args.check) || null);
   const checkShell = optionalString(options.args.checkShell) || null;
   const listen = optionalListen(options.args.listen);
   const now = new Date();
@@ -210,7 +210,8 @@ async function create(options: ExternalRoutineOptions, origin: Origin): Promise<
     createdAt: timestamp,
     updatedAt: timestamp,
   });
-  return project(saved);
+  const warning = onceCheckWarning(saved);
+  return warning ? { ...project(saved), warning } : project(saved);
 }
 
 async function chatFor(options: ExternalRoutineOptions, origin: Origin): Promise<ChatId> {
@@ -322,6 +323,78 @@ async function browserFor(
 ): Promise<string> {
   if (!options.resolveBrowser) throw new Error("This daemon cannot pin a browser by name.");
   return options.resolveBrowser(name, chatId);
+}
+
+const DECLARED_KEYWORDS = /\b(?:let|const|var)\s+([^=;]+?)(?:=(?!=)|;|\bof\b|\bin\b|$)/gm;
+const NAMED = /\b(?:function\*?|class)\s+([A-Za-z_$][\w$]*)/g;
+// Arrow, function and catch parameters; `if (...) {` is not a parameter list.
+const PARAMS =
+  /\(([^()]*)\)\s*=>|\b(?:function\*?\s*[\w$]*|catch)\s*\(([^()]*)\)|([A-Za-z_$][\w$]*)\s*=>/g;
+const ASSIGNED =
+  /(?<![\w$.\]])\s*([A-Za-z_$][\w$]*)\s*(?:\+\+|--|(?:[-+*/%|&^]|\*\*|\?\?|\|\||&&)?=(?![=>]))/g;
+const IDENT = /[A-Za-z_$][\w$]*/g;
+
+/**
+ * Names a check assigns (`seen = true`, `count++`) but never declares with let, const, var, a
+ * function or a parameter. Reading such a name throws a ReferenceError before the first
+ * assignment, so the check fails on every run and its watcher never fires.
+ */
+export function undeclaredAssignments(code: string): string[] {
+  // Comments, strings and template text are not code.
+  const plain = code
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:\\])\/\/.*$/gm, "$1")
+    .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, '""');
+  const declared = new Set<string>();
+  const add = (text: string | undefined) => {
+    for (const name of text?.match(IDENT) ?? []) declared.add(name);
+  };
+  for (const match of plain.matchAll(DECLARED_KEYWORDS)) add(match[1]);
+  for (const match of plain.matchAll(NAMED)) add(match[1]);
+  for (const match of plain.matchAll(PARAMS)) add(match[1] ?? match[2] ?? match[3]);
+  const found = new Set<string>();
+  for (const match of plain.matchAll(ASSIGNED)) {
+    const name = match[1] ?? "";
+    if (name && !declared.has(name) && !/^(?:globalThis|window|self|location)$/.test(name))
+      found.add(name);
+  }
+  return [...found];
+}
+
+/**
+ * The listen directive is a string statement, like "use strict". Written bare (`use listen;`) it
+ * is a syntax error that fails every run, so the watcher never fires; quote it.
+ */
+export function withListenDirective(check: string): string {
+  return check.replace(/^(\s*)use listen\b\s*;?/, '$1"use listen";');
+}
+
+/**
+ * A one-time check runs once: if the moment is a little early or late it returns false and the
+ * watcher never fires. Said back to the caller so they can switch to a poll or browser.snipe.
+ */
+export function onceCheckWarning(
+  routine: Pick<RoutineRecord, "check" | "schedule">,
+): string | null {
+  if (routine.schedule.kind !== "once" || !routine.check) return null;
+  if (/\bbrowser\.snipe\s*\(/.test(routine.check)) return null;
+  return (
+    "This check runs one time only: if the page is not ready at that instant it returns false " +
+    "and the watcher never fires. For 'tell me when it opens/changes', use schedule " +
+    "{kind: 'interval', everyMinutes: 1} (or listen) starting now, or browser.snipe for an exact moment."
+  );
+}
+
+function checkedCheck(value: string | null): string | null {
+  if (!value) return value;
+  const undeclared = undeclaredAssignments(value);
+  if (undeclared.length)
+    throw new Error(
+      `check assigns ${undeclared.map((name) => "`" + name + "`").join(", ")} without declaring it, ` +
+        "so every run fails with a ReferenceError and the watcher never fires. Declare it " +
+        `(\`let ${undeclared[0]} = false;\`; check variables persist between runs) or drop it.`,
+    );
+  return withListenDirective(value);
 }
 
 function sitesOf(value: unknown): string[] {

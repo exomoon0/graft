@@ -5,31 +5,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { openChatStore } from "@graft/store";
-import { ChatService } from "../dist/chat-service.js";
-import { runExternalRoutine } from "../dist/external-routine-tool.js";
-import { FakePiPort } from "./fake-pi-port.mjs";
+import { asChatId } from "@graft/domain";
+import { createRoutineScopeChat, runExternalRoutine } from "../dist/routine-tool.js";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "graft-external-routine-"));
   const store = openChatStore(join(root, "data"));
-  const chats = new ChatService({ dataDirectory: join(root, "data"), store, pi: new FakePiPort() });
   t.after(async () => {
-    chats.projects.close();
     store.close();
     await rm(root, { recursive: true, force: true });
   });
   const options = (session, args) => ({
     store,
-    createChat: async (title, origin) => chats.createDraft(title, undefined, origin),
+    createChat: async (title, origin) =>
+      createRoutineScopeChat(store, join(root, "data"), title, origin),
     getChat: (chatId) => store.getChat(chatId),
     session,
     args,
   });
-  return { store, chats, options };
+  return { store, options, root };
 }
 
 test("an outside agent creates, lists, pauses and deletes only its own routines", async (t) => {
-  const { chats, options, store } = await fixture(t);
+  const { options, store } = await fixture(t);
   const created = await runExternalRoutine(
     options("mcp", {
       action: "create",
@@ -76,7 +74,10 @@ test("an outside agent creates, lists, pauses and deletes only its own routines"
     { routineId: created.routineId, deleted: true },
   );
   assert.equal(store.getRoutine(created.routineId)?.deletedAt !== null, true);
+});
 
+test("a pinned webhook routine keeps its secret out of the reply, and a user routine stays the user's", async (t) => {
+  const { options, store, root } = await fixture(t);
   const pinned = await runExternalRoutine({
     ...options("cli", {
       action: "create",
@@ -104,8 +105,22 @@ test("an outside agent creates, lists, pauses and deletes only its own routines"
   assert.equal(stored.webhook.secret, "top-secret");
   assert.equal(stored.webhookOnly, true);
 
-  // A routine in a chat the user made is the user's: an outside agent cannot manage it.
-  const userChat = await chats.createDraft("User chat", undefined, "user");
+  // A routine in a scope the user made is the user's: an outside agent cannot manage it.
+  const userChat = store.createDraft({
+    chatId: asChatId(randomUUID()),
+    title: "User chat",
+    projectId: null,
+    origin: "user",
+    pinned: false,
+    archived: false,
+    workingDirectory: join(root, "data"),
+    status: "draft",
+    activationId: null,
+    piReference: null,
+    piMaterialized: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
   const now = new Date();
   const userRoutine = store.createRoutine({
     routineId: randomUUID(),

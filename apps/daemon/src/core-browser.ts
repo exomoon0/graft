@@ -149,18 +149,14 @@ export function cliCall(
   const host = createGraftHostHandler({
     source: "external",
     siteMapper: (request) => siteMapperRequest(chatId, request),
-    extra: (request) =>
-      mcpCall(request, mcpBridge) ?? cellWorkspaceCall(request, workspace),
+    extra: (request) => mcpCall(request, mcpBridge) ?? cellWorkspaceCall(request, workspace),
   });
   return (call) =>
     host(call, { source: "external", scope: chatId }) ?? Promise.resolve({ error: "UNSUPPORTED" });
 }
 
 /** mcp.* calls from a CLI cell, answered by the daemon's MCP bridge when one is connected. */
-function mcpCall(
-  request: unknown,
-  bridge: McpBridge | undefined,
-): Promise<unknown> | undefined {
+function mcpCall(request: unknown, bridge: McpBridge | undefined): Promise<unknown> | undefined {
   const value = (request as { mcp?: Record<string, unknown> } | null)?.mcp;
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   return serveMcpCall(value, bridge, undefined);

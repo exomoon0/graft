@@ -388,7 +388,8 @@ async function callTool(
       createChat: async (title, origin) =>
         createRoutineScopeChat(deps.store, directory, title, origin),
       getChat: (chatId) => deps.store.getChat(chatId),
-      resolveBrowser: (name, chatId) => resolveNamedBrowser(deps.browserControl, directory, name, chatId),
+      resolveBrowser: (name, chatId) =>
+        resolveNamedBrowser(deps.browserControl, directory, name, chatId),
       session,
       args: input,
     });

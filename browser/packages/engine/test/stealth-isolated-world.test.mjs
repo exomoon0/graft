@@ -310,7 +310,8 @@ test("no overlay, marker or world we put in a page carries a branded name", asyn
   const { readFile, readdir } = await import("node:fs/promises");
   const dirs = [
     new URL("../src/", import.meta.url),
-    new URL("../../../../apps/chrome-extension/src/orb/", import.meta.url),
+    // The notification hook is the one extension script injected into pages now (the orb is gone).
+    new URL("../../../../apps/chrome-extension/src/page-tools/", import.meta.url),
   ];
   const branded =
     /data-(graft|ux|uxb|aeon|browserkit)-[a-z]|id=["']?(graft|aeon|browserkit)-|getElementById\(["'](graft|browserkit)-|worldName:\s*["'][^"']*(graft|browserkit)/;

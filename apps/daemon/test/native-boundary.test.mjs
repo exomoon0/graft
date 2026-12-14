@@ -5,19 +5,16 @@ import {
   AuthHelloSchema,
   BrowserInventoryDeltaMessageSchema,
   BrowserInventoryFullSchema,
-  DaemonUiRequestSchema,
   NativeBootstrapResponseSchema,
   SUPPORTED_PROTOCOL_VERSION,
 } from "@graft/protocol";
 import { BrowserInventoryRegistry } from "../dist/browser-inventory-registry.js";
 import { GrantAuthority } from "../dist/grant-authority.js";
 import { fullInventoryAction, shouldConnect } from "../dist/native-executor-messages.js";
-import { authorizeNativeUiScope } from "../dist/native-ui-authz.js";
 
 const origin = "chrome-extension://npcdopokfkpfmepknhoecppgdgmkmihh";
 const clientInstanceId = "091b9308-1ee9-420e-b71f-a564a5a27701";
 const browserRunId = "3ee7ba6e-5aad-4692-9e4e-fb4cff0964f8";
-const chatId = "968c135b-a48f-4f5e-9223-dff7f9a10a07";
 const otherChatId = "005cfe90-b334-4b04-bb8e-e50b091f2fe5";
 
 test("bootstrap endpoints require an explicit bounded loopback port and fixed path", () => {
@@ -84,110 +81,6 @@ test("executor grants expire, bind identity, reject role substitution, and canno
     ok: false,
     code: "GRANT_EXPIRED",
   });
-});
-
-test("page grants bind page incarnation and enforce exact Chat versus catalog operations", () => {
-  const grants = new GrantAuthority(origin);
-  const executorGrant = grants.issueExecutor(clientInstanceId, browserRunId);
-  const executorHello = AuthHelloSchema.parse({
-    kind: "auth.hello",
-    protocolVersion: SUPPORTED_PROTOCOL_VERSION,
-    role: "extension-executor",
-    clientInstanceId,
-    browserRunId,
-    connectionGrant: executorGrant.token,
-  });
-  const executor = grants.consume(origin, executorHello);
-  assert.equal(executor.ok, true);
-  if (!executor.ok) return;
-  const pageInstanceId = randomUUID();
-  const issued = grants.issuePage(executor.context, pageInstanceId, { kind: "chat", chatId });
-  assert.ok(issued);
-  if (!issued) return;
-  const uiHello = AuthHelloSchema.parse({
-    kind: "auth.hello",
-    protocolVersion: SUPPORTED_PROTOCOL_VERSION,
-    role: "ui",
-    clientInstanceId,
-    browserRunId,
-    pageInstanceId,
-    connectionGrant: issued.token,
-  });
-  const consumed = grants.consume(origin, uiHello);
-  assert.equal(consumed.ok, true);
-  assert.deepEqual(grants.consume(origin, uiHello), { ok: false, code: "AUTHENTICATION_FAILED" });
-  if (!consumed.ok) return;
-
-  const subscribe = (id) =>
-    DaemonUiRequestSchema.parse({
-      kind: "chat.subscribe",
-      requestId: randomUUID(),
-      chatId: id,
-    });
-  assert.equal(authorizeNativeUiScope(consumed.context, subscribe(chatId)), true);
-  assert.equal(authorizeNativeUiScope(consumed.context, subscribe(otherChatId)), false);
-  const create = DaemonUiRequestSchema.parse({
-    kind: "command",
-    requestId: randomUUID(),
-    operation: "chat.create",
-    payload: {},
-  });
-  const modelCatalog = DaemonUiRequestSchema.parse({
-    kind: "command",
-    requestId: randomUUID(),
-    operation: "chat.model-catalog",
-    payload: {},
-  });
-  assert.equal(authorizeNativeUiScope(consumed.context, create), false);
-
-  const catalog = { ...consumed.context, scope: { kind: "catalog" } };
-  assert.equal(authorizeNativeUiScope(catalog, create), true);
-  assert.equal(authorizeNativeUiScope(catalog, modelCatalog), true);
-  assert.equal(authorizeNativeUiScope(catalog, subscribe(chatId)), false);
-});
-
-test("catalog grants allow only the narrow home routine projection", () => {
-  const catalog = { role: "ui", scope: { kind: "catalog" } };
-  const request = (operation) =>
-    DaemonUiRequestSchema.parse({
-      kind: "command",
-      requestId: randomUUID(),
-      operation,
-      payload: {},
-    });
-  assert.equal(authorizeNativeUiScope(catalog, request("management.home")), true);
-  assert.equal(authorizeNativeUiScope(catalog, request("management.get")), false);
-});
-
-test("New Tab Ask reads Pi models on the catalog grant, then hands prompt to exact Chat grant", () => {
-  const requestId = randomUUID();
-  const create = DaemonUiRequestSchema.parse({
-    kind: "command",
-    requestId: randomUUID(),
-    operation: "chat.create",
-    payload: {},
-  });
-  const submit = DaemonUiRequestSchema.parse({
-    kind: "command",
-    requestId,
-    operation: "chat.submit",
-    payload: { chatId, text: "synthetic scope check" },
-  });
-  const modelCatalog = DaemonUiRequestSchema.parse({
-    kind: "command",
-    requestId: randomUUID(),
-    operation: "chat.model-catalog",
-    payload: {},
-  });
-  const catalog = { role: "ui", scope: { kind: "catalog" } };
-  const exactChat = { role: "ui", scope: { kind: "chat", chatId } };
-  const differentChat = { role: "ui", scope: { kind: "chat", chatId: otherChatId } };
-
-  assert.equal(authorizeNativeUiScope(catalog, create), true);
-  assert.equal(authorizeNativeUiScope(catalog, modelCatalog), true);
-  assert.equal(authorizeNativeUiScope(catalog, submit), false);
-  assert.equal(authorizeNativeUiScope(exactChat, submit), true);
-  assert.equal(authorizeNativeUiScope(differentChat, submit), false);
 });
 
 test("a duplicate inventory is acknowledged and is not a reason to close the socket", () => {
