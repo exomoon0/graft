@@ -287,6 +287,86 @@ test("eviction keeps a fixed order and removes the overlay as the last resort", 
   assert.ok(port.calls.some((call) => call.method === "DOM.removeNode"));
 });
 
+const MANAGER_URL = "chrome-extension://abc123/bitwarden/menu.html";
+const MANAGER_FRAMES = [
+  ...ROOT,
+  {
+    sessionId: "session-ext",
+    targetId: "ext-target",
+    frameId: "ext-frame",
+    url: MANAGER_URL,
+    extension: true,
+    parentFrameId: "root",
+  },
+];
+const MANAGER_MENU = doc(
+  [
+    el(1, "html", {}, [
+      el(2, "body", {}, [
+        el(20, "div", { role: "listbox" }, [
+          el(21, "div", { role: "option", "aria-label": "ada@example.com" }, []),
+          el(22, "div", { role: "option", "aria-label": "work@example.com" }, []),
+        ]),
+      ]),
+    ]),
+  ],
+  "ext-frame",
+  MANAGER_URL,
+);
+
+function managerPort() {
+  return fakePort((session, method, params) => {
+    if (method === "DOM.getDocument")
+      return {
+        root:
+          session === "session-ext"
+            ? MANAGER_MENU
+            : doc([el(2, "body", {}, [el(3, "input", { id: "password", type: "password" })])]),
+      };
+    if (method === "DOM.getOuterHTML")
+      return {
+        outerHTML:
+          params?.backendNodeId === 21
+            ? '<div role="option">ada@example.com</div>'
+            : '<div role="option">work@example.com</div>',
+      };
+    if (method === "DOM.getBoxModel")
+      return { model: { border: [100, 200, 300, 200, 300, 232, 100, 232] } };
+    if (method === "DOM.getNodeForLocation") return { backendNodeId: 21, frameId: "ext-frame" };
+    if (method === "DOM.getFrameOwner") return { backendNodeId: undefined };
+    return undefined;
+  });
+}
+
+test("a manager menu inside its own extension frame is detected and its first suggestion clicked", async () => {
+  // The sequence the opted-in pick relies on: detection names the same manager the page scan
+  // anchored, then the first suggestion node is clicked at its hit-tested root point. This
+  // needs an attached session (the port exists only over one); when attach itself is blocked
+  // by this frame, autofillPickPlan takes the blocked fallback instead (autofill-sweeper.test).
+  const port = managerPort();
+  const { runtime, clicked } = rootRuntime(port);
+  const { detectAutofillOverlayWith } = await import("../dist/native-browser-extension-overlay.js");
+  const detected = await detectAutofillOverlayWith(runtime, MANAGER_FRAMES);
+  assert.equal(detected.detection.present, true);
+  assert.equal(detected.detection.provider, "bitwarden");
+  assert.equal(detected.detection.type, "extension-frame");
+
+  const result = await clickExtensionOverlayWith(runtime, MANAGER_FRAMES, { index: 0 });
+  assert.equal(result.clicked, true);
+  assert.equal(result.overlay.provider, "bitwarden");
+  assert.equal(result.overlay.type, "extension-frame");
+  assert.equal(result.frame.url, MANAGER_URL);
+  assert.equal(result.target.text, "ada@example.com");
+  assert.deepEqual(clicked, [{ x: 200, y: 220 }]);
+  // The mocked CDP boundary saw the scan on the extension session, the geometry read, and
+  // the hit test, in that order, before any click went out.
+  const sequence = port.calls.map((call) => `${call.session ?? "root"}:${call.method}`);
+  const scanAt = sequence.indexOf("session-ext:DOM.getDocument");
+  const boxAt = sequence.indexOf("session-ext:DOM.getBoxModel");
+  const hitAt = sequence.indexOf("root:DOM.getNodeForLocation");
+  assert.ok(scanAt >= 0 && boxAt > scanAt && hitAt > boxAt, sequence.join(" | "));
+});
+
 test("scan counts closed shadow roots and extension frames", async () => {
   const scan = await scanOverlay(rootRuntime(overlayPort({})).runtime, ROOT);
   assert.equal(scan.closedShadowRoots, 1);

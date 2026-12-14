@@ -23,7 +23,7 @@ export const settingsUsage = `  settings [get]                the agent settings
                                  agentTabView=auto|split|thumbnails
                                  mcpUseClientModel=true|false
 humanLikeInput is off by default (faster). Set it true, or GRAFT_HUMAN_INPUT=1, for a stealth run.
-passwordManagerAutofill lets Graft click the first suggestion in your own password-manager menu (Proton Pass, 1Password, Bitwarden) on a sign-in form and suppresses Chrome's own dropdown while doing so; off unless you turn it on.
+passwordManagerAutofill lets Graft click the first suggestion in your own password-manager menu on a sign-in form and suppresses Chrome's own dropdown while doing so, when Chrome lets Graft attach while the menu is open; if the menu blocks attach, click it yourself or use Chrome's saved logins. Off unless you turn it on.
 mcpUseClientModel prefers the calling agent's model for Graft's own calls over MCP.`;
 
 export async function settingsCommand(client: GraftClient, rest: string[]): Promise<number> {

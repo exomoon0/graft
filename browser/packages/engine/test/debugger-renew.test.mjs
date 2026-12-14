@@ -6,6 +6,7 @@ const {
   debuggerBlocked,
   blockedByExtension,
   attachBlockKind,
+  attachBlockedByFrame,
   attachBlockHint,
   BLOCKED_NOTE,
 } = await import("../dist/native-browser-attach-block.js");
@@ -62,6 +63,57 @@ test("a password-manager frame is told apart from another debugger, with its own
     }),
     (error) => {
       assert.match(error.detail, /another debugger \(for example DevTools\) is already attached/);
+      return true;
+    },
+  );
+});
+
+test("a blocked attach is recognised through a coded error's detail, not just its message", () => {
+  const coded = new Error("DEBUGGER_DETACHED");
+  coded.detail =
+    "Tab 9 is blocked by another extension (a password manager menu put a chrome-extension:// frame on this tab)";
+  assert.equal(attachBlockedByFrame(coded), true);
+  assert.equal(attachBlockedByFrame(new Error("DEBUGGER_DETACHED")), false);
+  assert.equal(
+    attachBlockedByFrame(
+      new Error("Cannot access a chrome-extension:// URL of different extension"),
+    ),
+    true,
+  );
+  assert.equal(attachBlockedByFrame(new Error("another debugger (for example DevTools)")), false);
+});
+
+test("with password-manager autofill already on, the hint says so and never asks to turn it on", async () => {
+  const on = attachBlockHint("extension-frame", true);
+  assert.match(on, /passwordManagerAutofill is already on/);
+  assert.match(on, /cannot click inside another extension's menu without attaching/);
+  assert.match(on, /Chrome's own saved logins/);
+  assert.doesNotMatch(on, /turn on passwordManagerAutofill/);
+  const off = attachBlockHint("extension-frame", false);
+  assert.match(
+    off,
+    /turn on passwordManagerAutofill \(graft settings set passwordManagerAutofill=true\)/,
+  );
+  assert.match(attachBlockHint("debugger", true), /DevTools/);
+});
+
+test("renewAttach reads the current autofill setting for its hint", async () => {
+  const frame = async () => {
+    throw new Error("Cannot access a chrome-extension:// URL of different extension");
+  };
+  await assert.rejects(
+    renewAttach(71, frame, async () => true),
+    (error) => {
+      assert.equal(error.message, "DEBUGGER_DETACHED");
+      assert.match(error.detail, /already on/);
+      assert.doesNotMatch(error.detail, /turn on passwordManagerAutofill/);
+      return true;
+    },
+  );
+  await assert.rejects(
+    renewAttach(72, frame, async () => false),
+    (error) => {
+      assert.match(error.detail, /turn on passwordManagerAutofill/);
       return true;
     },
   );

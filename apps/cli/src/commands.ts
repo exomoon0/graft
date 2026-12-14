@@ -597,7 +597,7 @@ is not a terminal.`,
       name: "settings",
       group: "Graft",
       summary: "the agent settings in the connected Chrome",
-      help: `Usage: graft settings [get]\n       graft settings set agentInFront=true hideAgentCursor=true humanLikeInput=true passwordManagerAutofill=true agentTabView=auto|split|thumbnails mcpUseClientModel=true\n\nhumanLikeInput (Human-like mouse and typing) is off by default. Set it true for a stealth run; GRAFT_HUMAN_INPUT=1 does the same for a process that loads the engine. passwordManagerAutofill lets Graft click your password manager's first suggestion on a sign-in form and suppresses Chrome's own dropdown meanwhile; off unless you turn it on. mcpUseClientModel prefers the calling agent's model for Graft's own calls over MCP.`,
+      help: `Usage: graft settings [get]\n       graft settings set agentInFront=true hideAgentCursor=true humanLikeInput=true passwordManagerAutofill=true agentTabView=auto|split|thumbnails mcpUseClientModel=true\n\nhumanLikeInput (Human-like mouse and typing) is off by default. Set it true for a stealth run; GRAFT_HUMAN_INPUT=1 does the same for a process that loads the engine. passwordManagerAutofill lets Graft click your password manager's first suggestion on a sign-in form and suppresses Chrome's own dropdown meanwhile, when Chrome lets Graft attach while the menu is open; if the menu blocks attach, click it yourself or use Chrome's saved logins. Off unless you turn it on. mcpUseClientModel prefers the calling agent's model for Graft's own calls over MCP.`,
       run: async (args) => settingsCommand(await host.connect(), args.positional),
     },
     {

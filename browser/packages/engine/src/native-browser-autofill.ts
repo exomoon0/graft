@@ -99,6 +99,29 @@ export function mayClickAutofill(
   return settings.allowed === true && Boolean(menu);
 }
 
+/** Why a pick did not happen although the user opted in: the menu itself blocks attach. */
+export const AUTOFILL_BLOCKED_REASON = "MANAGER_MENU_BLOCKS_ATTACH";
+
+export type AutofillPickPlan = "overlay" | "blocked";
+
+/**
+ * How an opted-in pick may proceed. Both real paths (the protocol overlay click and the
+ * coordinate click on the menu) travel over an attached debugger session, so when Chrome
+ * refuses attach because the manager's own frame is in the tab, neither can act: the plan is
+ * the truthful blocked fallback, never a promise to click through the block. With attach
+ * working, the overlay path goes first (it clicks the suggestion node itself, hit-tested);
+ * the coordinate click stays as its fallback.
+ */
+export function autofillPickPlan(
+  settings: { allowed: boolean },
+  menu: AutofillPick | undefined,
+  attachBlocked: boolean,
+): AutofillPickPlan | undefined {
+  if (!settings.allowed) return undefined;
+  if (attachBlocked) return "blocked";
+  return menu ? "overlay" : undefined;
+}
+
 /** Marks a login field whose autocomplete Graft rewrote (see the suppression script below). */
 export const AUTOFILL_SUPPRESSED_ATTR = "data-signin-autofill";
 
