@@ -4,9 +4,10 @@
 // No external scripts, styles or fonts, and no stored credentials:
 // the one-time token stays in this page's URL path and is spent by the socket upgrade below.
 // Styling carries Graft's own design tokens by name and value from packages/ui/src/tokens.css
-// (the final material block: type, spacing, radii, neutrals, accent and needs-you colours),
+// (the final material block: type, spacing, radii, neutrals and accent),
 // so the page reads as a Graft surface; the daemon boundary rules keep it from importing the
-// UI package, which is why the same custom properties are spelled out here instead.
+// UI package, which is why the same custom properties are spelled out here instead. A waiting
+// or refused state wears the live state's colours; only its words say so.
 
 const escapeHtml = (text: string): string =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -24,7 +25,6 @@ const STYLE = `
 --graft-text:#f2f2f2;--graft-muted:#9b9b9b;--graft-faint:#8f8f8f;
 --graft-line:rgb(255 255 255 / 7%);
 --graft-accent:#f2f2f2;--graft-accent-ink:var(--graft-shell);
---graft-needs:#f5a623;
 --graft-r-full:999px;
 --graft-elev-2:0 1px 0 rgb(255 255 255 / 5%) inset,0 8px 24px rgb(0 0 0 / 35%);
 --ink-glass-blur:saturate(140%) blur(18px);
@@ -39,11 +39,10 @@ body{margin:0;overflow:hidden;background:var(--graft-canvas);color:var(--graft-t
 #pill-toggle:focus-visible{box-shadow:var(--graft-focus-ring);outline:none}
 .dot{width:8px;height:8px;border-radius:var(--graft-r-full);background:var(--graft-muted)}
 .dot.live{background:var(--graft-accent)}
-.dot.needs{background:var(--graft-needs)}
+.dot.needs{background:var(--graft-accent)}
 #pill-body{display:flex;align-items:center;gap:var(--graft-s-2)}
 .pill[data-collapsed="true"] #pill-body{display:none}
 #status{color:var(--graft-muted);font-size:var(--graft-fs-sm);white-space:nowrap}
-#status.needs{color:var(--graft-needs)}
 #handback{background:var(--graft-accent);color:var(--graft-accent-ink);border:0;border-radius:var(--graft-r-full);padding:var(--graft-s-1) var(--graft-s-3);font:inherit;font-size:var(--graft-fs-sm);font-weight:600;cursor:pointer;white-space:nowrap}
 #handback:focus-visible{box-shadow:var(--graft-focus-ring);outline:none}
 @media (max-width:480px){.pill{right:var(--graft-s-3);bottom:var(--graft-s-3)}}

@@ -8,17 +8,17 @@ import { CURSOR_TOKEN_CSS } from "./cursor-mark.js";
 export const HANDOFF_ASK_SELECTOR = '[data-v-7f3a2c1e="ask"]';
 
 // The page's one hand-off card: the same neutral obsidian hairline as the cursor box, the agent's
-// message in bone, `I'm done` as a dark-amber glass pill and a quiet Skip. Amber is the only
-// colour Graft ever shows, and only on the controls that need your hand.
+// message in bone, `I'm done` as a solid bone pill (the orb hand-off's primary) and a quiet Skip.
+// The waiting card carries no colour of its own; it is the active island's material throughout.
 const ASK_CSS =
   ":host{all:initial}.ask{box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:320px;" +
   "max-width:calc(100vw - 32px);padding:13px 13px 11px 15px;border-radius:var(--graft-r-18);" +
-  "background:var(--graft-island-needs);color:var(--graft-island-ink);-webkit-font-smoothing:antialiased;" +
+  "background:var(--graft-island-bg);color:var(--graft-island-ink);-webkit-font-smoothing:antialiased;" +
   "font:400 var(--graft-fs-md)/1.5 -apple-system,BlinkMacSystemFont,system-ui,Segoe UI,sans-serif;pointer-events:auto;" +
   "letter-spacing:-0.011em;box-shadow:var(--graft-island-edge)}" +
   ".ask p{margin:0;color:var(--graft-island-ink);white-space:normal;overflow-wrap:anywhere}" +
   ".ask input{box-sizing:border-box;width:100%;height:30px;border:0;border-radius:var(--graft-r-full);padding:0 12px;" +
-  "background:transparent;box-shadow:inset 0 0 0 1px var(--graft-island-needs-line);" +
+  "background:transparent;box-shadow:inset 0 0 0 1px var(--graft-island-line-strong);" +
   "color:var(--graft-island-ink);font:inherit;font-size:var(--graft-fs-sm);outline:none}" +
   ".ask input::placeholder{color:var(--graft-island-faint)}" +
   ".ask .row{display:flex;align-items:center;gap:6px}" +
@@ -26,8 +26,8 @@ const ASK_CSS =
   "font:500 var(--graft-fs-sm)/16px -apple-system,BlinkMacSystemFont,system-ui,Segoe UI,sans-serif}" +
   ".ask button:hover{background:var(--graft-island-wash)}" +
   ".ask button:focus-visible{outline:1px solid var(--graft-island-focus);outline-offset:1px}" +
-  ".ask button.done{color:var(--graft-island-needs-ink);background:var(--graft-island-needs-hot);" +
-  "box-shadow:inset 0 0 0 1px var(--graft-island-needs-line)}.ask button.cancel{color:var(--graft-island-muted)}";
+  ".ask button.done{color:var(--graft-island-bg);background:var(--graft-island-ink)}" +
+  ".ask button.cancel{color:var(--graft-island-muted)}";
 
 interface AskDetail {
   style: string;

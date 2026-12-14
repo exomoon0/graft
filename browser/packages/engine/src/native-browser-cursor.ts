@@ -6,13 +6,7 @@
 // cannot read its host's expandos, its state or its bus, and no Runtime call is made per frame.
 import type { HandoffMeta } from "@browserkit/protocol";
 import { CURSOR_SCRIPT_FILE } from "./cursor-page.js";
-import {
-  BADGE_FALLBACK,
-  CURSOR_MARK,
-  CURSOR_TOKEN_CSS,
-  NEEDS_BADGE,
-  NEUTRAL_GLOW,
-} from "./cursor-mark.js";
+import { BADGE_FALLBACK, CURSOR_MARK, CURSOR_TOKEN_CSS, NEUTRAL_GLOW } from "./cursor-mark.js";
 import { engineConfig } from "./engine-config.js";
 import { engineDebug } from "./native-debug-log.js";
 import { followReplacement } from "./native-browser-replaced.js";
@@ -59,7 +53,8 @@ export interface CursorUpdate {
   glowColor?: string;
   /** Initial viewport position when the overlay is recreated after a navigation. */
   start?: { x: number; y: number };
-  /** The agent waits for the user: amber cursor and spotlight, no glow, the message as caption. */
+  /** The agent waits for the user: the cursor points (spotlight), no glow, the message as caption.
+   * The waiting colours are the active colours; only the words and the spotlight say it waits. */
   needs?: string | null;
   /** When the hand-off began, so the cursor box shows the wait without its own clock. */
   needsStartedAt?: number | null;
@@ -192,15 +187,15 @@ export function tabRecording(tabId: number): { cursor: boolean; pill?: boolean }
   return recording.get(tabId);
 }
 
-/** The toolbar dot on a tab an agent drives: the product colour, amber while it needs the user.
+/** The toolbar dot on a tab an agent drives: the product colour, the same while it needs the user.
  * Extensions cannot mark the tab itself, so the dot sits on the toolbar icon of that tab. */
-export async function showAgentBadge(tabId: number, needs = false): Promise<void> {
+export async function showAgentBadge(tabId: number): Promise<void> {
   const glow = await engineConfig.agentGlowColor().catch(() => NEUTRAL_GLOW);
-  const color = needs ? NEEDS_BADGE : glow === NEUTRAL_GLOW ? BADGE_FALLBACK : glow;
+  const color = glow === NEUTRAL_GLOW ? BADGE_FALLBACK : glow;
   await chrome.action.setBadgeText({ tabId, text: " " }).catch(() => undefined);
   await chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => undefined);
 }
-/** The agent waits for the user: the cursor turns amber, points (spotlight) and says why. */
+/** The agent waits for the user: the cursor points (spotlight) and says why, in active colours. */
 export function showAgentNeeds(
   tabId: number,
   message: string | null,
@@ -214,7 +209,7 @@ export function showAgentNeeds(
         y: Math.round(spotlight.y + spotlight.height / 2),
       }
     : undefined;
-  void showAgentBadge(tabId, message !== null);
+  void showAgentBadge(tabId);
   updateAgentCursor(
     { tabId },
     {

@@ -4029,7 +4029,9 @@ body:has(.composer-context-slot .browser-context-chip) .graft-browser-previews {
   border-color: var(--ink-wet-hi);
 }
 .handoff-actions .handoff-done {
-  color: var(--graft-needs);
+  /* The active button's own colour: the hand-off's primary reads by its label and border,
+     never by a waiting-state ochre. */
+  color: var(--fg-1);
 }
 .handoff-actions .handoff-skip {
   border-color: transparent;

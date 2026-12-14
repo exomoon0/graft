@@ -45,7 +45,8 @@ const PAGE_STYLE = [
   "transition:opacity .3s ease}",
   ".g.on{opacity:1}.g.user{opacity:.35}",
   ".needs .g{opacity:0!important}.needs .p{background:var(--graft-island-bg)!important;color:var(--graft-island-ink)}",
-  ".needs .s{border-color:var(--graft-island-needs-line)}",
+  // No needs ring of its own: the spotlight keeps the active state's ring token, so the two
+  // cannot drift apart. What says "waiting" is the caption's words and the ask beside the ring.
   // A hand-off has one owner on the page: the isolated-world card beside the ring (or, with the
   // side panel open, the panel's card). The cursor's own pill steps aside so there are never two.
   ".needs .p{display:none!important}",

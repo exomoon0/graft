@@ -627,7 +627,7 @@ var bu = Object.freeze({
     }
     return result;
   },
-  // {selector} points the amber cursor at the element; {start: true} registers the hand-off and
+  // {selector} points the cursor at the element; {start: true} registers the hand-off and
   // returns at once ({wait, cancel}), for a click that opens a prompt the page then blocks on.
   // {kind: 'cliff-edge', actionLabel} stops at a commitment (pay, send, submit, delete): the cursor
   // says so and the button names it. {kind: 'auth' | 'captcha'} says what is in the way. Without

@@ -13,9 +13,9 @@ export const CURSOR_WIDTH = 16;
 export const CURSOR_HEIGHT = 21;
 export const IBEAM_PATH = "M2 1.5h8M2 20.5h8M6 1.5v19";
 
-/** Neutral edge glow. Also the badge colour when the product has no colour of its own. */
+/** Neutral edge glow. Also the badge colour when the product has no colour of its own.
+ * A waiting tab carries no badge colour of its own: it wears the active badge colour. */
 export const NEUTRAL_GLOW = "#ecebe8";
-export const NEEDS_BADGE = "#f5a623";
 export const BADGE_FALLBACK = "#f3f3f1";
 
 export const CURSOR_MARK = {
@@ -56,11 +56,6 @@ export const CURSOR_VARS: Readonly<Record<string, string>> = {
   "--graft-island-ink-soft": "rgb(255 255 255 / 85%)",
   "--graft-island-focus": "rgb(243 243 241 / 60%)",
   "--graft-island-ripple-fill": "rgb(236 235 232 / 16%)",
-  "--graft-island-needs": "#141414",
-  "--graft-island-needs-soft": "#f5a623",
-  "--graft-island-needs-hot": "rgb(245 166 35 / 14%)",
-  "--graft-island-needs-ink": "#f5a623",
-  "--graft-island-needs-line": "rgb(245 166 35 / 36%)",
   "--graft-island-done": "#141414",
   "--graft-island-error": "#141414",
   "--graft-island-shadow": "rgb(0 0 0 / 25%)",
