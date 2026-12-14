@@ -5,8 +5,22 @@ import {
   type ChallengeMethod,
 } from "./challenge-methods.js";
 import type { VaultMethod } from "./store.js";
+import { lookupVaultLogin, vaultMissDetail, type VaultLookupOptions } from "./vault-cli.js";
 
 export { hostOf, sameSite } from "./match.js";
+export {
+  lookupVaultLogin,
+  parseVaultCliConfig,
+  scrubVaultText,
+  vaultMissDetail,
+  VAULT_CLI_ENV,
+  VAULT_CLIS,
+  type VaultCliId,
+  type VaultLogin,
+  type VaultLookup,
+  type VaultLookupOptions,
+  type VaultRunner,
+} from "./vault-cli.js";
 export * from "./store.js";
 export * from "./challenge-methods.js";
 
@@ -71,9 +85,12 @@ export async function handleCredentialRequest(
   directory: string,
   /** The named Chrome profile the sign-in runs in. */
   browser?: string,
+  vault?: VaultLookupOptions,
 ): Promise<CredentialAnswer> {
   if (!hostOf(request.url)) throw new Error("INVALID_TARGET: sign-in needs an http(s) page");
   switch (request.credential) {
+    case "login":
+      return loginAnswer(request, vault);
     case "manager":
       return { provider: null };
     case "totp":
@@ -97,4 +114,28 @@ export async function handleCredentialRequest(
     default:
       return { provider: null, error: "NO_SAVED_LOGIN", logins: [] };
   }
+}
+
+/**
+ * Opt-in local vault CLIs first (off unless GRAFT_VAULT_CLI names one);
+ * otherwise the answer is the long-standing no-saved-login, and the engine's
+ * own saved-login path (extension suggestion, then the browser's saved login,
+ * then a human hand-off) runs exactly as before.
+ */
+async function loginAnswer(
+  request: Extract<CredentialRequest, { credential: "login" }>,
+  vault?: VaultLookupOptions,
+): Promise<CredentialAnswer> {
+  const found = await lookupVaultLogin(request.url, request.account, vault).catch(() => ({
+    status: "unavailable" as const,
+    reason: "error" as const,
+  }));
+  if (found.status === "found") return { provider: found.provider, logins: found.logins };
+  const detail = vaultMissDetail(found);
+  return {
+    provider: null,
+    error: "NO_SAVED_LOGIN",
+    logins: [],
+    ...(detail ? { detail } : {}),
+  };
 }
