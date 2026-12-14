@@ -256,9 +256,17 @@ export function __readMarkdown(options) {
   var hiddenArticles = articles.filter(
     (article) => hidden(article) || !!article.closest("[hidden]"),
   );
+  // Session-shaped query values in link/image targets show as REDACTED: a signed-in page's own
+  // links (HN logout/hide carry auth=...) must not put live tokens into agent output. Only the
+  // value changes; host, path and every other parameter stay, and visible text is untouched.
+  var secretQueryKey =
+    /^(?:auth(?:_?token)?|token|access_?token|refresh_?token|id_?token|session(?:_?id)?|sid|sig(?:nature)?|code|api_?key|secret|client_?secret|pass(?:word|wd)|pwd|csrf(?:_?token)?|xsrf(?:_?token)?|jwt|bearer|credentials?)$/i;
   var absolute = (url) => {
     try {
-      return new URL(url, location.href).href;
+      var parsed = new URL(url, location.href);
+      for (var key of [...new Set(parsed.searchParams.keys())])
+        if (secretQueryKey.test(key)) parsed.searchParams.set(key, "REDACTED");
+      return parsed.href;
     } catch {
       return url;
     }

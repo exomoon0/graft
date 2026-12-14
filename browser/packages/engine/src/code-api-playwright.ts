@@ -582,7 +582,12 @@ function __extendPage(target, base) {
     // Every row of a list, scrolling lists that only draw what is on screen (code-api-list.ts).
     list: (selector, options) => (__noteRead(target), __collectList(base, selector, options)),
     scrollers: (options) => (__noteRead(target), __readScrollers(base, options)),
-    links: (selector = 'body') => base.inspect('(' + __readLinks.toString() + ')(' + JSON.stringify(selector) + ')'),
+    links: async (selector = 'body') => {
+      var rows = await base.inspect('(' + __readLinks.toString() + ')(' + JSON.stringify(selector) + ')');
+      return Array.isArray(rows) && typeof __redactSecretQueryParams === 'function'
+        ? rows.map((row) => row && row.href ? {...row, href: __redactSecretQueryParams(row.href)} : row)
+        : rows;
+    },
     keyboard,
     mouse: Object.freeze({
       click: (x, y, options = {}) => options.clickCount === 2 ? base.doubleClickAt(x, y, options) : base.clickAt(x, y, options),
