@@ -1,8 +1,12 @@
 // Patches: the daemon serves the patches directory at `GET /patches/<slug>/...` on its own
 // loopback HTTP origin (the live-view / approvals pattern: bind 127.0.0.1, Host guard, no
-// non-loopback interface), plus the dynamic api in patches-api.ts on the same origin. An
-// agent composes a page there in plain HTML/JS; refreshes re-read the page's own data sources
-// locally at zero model tokens. No directory listing, no dotfiles.
+// non-loopback interface), plus the dynamic api in patches-api.ts on the same origin. An agent
+// composes a page there in plain HTML/JS; a page refreshes mapped reads through that api at
+// zero model tokens, and anything else by re-running the collector that generated it. No
+// directory listing, no dotfiles. A top-level GET navigation to a static page is served even
+// when the browser marks it cross-site (a programmatic tab open does); the navigation
+// allowance never applies to the api routes, and the guard stays strict for every other mode,
+// method and host.
 //
 // Slug rule (one anchored regex, reject don't sanitise): 1-64 chars, lowercase alphanumerics
 // plus `-`/`_`, must start and end alphanumeric:
@@ -203,11 +207,14 @@ export async function startPatchesServer(options: PatchesServerOptions): Promise
   });
   const api = options.api ?? defaultPatchApiDeps(options.dataDirectory);
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const refused = loopbackRefusal(req, hosts);
-    if (refused) return sendJson(res, refused.status === 421 ? 403 : refused.status, refused.error);
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     // The dynamic api rides the same origin/port as the static mount. `api` is a reserved
     // first segment: a patch slug named "api" is not served statically.
+    const isApi = url.pathname === PATCH_SITE_CALL_PATH || url.pathname === PATCH_WATCHERS_PATH;
+    // Static pages may be opened by a programmatic top-level navigation (cross-site navigate);
+    // the api routes keep the full guard with no navigation allowance.
+    const refused = loopbackRefusal(req, hosts, { allowCrossSiteNavigation: !isApi });
+    if (refused) return sendJson(res, refused.status === 421 ? 403 : refused.status, refused.error);
     if (url.pathname === PATCH_SITE_CALL_PATH) return handlePatchSiteCall(api, req, res);
     if (url.pathname === PATCH_WATCHERS_PATH) return handlePatchWatchers(api, req, res, url);
     if (req.method !== "GET" && req.method !== "HEAD")
