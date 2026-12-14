@@ -135,8 +135,19 @@ async function __readFinish(base, target, options, run) {
     ...(more.feed && !more.feed.complete ? ['the feed was still loading more when the time budget ran out'] : []),
   ].map(__cleanNote);
   var partial = !!(markdown.partial || (batch.data && batch.data.partial) || (list && list.partial) || waited.partial || panels.some((panel) => !panel.complete) || (more.feed && !more.feed.complete));
+  var redactUrl = (value) =>
+    value && typeof __redactSecretQueryParams === 'function' ? __redactSecretQueryParams(value) : value;
+  var metadata = batch.data && batch.data.metadata;
+  if (metadata && typeof __redactSecretQueryParams === 'function') {
+    if (metadata.url) metadata.url = redactUrl(metadata.url);
+    if (metadata.canonical) metadata.canonical = redactUrl(metadata.canonical);
+    if (metadata.icon) metadata.icon = redactUrl(metadata.icon);
+    if (Array.isArray(metadata.alternates))
+      metadata.alternates = metadata.alternates.map((alt) =>
+        alt && alt.url ? {...alt, url: redactUrl(alt.url)} : alt);
+  }
   var result = {
-    url: batch.url,
+    url: redactUrl(batch.url),
     title: batch.title,
     data: batch.data,
     list: __cleanListLinks(list),
@@ -224,7 +235,7 @@ async function __readEmbeddedText(target, probe, options) {
   frames.forEach((frame, index) => {
     var got = texts[index] || {};
     var origin = (() => { try { return new URL(frame.url).origin; } catch { return frame.name || frame.frameId; } })();
-    take({kind: 'frame', where: frame.url || frame.name || frame.frameId, name: String(got.title || '').trim() || origin,
+    take({kind: 'frame', where: (frame.url && typeof __redactSecretQueryParams === 'function' ? __redactSecretQueryParams(frame.url) : frame.url) || frame.name || frame.frameId, name: String(got.title || '').trim() || origin,
       text: String(got.text || '').split(nl).filter(Boolean).join(nl)});
   });
   return out;

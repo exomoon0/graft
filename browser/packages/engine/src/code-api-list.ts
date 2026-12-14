@@ -113,7 +113,9 @@ async function __collectList(base, selector, options) {
   var max = options.max ?? 1000, seen = new Map(), chosen = selector || null, start = null;
   var complete = false, scrolls = 0, inner = false;
   var step = (args) => base.peek('(' + __listStep.toString() + ')(' + JSON.stringify(chosen) + ', ' + JSON.stringify(args) + ')');
-  var snapshot = () => ({partial: true, count: seen.size, selector: chosen, items: [...seen.values()].slice(0, max)});
+  var cleanItems = (rows) =>
+    typeof __cleanListLinks === 'function' ? __cleanListLinks({items: rows}).items : rows;
+  var snapshot = () => ({partial: true, count: seen.size, selector: chosen, items: cleanItems([...seen.values()].slice(0, max))});
   for (var i = 0; i < (options.maxScrolls ?? 300) && Date.now() < deadline && seen.size <= max; i++) {
     var read = await step({maxText: options.maxText, ...(i === 0 ? {scrollTo: 0} : {}), known: [...seen.keys()],
       max, waitMs: options.waitMs, budgetMs: Math.max(300, Math.min(2500, deadline - Date.now())), screens: options.screens});
@@ -137,6 +139,7 @@ async function __collectList(base, selector, options) {
   globalThis.__partialValue = undefined;
   var items = [...seen.values()].slice(0, max);
   if (items.length && items.every((item) => /^\\d+$/.test(item.key ?? ''))) items.sort((a, b) => a.key - b.key);
+  items = cleanItems(items);
   var why = seen.size > max ? ' (max reached)' : Date.now() >= deadline ? ' (time budget)' : '';
   return {
     count: items.length,

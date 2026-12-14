@@ -8,6 +8,34 @@ const TRACKING_KEY =
   /^(?:utm_[a-z]+|gclid|fbclid|msclkid|dclid|yclid|mc_[a-z]+|ref_?|pf_rd_[a-z]+|pd_rd_[a-z]+|qid|sr|crid|sprefix|spla|dib|dib_tag|content-id|_encoding|psc|smid)$/i;
 /** Ad click redirects: the real page is in a query parameter, or nowhere useful. */
 const REDIRECT_PATH = /\/(?:sspa\/click|gp\/slredirect|aclk|pagead\/|clk\b|redirect\b)/i;
+/**
+ * Session-shaped query keys: their values are shown as REDACTED in agent-facing links, so a
+ * signed-in page's own auth=... targets never put live tokens into a transcript. Host, path and
+ * non-secret parameters stay intact. Mirrored page-side in __readMarkdown (page-readers.ts).
+ */
+const SECRET_QUERY_KEY =
+  /^(?:auth(?:_?token)?|token|access_?token|refresh_?token|id_?token|session(?:_?id)?|sid|sig(?:nature)?|code|api_?key|secret|client_?secret|pass(?:word|wd)|pwd|csrf(?:_?token)?|xsrf(?:_?token)?|jwt|bearer|credentials?)$/i;
+
+/** One URL with every session-shaped query value replaced by REDACTED; untouched when there is none. */
+export function redactSecretQueryParams(raw: string): string {
+  const text = String(raw ?? "").trim();
+  try {
+    const url = new URL(text);
+    let changed = false;
+    for (const key of [...new Set(url.searchParams.keys())])
+      if (SECRET_QUERY_KEY.test(key)) {
+        url.searchParams.set(key, "REDACTED");
+        changed = true;
+      }
+    return changed ? url.href : text;
+  } catch {
+    return text.replace(
+      /([?&])([A-Za-z0-9_-]+)=([^&\s)]*)/g,
+      (match, lead: string, key: string, value: string) =>
+        value && SECRET_QUERY_KEY.test(key) ? `${lead}${key}=REDACTED` : match,
+    );
+  }
+}
 
 /**
  * A link as the agent should see it: an ad redirect unwrapped to its real target, tracking
@@ -34,6 +62,7 @@ export function cleanLinkUrl(raw: string, max = 180): string {
   }
   for (const key of [...url.searchParams.keys()])
     if (TRACKING_KEY.test(key)) url.searchParams.delete(key);
+    else if (SECRET_QUERY_KEY.test(key)) url.searchParams.set(key, "REDACTED");
   // Amazon-style "/ref=..." path tails carry only tracking.
   url.pathname = url.pathname.replace(/\/ref=[^/]*$/, "");
   url.hash = /^#(?:[\w-]{1,40})?$/.test(url.hash) ? url.hash : "";
@@ -146,8 +175,15 @@ export const browserGlanceApi = [
     TRACKING_KEY.toString() +
     "; var REDIRECT_PATH = " +
     REDIRECT_PATH.toString() +
+    "; var SECRET_QUERY_KEY = " +
+    SECRET_QUERY_KEY.toString() +
     "; return " +
     cleanLinkUrl.toString() +
+    "; })();",
+  "var __redactSecretQueryParams = (() => { var SECRET_QUERY_KEY = " +
+    SECRET_QUERY_KEY.toString() +
+    "; return " +
+    redactSecretQueryParams.toString() +
     "; })();",
   "var __cleanMarkdownLinks = (() => { var cleanLinkUrl = __cleanLinkUrl; return " +
     cleanMarkdownLinks.toString() +
@@ -158,6 +194,6 @@ export const browserGlanceApi = [
   "  __noteRead(target);",
   "  var page = await base.inspect('(' + __glanceSource + ')(' + JSON.stringify(options) + ')');",
   "  var controls = (page.controls || []).map((control) => ({...control, ...(control.href ? {href: __maskTokenPatterns(__cleanLinkUrl(control.href))} : {}), ...(control.name ? {name: __maskTokenPatterns(control.name)} : {}), ...(control.value ? {value: __maskTokenPatterns(control.value)} : {})}));",
-  "  return {...page, controls, text: __maskTokenPatterns(__cleanMarkdownLinks(String(page.text || '')))};",
+  "  return {...page, url: page.url && typeof __redactSecretQueryParams === 'function' ? __redactSecretQueryParams(page.url) : page.url, controls, text: __maskTokenPatterns(__cleanMarkdownLinks(String(page.text || '')))};",
   "}",
 ].join("\n");
