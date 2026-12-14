@@ -16,21 +16,17 @@ import type { DataDir, HealthView } from "./doctor-checks.js";
 import { skippedFix, type DoctorFixAction, type DoctorFixOptions } from "./doctor-fix.js";
 import type { StealthFacts } from "./doctor-stealth-checks.js";
 import { gatherStealthFacts } from "./doctor-stealth-io.js";
-import { readUseClientModel } from "./mcp-sampling.js";
 import { readStartFailure } from "./start-failure.js";
 
 export interface DoctorIo {
   daemon(): Promise<HealthView | undefined>;
   chromeCommandLines(): Promise<string[]>;
-  modelSignedIn(): Promise<boolean>;
   loginTask(): Promise<boolean>;
   dataDirs(): Promise<DataDir[]>;
   /** Optional so existing fakes stay valid. Absent means no remembered start cause. */
   startFailure?(): Promise<string | undefined>;
   /** Only used by `graft doctor --stealth`; opens and closes one hidden tab. */
   stealthFacts?(): Promise<StealthFacts>;
-  /** Optional so existing fakes stay valid; absent means Graft does not prefer the agent's model. */
-  mcpUsesClientModel?(): Promise<boolean>;
   /** Optional so existing fakes stay valid; absent means this context cannot repair anything. */
   fixDataDirs?(options: DoctorFixOptions): Promise<DoctorFixAction[]>;
 }
@@ -39,12 +35,10 @@ export function liveDoctorIo(host: DaemonHost): DoctorIo {
   return {
     daemon: () => readDaemon(host),
     chromeCommandLines: readChromeCommandLines,
-    modelSignedIn: () => modelSignedIn(modelAuthPath()),
     loginTask: loginTaskPresent,
     dataDirs: readDataDirs,
     startFailure: readStartFailure,
     stealthFacts: () => gatherStealthFacts(host),
-    mcpUsesClientModel: readUseClientModel,
     fixDataDirs: (options) => fixDataDirsLive(options),
   };
 }
@@ -64,22 +58,6 @@ export function dataDirPaths(
     { name: "browserkit", path: env.BROWSERKIT_HOME ?? join(local, "browserkit") },
     { name: "site-to-api", path: env.SITE_TO_API_HOME ?? join(home, ".site-to-api") },
   ];
-}
-
-export function modelAuthPath(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.PI_CODING_AGENT_DIR;
-  const dir = configured ? resolve(expandHome(configured)) : join(homedir(), ".pi", "agent");
-  return join(dir, "auth.json");
-}
-
-export async function modelSignedIn(path: string): Promise<boolean> {
-  try {
-    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    return Object.values(parsed as Record<string, unknown>).some(isCredential);
-  } catch {
-    return false;
-  }
 }
 
 export async function directoryWritable(path: string): Promise<boolean> {
@@ -365,13 +343,4 @@ function execLines(file: string, args: string[]): Promise<string[]> {
       },
     );
   });
-}
-
-function isCredential(value: unknown): boolean {
-  const type = (value as { type?: unknown } | null)?.type;
-  return type === "api_key" || type === "oauth";
-}
-
-function expandHome(path: string): string {
-  return path.replace(/^~(?=$|[\\/])/, homedir());
 }

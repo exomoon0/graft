@@ -1,4 +1,4 @@
-// `graft call|find|watch|status` take a lean path: agents call them in loops, and loading the whole
+// `graft call|find|status` take a lean path: agents call them in loops, and loading the whole
 // command line (every command, the MCP server, the agent runtime) cost seconds per call. Each
 // loads only the module that defines it; flags, help, output and exit codes match cli-main.ts.
 import { has, parseArgs } from "browserkit/dist/args.js";
@@ -9,15 +9,11 @@ import { exitCodeFor } from "./exit-codes.js";
 
 type Loader = (host: DaemonHost) => Promise<Command | undefined>;
 
-// The same command objects cli-main.ts resolves for these names: `watch` and `status` are
-// Graft's own (a chat, the daemon), `call` and `find` are browserkit's.
+// The same command objects cli-main.ts resolves for these names: `status` is Graft's own
+// (the daemon), `call` and `find` are browserkit's.
 const LOADERS: Record<string, Loader> = {
   call: async () => (await import("browserkit/dist/commands/site-use.js")).callCommand,
   find: async () => (await import("browserkit/dist/commands/crawl.js")).findCommand,
-  watch: async (host) =>
-    (await import("./converse-commands.js"))
-      .converseCommands(host)
-      .find((command) => command.name === "watch"),
   status: async (host) =>
     (await import("./browser-commands.js"))
       .browserCommands(host)

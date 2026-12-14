@@ -8,8 +8,7 @@
   },
   "references": [
     { "path": "../../packages/location" },
-    { "path": "../../packages/protocol" },
-    { "path": "../../packages/pi-adapter" }
+    { "path": "../../packages/protocol" }
   ],
   "include": ["src/**/*.ts"]
 }

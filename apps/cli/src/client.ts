@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol/version";
 import { graftDataDirectory } from "@graft/location";
 import WebSocket from "ws";
-import { getSamplingBridge } from "./mcp-sampling.js";
 import { notRunningMessage, readStartFailure } from "./start-failure.js";
 
 // One connection to the running Graft daemon through its local Core endpoint. The daemon writes
@@ -20,12 +19,6 @@ function noReply(what: string): Error {
     `Graft did not answer ${what}. It may be running an older version that ignores this request; update Graft and retry.`,
   );
 }
-export interface AttentionChat {
-  chatId: string;
-  working: boolean;
-  completionId: string | null;
-}
-
 export function dataDirectory(): string {
   return graftDataDirectory();
 }
@@ -51,9 +44,6 @@ export function connectionCloseMessage(code: number, reason: string): string {
 
 export class GraftClient {
   private readonly waiting = new Map<string, (message: Json) => void>();
-  private readonly attentionListeners = new Set<(chats: AttentionChat[]) => void>();
-  private openWaiters = new Map<string, (reply: Json) => void>();
-  private lastChats: { working?: boolean; asking?: unknown }[] = [];
   private pinger: ReturnType<typeof setInterval> | undefined;
   /** Requests that fail at once when the daemon's socket drops, instead of waiting out a timer. */
   private readonly failers = new Map<string, (error: Error) => void>();
@@ -123,7 +113,6 @@ export class GraftClient {
     );
     await ready;
     const client = new GraftClient(socket);
-    client.socket.send(JSON.stringify({ kind: "core.attention.watch" }));
     // Liveness: the daemon answers pings, so long waits are never mistaken for a dead daemon.
     client.pinger = setInterval(
       () => client.socket.send(JSON.stringify({ kind: "ping", requestId: randomUUID() })),
@@ -132,29 +121,7 @@ export class GraftClient {
     return client;
   }
 
-  /** Sends one command and resolves with its completed result, or rejects with its failure. */
-  command(operation: string, payload: Json): Promise<Json> {
-    const requestId = randomUUID();
-    return new Promise((resolve, reject) => {
-      // Graft drops requests it can't parse (e.g. a limit over 100) without a reply.
-      const timer = setTimeout(() => {
-        this.waiting.delete(requestId);
-        reject(new Error(`Graft did not answer ${operation}; check its inputs.`));
-      }, 30000);
-      this.waiting.set(requestId, (message) => {
-        clearTimeout(timer);
-        if (message.kind === "command.completed") resolve(message.result as Json);
-        else if (message.kind === "command.failed" || message.state === "failed")
-          reject(new Error(String(message.message ?? message.code ?? "Graft command failed")));
-        else return;
-        clearTimeout(timer);
-        this.waiting.delete(requestId);
-      });
-      this.socket.send(JSON.stringify({ kind: "command", requestId, operation, payload }));
-    });
-  }
-
-  /** Lists Graft's chat tools for outside agents, or calls one in a named session. */
+  /** Lists Graft's browser tools for outside agents, or calls one in a named session. */
   tool(body: Json, timeoutMs = 11 * 60_000, signal?: AbortSignal): Promise<Json> {
     const requestId = randomUUID();
     const what = `the ${String(body.tool ?? "tool")} request`;
@@ -283,44 +250,6 @@ export class GraftClient {
     });
   }
 
-  /**
-   * One tool-calling completion for the AI commands. In an MCP session that offered sampling (and
-   * has no Graft model, or asked to prefer the agent's), the calling agent's model answers instead.
-   */
-  modelComplete(
-    body: { systemPrompt: string; messages: unknown[]; tools: unknown[] },
-    timeoutMs = 5 * 60_000,
-    signal?: AbortSignal,
-  ): Promise<Json> {
-    const sampler = getSamplingBridge();
-    if (sampler?.active) return sampler.complete(body, timeoutMs, signal);
-    const requestId = randomUUID();
-    return new Promise((resolve, reject) => {
-      const finish = () => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-        this.waiting.delete(requestId);
-      };
-      const timer = setTimeout(() => {
-        finish();
-        reject(new Error("The model did not answer in time."));
-      }, timeoutMs);
-      const onAbort = () => {
-        finish();
-        reject(new Error("MCP_REQUEST_CANCELLED: the model request was cancelled."));
-      };
-      if (signal?.aborted) onAbort();
-      else signal?.addEventListener("abort", onAbort, { once: true });
-      this.waiting.set(requestId, (message) => {
-        if (message.kind !== "core.model.result") return;
-        finish();
-        resolve(message);
-      });
-      if (signal?.aborted) return;
-      this.socket.send(JSON.stringify({ kind: "core.model.complete", requestId, ...body }));
-    });
-  }
-
   /** One request with its own reply kind (core.browsers, core.chat.pin). */
   private ask(kind: string, body: Json, replyKind: string, timeoutMs = 15_000): Promise<Json> {
     const requestId = randomUUID();
@@ -371,7 +300,7 @@ export class GraftClient {
     return this.ask("core.health", {}, "core.health.result", timeoutMs);
   }
 
-  /** Chats, routines, cells and abilities still running. Older daemons never answer this. */
+  /** Routines, cells and abilities still running. Older daemons never answer this. */
   activity(timeoutMs = 1500): Promise<{ idle: boolean; busy: string[] }> {
     return this.ask("core.activity", {}, "core.activity.result", timeoutMs).then((message) => ({
       idle: message.idle === true,
@@ -381,17 +310,12 @@ export class GraftClient {
     }));
   }
 
-  /** The latest attention snapshot, for an update that is talking to an older daemon. */
-  snapshotChats(): { working?: boolean; asking?: unknown }[] {
-    return this.lastChats;
-  }
-
   /** Lists the connected browsers (one per Chrome profile), naming one first if asked. */
   browsers(rename?: { browser: string; name: string }): Promise<Json> {
     return this.ask("core.browsers", rename ? { rename } : {}, "core.browsers.result");
   }
 
-  /** Keeps a chat in the named browser: its tab opens and its steps run only there. */
+  /** Keeps a session in the named browser: its steps run only there. */
   async pinChat(chatId: string, browser: string): Promise<void> {
     const reply = await this.ask("core.chat.pin", { chatId, browser }, "core.chat.pinned");
     if (reply.ok !== true) throw new Error(String(reply.error ?? `Could not use ${browser}.`));
@@ -407,24 +331,6 @@ export class GraftClient {
   }
 
   /** Reads or changes the sites agents may not use (the extension's settings list). */
-  /** One closed-set question to Graft's decision model (`graft decide`). */
-  classify(body: { state: Json; questions: Json }, timeoutMs = 60_000): Promise<Json> {
-    const requestId = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.waiting.delete(requestId);
-        reject(new Error("The decision model did not answer in time."));
-      }, timeoutMs);
-      this.waiting.set(requestId, (message) => {
-        if (message.kind !== "core.model.result") return;
-        clearTimeout(timer);
-        this.waiting.delete(requestId);
-        resolve(message);
-      });
-      this.socket.send(JSON.stringify({ kind: "core.model.classify", requestId, ...body }));
-    });
-  }
-
   blocked(body: { action: "read" | "add" | "remove"; site?: string }): Promise<Json> {
     const requestId = randomUUID();
     return new Promise((resolve, reject) => {
@@ -442,123 +348,6 @@ export class GraftClient {
     });
   }
 
-  /**
-   * Shows a chat as a tab in the connected Chrome; resolves with how many browsers were asked and,
-   * when Chrome gave it, the chat tab's id.
-   */
-  openChat(
-    chatId: string,
-    active = false,
-    timeoutMs = 30_000,
-  ): Promise<{ browsers: number; tabId?: number }> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.openWaiters.delete(chatId);
-        reject(noReply("the open-chat request"));
-      }, timeoutMs);
-      this.openWaiters.set(chatId, (reply) => {
-        clearTimeout(timer);
-        resolve({
-          browsers: Number(reply.browsers),
-          ...(reply.tabId !== undefined ? { tabId: Number(reply.tabId) } : {}),
-        });
-      });
-      this.socket.send(JSON.stringify({ kind: "core.chat.open", chatId, active }));
-    });
-  }
-
-  /**
-   * Opens the chat's tab and types the prompt into its composer on camera; resolves once it is
-   * typed. The caller still submits the prompt (it is never the user's own typing).
-   */
-  openTypedChat(
-    chatId: string,
-    prompt: string,
-    timeoutMs = 30_000,
-  ): Promise<{ typed: boolean; recording: boolean; error?: string }> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.openWaiters.delete(chatId);
-        reject(noReply("the typed-chat request"));
-      }, timeoutMs);
-      this.openWaiters.set(chatId, (reply) => {
-        clearTimeout(timer);
-        resolve({
-          typed: reply.typed === true,
-          recording: reply.recording === true,
-          ...(typeof reply.error === "string" ? { error: reply.error } : {}),
-        });
-      });
-      this.socket.send(JSON.stringify({ kind: "core.chat.open", chatId, typed: prompt }));
-    });
-  }
-
-  /** Stops a running chat; the daemon tidies its tabs. Tells whether a run was actually in flight. */
-  stop(chatId: string): Promise<{ stopped: true; wasRunning: boolean }> {
-    const requestId = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.waiting.delete(requestId);
-        reject(new Error("Graft did not stop the chat in time."));
-      }, 30_000);
-      this.waiting.set(requestId, (message) => {
-        if (message.kind !== "core.chat.stopped") return;
-        clearTimeout(timer);
-        this.waiting.delete(requestId);
-        if (message.stopped !== true)
-          reject(new Error(String(message.error ?? "Graft could not stop that chat.")));
-        // An older daemon sends no wasRunning field: assume it was running, as before.
-        else resolve({ stopped: true, wasRunning: message.wasRunning !== false });
-      });
-      this.socket.send(JSON.stringify({ kind: "core.chat.stop", requestId, chatId }));
-    });
-  }
-
-  /**
-   * Sends a Chat's first prompt through the daemon, the same path its tab uses: no tab has to
-   * open, and the prompt does not depend on one finishing loading. Resolves once the daemon
-   * starts the run; rejects when it refuses or cannot start Pi.
-   */
-  submit(
-    chatId: string,
-    text: string,
-    selection: { model: { provider: string; id: string }; thinkingLevel: string },
-    budget?: { maxSteps?: number; maxMinutes?: number; maxCost?: number },
-  ): Promise<void> {
-    const requestId = randomUUID();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.waiting.delete(requestId);
-        reject(new Error("Graft did not start the prompt; check the model and try again."));
-      }, 30_000);
-      this.waiting.set(requestId, (message) => {
-        const started = message.kind === "command.started";
-        const failed =
-          message.kind === "command.failed" ||
-          (message.kind === "command.settled" && message.state === "failed");
-        if (!started && !failed) return;
-        clearTimeout(timer);
-        this.waiting.delete(requestId);
-        if (failed)
-          reject(new Error(String(message.message ?? message.code ?? "Graft could not submit.")));
-        else resolve();
-      });
-      this.socket.send(
-        JSON.stringify({
-          kind: "command",
-          requestId,
-          operation: "chat.submit",
-          payload: { chatId, text, selection, ...(budget ? { budget } : {}) },
-        }),
-      );
-    });
-  }
-
-  onAttention(listener: (chats: AttentionChat[]) => void): () => void {
-    this.attentionListeners.add(listener);
-    return () => this.attentionListeners.delete(listener);
-  }
-
   close(): void {
     if (this.pinger) clearInterval(this.pinger);
     // The CLI is exiting: drop the socket now instead of waiting for a close handshake that can
@@ -567,19 +356,6 @@ export class GraftClient {
   }
 
   private receive(message: Json): void {
-    if (message.kind === "core.attention.snapshot") {
-      this.lastChats = Array.isArray(message.chats)
-        ? (message.chats as { working?: boolean; asking?: unknown }[])
-        : [];
-      for (const listener of this.attentionListeners) listener(message.chats as AttentionChat[]);
-      return;
-    }
-    if (message.kind === "core.chat.opened") {
-      const chatId = String(message.chatId);
-      this.openWaiters.get(chatId)?.(message);
-      this.openWaiters.delete(chatId);
-      return;
-    }
     if (typeof message.requestId === "string") this.waiting.get(message.requestId)?.(message);
   }
 }

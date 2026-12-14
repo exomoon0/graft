@@ -15,7 +15,6 @@
     "@browserkit/site-mapper": "workspace:*",
     "@browserkit/tools": "workspace:*",
     "@graft/location": "workspace:*",
-    "@graft/pi-adapter": "workspace:*",
     "@graft/protocol": "workspace:*",
     "browserkit": "workspace:*",
     "pdf-lib": "1.17.1",

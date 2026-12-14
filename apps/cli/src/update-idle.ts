@@ -61,7 +61,7 @@ export function mergeActivity(
   return { idle: busy.length === 0, busy };
 }
 
-/** Null when nothing is listening. A failed activity read falls back to the attention snapshot. */
+/** Null when nothing is listening. A failed activity read stays busy, never idle. */
 export async function probeDaemonActivity(): Promise<ActivityReply | null> {
   const { GraftClient } = await import("./client.js");
   const client = await GraftClient.connect().catch(() => undefined);
@@ -69,7 +69,8 @@ export async function probeDaemonActivity(): Promise<ActivityReply | null> {
   try {
     return await client.activity();
   } catch {
-    return mergeActivity(undefined, client.snapshotChats());
+    // A daemon that cannot read its own activity stays busy (as the daemon itself reports).
+    return { idle: false, busy: ["activity could not be read"] };
   } finally {
     client.close();
   }

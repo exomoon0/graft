@@ -187,18 +187,18 @@ export function mcpCommands(map: Command | undefined): Command[] {
       name: "mcp",
       group: "Browser",
       summary:
-        "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers Graft's chats can call",
+        "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
       help: `Usage: graft mcp [site] [--tools code|five|all|memory]
        graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>]
        graft mcp token create|list|revoke --name <client>
 
 Without a site: Graft for another agent, over stdio, or over Streamable HTTP with --http (one
 /mcp endpoint for ChatGPT, Claude and other web clients; see docs/web-mcp.md). The default surface (--tools code) is two
-tools: browser_code, which runs JavaScript in the user's Chrome and continues a paused handle with
-{resume: "h_…"}, and catalog_search, which finds a mapped operation or saved ability to call from
-code. --tools five is the older five-tool surface (browser_code, graft_find, graft_call,
-graft_resume, graft_run); --tools all (same as --surface full) lists every chat tool and one tool
-per mapped operation too. --memory (same as --tools memory) is read-only: it lists only
+tools: browser_code, which runs JavaScript in the user's Chrome to completion (a cell that needs
+the user waits in Chrome until they finish), and catalog_search, which finds a mapped operation
+or saved ability to call from code. --tools five is the older surface (browser_code, graft_find,
+graft_call); --tools all (same as --surface full) lists every browser tool and one tool per
+mapped operation too. --memory (same as --tools memory) is read-only: it lists only
 memory_lookup (open tabs, history, bookmarks, downloads, top sites), memory_top and
 memory_saved_sites, with no tool that opens, clicks, types or runs page code. With a site: that
 site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
