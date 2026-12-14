@@ -75,9 +75,11 @@ onEngineInstall(() => {
 /**
  * Core answers a hand-off for the user: `graft attention resolve <id>` or Done in another surface
  * marks it done (or dismissed), and the waiting cell resumes as if the card's button was clicked.
+ * The focus frame (Hand Back) routes here too, so the code host keeps one hand-off entry point.
  */
 export function handleHandoffAnswer(candidate: unknown): boolean {
   const frame = candidate as { kind?: unknown; tabId?: unknown; answer?: unknown } | null;
+  if (frame?.kind === "browser.code.handoff-focus") return handleHandoffFocus(candidate);
   if (frame?.kind !== "browser.code.handoff-answer") return false;
   const tabId = Number(frame.tabId);
   if (!Number.isSafeInteger(tabId) || !handoffFor(tabId)) return true;
