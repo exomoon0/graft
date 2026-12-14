@@ -350,6 +350,22 @@ export class GraftClient {
     return reply.result;
   }
 
+  /** `graft handoff`: start, list or stop a live interactive tab hand-off in the daemon. */
+  async handoff(body: {
+    handoff: "start" | "stop" | "list";
+    tabId?: number;
+    browser?: string;
+    ttlSeconds?: number;
+    bind?: string;
+    tunnel?: boolean;
+    id?: string;
+  }): Promise<unknown> {
+    // A first --tunnel use may download and verify the tunnel binary before answering.
+    const reply = await this.ask("core.handoff", body, "core.handoff.result", 180_000);
+    if (typeof reply.error === "string") throw new Error(reply.error);
+    return reply.result;
+  }
+
   /** The app-level health ping: daemon, extension and engine, not a socket ping. */
   health(timeoutMs = 2500): Promise<Json> {
     return this.ask("core.health", {}, "core.health.result", timeoutMs);

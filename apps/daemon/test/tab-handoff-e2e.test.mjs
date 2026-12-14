@@ -1,0 +1,181 @@
+// Full-stack hand-off over a real browser socket pair: the fake browser answers DevTools
+// commands like the extension does, a viewer drives the tab, agent dispatch pauses while the
+// hand-off is open, and Hand Back revokes the link and resumes the held step.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import test from "node:test";
+import WebSocket, { WebSocketServer } from "ws";
+import { BrowserInventoryFullSchema } from "@graft/protocol";
+import { BrowserControlService } from "../dist/browser-control-service.js";
+import { BrowserInventoryRegistry } from "../dist/browser-inventory-registry.js";
+
+const CLIENT = "11111111-1111-4111-8111-111111111111";
+const RUN = "22222222-2222-4222-8222-222222222222";
+const INCARNATION = "33333333-3333-4333-8333-333333333333";
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const target = (tabId) => ({
+  clientInstanceId: CLIENT,
+  browserRunId: RUN,
+  tabId,
+  tabIncarnation: INCARNATION,
+});
+
+function viewerSocket(url) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const messages = [];
+    socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+    socket.on("error", reject);
+    socket.on("open", () => resolve({ socket, messages }));
+  });
+}
+
+async function nextMessage(messages, type, timeout = 3000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    const found = messages.find((m) => m.type === type);
+    if (found) return found;
+    await wait(10);
+  }
+  assert.fail(`viewer never received a ${type} message`);
+}
+
+async function createHarness() {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const extensionReady = once(server, "connection");
+  const extension = new WebSocket(`ws://127.0.0.1:${server.address().port}`);
+  const [browserSocket] = await extensionReady;
+  await once(extension, "open");
+  const service = new BrowserControlService();
+  const inventory = new BrowserInventoryRegistry();
+  service.useInventories(inventory);
+  browserSocket.on("message", (data) =>
+    service.handleExecutorResult(JSON.parse(data.toString()), browserSocket),
+  );
+  const tabTarget = target(19);
+  inventory.applyFull(
+    BrowserInventoryFullSchema.parse({
+      kind: "browser.inventory.full",
+      clientInstanceId: CLIENT,
+      browserRunId: RUN,
+      generation: 1,
+      windows: [{ windowId: 4, focused: true, state: "normal", type: "normal" }],
+      tabs: [
+        {
+          target: tabTarget,
+          windowId: 4,
+          index: 0,
+          url: "https://example.test/page",
+          title: "Page",
+          status: "complete",
+          active: true,
+          pinned: false,
+          groupId: -1,
+          documentEpoch: 4,
+        },
+      ],
+    }),
+  );
+  service.connectExecutor(CLIENT, browserSocket);
+  const cdpCommands = [];
+  const operations = [];
+  extension.on("message", (data) => {
+    const message = JSON.parse(data.toString());
+    if (message.kind === "cdp.command") {
+      cdpCommands.push(message);
+      extension.send(JSON.stringify({ kind: "cdp.result", id: message.id, result: {} }));
+    } else if (message.kind === "browser.operation") {
+      operations.push(message);
+      extension.send(
+        JSON.stringify({
+          kind: "browser.operation.result",
+          requestId: message.requestId,
+          operationId: message.operationId,
+          ok: true,
+          result: {
+            kind: "semantic",
+            source: "website",
+            trust: "untrusted",
+            target: tabTarget,
+            documentEpoch: 4,
+            snapshotId: "44444444-4444-4444-8444-444444444444",
+            url: "https://example.test/page",
+            nodes: [],
+            truncated: false,
+          },
+        }),
+      );
+    }
+  });
+  return { service, extension, browserSocket, server, cdpCommands, operations };
+}
+
+test("end to end over the browser socket: cast, input, pause, hand-back, resume", async () => {
+  const harness = await createHarness();
+  const { service, extension, cdpCommands, operations } = harness;
+  const tabTarget = target(19);
+  const hub = service.tabHandoffs();
+  try {
+    const handle = await hub.start({ tabId: 19 });
+    assert.ok(cdpCommands.length === 0, "no cast starts before the viewer arrives");
+    // The agent's next step on this tab is held while the hand-off is open.
+    const step = service.execute("55555555-5555-4555-8555-555555555555", "tool-e2e", {
+      steps: [{ op: "observe", target: tabTarget, kind: "semantic" }],
+    });
+    await wait(150);
+    assert.equal(operations.length, 0, "dispatch is paused on the handed-off tab");
+
+    const { socket, messages } = await viewerSocket(handle.url.replace("http://", "ws://"));
+    await nextMessage(messages, "state");
+    assert.ok(
+      cdpCommands.some((m) => m.method === "Page.startScreencast" && m.params.format === "jpeg"),
+      "the cast starts on the real browser channel",
+    );
+    extension.send(
+      JSON.stringify({
+        kind: "cdp.event",
+        tabId: 19,
+        method: "Page.screencastFrame",
+        params: {
+          data: "QUJD",
+          sessionId: 5,
+          metadata: { timestamp: 1, deviceWidth: 1000, deviceHeight: 500 },
+        },
+      }),
+    );
+    const frame = await nextMessage(messages, "frame");
+    assert.equal(frame.data, "QUJD");
+    await wait(50);
+    assert.ok(
+      cdpCommands.some((m) => m.method === "Page.screencastFrameAck" && m.params.sessionId === 5),
+      "the relay acks the frame back to the browser",
+    );
+    socket.send(JSON.stringify({ type: "mouse", action: "down", fx: 0.5, fy: 0.5 }));
+    await wait(80);
+    const input = cdpCommands.find((m) => m.method === "Input.dispatchMouseEvent");
+    assert.deepEqual(input.params, {
+      type: "mousePressed",
+      x: 500,
+      y: 250,
+      button: "left",
+      clickCount: 1,
+      buttons: 1,
+    });
+
+    socket.send(JSON.stringify({ type: "handback" }));
+    const outcome = JSON.parse(await step);
+    assert.equal(outcome.steps[0].disposition, "completed", "the held step runs after hand-back");
+    assert.equal(operations.length, 1);
+    await assert.rejects(
+      viewerSocket(handle.url.replace("http://", "ws://")),
+      /401|410/,
+      "the spent link cannot upgrade again",
+    );
+  } finally {
+    await hub.closeAll();
+    extension.close();
+    harness.browserSocket.close();
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});

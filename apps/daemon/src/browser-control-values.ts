@@ -1,5 +1,10 @@
 import { WebSocket } from "ws";
-import type { BrowserExecutorResult, BrowserStep, BrowserTargetKey } from "@graft/protocol";
+import {
+  BrowserPopupSchema,
+  type BrowserExecutorResult,
+  type BrowserStep,
+  type BrowserTargetKey,
+} from "@graft/protocol";
 import type { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
 
 export function listBrowserTabs(
@@ -56,6 +61,31 @@ export function broadcastRelease(
   for (const socket of sockets)
     if (socket.readyState === WebSocket.OPEN)
       socket.send(JSON.stringify({ kind: "browser.release", ...body }));
+}
+
+export interface PopupAdoption {
+  socketClientId: string | undefined;
+  associated(chatId: string, target: BrowserTargetKey): boolean;
+  liveTarget(target: BrowserTargetKey): BrowserTargetKey | undefined;
+  setAssociation(chatId: string, target: BrowserTargetKey): void;
+}
+
+/** Adopts a popup a chat's tab opened, when the sending browser and association still agree. */
+export function adoptPopup(candidate: unknown, deps: PopupAdoption): boolean {
+  const popup = BrowserPopupSchema.safeParse(candidate);
+  if (!popup.success) return false;
+  const { chatId, opener, tab } = popup.data;
+  if (
+    deps.socketClientId !== opener.clientInstanceId ||
+    !deps.associated(chatId, opener) ||
+    tab.target.clientInstanceId !== opener.clientInstanceId ||
+    tab.target.browserRunId !== opener.browserRunId ||
+    !safeUrl(tab.url)
+  )
+    return true;
+  const live = deps.liveTarget(tab.target);
+  if (live) deps.setAssociation(chatId, live);
+  return true;
 }
 
 /** Whether a captured context URL still names this tab's page: attached, or stale (it moved). */
