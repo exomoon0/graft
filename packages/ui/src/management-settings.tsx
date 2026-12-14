@@ -39,7 +39,7 @@ export function BrowserPrivacySettings(props: ManagementSurfaceProps): ReactElem
       <AppearanceSettings {...props} />
       <SettingsGroup
         title="Agent permissions"
-        footer="Read-only is enforced: Graft can read, navigate and answer, but nothing it does can click, type or submit. Guard asks before anything consequential you did not ask for."
+        footer="Read-only can't click, type or submit. Guard asks first."
       >
         <PermissionModeSettings />
       </SettingsGroup>
@@ -133,7 +133,7 @@ function ChatSettings(): ReactElement {
     <SettingsGroup title="Chats">
       <SwitchRow
         label="Show thinking between steps"
-        detail="Graft's reasoning sits between its tool calls in a finished answer's work."
+        detail="Reasoning shown between steps."
         checked={thinking}
         onChange={setThinking}
       />
@@ -160,10 +160,7 @@ function AgentTabSettings(props: { privacy?: PrivacySettingsProps | undefined })
   const privacy = props.privacy;
   const value = agentTabPlacement(inFront, privacy?.state.tabPlacement);
   return (
-    <SettingsGroup
-      title="Agent tabs"
-      footer="Background tabs never take over the tab you are on. In front opens each new tab where you can watch it."
-    >
+    <SettingsGroup title="Agent tabs" footer="Background tabs never take over yours.">
       <MenuRow<AgentTabPlacement>
         label="Agent tabs"
         value={value}
@@ -199,7 +196,7 @@ function SiteCustomizationsSettings(): ReactElement {
     <SettingsGroup title="Site customizations">
       <ActionRow
         label="Site customizations"
-        detail="Scripts and styles Graft adds to sites, and their permissions."
+        detail="Scripts, styles and their permissions."
         action="Open"
         onClick={() => window.open("site-scripts.html", "_blank", "noopener")}
       />
@@ -210,10 +207,7 @@ function SiteCustomizationsSettings(): ReactElement {
 function HelperSettings({ connectionLabel }: { connectionLabel: string }): ReactElement {
   const connected = /^connected/i.test(connectionLabel);
   return (
-    <SettingsGroup
-      title="This computer"
-      footer="Graft's helper app runs its agent and keeps your chats on this computer."
-    >
+    <SettingsGroup title="This computer" footer="Your chats stay on this computer.">
       <ValueRow
         label="Helper app"
         value={connected ? "Connected" : "Not connected"}

@@ -41,50 +41,68 @@ export function RoutinesPanel(props: ManagementSurfaceProps): ReactElement {
   const [filter, setFilter] = useState<Filter>("all");
   const [type, setType] = useState<TypeFilter>("all");
   const [sort, setSort] = useState<Sort>("name");
-  const [selectedId, setSelectedId] = useState("");
+  const [expandedId, setExpandedId] = useState("");
   const routines = props.snapshot?.routines ?? [];
-  const selected = routines.find((item) => item.routineId === selectedId);
   const visible = sortRoutines(
     filterRoutines(routines, filter, query).filter(
       (routine) => type === "all" || automationType(routine) === type,
     ),
     sort,
   );
-  if (selected)
-    return <RoutineDetail props={props} routine={selected} onBack={() => setSelectedId("")} />;
   return (
     <>
       <RoutineToolbar
         props={props}
         query={query}
         filter={filter}
+        type={type}
+        sort={sort}
         onQuery={setQuery}
         onFilter={setFilter}
+        onType={setType}
+        onSort={setSort}
         onCreate={(kind) => props.onSuggest?.(TYPE_PROMPT[kind])}
       />
-      <AutomationFilters type={type} sort={sort} onType={setType} onSort={setSort} />
-      <RoutineList props={props} routines={visible} onSelect={setSelectedId} />
+      <RoutineList
+        props={props}
+        routines={visible}
+        expandedId={expandedId}
+        onToggleExpand={(routineId) =>
+          setExpandedId((current) => (current === routineId ? "" : routineId))
+        }
+      />
     </>
   );
 }
 
+interface RoutineToolbarProps {
+  props: ManagementSurfaceProps;
+  query: string;
+  filter: Filter;
+  type: TypeFilter;
+  sort: Sort;
+  onQuery(value: string): void;
+  onFilter(value: Filter): void;
+  onType(value: TypeFilter): void;
+  onSort(value: Sort): void;
+  onCreate(type: AutomationType): void;
+}
+
+/** One compact toolbar: search, the status pills, type and sort as small menus, and New. */
 function RoutineToolbar({
   props,
   query,
   filter,
+  type,
+  sort,
   onQuery,
   onFilter,
+  onType,
+  onSort,
   onCreate,
-}: {
-  props: ManagementSurfaceProps;
-  query: string;
-  filter: Filter;
-  onQuery(value: string): void;
-  onFilter(value: Filter): void;
-  onCreate(type: AutomationType): void;
-}): ReactElement {
+}: RoutineToolbarProps): ReactElement {
   return (
-    <div className="management-toolbar">
+    <div className="management-toolbar routines-toolbar">
       <input
         value={query}
         onChange={(event) => onQuery(event.target.value)}
@@ -101,12 +119,54 @@ function RoutineToolbar({
         ]}
         onChange={onFilter}
       />
+      <ToolbarMenu
+        label="Automation type"
+        value={type}
+        options={[["all", "All types"], ...TYPES]}
+        onChange={onType}
+      />
+      <ToolbarMenu
+        label="Sort"
+        value={sort}
+        options={[
+          ["name", "Name"],
+          ["next", "Next run"],
+        ]}
+        onChange={onSort}
+      />
       <NewAutomation
         disabled={!props.snapshot?.chats.length}
         canAsk={Boolean(props.onSuggest)}
         onCreate={onCreate}
       />
     </div>
+  );
+}
+
+/** A small labelled menu for the toolbar (type, sort): the native select, quiet chrome. */
+function ToolbarMenu<Value extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: Value;
+  options: ReadonlyArray<readonly [Value, string]>;
+  onChange(value: Value): void;
+}): ReactElement {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(event) => onChange(event.target.value as Value)}
+    >
+      {options.map(([option, text]) => (
+        <option key={option} value={option}>
+          {text}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -145,39 +205,6 @@ function NewAutomation({
   );
 }
 
-/** For power users: narrow by type, and sort by name or by what runs next. */
-function AutomationFilters({
-  type,
-  sort,
-  onType,
-  onSort,
-}: {
-  type: TypeFilter;
-  sort: Sort;
-  onType(value: TypeFilter): void;
-  onSort(value: Sort): void;
-}): ReactElement {
-  return (
-    <div className="management-toolbar automation-filters">
-      <Segmented<TypeFilter>
-        label="Automation type"
-        value={type}
-        options={[["all", "All types"], ...TYPES]}
-        onChange={onType}
-      />
-      <Segmented<Sort>
-        label="Sort"
-        value={sort}
-        options={[
-          ["name", "Name"],
-          ["next", "Next run"],
-        ]}
-        onChange={onSort}
-      />
-    </div>
-  );
-}
-
 function sortRoutines(routines: Routine[], sort: Sort): Routine[] {
   const next = (routine: Routine): number =>
     routine.nextDueAt ? Date.parse(routine.nextDueAt) : Number.POSITIVE_INFINITY;
@@ -189,11 +216,13 @@ function sortRoutines(routines: Routine[], sort: Sort): Routine[] {
 function RoutineList({
   props,
   routines,
-  onSelect,
+  expandedId,
+  onToggleExpand,
 }: {
   props: ManagementSurfaceProps;
   routines: Routine[];
-  onSelect(routineId: string): void;
+  expandedId: string;
+  onToggleExpand(routineId: string): void;
 }): ReactElement {
   if (!routines.length) {
     if (props.loading) return <p className="graft-sr">Loading automations</p>;
@@ -210,35 +239,103 @@ function RoutineList({
   return (
     <div className="management-list">
       {routines.map((routine) => (
-        <div className="management-list-row watcher-row" key={routine.routineId}>
-          <button
-            type="button"
-            className="watcher-open"
-            onClick={() => onSelect(routine.routineId)}
-          >
-            <strong>
-              {routine.title}
-              <span className="routine-kind" data-checks={String(Boolean(routine.checks))}>
-                {routineKind(routine)}
-              </span>
-            </strong>
-            <small>{watcherLine(routine)}</small>
-          </button>
-          {routine.enabled ? (
-            <span className="routine-status enabled">Active</span>
-          ) : (
-            <button
-              type="button"
-              className="watcher-resume"
-              onClick={() => perform(props, routine.chatId, "update_routine", toggled(routine))}
-            >
-              Resume
-            </button>
-          )}
-        </div>
+        <RoutineRow
+          props={props}
+          routine={routine}
+          expanded={routine.routineId === expandedId}
+          onToggleExpand={onToggleExpand}
+          key={routine.routineId}
+        />
       ))}
     </div>
   );
+}
+
+/** One watcher as a single line — dot, title, host, cadence, next run, switch — expanding in place. */
+function RoutineRow({
+  props,
+  routine,
+  expanded,
+  onToggleExpand,
+}: {
+  props: ManagementSurfaceProps;
+  routine: Routine;
+  expanded: boolean;
+  onToggleExpand(routineId: string): void;
+}): ReactElement {
+  return (
+    <div
+      className="management-list-row watcher-row routine-row"
+      data-enabled={String(routine.enabled)}
+    >
+      <div className="routine-row-line">
+        <span className="routine-dot" data-enabled={String(routine.enabled)} aria-hidden="true" />
+        <button
+          type="button"
+          className="watcher-open routine-open"
+          aria-expanded={expanded}
+          aria-controls={`routine-details-${routine.routineId}`}
+          onClick={() => onToggleExpand(routine.routineId)}
+        >
+          <span className="routine-title">{routine.title}</span>
+        </button>
+        <span className="routine-host">{routineHost(routine)}</span>
+        <span className="routine-cadence">{cadenceLabel(routine.schedule)}</span>
+        <span className="routine-next">{nextRunLabel(routine)}</span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="graft-switch routine-toggle"
+          checked={routine.enabled}
+          aria-label={`${routine.enabled ? "Pause" : "Resume"} ${routine.title}`}
+          onChange={() => perform(props, routine.chatId, "update_routine", toggled(routine))}
+        />
+      </div>
+      {expanded && <RoutineDetails props={props} routine={routine} />}
+    </div>
+  );
+}
+
+/** The first site a routine may use, as a bare host; empty means it is not restricted. */
+export function routineHost(routine: Pick<Routine, "sites">): string {
+  const first = routine.sites[0] ?? "";
+  if (!first) return "Any site";
+  try {
+    return new URL(first).host.replace(/^www\./, "") || first;
+  } catch {
+    return first.replace(/^www\./, "");
+  }
+}
+
+/** A short cadence for the row line; the full schedule label lives in the expanded details. */
+export function cadenceLabel(schedule: Routine["schedule"]): string {
+  if (schedule.kind === "once") return "Once";
+  if (schedule.kind === "interval") {
+    const minutes = schedule.everyMinutes;
+    if (minutes === 1440) return "Daily";
+    if (minutes === 10080) return "Weekly";
+    if (minutes % 1440 === 0) return `Every ${minutes / 1440} days`;
+    if (minutes % 60 === 0) return `Every ${minutes / 60}h`;
+    return `Every ${minutes}m`;
+  }
+  const days = schedule.daysOfWeek.length;
+  if (days === 7) return "Daily";
+  if (schedule.daysOfWeek.every((day) => day >= 1 && day <= 5) && days === 5) return "Weekdays";
+  return days === 1 ? "Weekly" : `${days} days a week`;
+}
+
+/** Next run in one short segment, or why there is none. */
+export function nextRunLabel(routine: Pick<Routine, "enabled" | "nextDueAt">): string {
+  if (!routine.enabled) return "Paused";
+  if (!routine.nextDueAt) return "Not scheduled";
+  const when = new Date(routine.nextDueAt);
+  const day = when.toLocaleDateString(undefined, { weekday: "short" });
+  const time = when.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `Next ${day} ${time}`;
 }
 
 /**
@@ -287,14 +384,13 @@ function toggled(routine: Routine): Record<string, unknown> {
   };
 }
 
-function RoutineDetail({
+/** The row's details, expanded in place: kind and last check, the instruction, history, actions. */
+function RoutineDetails({
   props,
   routine,
-  onBack,
 }: {
   props: ManagementSurfaceProps;
   routine: Routine;
-  onBack(): void;
 }): ReactElement {
   const toggle = () => perform(props, routine.chatId, "update_routine", toggled(routine));
   const remove = () => {
@@ -305,12 +401,11 @@ function RoutineDetail({
       });
   };
   return (
-    <div className="routine-detail">
-      <button className="management-back" type="button" onClick={onBack}>
-        ‹ All routines
-      </button>
-      <RoutineSummary routine={routine} />
-      <h3>Instruction</h3>
+    <div className="routine-details" id={`routine-details-${routine.routineId}`}>
+      <p className="routine-detail-line">
+        {routineKind(routine)} · {watcherLine(routine)} · for {routine.chatTitle}
+      </p>
+      <p className="routine-detail-line">Schedule: {scheduleLabel(routine.schedule)}</p>
       <pre className="routine-instruction">{routine.instruction}</pre>
       <RoutineActions
         routine={routine}
@@ -323,38 +418,6 @@ function RoutineDetail({
       />
       <RoutineRunHistory routine={routine} />
     </div>
-  );
-}
-
-function RoutineSummary({ routine }: { routine: Routine }): ReactElement {
-  return (
-    <>
-      <div className="management-card-heading">
-        <div>
-          <h2>{routine.title}</h2>
-          <p>For {routine.chatTitle}</p>
-        </div>
-        <span className={`routine-status ${routine.enabled ? "enabled" : "paused"}`}>
-          {routine.enabled ? "Active" : "Paused"}
-        </span>
-      </div>
-      <dl className="management-facts">
-        <div>
-          <dt>{routine.enabled ? "Next check" : "Status"}</dt>
-          <dd>
-            {routine.enabled
-              ? routine.nextDueAt
-                ? new Date(routine.nextDueAt).toLocaleString()
-                : "Not scheduled"
-              : pauseReason(routine)}
-          </dd>
-        </div>
-        <div>
-          <dt>Schedule</dt>
-          <dd>{scheduleLabel(routine.schedule)}</dd>
-        </div>
-      </dl>
-    </>
   );
 }
 
@@ -413,7 +476,10 @@ function filterRoutines(routines: readonly Routine[], filter: Filter, query: str
   return routines.filter((routine) => {
     const matchesFilter = filter === "all" || routine.enabled === (filter === "active");
     return (
-      matchesFilter && `${routine.title} ${routine.chatTitle}`.toLowerCase().includes(normalized)
+      matchesFilter &&
+      `${routine.title} ${routine.chatTitle} ${routine.sites.join(" ")}`
+        .toLowerCase()
+        .includes(normalized)
     );
   });
 }
