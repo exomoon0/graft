@@ -80,3 +80,28 @@ Each event's `data` is `{routineId, site, title, value, firedAt, cursor}`. Paylo
 ## Tool discovery
 
 The catalog is re-read every five seconds (`GRAFT_CATALOG_POLL_MS`). A new or re-saved site operation, ability or replay, or a changed schema or effect, sends `notifications/tools/list_changed`, so a connected agent sees it without restarting.
+
+## Forms, sign-in and paused tabs
+
+- `page.form()` lists the visible, enabled forms on the page as typed fields (name, label, type, current value, options, required, submit control); `page.fillForm({labelOrName: value}, {submit, expect})` fills one in a single call, matching keys by name first, then label. An ambiguous key fails `FORM_FIELD_AMBIGUOUS` before anything is filled. Submit uses the form's own control when `submit: true`; the click ladder retries once by coordinate only when the click provably changed nothing, then fails `FORM_SUBMIT_NO_RESPONSE`. A disabled submit fails `FORM_SUBMIT_DISABLED`. See `help('forms')`.
+- `bu.signIn()` can be answered by a local password-manager CLI when the user opts in with `GRAFT_VAULT_CLI` in the daemon environment (`op`, `bw` or `pass-cli`, comma-separated in the order to try; unset means off). The item is matched against the tab's real origin, read in memory by the daemon, and typed by the engine; the secret never reaches agent code, logs or disk. When the vault cannot answer (absent, locked, no item), the existing saved-login path runs next, then the user is handed the tab. A vault login the site refuses is never filled twice on the same tab.
+- `{bringToFront: true}` on `bu.signIn()` or `page.bringToFront({bringToFront: true})` is an explicit opt-in for password-manager autofill, which skips hidden tabs. It is the only focus-steal: without it, sign-in never fronts its tab on the normal path and a plain `page.bringToFront()` is held back in background mode.
+- Tabs paused on the user (sign-in, human check, go-ahead, hand-off) collect in the loopback `/approvals` inbox. Its link is written to `approvals-connection.json` in the data directory (mode 0600, like `core-connection.json`). Approve/Cancel answer through the same waiting-queue resolve the CLI uses; Hand Back only brings the tab forward and leaves the entry waiting.
+- `graft handoff <tabId>` opens a single-use, expiring live viewer for one tab (ids from `graft tabs`); while it is open the agent pauses on that tab, and Hand Back in the viewer (or `graft handoff stop <id>`, expiry, or closing the viewer) resumes it on the same tab. `--bind` names the one address to serve on (loopback by default; a named private address of this machine also works). `--tunnel` additionally spawns a zero-config ephemeral public tunnel and prints its URL: anyone holding that link can drive the tab until it is spent or expires, so share it like a password.
+
+## Patches
+
+"Patches" is the agent-facing family name for lasting page upgrades. It has two kinds, and only the second is new:
+
+- **A single-site Boost** is one kind of Patch: the existing boosts engine (`browser.boosts`, the `GM_*` userscript API, `help('boosts')`). Its internal API, types and file names are unchanged by this naming.
+- **A local Patch page** is the other kind: plain HTML/JS files under `<dataDir>/patches/<slug>/`, served by the daemon at `GET /patches/<slug>/...` on its loopback origin (the base link is written to `patches-connection.json` in the data directory). `GET /patches/<slug>/` serves `index.html`. The page is read-only static content: no writes, no execution by the daemon, no directory listing, no dotfiles. Because it is served from the same loopback origin the daemon's own pages use, no CORS headers are needed and none are added.
+
+For a custom dashboard, a merged feed or a cross-site tool, reuse each site's read APIs first: call the mapped operation where one exists, and for an unmapped site visit it briefly to capture its reads, then map it. Compose those reads in plain HTML/JS under `patches/<slug>/` so refreshes run locally at zero model tokens, instead of re-asking the agent on every refresh.
+
+## Daemon libraries (not agent-callable)
+
+These shipped as daemon modules. At this commit they have no CLI command, MCP tool or `browser_code` surface, so agents cannot call them; they are listed here so the record stays accurate:
+
+- Read-only IMAP OTP fetch (`apps/daemon/src/imap-otp.ts`): TLS IMAP4rev1 subset using `EXAMINE` and `BODY.PEEK` only, so mail is never marked seen or mutated; credentials stay in memory and are scrubbed from errors.
+- Host-bound secret fetch (`apps/daemon/src/secret-fetch.ts`): a secret registered for exact host bindings is attached only over HTTPS to those hosts, resolved at send time, kept out of audit records and sanitized responses; cross-host, cross-port and downgrade redirects are refused.
+- Encrypted session bundles (`apps/daemon/src/session-sync.ts`, `apps/daemon/src/session-sync-cdp.ts`): AES-256-GCM with a scrypt-derived key, fresh salt/IV per write, 0600 files, fail-closed decryption, and CDP export/import of cookies/storage with counts-only inspection.

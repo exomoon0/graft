@@ -20,6 +20,7 @@ import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
 import { relayAgentSettings } from "./agent-settings.js";
 import { startApprovalsServer, type ApprovalsServer } from "./approvals.js";
+import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./patches-server.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
 import { handleCoreHandoff } from "./tab-handoff.js";
@@ -44,7 +45,7 @@ export async function startCoreTransport(
   threads: ThreadCoordinationService,
   attention: CoreAttention,
   activity: () => ActivityCounts = idleActivity,
-): Promise<{ close(): Promise<void>; approvalsUrl?: string }> {
+): Promise<{ close(): Promise<void>; approvalsUrl?: string; patchesUrl?: string }> {
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
   useLiveViews(liveViewCall);
@@ -110,12 +111,18 @@ export async function startCoreTransport(
     throw error;
   }
   const approvals = await startApprovalsInbox(directory, browser, attention.waiting);
+  const patches = await startPatchesMount(directory);
   return {
     ...(approvals ? { approvalsUrl: approvals.url } : {}),
+    ...(patches ? { patchesUrl: patches.url } : {}),
     close: async () => {
       await unlink(path).catch(() => undefined);
       await unlink(join(directory, "approvals-connection.json")).catch(() => undefined);
+      await unlink(join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`)).catch(
+        () => undefined,
+      );
       await approvals?.close().catch(() => undefined);
+      await patches?.close().catch(() => undefined);
       // Viewers belong to this daemon: they close with it.
       await liveViews.closeAll();
       await browser.tabHandoffs().closeAll();
@@ -165,6 +172,29 @@ async function startApprovalsInbox(
     .then(() => rename(approvalsPath + ".tmp", approvalsPath))
     .catch(() => undefined);
   return approvals;
+}
+
+/**
+ * The patches mount rides this daemon like the approvals inbox: a loopback-only static server
+ * for `<dataDir>/patches/<slug>/`, its base link left beside the core connection file (0600).
+ */
+async function startPatchesMount(directory: string): Promise<PatchesServer | undefined> {
+  const patches = await startPatchesServer({ dataDirectory: directory }).catch(() => undefined);
+  if (!patches) return undefined;
+  const patchesPath = join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`);
+  await writeFile(
+    patchesPath + ".tmp",
+    JSON.stringify({
+      url: patches.url,
+      origin: patches.origin,
+      port: patches.port,
+      pid: process.pid,
+    }),
+    { mode: 0o600 },
+  )
+    .then(() => rename(patchesPath + ".tmp", patchesPath))
+    .catch(() => undefined);
+  return patches;
 }
 
 function authenticate(
