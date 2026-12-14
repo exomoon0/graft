@@ -85,6 +85,24 @@ export function handleHandoffAnswer(candidate: unknown): boolean {
   return true;
 }
 
+/**
+ * The user asked from the approvals inbox to be handed back to a pending hand-off's tab: bring
+ * it forward (the explicit foreground path, banner included) and keep waiting — the send that
+ * ends the wait is still Done/Cancel on the tab's own card, or an answer from the inbox.
+ */
+export function handleHandoffFocus(candidate: unknown): boolean {
+  const frame = candidate as { kind?: unknown; tabId?: unknown } | null;
+  if (frame?.kind !== "browser.code.handoff-focus") return false;
+  const tabId = Number(frame.tabId);
+  const pending = Number.isSafeInteger(tabId) ? handoffFor(tabId) : undefined;
+  if (!pending) return true;
+  void chrome.tabs
+    .get(tabId)
+    .then((tab) => switchToForeground(tabId, tab.windowId, "explicit", pending.message))
+    .catch(() => undefined);
+  return true;
+}
+
 /** The pending hand-offs with their page's site, oldest first. */
 export async function waitingList(): Promise<
   { tabId: number; message: string; startedAt: number; kind?: string; site: string }[]
