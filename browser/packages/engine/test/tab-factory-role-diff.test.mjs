@@ -7,13 +7,24 @@ const store = {};
 globalThis.chrome = {
   storage: {
     local: {
-      get: async (key) => ({ [key]: store[key] }),
+      get: async (key) => {
+        const keys = Array.isArray(key) ? key : [key];
+        return Object.fromEntries(keys.map((name) => [name, store[name]]));
+      },
       set: async (values) => Object.assign(store, values),
     },
   },
 };
 const { placementSpace, tabPlacement, TAB_PLACEMENT_KEY } =
   await import("../dist/native-browser-placement.js");
+const { DEFAULT_TAB_MODE, TAB_GROUP_MODE_KEY, TAB_MODE_KEY, isTabMode, tabMode, writeTabMode } =
+  await import("../dist/native-browser-tab-mode.js");
+
+function clearMode() {
+  delete store[TAB_MODE_KEY];
+  delete store[TAB_PLACEMENT_KEY];
+  delete store[TAB_GROUP_MODE_KEY];
+}
 
 const ADMIN = "aaaaaaaa-1111-4111-8111-111111111111";
 const VIEWER = "bbbbbbbb-2222-4222-8222-222222222222";
@@ -53,6 +64,60 @@ test("placement: explicit current-window-group keeps background tabs in this win
 test("placement: a normal openTab and an explicit space are untouched", async () => {
   assert.equal(await placementSpace({}, () => "tabs"), "tabs");
   assert.equal(await placementSpace({ background: true, space: "tabs" }, () => "window"), "tabs");
+});
+
+test("tabMode: unset resolves to the shared-group default, in the user's window", async () => {
+  clearMode();
+  assert.equal(DEFAULT_TAB_MODE, "shared-group");
+  assert.equal(await tabMode(), "shared-group");
+  assert.equal(await tabPlacement(), "current-window-group");
+  // Nothing stored: a background tab takes this window's group whatever the host fallback,
+  // and a normal open takes the host fallback (Graft's host leaves it at "tabs", so its
+  // untouched default is this window; a host that configured a window default keeps it
+  // until the user stores a mode).
+  assert.equal(await placementSpace({}, () => "window"), "window");
+  assert.equal(await placementSpace({}, () => "tabs"), "tabs");
+  assert.equal(await placementSpace({ background: true }, () => "window"), "tabs");
+});
+
+test("tabMode: each of the three modes maps onto its space", async () => {
+  clearMode();
+  await writeTabMode("shared-group");
+  assert.equal(await tabMode(), "shared-group");
+  assert.equal(await placementSpace({}, () => "window"), "tabs");
+  assert.equal(store[TAB_PLACEMENT_KEY], "current-window-group");
+  assert.equal(store[TAB_GROUP_MODE_KEY], "shared");
+
+  await writeTabMode("per-agent-group");
+  assert.equal(await tabMode(), "per-agent-group");
+  assert.equal(await placementSpace({}, () => "window"), "tabs");
+  assert.equal(store[TAB_PLACEMENT_KEY], "current-window-group");
+  assert.equal(store[TAB_GROUP_MODE_KEY], "chat");
+
+  await writeTabMode("separate-window");
+  assert.equal(await tabMode(), "separate-window");
+  assert.equal(await placementSpace({}, () => "tabs"), "window");
+  assert.equal(await placementSpace({ background: true }, () => "tabs"), "window");
+  assert.equal(store[TAB_PLACEMENT_KEY], "background-window");
+  // An explicit per-call space still wins over the mode.
+  assert.equal(await placementSpace({ space: "tabs" }, () => "window"), "tabs");
+  clearMode();
+});
+
+test("tabMode: older stored keys resolve onto the mode they meant", async () => {
+  clearMode();
+  store[TAB_PLACEMENT_KEY] = "background-window";
+  assert.equal(await tabMode(), "separate-window");
+  delete store[TAB_PLACEMENT_KEY];
+
+  store[TAB_GROUP_MODE_KEY] = "chat";
+  assert.equal(await tabMode(), "per-agent-group");
+  clearMode();
+
+  store[TAB_MODE_KEY] = "not-a-mode";
+  assert.equal(isTabMode(store[TAB_MODE_KEY]), false);
+  assert.equal(await tabMode(), "shared-group", "an unknown stored value never becomes a mode");
+  clearMode();
 });
 
 test("placement options map onto the step", () => {

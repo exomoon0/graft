@@ -294,6 +294,12 @@ export const AgentSettingsSchema = z
     passwordManagerAutofill: z.boolean().default(false),
     /** read-only refuses page writes; guard asks before the unexpected; full-access acts. */
     permissionMode: z.enum(["read-only", "guard", "full-access"]).default("guard"),
+    /**
+     * Where new agent tabs go: shared-group (default) opens them inactive in the user's
+     * existing window in the one shared "Graft" tab group; per-agent-group gives each chat
+     * its own group in that window; separate-window puts them in their own unfocused window.
+     */
+    tabMode: z.enum(["shared-group", "per-agent-group", "separate-window"]).default("shared-group"),
   })
   .strict();
 export type AgentSettings = z.infer<typeof AgentSettingsSchema>;

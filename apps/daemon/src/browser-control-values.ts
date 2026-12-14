@@ -93,11 +93,12 @@ export function contextStale(tabUrl: string, capturedUrl: string): boolean {
   return !safeUrl(capturedUrl) || normalizedUrl(tabUrl) !== normalizedUrl(capturedUrl);
 }
 
-/** The openTab step with its owner title and space filled in, when the chat defaults give them. */
-export function namedOpenStep<
-  T extends { ownerTitle?: string | undefined; space?: "window" | "tabs" | undefined },
->(step: T, title: string | undefined, space: "window" | "tabs" | undefined): T {
-  return { ...step, ...(title ? { ownerTitle: title } : {}), ...(space ? { space } : {}) };
+/** The openTab step with its owner title filled in; its space stays the caller's or the tabMode's. */
+export function namedOpenStep<T extends { ownerTitle?: string | undefined }>(
+  step: T,
+  title: string | undefined,
+): T {
+  return { ...step, ...(title ? { ownerTitle: title } : {}) };
 }
 
 /** The crisp refusal when one active session reaches for another's agent-opened tab. */

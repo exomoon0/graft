@@ -71,7 +71,6 @@ export class BrowserControlService {
   private startupTidied = new Set<string>();
   private startupTidy = false;
   private ownerTitles: ((chatId: string) => string | undefined) | undefined;
-  private spaceForChat: ((chatId: string) => "window" | "tabs" | undefined) | undefined;
   private readonly cdpLink = new BrowserCdpLink({
     socketFor: (id) => this.executors.get(id),
     sockets: () => this.executorSockets(),
@@ -93,10 +92,6 @@ export class BrowserControlService {
   /** How a chat names its tab group; routines and sessions prefix themselves. */
   useOwnerTitles(lookup: (chatId: string) => string | undefined): void {
     this.ownerTitles = lookup;
-  }
-  /** Where a chat's tabs go: its own window for routines and outside sessions, else the user's. */
-  useDefaultSpaces(lookup: (chatId: string) => "window" | "tabs" | undefined): void {
-    this.spaceForChat = lookup;
   }
   activeCellCount(): number {
     return this.cells.activeCount();
@@ -401,11 +396,11 @@ export class BrowserControlService {
     });
   }
   private namedCell(chatId: string, input: BrowserCodeCellInput): BrowserCodeCellInput {
+    // No default space is stamped here: where a new tab goes is the browser's tabMode in
+    // Chrome (shared group in the user's window by default), and a cell that named its own
+    // space keeps it. Only the group title is filled in.
     const title = input.ownerTitle ?? this.ownerTitles?.(chatId);
-    const space = input.space ?? this.spaceForChat?.(chatId);
-    return title || space
-      ? { ...input, ...(title ? { ownerTitle: title } : {}), ...(space ? { space } : {}) }
-      : input;
+    return title ? { ...input, ownerTitle: title } : input;
   }
   tidyChat(chatId: string): void {
     broadcastRelease(this.executors.values(), { chatId, reset: false, tidy: true });
@@ -591,7 +586,6 @@ export class BrowserControlService {
     const named = namedOpenStep<Extract<BrowserStep, { op: "openTab" }>>(
       step,
       step.ownerTitle ?? this.ownerTitles?.(chatId),
-      step.space ?? this.spaceForChat?.(chatId),
     );
     // A fresh tab per open is the isolation default; pacing spaces other sessions' opens apart.
     await this.pacer.acquire(hostOfUrl(step.url), chatId);
