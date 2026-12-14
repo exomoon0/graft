@@ -12,6 +12,7 @@ import { createProductionRuntime } from "./production-runtime.js";
 import { startCoreTransport } from "./core-transport.js";
 import { clearOwner, serveOwner, type OwnerOptions } from "./core-owner.js";
 import { startSessionKeepalive, type SessionKeepalive } from "./session-keepalive.js";
+import { sharedGuardedFetch, stopSharedDispatcherGuard } from "./dispatcher-guard.js";
 
 export async function acquireCoreLock(
   directory: string,
@@ -65,7 +66,7 @@ export async function startStandaloneCore(): Promise<void> {
       );
     process.stdout.write("Core ready. Native clients can discover it in the data directory.\n");
     runtime.warm();
-    keepalive = await startSessionKeepalive(directory);
+    keepalive = await startSessionKeepalive(directory, { fetch: sharedGuardedFetch() });
     await new Promise<void>((resolveStop) => {
       stopNow = resolveStop;
       process.once("SIGINT", resolveStop);
@@ -74,6 +75,7 @@ export async function startStandaloneCore(): Promise<void> {
   } finally {
     try {
       keepalive?.stop();
+      await stopSharedDispatcherGuard();
       await core?.close();
       await runtime?.close();
     } finally {
