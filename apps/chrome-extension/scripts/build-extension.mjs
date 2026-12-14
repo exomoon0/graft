@@ -12,23 +12,12 @@ const engine = (file) => require.resolve("@browserkit/engine/" + file);
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const STATIC_FILES = [
   "manifest.native.json",
-  "chat.html",
   "completion-icon.png",
   "graft-icon.svg",
   ...[16, 32, 48, 128].map((size) => "graft-icon-" + size + ".png"),
-  "site-scripts.html",
-  "site-scripts.css",
-  "chat.css",
-  "home.html",
-  "home.css",
-  "sidepanel.html",
   "code-offscreen.html",
-  "sidepanel.css",
-  "geist-latin.woff2",
-  "atmosphere.css",
-  "sidebar-layout.css",
-  "pages.css",
-  "atmosphere-wallpaper.png",
+  "popup.html",
+  "popup.css",
 ];
 
 export async function buildExtension() {
@@ -49,10 +38,7 @@ export async function buildExtension() {
   };
   const entries = [
     [join(appRoot, "src/native-worker.ts"), "service-worker.js"],
-    [join(appRoot, "src/chat-page.ts"), "chat.js"],
-    [join(appRoot, "src/site-scripts-page.ts"), "site-scripts.js"],
-    [join(appRoot, "src/home-page.ts"), "home.js"],
-    [join(appRoot, "src/sidepanel-page.ts"), "sidepanel.js"],
+    [join(appRoot, "src/popup-page.ts"), "popup.js"],
     [engine("code-offscreen"), "code-offscreen.js"],
   ];
   await buildEntries(shared, output, entries);
@@ -63,7 +49,6 @@ export async function buildExtension() {
     ),
   );
   await writeManifest(output);
-  await copyFile(join(appRoot, "../../packages/ui/src/tokens.css"), join(output, "ui-tokens.css"));
   await writeCursorPage(output);
   await writeFile(join(output, "build-info.json"), buildInfo);
   process.stdout.write(`Built native extension at ${output}\n`);
