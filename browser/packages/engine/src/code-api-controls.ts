@@ -1,4 +1,5 @@
 // Forms and page furniture in browser code: page.controls (every field's full state),
+// page.form/page.fillForm (typed form extraction and the one-call fill, code-api-form.ts),
 // page.batch (several steps in one call, each target matched exactly once, ending in a check),
 // page.overlays.dismiss (cookie banners and pop-ups, rejecting first), page.enterSite (age,
 // terms, region and "click to enter" gates, clicking the affirmative control),
@@ -177,8 +178,15 @@ function __pageControls(arg) {
     var els = deep(SELECTOR).filter((el) => roleOf(el));
     if (t.role) els = els.filter((el) => roleOf(el) === t.role);
     var label = t.label != null ? t.label : t.name;
-    if (label != null) els = narrow(els, labelOf, label, t.exact);
+    // A name wins over a label (page.fillForm keys name fields first): normalized the same way
+    // __resolveFormField normalizes, so user_email, user-email and "User Email" agree here too.
+    var nameNorm = (s) => clean(s).toLowerCase().replace(/[_-]+/g, ' ').replace(/\\s+/g, ' ');
+    var byName = t.name != null && nameNorm(t.name) ? els.filter((el) => nameNorm(el.getAttribute('name')) === nameNorm(t.name)) : [];
+    if (byName.length) els = byName;
+    else if (label != null) els = narrow(els, labelOf, label, t.exact);
     if (t.placeholder != null) els = narrow(els, (el) => el.getAttribute('placeholder') || '', t.placeholder, t.exact);
+    // A radio group under one name: {value} narrows the name hits to the one option to check.
+    if (t.value != null) els = els.filter((el) => String(el.value == null ? '' : el.value) === String(t.value));
     return els;
   };
   var tagged = (attr) => deep('[' + attr + '="' + arg.token + '"]')[0];
@@ -350,10 +358,11 @@ async function __batchFrame(target, part) {
   if (frames.length !== 1) throw Error('FRAME: ' + frames.length + ' frames have ' + JSON.stringify(part) + ' in their URL; await page.frames() lists them');
   return frames[0];
 }
-async function __batchAct(target, found, kind, value) {
+async function __batchAct(target, found, kind, value, options = {}) {
   if (found.frame) return kind === 'fill' ? found.frame.fill(found.selector, String(value)) : found.frame.click(found.selector);
   var locator = browser.page(target).locator(found.selector);
-  return kind === 'fill' ? locator.fill(String(value)) : locator.click();
+  // {human: true} on a fillForm step reuses the engine's human-paced typing; clicks are unchanged.
+  return kind === 'fill' ? locator.fill(String(value), options.human ? {pace: 'human'} : {}) : locator.click();
 }
 async function __batchRead(target, op) {
   var deadline = Date.now() + Math.min(30000, op.timeout ?? 10000), last;
@@ -490,67 +499,13 @@ async function __batchRun(target, op) {
   if (op.action === 'click') return __batchDone(await __batchAct(target, found, 'click'), 'click', found);
   return __batchDone(await __batchAct(target, found, 'fill', op.value), 'fill', found);
 }
-// page.fillForm({label: value}, {submit, expect}): page.batch for the common case. Each key names
-// a field by label (or placeholder); the field decides the action: a combobox or listbox is
-// selected (opened first when its options are not showing yet), a checkbox, switch or radio is
-// checked for true and unchecked for false, anything else is filled.
+// page.fillForm is implemented in code-api-form.ts (__fillFormTyped there): typed extraction,
+// name-first matching with a pre-fill ambiguity refusal, per-field scrolling, human-paced typing,
+// and the submit ladder. This name stays so every caller (page.fillForm, site.fillForm) is unchanged.
 async function __fillForm(target, values, options = {}) {
-  if (!values || typeof values !== 'object' || Array.isArray(values))
-    throw Error('page.fillForm takes {label: value}, e.g. {Email: "a@b.c", Country: "India", "I agree": true}');
-  var steps = [], exact = options.exact ? {exact: true} : {}, entries = Object.entries(values);
-  // One page scan tags every field, then each step acts on its own tag: no find per field.
-  if (!options.frame) {
-    var specs = entries.map(([label]) => ({label, ...exact}));
-    var scanned = await browser.page(target).inspect(__pageControls, {mode: 'findMany', token: 'ff' + (++__tagSeq), finds: specs});
-    entries.forEach(([label, value], index) => {
-      var hit = scanned && scanned[index];
-      steps.push(hit && hit.count === 1 ? __fieldStep(hit, value) : {action: 'fill', target: {label, ...exact}, value, field: true});
-    });
-  } else for (var [label, value] of entries)
-    steps.push({action: 'fill', target: {label, frame: options.frame, ...exact}, value, field: true});
-  if (options.submit) steps.push({action: 'click', target: {role: 'button', name: String(options.submit), frame: options.frame}});
-  var url = options.expect != null && String(options.expect).startsWith('/');
-  if (url) steps.push({action: 'readUrl', expect: options.expect});
-  var result = await __batch(target, steps, {pace: options.pace, observe: options.expect == null, __checked: true});
-  if (options.expect != null && !url) result.expect = await __waitText(target, String(options.expect), options.timeout ?? 10000);
-  return result;
+  return __fillFormTyped(target, values, options);
 }
-// A scanned fillForm control: its shape chooses fill, select or check, all against its own tag.
-function __fieldStep(hit, value) {
-  var control = hit.control, role = control.role;
-  var action = ['checkbox', 'switch', 'radio'].includes(role) ? (value === false ? 'uncheck' : 'check')
-    : role === 'combobox' || role === 'listbox' ? 'select' : 'fill';
-  return {
-    action,
-    target: {css: hit.selector},
-    ...(action === 'fill' ? {value: String(value)} : action === 'select' ? {value} : {}),
-    field: true,
-    ready: {token: hit.token, selector: hit.selector, controlSelector: hit.controlSelector, control},
-  };
-}
-async function __batchReady(target, op) {
-  if (op.action === 'check' || op.action === 'uncheck') return __batchCheck(target, op, op.ready);
-  if (op.action === 'select') return __batchSelect(target, op, op.ready);
-  return __batchDone(await __batchAct(target, op.ready, 'fill', op.value), 'fill', op.ready);
-}
-// One fillForm field with no scan hit: find it, then the control's own shape decides the action.
-async function __batchField(target, op) {
-  var found;
-  try { found = await __batchFind(target, {...op, timeout: op.timeout ?? 4000}); }
-  catch (error) {
-    if (!/TARGET_NOT_FOUND/.test(String(error.message)) || op.target.label == null) throw error;
-    var placeholder = {...op.target, placeholder: op.target.label};
-    delete placeholder.label;
-    found = await __batchFind(target, {...op, target: placeholder, timeout: 300});
-  }
-  var role = found.control.role;
-  if (['checkbox', 'switch', 'radio'].includes(role)) {
-    var want = op.value !== false;
-    return __batchCheck(target, {...op, action: want ? 'check' : 'uncheck'}, found);
-  }
-  if (found.control.role === 'combobox' || found.control.role === 'listbox') return __batchSelect(target, {...op, action: 'select'}, found);
-  return __batchDone(await __batchAct(target, found, 'fill', op.value), 'fill', found);
-}
+// __fieldStep, __batchReady and __batchField live with __fillFormTyped in code-api-form.ts.
 // Waits until the page's text shows the given words (case and spacing ignored).
 async function __waitText(target, text, timeout) {
   var deadline = Date.now() + Math.min(30000, timeout), seen = '';
