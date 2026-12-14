@@ -66,9 +66,20 @@ async function waitForStop(
   }
   if (!idleFlag && process.stdin.isTTY)
     return waitForEnter(`Recording ${what}. Use it in the browser, then press Enter here… `);
-  const quiet = (Number(idleFlag) > 0 ? Number(idleFlag) : AGENT_IDLE_SECONDS) * 1000;
-  process.stderr.write(`Recording ${what} until no new request for ${quiet / 1000}s…
-`);
+  // An explicit --until-idle is honoured as written, including 0: stop at once with no
+  // quiet wait (the caller already drove the page, e.g. from browser_code, and wants the
+  // build now). Only a missing flag falls back to the agent default.
+  const idleSeconds = idleFlag === undefined ? AGENT_IDLE_SECONDS : Number(idleFlag);
+  if (!Number.isFinite(idleSeconds) || idleSeconds < 0)
+    throw new Error("--until-idle needs a number of seconds of quiet, 0 to stop at once");
+  const quiet = idleSeconds * 1000;
+  process.stderr.write(
+    quiet === 0
+      ? `Recording ${what} (no idle wait)…
+`
+      : `Recording ${what} until no new request for ${quiet / 1000}s…
+`,
+  );
   await waitForQuiet(requests, quiet);
 }
 
@@ -238,9 +249,10 @@ client and a callable API from them.
   --passive <domains>    record every tab on these domains
   --for <s>              stop recording after this many seconds
   --until-idle <s>       stop once no new request has come for this many seconds (at most 15
-                         minutes). Without a terminal and without either flag, recording stops
-                         after ${AGENT_IDLE_SECONDS}s of quiet, so agents can map in one command.
-                         Otherwise it records until you press Enter.
+                         minutes); 0 stops at once, with no idle wait, for callers that already
+                         drove the page. Without a terminal and without either flag, recording
+                         stops after ${AGENT_IDLE_SECONDS}s of quiet, so agents can map in one
+                         command. Otherwise it records until you press Enter.
   --name <n>             the name to save this flow under
   --no-build             only record; build later with \`browserkit build <site>\`
   --explore              map sites with an agent instead of a person: it uses each site in a

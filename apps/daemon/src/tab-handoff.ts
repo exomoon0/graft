@@ -8,7 +8,7 @@
 //   awaiting-viewer|live --browser drops--> browser-disconnected (agent stays paused)
 //   browser-disconnected --browser returns--> live (viewer still attached) or awaiting-viewer
 //   any paused state --hand-back | viewer close | expiry | stop--> running (agent resumes)
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -27,8 +27,21 @@ import {
   mapViewerInput,
   type HandoffViewport,
 } from "./tab-handoff-input.js";
+import {
+  HandoffPauseGate,
+  HandoffTokenStore,
+  type HandoffGateState,
+  type HandoffTicket,
+} from "./tab-handoff-state.js";
 
-export { validateHandoffBind, type HandoffBind };
+export {
+  HandoffPauseGate,
+  HandoffTokenStore,
+  type HandoffGateState,
+  type HandoffTicket,
+  validateHandoffBind,
+  type HandoffBind,
+};
 
 export const HANDOFF_DEFAULT_TTL_MS = 10 * 60_000;
 export const HANDOFF_MAX_TTL_MS = 60 * 60_000;
@@ -82,140 +95,6 @@ export interface TabHandoffDeps {
   dataDirectory?: string;
 }
 
-export interface HandoffTicket {
-  token: string;
-  sessionId: string;
-  targetKey: string;
-  expiresAt: number;
-}
-
-/**
- * Short-lived single-use upgrade tickets. A ticket is spent by deleting it in the same
- * synchronous step that checks it, so a second upgrade with the same token always loses.
- */
-export class HandoffTokenStore {
-  private readonly tickets = new Map<string, HandoffTicket>();
-  constructor(private readonly now: () => number = () => Date.now()) {}
-  issue(sessionId: string, targetKey: string, ttlMs: number): HandoffTicket {
-    const ticket: HandoffTicket = {
-      token: randomBytes(32).toString("base64url"),
-      sessionId,
-      targetKey,
-      expiresAt: this.now() + Math.max(0, ttlMs),
-    };
-    this.tickets.set(ticket.token, ticket);
-    return ticket;
-  }
-  /** Non-spending validity check (serving the viewer page). Expired tickets read as gone. */
-  peek(token: string): HandoffTicket | undefined {
-    const ticket = this.tickets.get(token);
-    if (!ticket) return undefined;
-    if (this.expired(ticket)) {
-      this.tickets.delete(token);
-      return undefined;
-    }
-    return ticket;
-  }
-  /** Spends the ticket atomically: the first caller wins, every later caller gets undefined. */
-  consume(token: string): HandoffTicket | undefined {
-    const ticket = this.tickets.get(token);
-    if (!ticket) return undefined;
-    this.tickets.delete(token);
-    return this.expired(ticket) ? undefined : ticket;
-  }
-  revoke(token: string): boolean {
-    return this.tickets.delete(token);
-  }
-  /** Drops every unspent ticket for one tab; returns how many. */
-  revokeTarget(targetKey: string): number {
-    let removed = 0;
-    for (const [token, ticket] of this.tickets)
-      if (ticket.targetKey === targetKey && this.tickets.delete(token)) removed += 1;
-    return removed;
-  }
-  /** Drops expired tickets; returns how many. */
-  sweep(): number {
-    let removed = 0;
-    for (const [token, ticket] of this.tickets)
-      if (this.expired(ticket) && this.tickets.delete(token)) removed += 1;
-    return removed;
-  }
-  get size(): number {
-    return this.tickets.size;
-  }
-  private expired(ticket: HandoffTicket): boolean {
-    return this.now() >= ticket.expiresAt;
-  }
-}
-export type HandoffGateState = "running" | "awaiting-viewer" | "live" | "browser-disconnected";
-/** Per-tab pause gate: while a tab is not `running`, agent dispatch on it waits or refuses. */
-export class HandoffPauseGate {
-  private readonly states = new Map<string, HandoffGateState>();
-  private readonly waiters = new Map<string, Set<() => void>>();
-  state(key: string): HandoffGateState {
-    return this.states.get(key) ?? "running";
-  }
-  isPaused(key: string): boolean {
-    return this.state(key) !== "running";
-  }
-  pausedKeys(): string[] {
-    return [...this.states.keys()];
-  }
-  /** running -> awaiting-viewer. False when the tab is already handed off. */
-  begin(key: string): boolean {
-    if (this.isPaused(key)) return false;
-    this.states.set(key, "awaiting-viewer");
-    return true;
-  }
-  viewerConnected(key: string): void {
-    if (this.state(key) === "awaiting-viewer") this.states.set(key, "live");
-  }
-  browserDisconnected(key: string): void {
-    const state = this.state(key);
-    if (state === "awaiting-viewer" || state === "live")
-      this.states.set(key, "browser-disconnected");
-  }
-  browserReconnected(key: string, viewerAttached: boolean): void {
-    if (this.state(key) === "browser-disconnected")
-      this.states.set(key, viewerAttached ? "live" : "awaiting-viewer");
-  }
-  /** Any paused state -> running; held dispatch resumes now. */
-  resume(key: string): void {
-    this.states.delete(key);
-    const waiters = this.waiters.get(key);
-    if (!waiters) return;
-    this.waiters.delete(key);
-    for (const done of waiters) done();
-  }
-  /** Resolves true when the tab resumed within the budget, false on timeout or abort. */
-  waitResumed(key: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
-    if (!this.isPaused(key)) return Promise.resolve(true);
-    if (timeoutMs <= 0 || signal?.aborted) return Promise.resolve(false);
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const finish = (resumed: boolean) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-        const waiters = this.waiters.get(key);
-        if (waiters) {
-          waiters.delete(wake);
-          if (!waiters.size) this.waiters.delete(key);
-        }
-        resolve(resumed);
-      };
-      const wake = () => finish(true);
-      const onAbort = () => finish(false);
-      // Not unref'd: a lone held dispatch must keep the loop (and its test) alive to its budget.
-      const timer = setTimeout(() => finish(false), timeoutMs);
-      let waiters = this.waiters.get(key);
-      if (!waiters) this.waiters.set(key, (waiters = new Set()));
-      waiters.add(wake);
-      signal?.addEventListener("abort", onAbort, { once: true });
-    });
-  }
-}
 export interface HandoffHandle {
   id: string;
   tabId: number;
@@ -268,6 +147,7 @@ export class TabHandoffHub {
   private readonly now: () => number;
   private readonly sessions = new Map<string, Session>();
   private server: RelayServer | undefined;
+  private serverClose: Promise<void> | undefined;
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private readonly unsubscribe: () => void;
 
@@ -381,15 +261,45 @@ export class TabHandoffHub {
     this.unsubscribe();
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
+    await this.closeServerIfIdle(true);
+  }
+
+  /**
+   * Closes one relay server. The server slot is cleared synchronously, before the close
+   * settles, and the in-flight close is recorded so a concurrent `ensureServer` can await
+   * it instead of binding over a draining listener. The captured close only ever touches
+   * the server it captured.
+   */
+  private async closeServer(server: RelayServer): Promise<void> {
+    if (this.server === server) this.server = undefined;
+    const closing = (async () => {
+      for (const client of server.sockets.clients) client.terminate();
+      await new Promise<void>((resolve) => server.sockets.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.http.close(() => resolve());
+        server.http.closeAllConnections?.();
+      });
+    })();
+    this.serverClose = closing;
+    try {
+      await closing;
+    } finally {
+      if (this.serverClose === closing) this.serverClose = undefined;
+    }
+  }
+
+  /**
+   * Shutdown path only: unbinds the relay even when a session is somehow left. Ending the
+   * last session deliberately does NOT close the server (see `ensureServer`): the relay
+   * stays bound at zero sessions so a spent link still answers cleanly (401 on upgrade,
+   * 410 on the page) instead of ECONNREFUSED, and it is lazily closed + rebound only when
+   * a new hand-off asks for a different address.
+   */
+  private async closeServerIfIdle(force = false): Promise<void> {
+    if (!force && this.sessions.size > 0) return;
     const server = this.server;
-    this.server = undefined;
-    if (!server) return;
-    for (const client of server.sockets.clients) client.terminate();
-    await new Promise<void>((resolve) => server.sockets.close(() => resolve()));
-    await new Promise<void>((resolve) => {
-      server.http.close(() => resolve());
-      server.http.closeAllConnections?.();
-    });
+    if (server) return this.closeServer(server);
+    if (this.serverClose) await this.serverClose;
   }
 
   /** The daemon data directory, set at startup so the tunnel cache lands beside daemon data. */
@@ -448,12 +358,25 @@ export class TabHandoffHub {
   }
 
   private async ensureServer(listen: string): Promise<RelayServer> {
-    if (this.server) {
-      if (this.server.bind !== listen)
+    // Lazy rebind: the relay stays bound at zero sessions (spent links answer 401/410,
+    // never ECONNREFUSED) and is closed + rebound only here, when a new hand-off wants a
+    // different address (`--bind 100.x` -> end -> `--tunnel` on 127.0.0.1 must not meet
+    // HANDOFF_BIND_IN_USE). While any session is live the current bind still wins.
+    for (;;) {
+      if (this.serverClose) {
+        const closing = this.serverClose;
+        await closing;
+        if (this.serverClose === closing) this.serverClose = undefined;
+        continue;
+      }
+      const current = this.server;
+      if (!current) break;
+      if (current.bind === listen) return current;
+      if (this.sessions.size > 0)
         throw new Error(
           "HANDOFF_BIND_IN_USE: hand-offs are already serving on another address; stop them first",
         );
-      return this.server;
+      await this.closeServer(current);
     }
     const http = createServer((req, res) => this.page(req, res));
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
@@ -655,6 +578,8 @@ export class TabHandoffHub {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
     }
+    // Last session gone: the relay stays bound (see ensureServer lazy rebind) so the spent
+    // link answers 401/410 cleanly instead of refusing the connection outright.
   }
 
   private send(session: Session, body: Record<string, unknown>): void {

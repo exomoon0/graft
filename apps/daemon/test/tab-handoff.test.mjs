@@ -278,7 +278,6 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
     const key = `${CLIENT}/${RUN}/7/${INCARNATION}`;
     assert.equal(hub.gate.state(key), "awaiting-viewer");
     assert.deepEqual(channel.sent, [["bind", 7]]);
-
     const page = await fetch(handle.url);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /Hand Back/);
@@ -301,7 +300,6 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
       everyNthFrame: 1,
     });
     assert.ok(channel.commands.some(([m]) => m === "Emulation.setFocusEmulationEnabled"));
-
     channel.emit(
       CLIENT,
       7,
@@ -356,7 +354,10 @@ test("relay lifecycle: issue, page, upgrade spends the ticket, frames and input 
     assert.equal(hub.list().length, 0);
     assert.ok(channel.commands.some(([m]) => m === "Page.stopScreencast"));
     assert.ok(channel.sent.some(([kind]) => kind === "release"));
-    assert.equal((await fetch(handle.url)).status, 410, "the spent link reads as used");
+    // Last session gone: the relay stays bound (lazy rebind only on a new address), so the
+    // spent link answers 410 on the page instead of refusing the connection outright.
+    await wait(100);
+    assert.equal((await fetch(handle.url)).status, 410, "the bound relay answers the spent link");
   } finally {
     await hub.closeAll();
   }
@@ -481,6 +482,8 @@ test("an expired hand-off ends on sweep and resumes the agent", async () => {
     now += 6_000;
     assert.deepEqual(hub.sweep(), [handle.id]);
     assert.equal(hub.gate.state(key), "running");
+    // The expired last session leaves the relay bound: the old link answers 410 cleanly.
+    await wait(100);
     assert.equal((await fetch(handle.url)).status, 410);
   } finally {
     await hub.closeAll();
@@ -561,7 +564,7 @@ test("spawnEphemeralTunnel spawns tunnel --url and parses the printed public URL
     child.stderr = new EventEmitter();
     child.kill = () => undefined;
     void Promise.resolve().then(() =>
-      child.stderr.emit("data", Buffer.from("INF https://abc.try.example ready\n")),
+      child.stderr.emit("data", Buffer.from("INF https://abc-def.trycloudflare.com ready\n")),
     );
     return child;
   };
@@ -570,7 +573,7 @@ test("spawnEphemeralTunnel spawns tunnel --url and parses the printed public URL
     "cloudflared",
     fakeSpawn,
   );
-  assert.equal(tunnel.publicUrl, "https://abc.try.example");
+  assert.equal(tunnel.publicUrl, "https://abc-def.trycloudflare.com");
   assert.deepEqual(calls, [
     ["cloudflared", ["tunnel", "--url", "http://127.0.0.1:9999/handoff/t"]],
   ]);
@@ -629,7 +632,6 @@ test("ensureTunnelBinary: PATH hit short-circuits, download is verified, cache i
     });
     assert.deepEqual(found, { command: "/usr/bin/cloudflared", source: "path" });
     assert.equal(onPathFetch.calls.length, 0);
-
     const bytes = Buffer.from("FAKE-BINARY");
     const fetchImpl = fakeFetch({
       assets: [
@@ -656,7 +658,6 @@ test("ensureTunnelBinary: PATH hit short-circuits, download is verified, cache i
     assert.ok((await stat(installed.command)).mode & 0o100, "installed executable");
     assert.match(logs.join("\n"), /verified sha256/);
     assert.match(logs.join("\n"), /downloading cloudflared-linux-amd64 \(11 bytes\)/);
-
     const callsBefore = fetchImpl.calls.length;
     const cached = await ensureTunnelBinary({
       binDir: dir,

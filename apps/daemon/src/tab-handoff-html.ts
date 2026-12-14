@@ -33,7 +33,7 @@ const STYLE = `
 html,body{height:100%}
 body{margin:0;overflow:hidden;background:var(--graft-canvas);color:var(--graft-text);font:var(--graft-font-body)}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-#screen{position:fixed;inset:0;width:100vw;height:100vh;display:block;object-fit:contain;background:var(--graft-surface-raised);touch-action:none;user-select:none;-webkit-user-select:none}
+#screen{position:fixed;inset:0;width:100vw;height:100vh;display:block;object-fit:contain;background:var(--graft-surface-raised);touch-action:none;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
 .pill{position:fixed;right:var(--graft-s-4);bottom:var(--graft-s-4);z-index:2;display:flex;align-items:center;gap:var(--graft-s-2);padding:var(--graft-s-1);border:1px solid var(--graft-line);border-radius:var(--graft-r-full);background:color-mix(in srgb,var(--graft-surface-raised) 72%,transparent);backdrop-filter:var(--ink-glass-blur);-webkit-backdrop-filter:var(--ink-glass-blur);box-shadow:var(--graft-elev-2)}
 #pill-toggle{display:grid;place-items:center;width:28px;height:28px;flex:none;padding:0;border:0;border-radius:var(--graft-r-full);background:transparent;cursor:pointer}
 #pill-toggle:focus-visible{box-shadow:var(--graft-focus-ring);outline:none}
@@ -103,9 +103,42 @@ function fractionFrom(clientX, clientY) {
   };
 }
 function fraction(event) { return fractionFrom(event.clientX, event.clientY); }
-img.addEventListener("pointerdown", (e) => { const p = fraction(e); if (p) send({ type: "mouse", action: "down", ...p, button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left" }); });
-img.addEventListener("pointermove", (e) => { if (e.buttons) { const p = fraction(e); if (p) send({ type: "mouse", action: "move", ...p }); } });
-img.addEventListener("pointerup", (e) => { const p = fraction(e); if (p) send({ type: "mouse", action: "up", ...p, button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left" }); });
+function buttonOf(e) { return e.button === 2 ? "right" : e.button === 1 ? "middle" : "left"; }
+// Never let the browser drag the cast itself: a native image drag steals the gesture from
+// the slider the person meant to drag. Capture the pointer on press, so a release outside
+// the image still reaches us as pointerup and the remote button is never left held down.
+img.addEventListener("dragstart", (e) => e.preventDefault());
+img.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  try { img.setPointerCapture(e.pointerId); } catch { /* capture is best-effort */ }
+  const p = fraction(e); if (p) send({ type: "mouse", action: "down", ...p, button: buttonOf(e), clickCount: e.detail === 2 ? 2 : 1 });
+});
+let moveTimer = null;
+let pendingMove = null;
+function flushMove() {
+  moveTimer = null;
+  if (!pendingMove) return;
+  const body = pendingMove;
+  pendingMove = null;
+  send(body);
+}
+// Pointermove fires at display rate (~120/s): every one is a DevTools round-trip with its
+// own reply waiter, so a slider drag floods the browser socket until the browser drops and
+// the viewer reads "Reconnecting". Coalesce to ~30Hz, keeping only the latest position.
+img.addEventListener("pointermove", (e) => {
+  const p = fraction(e);
+  if (!p) return;
+  pendingMove = { type: "mouse", action: "move", ...p, buttons: e.buttons || 0 };
+  if (!moveTimer) moveTimer = setTimeout(flushMove, 33);
+});
+function pointerEnd(e) {
+  if (moveTimer) { clearTimeout(moveTimer); moveTimer = null; }
+  pendingMove = null;
+  try { img.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+  const p = fraction(e); if (p) send({ type: "mouse", action: "up", ...p, button: buttonOf(e), clickCount: e.detail === 2 ? 2 : 1 });
+}
+img.addEventListener("pointerup", pointerEnd);
+img.addEventListener("pointercancel", pointerEnd);
 img.addEventListener("contextmenu", (e) => e.preventDefault());
 img.addEventListener("wheel", (e) => { e.preventDefault(); const p = fraction(e); if (p) send({ type: "mouse", action: "wheel", ...p, deltaX: e.deltaX, deltaY: e.deltaY }); }, { passive: false });
 function touchPoints(list) {
@@ -162,7 +195,7 @@ export function tabHandoffHtml(title: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${safe}</title><style>${STYLE}</style></head>
-<body><img id="screen" alt="The shared tab, live">
+<body><img id="screen" alt="The shared tab, live" draggable="false">
 <h1 class="sr-only">${safe}</h1>
 <div id="pill" class="pill">
 <button id="pill-toggle" type="button" aria-expanded="true" aria-controls="pill-body" aria-label="Toggle hand-off controls"><span id="dot" class="dot" aria-hidden="true"></span></button>
