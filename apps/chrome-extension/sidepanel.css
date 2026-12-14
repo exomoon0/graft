@@ -359,7 +359,8 @@ iframe {
   color: var(--fg-1);
 }
 
-/* Waiting on you: type and hairlines only; ochre is the text of the one control that needs a hand. */
+/* Waiting on you: type and hairlines only; the one control that needs a hand reads by its
+   stronger neutral text, never by a waiting-state ochre. */
 .panel-waiting {
   margin: 0 var(--graft-s-3) var(--graft-s-2);
   padding: var(--graft-s-2) 0;
@@ -410,7 +411,7 @@ iframe {
   cursor: pointer;
 }
 .panel-waiting-open {
-  color: var(--graft-needs);
+  color: var(--fg-1);
 }
 .panel-waiting-done {
   color: var(--fg-2);

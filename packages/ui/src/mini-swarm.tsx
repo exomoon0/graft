@@ -7,11 +7,12 @@ import { runVisibleFrames } from "./visible-work.js";
 
 export type SwarmTone = "idle" | "working" | "needs";
 
-/** [near side, far side], used when the page has no swarm tokens. */
+/** [near side, far side], used when the page has no swarm tokens. Every tone wears the swarm's
+ * own shades; the needs tone reads from its slower pace, never from a colour change. */
 const FALLBACK: Record<SwarmTone, [string, string]> = {
   idle: ["#c4b5fd", "#7c5cf0"],
   working: ["#c4b5fd", "#7c5cf0"],
-  needs: ["#ffe2a8", "#e08a00"],
+  needs: ["#c4b5fd", "#7c5cf0"],
 };
 
 /** Milliseconds per radian of turn. */

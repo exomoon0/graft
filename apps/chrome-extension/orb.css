@@ -339,7 +339,10 @@ button.icon:hover,
   background: var(--graft-island-dot);
 }
 .chat-switcher-menu li i[data-state="needs"] {
-  background: var(--graft-island-needs-hot);
+  /* Same dot colour as running; the larger mark is the non-colour cue, as in chat.css's
+     solid needs mark beside running's hollow ring. */
+  background: var(--graft-island-dot);
+  transform: scale(1.4);
 }
 
 /* The tabs the first message carries: a chip per tab with ×, + lists other open tabs. */

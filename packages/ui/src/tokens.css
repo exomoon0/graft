@@ -304,7 +304,8 @@
 }
 
 /* One material for every Graft page: true neutral greys, the text colour as the accent (buttons,
-   switches, selection), purple only for Graft itself (the swarm), ochre only where it needs you. */
+   switches, selection), purple only for Graft itself (the swarm), ochre only on the one primary
+   control that needs your hand. A waiting state itself carries no ochre. */
 :root {
   --graft-font: Geist, -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
   --graft-font-body: 13.5px/1.5 var(--graft-font);
@@ -392,7 +393,6 @@
   --graft-island-field: light-dark(rgb(0 0 0 / 22%), rgb(255 255 255 / 22%));
   --graft-island-ink-soft: light-dark(rgb(22 22 22 / 85%), rgb(255 255 255 / 85%));
   --graft-island-focus: light-dark(rgb(22 22 22 / 60%), rgb(243 243 241 / 60%));
-  --graft-island-needs: light-dark(#ffffff, #141414);
   --graft-island-done: light-dark(#ffffff, #141414);
   --graft-island-error: light-dark(#ffffff, #141414);
   --graft-island-callout: light-dark(#ffffff, #141414);
@@ -418,8 +418,6 @@
 :root {
   --graft-swarm-near: light-dark(#5a3ad8, #c4b5fd);
   --graft-swarm-far: light-dark(#b8a7f7, #7c5cf0);
-  --graft-swarm-needs-near: light-dark(#a45f00, #ffe2a8);
-  --graft-swarm-needs-far: light-dark(#efbd70, #e08a00);
 }
 .lattice-mark {
   color: light-dark(#141416, #f1eefc);
@@ -428,10 +426,6 @@
 .mini-swarm {
   color: var(--graft-swarm-near);
   border: 0 solid var(--graft-swarm-far);
-}
-.mini-swarm[data-tone="needs"] {
-  color: var(--graft-swarm-needs-near);
-  border-color: var(--graft-swarm-needs-far);
 }
 
 /* Fixed extension colours. These do not follow the page theme. */
@@ -589,11 +583,6 @@
   --graft-island-ink-soft: rgb(255 255 255 / 85%);
   --graft-island-focus: rgb(243 243 241 / 60%);
   --graft-island-ripple-fill: rgb(236 235 232 / 16%);
-  --graft-island-needs: #141414;
-  --graft-island-needs-soft: #f5a623;
-  --graft-island-needs-hot: rgb(245 166 35 / 14%);
-  --graft-island-needs-ink: #f5a623;
-  --graft-island-needs-line: rgb(245 166 35 / 36%);
   --graft-island-done: #141414;
   --graft-island-error: #141414;
   --graft-island-shadow: rgb(0 0 0 / 25%);
@@ -612,7 +601,7 @@
   --graft-island-trail: rgb(236 235 232 / 30%);
   --graft-island-badge: #f3f3f1;
   --graft-island-dot: #f3f3f1;
-  /* Recording (Teach): record red. Never amber, which means "needs you". */
+  /* Recording (Teach): the neutral bone mark. A waiting state carries no colour of its own. */
   --graft-island-rec: #ecebe8a3;
   --graft-island-rim: inset 0 1px 0 rgb(255 255 255 / 8%), inset 0 0 0 1px rgb(255 255 255 / 7%);
   --graft-island-spring: 440ms cubic-bezier(0.22, 1, 0.36, 1);

@@ -256,7 +256,14 @@ test("the viewer page carries the UI token names and values, with no external lo
   assert.match(html, /--graft-canvas/, "canvas token");
   assert.match(html, /--graft-font-body:13\.5px\/1\.5/, "body type from the token file");
   assert.match(html, /--graft-accent:#f2f2f2/, "accent token value");
-  assert.match(html, /--graft-needs:#f5a623/, "needs-you token value");
+  // A waiting or refused state wears the live state's colours; there is no needs-you colour.
+  assert.doesNotMatch(html, /--graft-needs|#f5a623/, "no amber needs-you token on the viewer");
+  assert.match(html, /\.dot\.live\{background:var\(--graft-accent\)\}/, "live dot is the accent");
+  assert.match(
+    html,
+    /\.dot\.needs\{background:var\(--graft-accent\)\}/,
+    "needs dot equals the live dot colour",
+  );
   assert.match(html, /id="handback"/);
   assert.match(html, /Tab &#60;One&#62;/, "title is escaped");
   assert.doesNotMatch(html, /<script[^>]+src=|<link[^>]+href=|https?:\/\//, "self-contained");

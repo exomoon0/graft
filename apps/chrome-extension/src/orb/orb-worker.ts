@@ -199,7 +199,8 @@ async function updateBadge(): Promise<void> {
   const unread = keys.filter((key) => key.startsWith(UNREAD_PREFIX)).length;
   const count = needs || unread;
   await chrome.action.setBadgeText({ text: count ? String(Math.min(count, 99)) : "" });
-  await chrome.action.setBadgeBackgroundColor({ color: needs ? "#f5a623" : "#000000" });
+  // The badge colour never says "waiting": the count and the title above carry that.
+  await chrome.action.setBadgeBackgroundColor({ color: "#000000" });
   await chrome.action.setTitle({
     title: needs
       ? `Graft · ${needs} need${needs === 1 ? "s" : ""} you`
