@@ -1,18 +1,16 @@
 import { exec } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type {
-  PiRoutineRunEvidence,
-  PiSessionHandle,
   GraftProductStore,
   RoutineRecord,
   RoutineRunRecord,
   RoutineRunState,
   WebhookDelivery,
 } from "@graft/domain";
-import type { ChatService } from "./chat-service.js";
 import type { BrowserControlService } from "./browser-control-service.js";
 import { collectDueSlots } from "./routine-schedule.js";
-import { changeSetsRequest, createGraftHostHandler, siteMapperRequest } from "@graft/pi-adapter";
+import { changeSetsRequest, createGraftHostHandler } from "./host-requests.js";
+import { siteMapperRequest } from "./site-browser.js";
 import {
   isListening,
   listenerPass,
@@ -37,7 +35,6 @@ export class RoutineScheduler {
   private timer: NodeJS.Timeout | undefined;
   private started = false;
   private ticking = false;
-  private readonly subscriptions = new Map<string, () => void>();
   /** What a listening routine heard, waiting for the run it triggered. */
   private readonly heard = new Map<string, unknown>();
   private readonly listeners = new RoutineListeners({
@@ -76,7 +73,6 @@ export class RoutineScheduler {
 
   constructor(
     private readonly store: GraftProductStore,
-    private readonly chats: ChatService,
     private readonly browser: BrowserControlService,
   ) {}
 
@@ -123,8 +119,6 @@ export class RoutineScheduler {
     this.listeners.close();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    for (const unsubscribe of this.subscriptions.values()) unsubscribe();
-    this.subscriptions.clear();
   }
 
   runNow(routineId: string): RoutineRunRecord {
@@ -187,17 +181,16 @@ export class RoutineScheduler {
     await Promise.allSettled(due.map((run) => this.dispatch(run)));
   }
 
+  /**
+   * One due run, watcher-only: there is no embedded agent behind a routine any more. A routine
+   * with a check (browser code, a shell command, a live listen or a web notification) runs that
+   * check with no model; when it passes, the watcher fires — attention alert, watcher event and
+   * webhook — and the run completes. A routine with no check has nothing to run without an
+   * agent, so its run is recorded unavailable instead of silently doing nothing.
+   */
   private async dispatch(run: RoutineRunRecord): Promise<void> {
     const routine = this.store.getRoutine(run.routineId);
-    const chat = this.chats.getChat(run.chatId);
-    if (
-      !routine ||
-      !routine.enabled ||
-      routine.deletedAt ||
-      !chat ||
-      chat.status === "unavailable" ||
-      chat.status === "failed"
-    ) {
+    if (!routine || !routine.enabled || routine.deletedAt) {
       this.update(run.runId, "unavailable", { lastError: "ROUTINE_TARGET_UNAVAILABLE" });
       return;
     }
@@ -210,68 +203,17 @@ export class RoutineScheduler {
       });
       return;
     }
-    const instruction = await this.instructionFor(routine, run);
-    if (instruction === undefined) return;
-    this.update(run.runId, "pending");
-    // Only this routine's own agent run carries its "only these sites" list; the user's own
-    // messages in the same chat stay unrestricted.
-    this.beginRun(routine, run);
-    try {
-      await this.chats.withSession(run.chatId, async (session) => {
-        this.watch(run.runId, run.chatId, session);
-        const evidence = session.findRoutineRun(run.runId);
-        if (evidence.state !== "not-found") {
-          this.applyEvidence(run.chatId, run.runId, evidence);
-          return;
-        }
-        try {
-          const accepted = await session.invokeRoutine({
-            runId: run.runId,
-            routineId: routine.routineId,
-            title: routine.title,
-            scheduledSlot: run.scheduledSlot,
-            instruction,
-          });
-          // A custom message that starts the turn waits for it, so the run may already be settled
-          // by the time this returns; never overwrite that with "accepted".
-          const settled = session.findRoutineRun(run.runId);
-          if (settled.state === "not-found")
-            this.update(run.runId, "accepted", { piEntryId: accepted.piEntryId });
-          else this.applyEvidence(run.chatId, run.runId, settled);
-        } catch {
-          const afterFailure = session.findRoutineRun(run.runId);
-          if (afterFailure.state !== "not-found")
-            this.applyEvidence(run.chatId, run.runId, afterFailure);
-          else {
-            this.update(run.runId, "uncertain", { lastError: "ROUTINE_ACCEPTANCE_UNCERTAIN" });
-            this.chats.endRoutineRun(run.chatId, run.runId);
-          }
-        }
-      });
-    } catch {
-      this.update(run.runId, "uncertain", { lastError: "ROUTINE_ACCEPTANCE_UNCERTAIN" });
-      this.chats.endRoutineRun(run.chatId, run.runId);
+    if (!routine.check && !routine.checkShell && !isNotificationRoutine(routine)) {
+      this.update(run.runId, "unavailable", { lastError: "ROUTINE_NO_AGENT_RUNTIME" });
+      return;
     }
-  }
-
-  private beginRun(routine: RoutineRecord, run: RoutineRunRecord): void {
-    this.chats.beginRoutineRun(run.chatId, run.runId, routine.instruction, routine.sites ?? []);
-  }
-
-  /** The instruction to send, or undefined when a watcher's check did not pass (run recorded). */
-  private async instructionFor(
-    routine: RoutineRecord,
-    run: RoutineRunRecord,
-  ): Promise<string | undefined> {
-    if (!routine.check && !routine.checkShell && !isNotificationRoutine(routine))
-      return routine.instruction;
     const check = await this.watcherCheck(routine, run);
     this.onCheck?.(routine, check);
     if (!check.met) {
       this.recordUnmetCheck(run, check);
-      return undefined;
+      return;
     }
-    return this.passedCheckInstruction(routine, run, check.value);
+    await this.completePassedCheck(routine, run, check.value);
   }
 
   /**
@@ -315,27 +257,21 @@ export class RoutineScheduler {
     this.update(run.runId, "skipped", { completedAt, lastError: `SKIPPED: ${reason}` });
   }
 
-  private async passedCheckInstruction(
+  /**
+   * A passed check fires the watcher: the attention alert (unless webhook-only), the MCP
+   * watcher event, and the webhook POST when one is set. The run then completes; there is no
+   * agent turn after it.
+   */
+  private async completePassedCheck(
     routine: RoutineRecord,
     run: RoutineRunRecord,
     value: unknown,
-  ): Promise<string | undefined> {
-    this.onAlert?.(routine.chatId, routine.title, describeCheck(value));
+  ): Promise<void> {
+    if (!routine.webhookOnly) this.onAlert?.(routine.chatId, routine.title, describeCheck(value));
     this.onFired?.(routine, value);
     const delivery = routine.webhook ? await this.webhookDeliver(routine, value) : undefined;
-    if (routine.webhookOnly) {
-      this.completeWebhookOnly(run.runId, delivery);
-      return undefined;
-    }
-    if (delivery) this.update(run.runId, "due", { webhookDelivery: delivery });
-    return `${routine.instruction}
-
-This routine's check passed with: ${JSON.stringify(value).slice(0, 4000)}`;
-  }
-
-  private completeWebhookOnly(runId: string, delivery: WebhookDelivery | undefined): void {
     const failed = delivery?.status === "failed";
-    this.update(runId, failed ? "failed" : "completed", {
+    this.update(run.runId, failed ? "failed" : "completed", {
       completedAt: new Date().toISOString(),
       ...(failed && delivery?.error ? { lastError: delivery.error } : {}),
       ...(delivery ? { webhookDelivery: delivery } : {}),
@@ -445,69 +381,16 @@ This routine's check passed with: ${JSON.stringify(value).slice(0, 4000)}`;
     });
   }
 
+  /**
+   * Runs a previous daemon left open are settled, not resumed: a due run is dispatched again by
+   * the next tick, and anything mid-flight (accepted/running from an agent era, or a crash
+   * mid-check) is recorded uncertain rather than left open forever.
+   */
   private async reconcileOpenRuns(): Promise<void> {
     for (const run of this.store.listOpenRoutineRuns()) {
       if (run.state === "due") continue;
-      const routine = this.store.getRoutine(run.routineId);
-      try {
-        await this.chats.withSession(run.chatId, async (session) => {
-          this.watch(run.runId, run.chatId, session);
-          const evidence = session.findRoutineRun(run.runId);
-          if (evidence.state === "accepted" || evidence.state === "running") {
-            // The run may still be executing after a restart: it keeps its own sites.
-            if (routine) this.beginRun(routine, run);
-          }
-          if (evidence.state === "not-found")
-            this.update(run.runId, "uncertain", { lastError: "ROUTINE_RECOVERY_UNCERTAIN" });
-          else this.applyEvidence(run.chatId, run.runId, evidence);
-        });
-      } catch {
-        this.update(run.runId, "uncertain", { lastError: "ROUTINE_RECOVERY_UNCERTAIN" });
-        this.chats.endRoutineRun(run.chatId, run.runId);
-      }
+      this.update(run.runId, "uncertain", { lastError: "ROUTINE_RECOVERY_UNCERTAIN" });
     }
-  }
-
-  private watch(runId: string, chatId: string, session: PiSessionHandle): void {
-    if (this.subscriptions.has(runId)) return;
-    const unsubscribe = session.subscribeRoutineRuns((event) => {
-      if (event.runId !== runId) return;
-      const patch = {
-        ...(event.piEntryId ? { piEntryId: event.piEntryId } : {}),
-        ...(event.acceptedTurnId ? { acceptedTurnId: event.acceptedTurnId } : {}),
-        ...(event.message ? { lastError: event.message } : {}),
-        ...(event.phase === "completed" || event.phase === "failed"
-          ? { completedAt: new Date().toISOString() }
-          : {}),
-      };
-      this.update(runId, event.phase, patch);
-      if (event.phase === "completed" || event.phase === "failed") {
-        this.chats.endRoutineRun(chatId, runId);
-        unsubscribe();
-        this.subscriptions.delete(runId);
-      }
-    });
-    this.subscriptions.set(runId, unsubscribe);
-  }
-
-  private applyEvidence(
-    chatId: string,
-    runId: string,
-    evidence: Exclude<PiRoutineRunEvidence, { state: "not-found" }>,
-  ): void {
-    if (evidence.state === "accepted" || evidence.state === "running") {
-      this.update(runId, evidence.state, {
-        piEntryId: evidence.piEntryId,
-        ...(evidence.acceptedTurnId ? { acceptedTurnId: evidence.acceptedTurnId } : {}),
-      });
-      return;
-    }
-    this.update(runId, evidence.state, {
-      piEntryId: evidence.piEntryId,
-      ...(evidence.acceptedTurnId ? { acceptedTurnId: evidence.acceptedTurnId } : {}),
-      completedAt: new Date().toISOString(),
-    });
-    this.chats.endRoutineRun(chatId, runId);
   }
 
   private update(

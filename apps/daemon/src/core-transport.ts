@@ -3,49 +3,60 @@ import { mkdir, writeFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "node:events";
 import {
-  CoreChatStopReplySchema,
-  CoreChatStopRequestSchema,
   CoreHelloSchema,
-  CoreOpenChatRequestSchema,
   CoreSettingsRequestSchema,
   CoreToolRequestSchema,
   SUPPORTED_PROTOCOL_VERSION,
 } from "@graft/protocol";
+import { SqliteChangeSetsStore, SqliteEventLog, type openChatStore } from "@graft/store";
 import { WebSocket, WebSocketServer } from "ws";
-import type { ChatService } from "./chat-service.js";
 import type { BrowserControlService } from "./browser-control-service.js";
-import type { ThreadCoordinationService } from "./thread-coordination-service.js";
-import { attachDevChatCommands } from "./dev-chat-connection.js";
+import type { AttentionRuntime } from "./attention-runtime.js";
+import type { ProductionRuntime } from "./production-runtime.js";
 import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
 import { relayAgentSettings } from "./agent-settings.js";
 import { startApprovalsServer, type ApprovalsServer } from "./approvals.js";
+import { registerApprovalsUrl } from "./approvals-url.js";
 import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./patches-server.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
 import { handleCoreHandoff } from "./tab-handoff.js";
-import { useChangeSets, useDecisions, useLiveViews } from "@graft/pi-adapter";
-import { SqliteChangeSetsStore, SqliteEventLog } from "@graft/store";
+import { useChangeSets, useLiveViews } from "./host-requests.js";
 import { handleBlockedSites } from "./core-blocked-sites.js";
 import { handleWaitingMessage } from "./core-waiting.js";
 import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
-import { sessionChatId } from "@graft/pi-adapter";
+import { sessionChatId } from "./site-browser.js";
 import { handleBrowserRun } from "./core-browser.js";
 import { handleCdpRequest } from "./core-cdp.js";
-import { handleModelClassify, handleModelComplete } from "./core-model.js";
 import { handleCoreHealth, handleCorePing } from "./core-health.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
-import type { CoreAttention } from "./core-attention.js";
-import { attachAttentionSocket, handleAttentionMessage } from "./core-attention-socket.js";
+import type { McpBridge } from "./mcp-code-bridge.js";
+import { callExternalTool, externalToolDefinitions } from "./external-tools.js";
+import {
+  EXTERNAL_ROUTINE_TOOL,
+  createRoutineScopeChat,
+  runExternalRoutine,
+} from "./routine-tool.js";
+import type { ChatId } from "@graft/domain";
+
+/** What the core transport needs from the runtime: browser control, the waiting runtime (the
+ * approvals inbox and `graft attention`), the store (routine scopes) and the MCP bridge. */
+export interface CoreDeps {
+  browserControl: BrowserControlService;
+  waiting?: AttentionRuntime;
+  store: ReturnType<typeof openChatStore>;
+  mcpBridge?: McpBridge;
+}
+
+export type { ProductionRuntime };
 
 export async function startCoreTransport(
   directory: string,
-  service: ChatService,
-  browser: BrowserControlService,
-  threads: ThreadCoordinationService,
-  attention: CoreAttention,
+  deps: CoreDeps,
   activity: () => ActivityCounts = idleActivity,
 ): Promise<{ close(): Promise<void>; approvalsUrl?: string; patchesUrl?: string }> {
+  const browser = deps.browserControl;
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
   useLiveViews(liveViewCall);
@@ -61,13 +72,6 @@ export async function startCoreTransport(
     }
   };
   record("core.start", { pid: process.pid, epoch: events.epoch });
-  // browser.decide() and sweep `judge` from chats, jobs and watcher checks: the decision model,
-  // each call written to the spend ledger by the adapter.
-  useDecisions(async (context, owner) => {
-    const result = await service.modelClassify(context);
-    record("decision", { owner, provider: result.provider, model: result.model });
-    return result;
-  });
   // SQLite upkeep every 6 h: checkpoint, optimize, prune, vacuum when a quarter is free.
   const hygiene = setInterval(
     () => {
@@ -86,9 +90,7 @@ export async function startCoreTransport(
     verifyClient: (info, callback) =>
       callback(!info.req.headers.origin, 403, "NATIVE_CLIENT_REQUIRED"),
   });
-  server.on("connection", (socket) =>
-    authenticate(socket, token, service, browser, threads, attention, directory, activity),
-  );
+  server.on("connection", (socket) => authenticate(socket, token, deps, directory, activity));
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Core endpoint unavailable");
@@ -110,12 +112,14 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
-  const approvals = await startApprovalsInbox(directory, browser, attention.waiting);
+  const approvals = await startApprovalsInbox(directory, browser, deps.waiting);
+  registerApprovalsUrl(approvals?.url);
   const patches = await startPatchesMount(directory);
   return {
     ...(approvals ? { approvalsUrl: approvals.url } : {}),
     ...(patches ? { patchesUrl: patches.url } : {}),
     close: async () => {
+      registerApprovalsUrl(undefined);
       await unlink(path).catch(() => undefined);
       await unlink(join(directory, "approvals-connection.json")).catch(() => undefined);
       await unlink(join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`)).catch(
@@ -127,7 +131,6 @@ export async function startCoreTransport(
       await liveViews.closeAll();
       await browser.tabHandoffs().closeAll();
       useChangeSets(undefined);
-      useDecisions(undefined);
       clearInterval(hygiene);
       record("core.stop", { pid: process.pid });
       changeSets.close();
@@ -145,7 +148,7 @@ export async function startCoreTransport(
 async function startApprovalsInbox(
   directory: string,
   browser: BrowserControlService,
-  waiting: CoreAttention["waiting"],
+  waiting: AttentionRuntime | undefined,
 ): Promise<ApprovalsServer | undefined> {
   if (!waiting) return undefined;
   const approvals = await startApprovalsServer({
@@ -200,10 +203,7 @@ async function startPatchesMount(directory: string): Promise<PatchesServer | und
 function authenticate(
   socket: WebSocket,
   token: string,
-  service: ChatService,
-  browser: BrowserControlService,
-  threads: ThreadCoordinationService,
-  attention: CoreAttention,
+  deps: CoreDeps,
   directory: string,
   activity: () => ActivityCounts,
 ): void {
@@ -241,16 +241,16 @@ function authenticate(
     socket.send(
       JSON.stringify({ kind: "core.ready", protocolVersion: SUPPORTED_PROTOCOL_VERSION }),
     );
-    attachAttentionSocket(socket, attention);
-    attachDevChatCommands(
-      socket,
-      service,
-      () => true,
-      (chatId, target, url) => browser.attachContext(chatId, target, url),
-      threads,
-      (candidate) =>
-        routeAuthenticated(socket, candidate, attention, service, browser, directory, activity),
-    );
+    socket.on("message", (data: Buffer | string, binary: boolean) => {
+      if (binary) return;
+      let candidate: unknown;
+      try {
+        candidate = JSON.parse(data.toString()) as unknown;
+      } catch {
+        return;
+      }
+      routeAuthenticated(socket, candidate, deps, directory, activity);
+    });
   };
   socket.on("message", onMessage);
 }
@@ -258,117 +258,33 @@ function authenticate(
 function routeAuthenticated(
   socket: WebSocket,
   candidate: unknown,
-  attention: CoreAttention,
-  service: ChatService,
-  browser: BrowserControlService,
+  deps: CoreDeps,
   directory: string,
   activity: () => ActivityCounts,
 ): boolean {
+  const browser = deps.browserControl;
   const routes = [
     () => handleCoreActivity(socket, candidate, activity),
-    () => handleAttentionMessage(socket, candidate, attention),
-    () => handleWaitingMessage(socket, candidate, attention.waiting),
-    () => handleOpenChat(socket, candidate, service, browser),
-    () => handleChatStop(socket, candidate, service, browser),
+    () => handleWaitingMessage(socket, candidate, deps.waiting),
     () => handleSettings(socket, candidate, browser),
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
     () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),
-    () => handleBrowserRun(socket, candidate, browser, directory, service),
+    () => handleBrowserRun(socket, candidate, browser, directory, deps.mcpBridge),
     () => handleCdpRequest(socket, candidate, browser, directory),
-    () => handleModelComplete(socket, candidate, service),
-    () => handleModelClassify(socket, candidate, service),
     () => handleBlockedSites(socket, candidate, browser),
     () => handleBrowsers(socket, candidate, browser, directory),
     () => handleChatPin(socket, candidate, browser, directory),
     () => handleCorePing(socket, candidate),
     () => handleCoreHealth(socket, candidate, browser),
     () =>
-      handleToolRequest(socket, candidate, service, (session, name) =>
+      handleToolRequest(socket, candidate, deps, directory, (session, name) =>
         pin(browser, directory, sessionChatId("external", session), name),
       ),
   ];
   return routes.some((route) => route());
 }
 
-function handleOpenChat(
-  socket: WebSocket,
-  candidate: unknown,
-  service: ChatService,
-  browser: BrowserControlService,
-): boolean {
-  const request = CoreOpenChatRequestSchema.safeParse(candidate);
-  if (!request.success) return false;
-  const known = Boolean(
-    service.getChat(request.data.chatId as Parameters<ChatService["getChat"]>[0]),
-  );
-  const { chatId, active, typed } = request.data;
-  if (known && typed) {
-    void browser.openTypedChat(chatId, typed).then((result) =>
-      socket.send(
-        JSON.stringify({
-          kind: "core.chat.opened",
-          chatId,
-          browsers: result.ok ? 1 : 0,
-          typed: result.ok,
-          ...(result.recording !== undefined ? { recording: result.recording } : {}),
-          ...(result.error ? { error: result.error } : {}),
-        }),
-      ),
-    );
-    return true;
-  }
-  if (known) {
-    void browser
-      .openChatAndWait(chatId, active)
-      .then((opened) =>
-        socket.send(JSON.stringify({ kind: "core.chat.opened", chatId, ...opened })),
-      );
-    return true;
-  }
-  socket.send(JSON.stringify({ kind: "core.chat.opened", chatId, browsers: 0 }));
-  return true;
-}
-
-/** `graft stop`: stop the chat's Pi run and tidy the tabs it left open. */
-function handleChatStop(
-  socket: WebSocket,
-  candidate: unknown,
-  service: ChatService,
-  browser: BrowserControlService,
-): boolean {
-  const request = CoreChatStopRequestSchema.safeParse(candidate);
-  if (!request.success) return false;
-  const { requestId, chatId } = request.data;
-  void service.stop(chatId as Parameters<ChatService["stop"]>[0]).then(
-    (wasRunning) => {
-      browser.tidyChat(chatId);
-      socket.send(
-        JSON.stringify(
-          CoreChatStopReplySchema.parse({
-            kind: "core.chat.stopped",
-            requestId,
-            chatId,
-            stopped: true,
-            wasRunning,
-          }),
-        ),
-      );
-    },
-    (error: unknown) => {
-      socket.send(
-        JSON.stringify({
-          kind: "core.chat.stopped",
-          requestId,
-          chatId,
-          stopped: false,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    },
-  );
-  return true;
-}
 /** `graft settings`: read or change the agent settings in every connected Chrome. */
 function handleSettings(
   socket: WebSocket,
@@ -414,11 +330,16 @@ function trackTool(socket: WebSocket, requestId: string, controller: AbortContro
   };
 }
 
-/** The chat tools for agents outside Graft: listed, or called in a named session. */
+/**
+ * The outside tools for agents beyond Graft: the slim browser tools (browser_code, browser_tabs,
+ * browser_context, crawl, site_mapper) and the watcher routine tool, listed or called in a named
+ * session. There are no chat tools to list any more.
+ */
 export function handleToolRequest(
   socket: WebSocket,
   candidate: unknown,
-  service: ChatService,
+  deps: CoreDeps,
+  directory: string,
   pinSession: (session: string, browser: string) => Promise<void>,
 ): boolean {
   const request = CoreToolRequestSchema.safeParse(candidate);
@@ -429,7 +350,7 @@ export function handleToolRequest(
     socket.send(JSON.stringify({ kind: "core.tool.result", requestId, ...body }));
   };
   if (request.data.kind === "core.tool.list") {
-    send({ tools: service.externalTools() });
+    send({ tools: [...externalToolDefinitions(), EXTERNAL_ROUTINE_TOOL] });
     return true;
   }
   if (request.data.kind === "core.tool.cancel") {
@@ -440,7 +361,7 @@ export function handleToolRequest(
   const controller = new AbortController();
   const done = trackTool(socket, requestId, controller);
   (browser ? pinSession(session, browser) : Promise.resolve())
-    .then(() => service.callExternalTool(tool, session, input, controller.signal))
+    .then(() => callTool(deps, directory, tool, session, input, controller.signal))
     .finally(done)
     .then(
       (result) => send(result),
@@ -452,6 +373,53 @@ export function handleToolRequest(
     );
   return true;
 }
+
+async function callTool(
+  deps: CoreDeps,
+  directory: string,
+  tool: string,
+  session: string,
+  input: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<{ content: unknown[]; isError: boolean }> {
+  if (tool === EXTERNAL_ROUTINE_TOOL.name) {
+    const value = await runExternalRoutine({
+      store: deps.store,
+      createChat: async (title, origin) =>
+        createRoutineScopeChat(deps.store, directory, title, origin),
+      getChat: (chatId) => deps.store.getChat(chatId),
+      resolveBrowser: (name, chatId) =>
+        resolveNamedBrowser(deps.browserControl, directory, name, chatId),
+      session,
+      args: input,
+    });
+    return { content: [{ type: "text", text: JSON.stringify(value, null, 1) }], isError: false };
+  }
+  return callExternalTool(
+    {
+      browser: deps.browserControl,
+      dataDirectory: directory,
+      ...(deps.mcpBridge ? { mcpBridge: deps.mcpBridge } : {}),
+    },
+    tool,
+    session,
+    input,
+    signal,
+  );
+}
+
+async function resolveNamedBrowser(
+  browser: BrowserControlService,
+  directory: string,
+  name: string,
+  chatId: ChatId,
+): Promise<string> {
+  await pin(browser, directory, chatId, name);
+  const id = browser.browserOf(chatId);
+  if (!id) throw new Error(`No connected browser is named ${name}.`);
+  return id;
+}
+
 function equalToken(expected: string, actual: string): boolean {
   const left = Buffer.from(expected),
     right = Buffer.from(actual);

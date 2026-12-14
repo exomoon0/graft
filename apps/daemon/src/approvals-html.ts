@@ -3,7 +3,7 @@
 // only reads state — nothing here focuses a tab; only the explicit Hand Back button (or an
 // Open Live Tab link, when a viewer relay is wired) moves anyone anywhere.
 //
-// Style values mirror the shared design tokens in packages/ui/src/tokens.css (final cascade):
+// Style values carry Graft's design tokens inline (final cascade):
 // the Dynamic Ink block (--fg-*, --fs-*, --r-*, --ink-*) and the one-material block
 // (--graft-shell, --graft-surface, --graft-hairline, --graft-needs, --graft-error, --graft-s-*).
 // Like the engine's cursor tokens, this daemon-served page inlines the same values because it

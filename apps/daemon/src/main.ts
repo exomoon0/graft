@@ -1,11 +1,7 @@
 import { startStandaloneCore, acquireCoreLock } from "./core-startup.js";
 import { reserveSupervisorOutput } from "./supervisor-output.js";
 import { startCoreTransport } from "./core-transport.js";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { startDevHandshakeServer } from "./dev-harness.js";
-import { createLocalFixtureRuntime } from "./dev-runtime.js";
 import { createProductionRuntime } from "./production-runtime.js";
 import { startNativeTransport } from "./native-transport.js";
 import { readEnvironment } from "./environment.js";
@@ -22,29 +18,18 @@ async function main(): Promise<void> {
     await startStandaloneCore();
     return;
   }
-  if (mode !== "--dev-handshake" && mode !== "--dev-chat" && mode !== "--managed-daemon") {
-    process.stderr.write(
-      "No production daemon entrypoint exists. Use --dev-handshake or the isolated --dev-chat fixture.\n",
-    );
+  if (mode !== "--managed-daemon") {
+    process.stderr.write("No production daemon entrypoint exists. Use --managed-daemon.\n");
     process.exitCode = 1;
     return;
   }
 
   try {
-    if (mode === "--dev-handshake") {
-      const harness = await startDevHandshakeServer();
-      process.stdout.write(`Graft development handshake listening at ${harness.url}\n`);
-      return;
-    }
-    if (mode === "--managed-daemon") {
-      await runManagedDaemon();
-      return;
-    }
-    await runLocalFixture();
+    await runManagedDaemon();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown startup error.";
-    if (mode === "--managed-daemon") reportManagedFailure(message);
-    process.stderr.write(`Graft development mode failed: ${message}\n`);
+    reportManagedFailure(message);
+    process.stderr.write(`Graft daemon failed to start: ${message}\n`);
     process.exitCode = 1;
   }
 }
@@ -87,26 +72,11 @@ async function runManagedDaemon(): Promise<void> {
     phase("initialize");
     await runtime.ready;
     phase("native");
-    transport = await startNativeTransport(
-      runtime.service,
-      extensionOrigin,
-      runtime.browserControl,
-      runtime.threadCoordination,
-      runtime.attention,
-    );
+    transport = await startNativeTransport(extensionOrigin, runtime.browserControl);
     phase("core");
-    const activity = runtime.activity;
-    coreTransport = await startCoreTransport(
-      dataDirectory,
-      runtime.service,
-      runtime.browserControl,
-      runtime.threadCoordination,
-      runtime.attention,
-      activity,
-    );
+    coreTransport = await startCoreTransport(dataDirectory, runtime, runtime.activity);
     phase("ready");
     writeReply("GRAFT_DAEMON_READY\n");
-    runtime.warm();
     input = createInterface({ input: process.stdin, crlfDelay: Infinity });
     stopInput = () => input?.close();
     if (yielded) input.close();
@@ -148,33 +118,6 @@ async function handleSupervisorLine(
     });
     return Buffer.from(JSON.stringify(response), "utf8").toString("base64");
   }
-}
-
-async function runLocalFixture(): Promise<void> {
-  const dataDirectory =
-    process.env.GRAFT_DEV_DATA_DIR ??
-    process.env.PIPPIN_DEV_DATA_DIR ??
-    join(tmpdir(), "graft-slice1-dev-chat");
-  const runtime = createLocalFixtureRuntime(dataDirectory);
-  await runtime.ready;
-  const harness = await startDevHandshakeServer({
-    chatService: runtime.service,
-    threadCoordination: runtime.threadCoordination,
-  });
-  process.stdout.write(`Graft local faux-model Chat fixture listening at ${harness.url}\n`);
-  process.stdout.write(`Development data directory: ${dataDirectory}\n`);
-  await new Promise<void>((resolve) => {
-    let stopping = false;
-    const stop = async (): Promise<void> => {
-      if (stopping) return;
-      stopping = true;
-      await harness.close();
-      await runtime.close();
-      resolve();
-    };
-    process.once("SIGINT", () => void stop());
-    process.once("SIGTERM", () => void stop());
-  });
 }
 
 await main();

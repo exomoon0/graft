@@ -2,6 +2,7 @@
 // start leaves a real-window/screen capture running (or switches on Graft's hidden tab takes); stop
 // writes the final events.json in the folder. The folder is self-contained: frames, clip.mp4 and a
 // log an editor can trust.
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import type { Args } from "browserkit/dist/args.js";
 import type { Command } from "browserkit/dist/usage.js";
@@ -20,13 +21,11 @@ import {
 } from "./record-capture.js";
 import {
   clipScale,
-  eventsFromTrace,
   tabClips,
   writeEvents,
   type ClipMeta,
   type RecordingEvents,
   type TerminalCast,
-  type Trace,
   type VideoEvent,
 } from "./record-events.js";
 import { useRecordingBrowser } from "./record-browsers.js";
@@ -38,9 +37,14 @@ import {
   writePointer,
 } from "./record-state.js";
 import { saveTabTakes, type SavedTake } from "./record-takes.js";
-import { sessionChatId } from "@graft/pi-adapter";
 import { attachTerminal, keptTerminal, readRecording, runTerminal } from "./record-terminal.js";
 import { dropFrames, stutterVerdict } from "./record-truth.js";
+
+/** A stable UUID for a named session's runtime (the daemon keys runtimes by it). */
+function sessionChatId(chatId: string, session: string): string {
+  const hex = createHash("sha256").update(`${chatId}\u0000${session}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
 
 /** The CLI session whose cells collect takes; its own tab is never a requested recording target. */
 export const RECORD_SESSION = "graft-record";
@@ -172,18 +176,6 @@ export async function recordedTabIds(
   }
 }
 
-/** Pull the chat's trace through the daemon, best effort; a recording must never hang on it. */
-async function traceOf(host: DaemonHost, chatId: string | undefined): Promise<Trace | undefined> {
-  if (!chatId) return undefined;
-  try {
-    const { inspect } = await import("./run.js");
-    const result = await inspect(await host.connect(), chatId);
-    return result as unknown as Trace;
-  } catch {
-    return undefined;
-  }
-}
-
 function flagString(args: Args, name: string): string | undefined {
   const value = args.flags[name];
   return typeof value === "string" ? value : undefined;
@@ -308,8 +300,8 @@ async function stop(host: DaemonHost, args: Args): Promise<number> {
   nameStopChat(state, args);
   const size = frameSize(folder, ffprobeBinary(opts));
   const clip = baseClip(state, size, clipDuration(state.frames, state.fps));
-  const trace = await traceOf(host, state.chatId);
-  const events = trace ? eventsFromTrace(trace, state.startedAt) : [];
+  // No chat trace any more (there are no chats): a recording's clips come from its takes alone.
+  const events: RecordingEvents["events"] = [];
   const clips = await clipsForStop(host, state, events, clip);
   await releaseTabTakes(host, state);
   // Decided before events.json is written, so a refused take says so in the folder itself, not
@@ -320,7 +312,7 @@ async function stop(host: DaemonHost, args: Args): Promise<number> {
     clips,
     events,
     keptTerminal(folder),
-    traceNote(state.chatId, trace !== undefined),
+    traceNote(state.chatId, false),
   );
   await writeEvents(
     folder,

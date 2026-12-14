@@ -207,7 +207,11 @@ test("a webhook-only run finishes at once while its receiver hangs", async () =>
     (r, v) => deliverRoutineWebhook(r, v, { queue }),
   );
   assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
-  assert.equal(only.invoked.length, 0);
+  assert.deepEqual(
+    only.fired,
+    [{ price: 380 }],
+    "the watcher fired (the webhook is its only delivery)",
+  );
   assert.equal(only.updates.at(-1).state, "completed");
   assert.equal(queue.pending().length, 1, "the delivery waits in the queue");
   queue.close();
@@ -255,22 +259,9 @@ async function run(extra, deliver) {
     closeChatTabs: () => undefined,
     execute: async () => JSON.stringify({ value: { price: 380 } }),
   };
-  const invoked = [];
-  const chats = {
-    getChat: () => ({ status: "ready" }),
-    beginRoutineRun: () => undefined,
-    endRoutineRun: () => undefined,
-    withSession: async (_chatId, action) =>
-      action({
-        subscribeRoutineRuns: () => () => undefined,
-        findRoutineRun: () => ({ state: "not-found" }),
-        invokeRoutine: async (invocation) => {
-          invoked.push(invocation);
-          return { piEntryId: "entry-1" };
-        },
-      }),
-  };
-  const scheduler = new RoutineScheduler(store, chats, browser);
+  const fired = [];
+  const scheduler = new RoutineScheduler(store, browser);
+  scheduler.onFired = (_routine, value) => fired.push(value);
   scheduler.webhookDeliver = deliver;
   try {
     await scheduler.start();
@@ -279,5 +270,5 @@ async function run(extra, deliver) {
   } finally {
     scheduler.close();
   }
-  return { updates, invoked, pins };
+  return { updates, fired, pins };
 }

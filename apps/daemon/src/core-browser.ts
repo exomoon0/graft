@@ -1,13 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { CoreBrowserRunRequestSchema, CoreBrowserRunResultSchema } from "@graft/protocol";
 import { join } from "node:path";
-import {
-  cellWorkspaceCall,
-  createGraftHostHandler,
-  sessionChatId,
-  siteMapperRequest,
-} from "@graft/pi-adapter";
-import type { ModelLike } from "@browserkit/tools/site-to-api";
+import { createGraftHostHandler } from "./host-requests.js";
+import { sessionChatId, siteMapperRequest } from "./site-browser.js";
+import { cellWorkspaceCall } from "./workspace-call.js";
+import { serveMcpCall, type McpBridge } from "./mcp-code-bridge.js";
 import { WebSocket } from "ws";
 import type { BrowserControlService } from "./browser-control-service.js";
 import { pin } from "./core-browsers.js";
@@ -18,15 +15,6 @@ import { pin } from "./core-browsers.js";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT = 200_000;
-
-/** The daemon's own model, as one tool-calling completion (the same one `graft find` uses). */
-export interface CellModelHost {
-  modelCompleteTools(context: {
-    systemPrompt: string;
-    messages: Record<string, unknown>[];
-    tools: Record<string, unknown>[];
-  }): Promise<Record<string, unknown>>;
-}
 
 interface Cell {
   value?: unknown;
@@ -40,7 +28,7 @@ export function handleBrowserRun(
   candidate: unknown,
   browser: BrowserControlService,
   directory: string,
-  modelHost?: CellModelHost,
+  mcpBridge?: McpBridge,
 ): boolean {
   const request = CoreBrowserRunRequestSchema.safeParse(candidate);
   if (!request.success) return rejectInvalid(socket, candidate, request.error.issues);
@@ -59,7 +47,7 @@ export function handleBrowserRun(
               timeoutMs,
               ownerTitle: "Session · " + session,
               space: "window",
-              onCall: cliCall(chatId, join(directory, "workspaces", chatId), modelHost),
+              onCall: cliCall(chatId, join(directory, "workspaces", chatId), mcpBridge),
               onProgress: () => undefined,
             },
           },
@@ -150,38 +138,28 @@ function rejectInvalid(
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // What a CLI cell may ask the daemon for: site notes, abilities, site APIs, learned hints and
-// sign-ins, as a chat's cells do, plus workspace files and upload checks rooted in the session's
-// own workspace folder, so artifact() and page.upload() work from `graft repl` as in a chat. `page`
-// and `browser` reuse the daemon's default model for page.act / page.observe / page.extract, which
-// used to answer NEEDS_MODEL in the CLI and work only inside a chat.
+// sign-ins, plus workspace files and upload checks rooted in the session's own workspace folder,
+// so artifact() and page.upload() work from `graft repl`. There is no daemon model: page.act /
+// page.observe / page.extract answer NEEDS_MODEL, as they do in a plain browserkit CLI cell.
 export function cliCall(
   chatId: string,
   workspace: string,
-  modelHost?: CellModelHost,
+  mcpBridge?: McpBridge,
 ): (call: unknown) => Promise<unknown> {
-  const model = modelHost
-    ? (): Promise<ModelLike> => Promise.resolve(cellModel(modelHost))
-    : undefined;
   const host = createGraftHostHandler({
     source: "external",
     siteMapper: (request) => siteMapperRequest(chatId, request),
-    extra: (request) => cellWorkspaceCall(request, workspace),
-    ...(model ? { model } : {}),
+    extra: (request) => mcpCall(request, mcpBridge) ?? cellWorkspaceCall(request, workspace),
   });
   return (call) =>
     host(call, { source: "external", scope: chatId }) ?? Promise.resolve({ error: "UNSUPPORTED" });
 }
 
-/** The daemon's model as the host's fast model: one tool-calling completion, already metered. */
-function cellModel(modelHost: CellModelHost): ModelLike {
-  return {
-    complete: (context) =>
-      modelHost.modelCompleteTools({
-        systemPrompt: context.systemPrompt,
-        messages: context.messages as Record<string, unknown>[],
-        tools: context.tools as Record<string, unknown>[],
-      }) as Promise<never>,
-  };
+/** mcp.* calls from a CLI cell, answered by the daemon's MCP bridge when one is connected. */
+function mcpCall(request: unknown, bridge: McpBridge | undefined): Promise<unknown> | undefined {
+  const value = (request as { mcp?: Record<string, unknown> } | null)?.mcp;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return serveMcpCall(value, bridge, undefined);
 }
 
 function parseCell(output: string): Cell {

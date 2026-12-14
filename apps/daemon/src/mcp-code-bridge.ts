@@ -1,5 +1,26 @@
-import type { McpBridge } from "@graft/pi-adapter";
-import { writeOutcomeLine, writeOutcomeOf, type WriteOutcome } from "@graft/protocol";
+import {
+  assertNoSealedSecrets,
+  writeOutcomeLine,
+  writeOutcomeOf,
+  type WriteOutcome,
+} from "@graft/protocol";
+
+/** The connected MCP tools, exposed inside browser_code as mcp.<server>.<tool>(args). */
+export interface McpBridge {
+  /** Per-server counts and a token-budgeted set of one-line tool refs, with a hint to search. */
+  list(signal?: AbortSignal): Promise<unknown>;
+  /** Every tool ref (`ALL_TOOLS`), schema-free. */
+  all?(signal?: AbortSignal): Promise<unknown>;
+  /** The tools that best match a query, as one-line refs; `limit` defaults to 8. */
+  search?(query: string, options?: { limit?: number }, signal?: AbortSignal): Promise<unknown>;
+  /** Call one tool with JSON args; throws the tool's text on error. */
+  call(
+    server: string,
+    tool: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown>;
+}
 import type { McpClientManager } from "./mcp-client-manager.js";
 import {
   allToolsList,
@@ -102,6 +123,53 @@ export class McpCodeBridge implements McpBridge {
     const shown = (near.length ? near : all.slice(0, 5)).map((ref) => `${ref.slug}.${ref.name}`);
     return `no MCP tool named ${name}. Closest: ${shown.join(", ")}. Use mcp.search(query) to find others.`;
   }
+}
+
+const MCP_NOT_DISCOVERY = Symbol("mcp-not-discovery");
+
+/**
+ * list/allTools/search requests, or MCP_NOT_DISCOVERY when the request is a tool call.
+ * Synchronous on purpose: the bridge call must be entered in the same tick the cell starts,
+ * so a cancel landing right after execute() still finds the call's abort listener armed.
+ */
+function serveMcpDiscovery(
+  request: Record<string, unknown>,
+  mcp: McpBridge,
+  signal: AbortSignal | undefined,
+): Promise<unknown> | typeof MCP_NOT_DISCOVERY {
+  if (request.list === true) return mcp.list(signal);
+  if (request.allTools === true) {
+    if (!mcp.all)
+      throw new Error("mcp.allTools is unavailable here; use mcp.list() or mcp.search(query).");
+    return mcp.all(signal);
+  }
+  if (typeof request.search !== "string") return MCP_NOT_DISCOVERY;
+  if (!mcp.search) throw new Error("mcp.search is unavailable here; use mcp.list().");
+  const limit = typeof request.limit === "number" ? request.limit : undefined;
+  return mcp.search(request.search, limit === undefined ? {} : { limit }, signal);
+}
+
+/** One mcp.* call from a cell: list, or call one tool with JSON args and the call's signal. */
+export async function serveMcpCall(
+  request: Record<string, unknown>,
+  mcp: McpBridge | undefined,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (!mcp)
+    throw new Error(
+      "No MCP tools are connected to this session; there is nothing for mcp.* to call.",
+    );
+  const discovery = serveMcpDiscovery(request, mcp, signal);
+  if (discovery !== MCP_NOT_DISCOVERY) return discovery;
+  const server = String(request.server ?? "");
+  const tool = String(request.tool ?? "");
+  const args =
+    request.args && typeof request.args === "object" && !Array.isArray(request.args)
+      ? (request.args as Record<string, unknown>)
+      : {};
+  // Egress canary: a cookie or token never leaves for an outside MCP server.
+  assertNoSealedSecrets(args, `mcp.call ${server}.${tool}`);
+  return mcp.call(server, tool, args, signal);
 }
 
 /** A cancelled call is never retried; the timeout only bounds how long one reply may take. */

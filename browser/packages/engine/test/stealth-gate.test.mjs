@@ -57,16 +57,9 @@ test("at rest a page sees nothing of the agent", () => {
 test("the cursor never paints through the page's own world", async () => {
   const cursor = await source("browser/packages/engine/src/native-browser-cursor.ts");
   assert.doesNotMatch(cursor, /Runtime\.evaluate|world: "MAIN"/);
-  const worker = await source("apps/chrome-extension/src/orb/orb-worker.ts");
-  assert.doesNotMatch(worker, /world: "MAIN"/);
   const painter = await source("browser/packages/engine/src/cursor-page.ts");
   // Every event goes over the isolated-world bus, never the page's window.
   assert.doesNotMatch(painter, /(^|[^.\w])dispatchEvent\(|window\.(add|remove)EventListener\(/m);
-  for (const path of [
-    "apps/chrome-extension/src/orb/orb-overlay.ts",
-    "apps/chrome-extension/src/orb/cursor-controls.ts",
-  ])
-    assert.doesNotMatch(await source(path), /window\.(addEventListener|dispatchEvent)\(CURSOR_/);
 });
 
 test("tap names and sources carry nothing that names Graft", () => {

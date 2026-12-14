@@ -51,21 +51,13 @@ export async function startStandaloneCore(): Promise<void> {
     runtime = createProductionRuntime(directory);
     await runtime.ready;
     const activity = runtime.activity;
-    core = await startCoreTransport(
-      directory,
-      runtime.service,
-      runtime.browserControl,
-      runtime.threadCoordination,
-      runtime.attention,
-      activity,
-    );
+    core = await startCoreTransport(directory, runtime, activity);
     const origin = process.env.GRAFT_BROWSER_ORIGIN;
     if (origin)
       throw new Error(
         "Browser bootstrap requires the installed native supervisor; omit GRAFT_BROWSER_ORIGIN.",
       );
     process.stdout.write("Core ready. Native clients can discover it in the data directory.\n");
-    runtime.warm();
     keepalive = await startSessionKeepalive(directory, { fetch: sharedGuardedFetch() });
     await new Promise<void>((resolveStop) => {
       stopNow = resolveStop;

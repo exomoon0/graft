@@ -32,7 +32,6 @@ const say = (line) => process.stdout.write(line + "\n");
 const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
 const linux = process.platform === "linux";
-const summonShortcut = mac ? "Cmd+Shift+Space" : "Ctrl+Shift+Space";
 const pasteKey = mac ? "Cmd+V" : "Ctrl+V";
 
 if (!windows && !mac && !linux) {
@@ -98,7 +97,6 @@ for (let waited = 0; waited < waitMs; waited += 3000) {
   await new Promise((resolve) => setTimeout(resolve, 3000));
   if (await extensionConnected()) {
     say("Connected. You're done.");
-    if (!yes) await openFirstRun();
     process.exit(0);
   }
 }
@@ -191,14 +189,7 @@ function commandInstalled() {
 }
 
 function connectedMessage() {
-  return `Graft is connected. Open its Chat from the toolbar, or press ${summonShortcut} on any page.`;
-}
-
-/** Show the new user Graft's Chat as soon as the extension pairs, not chrome://extensions. */
-async function openFirstRun() {
-  const bridge = join(root, "browser", "apps", "bridge", "dist");
-  const { openFirstRunPage } = await import(pathToFileURL(join(bridge, "setup-extension.js")).href);
-  openFirstRunPage();
+  return "Graft is connected. The toolbar button shows its status and the approvals inbox link.";
 }
 
 /** The extension answers through the daemon only once it is loaded and connected. */

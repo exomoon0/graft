@@ -1,4 +1,3 @@
-import type { CoreAttention } from "./core-attention.js";
 import { watchSocketHealth } from "./socket-health.js";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -14,17 +13,10 @@ import {
   type NativeBootstrapResponse,
 } from "@graft/protocol";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
-import { ChatService } from "./chat-service.js";
-import { attachDevChatCommands } from "./dev-chat-connection.js";
-import { promptedChatId } from "./ui-browser-claim.js";
 import { GrantAuthority } from "./grant-authority.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
 import { attachNativeExecutor } from "./native-executor-messages.js";
-import { authorizeNativeUiScope } from "./native-ui-authz.js";
 import { BrowserControlService } from "./browser-control-service.js";
-import type { ThreadCoordinationService } from "./thread-coordination-service.js";
-import { createChromeFlagsProbe, type ChromeFlagsProbe } from "./chrome-flags-probe.js";
-import { setPermissionMode } from "@graft/pi-adapter";
 
 const MAX_BOOTSTRAP_BYTES = 16 * 1024;
 // Matches the browserkit bridge; the extension refuses messages over 24 MB itself.
@@ -37,18 +29,18 @@ export interface NativeTransport {
   inventories: BrowserInventoryRegistry;
 }
 
+/**
+ * The extension's executor socket: the slim extension's service worker is the only client (there
+ * are no UI pages to attach chat commands to any more), authenticated by a bootstrap grant from
+ * the native host supervisor.
+ */
 export async function startNativeTransport(
-  service: ChatService,
   extensionOrigin: string,
   browserControl = new BrowserControlService(),
-  threadCoordination?: ThreadCoordinationService,
-  attention?: CoreAttention,
-  chromeFlagsProbe: ChromeFlagsProbe = createChromeFlagsProbe(),
 ): Promise<NativeTransport> {
   const grants = new GrantAuthority(extensionOrigin);
   const inventories = new BrowserInventoryRegistry();
   browserControl.useInventories(inventories);
-  void chromeFlagsProbe.refresh();
   const server = new WebSocketServer({
     host: "127.0.0.1",
     port: 0,
@@ -73,15 +65,11 @@ export async function startNativeTransport(
     authenticateSocket(
       socket,
       request.headers.origin ?? "",
-      service,
       extensionOrigin,
       server,
       grants,
       inventories,
       browserControl,
-      threadCoordination,
-      attention,
-      chromeFlagsProbe,
     );
   });
   await once(server, "listening");
@@ -143,15 +131,11 @@ function handleBootstrapEnvelope(
 function authenticateSocket(
   socket: WebSocket,
   origin: string,
-  service: ChatService,
   extensionOrigin: string,
   server: WebSocketServer,
   grants: GrantAuthority,
   inventories: BrowserInventoryRegistry,
   browserControl: BrowserControlService,
-  threadCoordination?: ThreadCoordinationService,
-  attention?: CoreAttention,
-  chromeFlagsProbe?: ChromeFlagsProbe,
 ): void {
   const timeout = globalThis.setTimeout(() => rejectSocket(socket, "MALFORMED_HELLO"), 3_000);
   const onHello = (data: RawData, binary: boolean): void => {
@@ -163,47 +147,25 @@ function authenticateSocket(
     if (origin !== extensionOrigin) return rejectSocket(socket, "ORIGIN_NOT_ALLOWED");
     const check = grants.consume(origin, hello);
     if (!check.ok) return rejectSocket(socket, check.code);
-    // A page's permission choice is the user's, so the next chat's instructions follow it.
-    if (hello.role === "ui") setPermissionMode(hello.permissionMode);
+    // The slim extension connects one role only: its service worker as the executor. A hello
+    // for the retired UI role (an older extension's page) is refused rather than attached.
+    if (check.context.role !== "extension-executor") return rejectSocket(socket, "MALFORMED_HELLO");
 
-    const missingChromeFlags = hello.role === "ui" ? chromeFlagsProbe?.current() : undefined;
     const ready = AuthReplySchema.parse({
       kind: "auth.ready",
       protocolVersion: SUPPORTED_PROTOCOL_VERSION,
       role: hello.role,
       connectionId: randomUUID(),
-      ...(missingChromeFlags?.length ? { missingChromeFlags: [...missingChromeFlags] } : {}),
     });
     socket.send(JSON.stringify(ready));
-    if (check.context.role === "ui") {
-      attachDevChatCommands(
-        socket,
-        service,
-        (request) => {
-          const allowed = authorizeNativeUiScope(check.context, request);
-          // A prompt sent from a profile's own chat keeps that chat in that profile.
-          const chatId = allowed ? promptedChatId(request) : undefined;
-          if (chatId) browserControl.claimChat(chatId, check.context.clientInstanceId);
-          return allowed;
-        },
-        (chatId, target, url) => browserControl.attachContext(chatId, target, url),
-        threadCoordination,
-        undefined,
-        (chatId) => browserControl.claimChat(chatId, check.context.clientInstanceId),
-        chromeFlagsProbe,
-      );
-    } else {
-      attachNativeExecutor(
-        socket,
-        check.context,
-        service,
-        endpointFromServer(server),
-        grants,
-        inventories,
-        browserControl,
-        attention,
-      );
-    }
+    attachNativeExecutor(
+      socket,
+      check.context,
+      endpointFromServer(server),
+      grants,
+      inventories,
+      browserControl,
+    );
   };
   socket.on("message", onHello);
   socket.once("close", () => globalThis.clearTimeout(timeout));

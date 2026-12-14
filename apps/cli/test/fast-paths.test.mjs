@@ -65,7 +65,7 @@ test("the lean commands are the ones the full command line runs", async () => {
   const host = new DaemonHost();
   try {
     const full = graftCommands(host);
-    assert.deepEqual([...SITE_FAST_COMMANDS].sort(), ["call", "find", "status", "watch"]);
+    assert.deepEqual([...SITE_FAST_COMMANDS].sort(), ["call", "find", "status"]);
     for (const name of SITE_FAST_COMMANDS) {
       const lean = await siteFastCommand(name, host);
       const expected = full.find((command) => command.name === name);

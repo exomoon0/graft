@@ -1,4 +1,4 @@
-// The messages the Graft CLI uses: browser code, the default model, and the blocked-sites list.
+// The messages the Graft CLI uses: browser code and the blocked-sites list.
 // A fake extension executor answers them, so the daemon's side is checked without Chrome.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,30 +12,19 @@ import { SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
 import { openChatStore } from "@graft/store";
 import { startCoreTransport } from "../dist/core-transport.js";
 import { startNativeTransport } from "../dist/native-transport.js";
-import { CoreAttention } from "../dist/core-attention.js";
-import { ChatService } from "../dist/chat-service.js";
 import { BrowserControlService } from "../dist/browser-control-service.js";
-import { FakePiPort } from "./fake-pi-port.mjs";
 import { connectCore, until } from "./core-client-helper.mjs";
 
 const ORIGIN = "chrome-extension://npcdopokfkpfmepknhoecppgdgmkmihh";
 
-test("browser code, the model and the blocked-sites list answer over Core", async () => {
+test("browser code and the blocked-sites list answer over Core", async () => {
   const directory = await mkdtemp(join(tmpdir(), "graft-core-cli-"));
   const previousHome = process.env.BROWSERKIT_HOME;
   process.env.BROWSERKIT_HOME = join(directory, "browserkit");
   const store = openChatStore(directory);
-  const pi = new FakePiPort();
-  pi.completeTools = async () => ({
-    role: "assistant",
-    content: [{ type: "text", text: "done" }],
-    stopReason: "stop",
-  });
-  const service = new ChatService({ dataDirectory: directory, store, pi });
   const browser = new BrowserControlService();
-  const attention = new CoreAttention(directory, service);
-  const transport = await startCoreTransport(directory, service, browser, undefined, attention);
-  const native = await startNativeTransport(service, ORIGIN, browser, undefined, attention);
+  const transport = await startCoreTransport(directory, { browserControl: browser, store });
+  const native = await startNativeTransport(ORIGIN, browser);
   try {
     const executor = await connectExecutor(native);
     const core = await connectCore(directory, "cli");
@@ -49,16 +38,11 @@ test("browser code, the model and the blocked-sites list answer over Core", asyn
     assert.equal(blocked.pushed.action, "replace");
     assert.deepEqual(blocked.pushed.sites, ["bank.example"]);
 
-    const message = await modelReply(core);
-    assert.equal(message.content[0].text, "done");
-
     core.socket.terminate();
     executor.socket.terminate();
   } finally {
     await transport.close();
     await native.close();
-    await attention.close();
-    service.projects.close();
     store.close();
     if (previousHome === undefined) delete process.env.BROWSERKIT_HOME;
     else process.env.BROWSERKIT_HOME = previousHome;
@@ -153,19 +137,4 @@ async function blockedSites(executor, core) {
   const pushed = executor.history.find((item) => item.kind === "native.blocked-sites");
   await until(() => core.history.some((item) => item.requestId === requestId));
   return { ...core.history.find((item) => item.requestId === requestId), pushed };
-}
-
-async function modelReply(core) {
-  const requestId = randomUUID();
-  core.socket.send(
-    JSON.stringify({
-      kind: "core.model.complete",
-      requestId,
-      systemPrompt: "Name things.",
-      messages: [{ role: "user", content: "hi" }],
-      tools: [{ name: "set_names", parameters: { type: "object" } }],
-    }),
-  );
-  await until(() => core.history.some((item) => item.requestId === requestId));
-  return core.history.find((item) => item.requestId === requestId).message;
 }

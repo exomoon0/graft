@@ -51,13 +51,7 @@ test(
       listRoutines: () => routines,
       updateRoutineRun: () => undefined,
     };
-    const chats = {
-      getChat: () => ({ status: "ready" }),
-      beginRoutineRun: () => undefined,
-      endRoutineRun: () => undefined,
-      withSession: async () => undefined,
-    };
-    const scheduler = new RoutineScheduler(store, chats, browser);
+    const scheduler = new RoutineScheduler(store, browser);
     const startedAt = Date.now();
     try {
       await scheduler.start();

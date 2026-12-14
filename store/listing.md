@@ -10,7 +10,7 @@ Graft
 
 ## Summary
 
-Ask Graft to do things in your own Chrome, with your tabs and logins, and watch every step it takes.
+Browser control in your own Chrome for your coding agent: your tabs, your logins, every step visible.
 
 ## Category
 
@@ -18,9 +18,10 @@ Developer Tools
 
 ## Description
 
-Graft lets an AI model you choose do real work in your own Chrome: your tabs, your logins, your
-sites. You ask in the side panel, and a visible cursor shows every click, scroll and keystroke as
-it happens. You can stop it at any time.
+Graft gives the coding agent you already use a browser in your own Chrome: your tabs, your
+logins, your sites. You talk to your agent as usual; it drives Chrome through Graft, and a subtle
+cursor shows every click, scroll and keystroke as it happens. A tab that needs you pauses for a
+hand-off you approve from the approvals inbox.
 
 What Graft can do:
 
@@ -30,40 +31,35 @@ What Graft can do:
   repeat tasks are fast and reliable.
 - Boosts: small scripts you approve that add a feature or fix to a site you use. They come with
   Graft or you write them yourself, and they run only after you turn them on.
-- Side panel and cursor: chat with Graft beside the page and watch the cursor do the work.
-  Press Alt+Shift+Space to ask about the page you are on.
-- You stay in control: you pick the AI provider and connect your own account. Graft runs on your
-  computer, has no server and no tracking, and asks before using extra permissions.
+- Cursor and popup: watch the cursor do the work; the toolbar popup shows the connection, the
+  tab count and a link to the approvals inbox.
+- You stay in control: Graft has no account or model of its own — your agent brings both. Graft
+  runs on your computer, has no server and no tracking, and asks before using extra permissions.
 
 Graft needs its free companion program on your computer. Setup steps:
 https://github.com/gillasg/graft
 
 ## Single purpose
 
-Graft lets the user have an AI model of their choice carry out tasks in their own Chrome browser,
-with every step visible and under their control.
+Graft lets the user's coding agent carry out tasks in their own Chrome browser with their own
+logins, with every step visible and under their control.
 
 ## Permission justifications
 
 ### `nativeMessaging`
 
-Graft's extension talks to the Graft program on the user's own computer, which runs the AI
-model the user chose. Every task goes through this local link. Nothing goes to a Graft server;
-there is none.
+Graft's extension talks to the Graft program on the user's own computer, which drives the
+browser for the user's agent. Every task goes through this local link. Nothing goes to a Graft
+server; there is none.
 
 ### `storage`
 
-Saves chats, settings and the state of running tasks on the user's computer, so they survive a
-browser restart.
+Saves settings, link state and the state of running tasks on the user's computer, so they survive
+a browser restart.
 
 ### `tabs`
 
-Opens, reads, moves and closes the tabs a task works in, and shows the user which tabs belong to
-which chat.
-
-### `sidePanel`
-
-The Graft chat lives in Chrome's side panel, next to the page being worked on.
+Opens, reads, moves and closes the tabs a task works in, and counts the open tabs for the popup.
 
 ### `debugger`
 
@@ -103,7 +99,7 @@ code.
 
 ### `tabGroups`
 
-Puts each chat's tabs in their own tab group, so the user can see which tabs a task is using.
+Puts a task's tabs in the shared Graft tab group, so the user can see which tabs it is using.
 
 ### `alarms`
 
@@ -166,10 +162,10 @@ on. It acts only on tabs a task is using.
 
 Same reason as above, for secure sites: the user decides which sites a task visits.
 
-## Content script and web-accessible resource
+## Content scripts
 
-`orb-content.js` runs on pages to draw the small "Ask Graft" bubble (Alt+Shift+Space). `orb.html`
-is the bubble's frame and loads only from the extension, using a dynamic URL.
+There are none in the manifest. The notification relay scripts the worker injects into pages
+only observe web notifications the user opted into sharing, and report them locally.
 
 ## Remote code
 
@@ -199,8 +195,9 @@ Certify all three statements:
       purpose.
 - [x] I do not use or transfer user data to determine creditworthiness or for lending purposes.
 
-Note for the "approved use cases" field: page content goes only to the AI provider the user picks
-and connects, directly from their computer, to carry out the task they asked for.
+Note for the "approved use cases" field: Graft itself sends nothing anywhere. Page content goes
+only to the user's own agent (and its model provider, as the user configured that agent), to
+carry out the task they asked for.
 
 ## Privacy policy URL
 

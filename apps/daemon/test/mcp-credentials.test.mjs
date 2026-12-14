@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseCredentialBindings, resolveCredentials } from "../dist/mcp-credentials.js";
 import { parseCapability } from "../dist/capability-parsing.js";
-import { mapMcpCapabilityToPi } from "../dist/mcp-registry-mapping.js";
 
 test("env:<VAR> stays a bearer token; header:<Name>=env:<VAR> sends that header", () => {
   const env = { TOKEN: "t1", MY_API_KEY: "k1", ORG: "o1" };
@@ -33,7 +32,7 @@ test("malformed header names and missing variables are refused clearly", () => {
   );
 });
 
-test("the registry accepts header references and Pi mapping keeps them as references", () => {
+test("the registry accepts header references", () => {
   const capability = parseCapability({
     id: "cap_api",
     kind: "mcp",
@@ -44,9 +43,6 @@ test("the registry accepts header references and Pi mapping keeps them as refere
     relatedSkillIds: [],
     transport: "streamable-http",
     endpoint: "https://example.com/mcp",
-  });
-  assert.deepEqual(mapMcpCapabilityToPi(capability, "/tmp").config.headers, {
-    "x-api-key": "$" + "{MY_API_KEY}",
   });
   assert.throws(
     () => parseCapability({ ...capability, credentialReference: "header:bad name=env:X" }),

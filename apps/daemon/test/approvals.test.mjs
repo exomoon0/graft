@@ -12,10 +12,7 @@ import { installAttention } from "../dist/attention-runtime.js";
 import { approvalRows, startApprovalsServer } from "../dist/approvals.js";
 import { approvalsHtml } from "../dist/approvals-html.js";
 import { BrowserControlService } from "../dist/browser-control-service.js";
-import { ChatService } from "../dist/chat-service.js";
-import { CoreAttention } from "../dist/core-attention.js";
 import { startCoreTransport } from "../dist/core-transport.js";
-import { FakePiPort } from "./fake-pi-port.mjs";
 
 const browser = "6a1d6f0e-1b2c-4d5e-8f90-112233445566";
 const STARTED = 1_700_000_000_000;
@@ -304,13 +301,9 @@ test("actions need the token, a JSON body and a same-site origin; unknown ids ar
   }
 });
 
-test("the page takes its colours, type and spacing from the shared token file", async () => {
-  const tokens = await readFile(
-    new URL("../../../packages/ui/src/tokens.css", import.meta.url),
-    "utf8",
-  );
+test("the page carries its colours, type and spacing from the graft tokens", async () => {
   const html = approvalsHtml();
-  // The dark-material values the page uses, each spelled in tokens.css's final blocks.
+  // The dark-material token values the page carries inline.
   const shared = [
     ["--graft-s-1", "4px"],
     ["--graft-s-2", "8px"],
@@ -340,7 +333,6 @@ test("the page takes its colours, type and spacing from the shared token file", 
     ["--hair", "1px"],
   ];
   for (const [name, value] of shared) {
-    assert.ok(tokens.includes(`${name}: ${value}`), `${name}: ${value} is in tokens.css`);
     assert.ok(html.includes(`${name}: ${value}`), `${name}: ${value} is on the page`);
   }
   // The hand-off surfaces' rules: ochre text only, hairline borders, pill buttons.
@@ -359,8 +351,6 @@ test("the page takes its colours, type and spacing from the shared token file", 
 test("the core transport starts the inbox beside the connection file and closes it", async () => {
   const directory = await mkdtemp(join(tmpdir(), "approvals-transport-"));
   const store = openChatStore(directory);
-  const service = new ChatService({ dataDirectory: directory, store, pi: new FakePiPort() });
-  const attention = new CoreAttention(directory, service);
   const runtime = installAttention({
     directory,
     browser: {
@@ -371,14 +361,11 @@ test("the core transport starts the inbox beside the connection file and closes 
     queue: { add: () => undefined },
     log: () => undefined,
   });
-  attention.waiting = runtime;
-  const transport = await startCoreTransport(
-    directory,
-    service,
-    new BrowserControlService(),
-    undefined,
-    attention,
-  );
+  const transport = await startCoreTransport(directory, {
+    browserControl: new BrowserControlService(),
+    waiting: runtime,
+    store,
+  });
   try {
     assert.ok(transport.approvalsUrl, "the transport reports the inbox link");
     const saved = JSON.parse(await readFile(join(directory, "approvals-connection.json"), "utf8"));
@@ -393,8 +380,6 @@ test("the core transport starts the inbox beside the connection file and closes 
   } finally {
     await transport.close();
     runtime.close();
-    await attention.close();
-    service.projects.close();
     store.close();
     await rm(directory, { recursive: true, force: true });
   }

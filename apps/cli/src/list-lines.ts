@@ -33,29 +33,3 @@ export function failingLine(routine: FailingRoutine): string {
   const error = routine.lastRun.error ? `: ${routine.lastRun.error.slice(0, 160)}` : "";
   return `${routine.routineId} · automation "${routine.title}" ${routine.lastRun.state}${error} · ${routine.lastRun.at} · graft automation run ${routine.routineId}`;
 }
-
-export interface ListedChat {
-  chatId: string;
-  title: string;
-  origin?: string;
-  status?: string;
-  running?: boolean;
-  waiting?: { message: string };
-}
-
-/** A chat with a run in flight reads "running" (or "waiting" on a hand-off), never "ready". */
-export function withLiveStatus(chat: ListedChat): ListedChat {
-  if (chat.waiting) return { ...chat, status: "waiting" };
-  if (chat.running) return { ...chat, status: "running" };
-  return chat;
-}
-
-export function chatLine(chat: ListedChat): string {
-  const live =
-    chat.status === "waiting"
-      ? `  [waiting on you: ${chat.waiting?.message || "hand-off"}]`
-      : chat.status === "running"
-        ? "  [running]"
-        : "";
-  return `${chat.chatId}  ${chat.origin ?? "unknown"}  ${chat.title}${live}`;
-}

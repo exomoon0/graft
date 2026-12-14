@@ -3,11 +3,7 @@ import { PERMISSION_MODE_KEY } from "@graft/protocol";
 import { authenticate } from "@browserkit/engine/native-authenticate";
 import { configureEngine } from "@browserkit/engine/engine-config";
 import { registerSetting } from "@browserkit/engine/native-browser-settings";
-import { presentBrowserTask } from "@browserkit/engine/native-browser-layout";
 import { installBoosts } from "@browserkit/engine/native-browser-boosts";
-import { setPreviewVisible } from "@browserkit/engine/native-browser-preview";
-import { installManageOnFirstRun } from "./manage-tab.js";
-import { installSiteFacts } from "./site-facts-worker.js";
 import { installEngineListeners } from "@browserkit/engine/native-engine-install";
 import {
   AGENT_IN_FRONT_KEY,
@@ -18,12 +14,7 @@ import {
   readAgentFlag,
 } from "./agent-tab-view.js";
 import { backgroundModeFromStored } from "@browserkit/engine/native-browser-focus";
-import { handleOpenChatMessage } from "./native-worker-open-chat.js";
 import { installWebNotifications } from "./page-tools/web-notifications-worker.js";
-import { installPageTools } from "./page-tools/page-tools-worker.js";
-import { installOrb } from "./orb/orb-worker.js";
-import { installSiteAnswers } from "./orb/orb-site.js";
-import { installBrowseLearning } from "./browse-learning.js";
 import { handleSettingsMessage } from "./native-worker-settings.js";
 import { handleBlockedSitesMessage } from "./native-worker-blocked-sites.js";
 import { handlePasswordSavingMessage } from "./native-worker-password-saving.js";
@@ -35,10 +26,7 @@ import {
   scheduleExecutorReconnect,
   startExecutorHeartbeat,
 } from "@browserkit/engine/native-executor-lifecycle";
-import { handleContextPicker } from "./context-picker-handler.js";
 import { withConnectionTimeout } from "./connection-timeout.js";
-import { captureCurrentPage, claimBrowserContextSubmit } from "./browser-context-capture.js";
-import { installCoreAttentionBridge, handleCoreAttentionMessage } from "./core-attention-bridge.js";
 import { installBrowserPopupGuard } from "@browserkit/engine/native-browser-popup";
 import {
   BrowserExecutorHeartbeatReplySchema,
@@ -46,17 +34,8 @@ import {
   BrowserInventoryReplySchema,
   NativeBootstrapRequestSchema,
   NativeBootstrapResponseSchema,
-  PageGrantIssueRequestSchema,
-  PageGrantIssueResponseSchema,
   SUPPORTED_PROTOCOL_VERSION,
-  type PageGrantIssueResponse,
-  type PageGrantScope,
 } from "@graft/protocol";
-import {
-  NativeExtensionRequestSchema,
-  NativeOpenChatResponseSchema,
-  NativePageGrantResponseSchema,
-} from "./native-extension-message.js";
 import { synchronizeBrowserInventory } from "@browserkit/engine/native-inventory-client";
 import { handleBrowserExecutorMessage } from "@browserkit/engine/native-browser-executor";
 import {
@@ -68,30 +47,16 @@ import { clearAgentCursors } from "@browserkit/engine/native-browser-cursor";
 import {
   getBrowserIdentity,
   hostErrorCode,
-  nativeErrorCode,
-  sameScope,
   type BrowserIdentity,
 } from "@browserkit/engine/native-worker-identity";
-import {
-  isOpenChatSender,
-  isPageScopeAllowed,
-  openNativeChat,
-  takeNativeInitialSubmit,
-} from "./native-worker-tabs.js";
 import { extensionBuild } from "./extension-build.js";
 import { mayReloadForBuild, noteWorkerStart, type ReloadStorage } from "./self-reload.js";
 import { reportLink } from "./link-state.js";
 
 const NATIVE_HOST = "com.graft.native_host";
-const GRANT_WAIT_MS = 5000;
-interface PendingGrant {
-  resolve(response: PageGrantIssueResponse | undefined): void;
-  timer: number;
-}
 interface ExecutorConnection extends BrowserIdentity {
   endpoint: string;
   socket: WebSocket;
-  pending: Map<string, PendingGrant>;
   heartbeatTimer?: number;
   inventoryReady?: Promise<void>;
 }
@@ -104,11 +69,11 @@ const startupFailures: string[] = [];
 
 configureEngine({
   controllingTitle: (chatId) => "Graft is controlling this tab · " + chatId,
-  idleTitle: "Open Graft Chat",
+  idleTitle: "Graft",
   notificationIcon: "completion-icon.png",
   // The shared group is simply "Graft"; a chat's own group carries its title.
   tabGroupTitle: (owner, title) => (owner.startsWith("shared") ? "Graft" : (title ?? "Graft")),
-  // Chats live in the side panel: the agent's tabs show as live thumbnails, never split screen.
+  // Agent tabs show as live thumbnails, never split screen (there is no chat page any more).
   agentView: () => Promise.resolve("thumbnails"),
   agentInFront: () => readAgentFlag(AGENT_IN_FRONT_KEY),
   // Default-on, unlike the flags above: an untouched profile is in background mode.
@@ -163,26 +128,6 @@ chrome.runtime.onMessage.addListener((request: { kind?: unknown } | null, sender
   if (request?.kind !== "graft.native.health" || sender.id !== chrome.runtime.id) return;
   reply({ startupFailures });
 });
-// A preview card that scrolled out of view asks its tab's capture loop to pause.
-chrome.runtime.onMessage.addListener((request: unknown, sender) => {
-  const message = request as {
-    kind?: unknown;
-    chatId?: unknown;
-    tabId?: unknown;
-    visible?: unknown;
-  } | null;
-  if (message?.kind !== "graft.browser.preview.visible" || sender.id !== chrome.runtime.id) return;
-  if (typeof message.chatId !== "string" || !Number.isSafeInteger(message.tabId)) return;
-  setPreviewVisible(message.chatId, message.tabId as number, message.visible !== false);
-});
-// A clicked thumbnail on a Chat page opens that agent tab in Split View beside the Chat.
-chrome.runtime.onMessage.addListener((request: unknown, sender) => {
-  const message = request as { kind?: unknown; chatId?: unknown; tabId?: unknown } | null;
-  if (message?.kind !== "graft.browser.expand" || sender.id !== chrome.runtime.id) return;
-  if (!sender.url?.startsWith(chrome.runtime.getURL("chat.html"))) return;
-  if (typeof message.chatId !== "string" || !Number.isSafeInteger(message.tabId)) return;
-  void presentBrowserTask(message.chatId, message.tabId as number, true);
-});
 attempt("engine listeners", installEngineListeners);
 attempt(
   "session storage",
@@ -196,18 +141,7 @@ attempt("boosts", () =>
     siteMapper: (site, operation, params) => askCore("siteMapper", { site, operation, params }),
   }),
 );
-attempt(
-  "side panel",
-  () =>
-    void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined),
-);
-attempt("orb", () => installOrb());
-attempt("page tools", () => installPageTools(() => ensureInventoryExecutor()));
 attempt("notification events", () => installWebNotifications());
-attempt("site answers", () => installSiteAnswers());
-attempt("browse learning", () => installBrowseLearning());
-attempt("manage tab", () => installManageOnFirstRun());
-attempt("site facts", () => installSiteFacts());
 attempt("native startup", () =>
   installNativeStartup(ensureExecutor, () => {
     reportLink("reconnecting", "connect failed");
@@ -224,108 +158,61 @@ function attempt(name: string, install: () => void): void {
   }
 }
 
+/**
+ * The toolbar popup: are we connected, how many tabs are open, and the approvals inbox link.
+ * The popup never talks to the daemon itself; the worker asks over the executor socket.
+ */
 function handleRuntimeMessage(
   candidate: unknown,
   sender: chrome.runtime.MessageSender,
   sendResponse: (response?: unknown) => void,
 ): boolean | void {
-  if (handleContextPicker(candidate, sender, sendResponse, () => ensureInventoryExecutor()))
-    return true;
-  const request = NativeExtensionRequestSchema.safeParse(candidate);
-  if (!request.success || sender.id !== chrome.runtime.id) return;
-  if (request.data.kind === "graft.native.current-page") {
-    if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return;
-    void captureCurrentPage(() => ensureInventoryExecutor()).then(sendResponse, () =>
-      sendResponse(null),
-    );
-    return true;
-  }
-  if (request.data.kind === "graft.native.page-grant") {
-    void getPageGrant(sender, request.data.pageInstanceId, request.data.scope).then(
-      sendResponse,
-      (error: unknown) =>
-        sendResponse(
-          NativePageGrantResponseSchema.parse({ ok: false, code: nativeErrorCode(error) }),
-        ),
-    );
-    return true;
-  }
-  if (request.data.kind === "graft.native.take-initial-submit") {
-    void takeNativeInitialSubmit(sender, request.data.chatId).then(sendResponse);
-    return true;
-  }
-  if (request.data.kind === "graft.native.claim-browser-context-submit") {
-    void claimBrowserContextSubmit(sender, request.data.chatId, request.data.invocationId).then(
-      sendResponse,
-    );
-    return true;
-  }
-  if (request.data.kind !== "graft.native.open-chat" || !isOpenChatSender(sender)) return;
-  void openNativeChat(sender, request.data)
-    .then(sendResponse)
-    .catch(() =>
-      sendResponse(NativeOpenChatResponseSchema.parse({ ok: false, code: "TAB_OPEN_FAILED" })),
-    );
+  const request = candidate as { kind?: unknown } | null;
+  if (request?.kind !== "graft.popup.status" || sender.id !== chrome.runtime.id) return;
+  void popupStatus().then(sendResponse, () =>
+    sendResponse({ connected: false, tabs: 0, approvalsUrl: null }),
+  );
   return true;
 }
 
-async function getPageGrant(
-  sender: chrome.runtime.MessageSender,
-  pageInstanceId: string,
-  scope: PageGrantScope,
-): Promise<unknown> {
-  if (!isPageScopeAllowed(sender, scope))
-    return NativePageGrantResponseSchema.parse({ ok: false, code: "INVALID_SENDER" });
-  const connection = await ensureExecutor().catch((error: unknown) => ({
-    error: nativeErrorCode(error),
-  }));
-  if ("error" in connection)
-    return NativePageGrantResponseSchema.parse({ ok: false, code: connection.error });
+async function popupStatus(): Promise<{
+  connected: boolean;
+  tabs: number;
+  approvalsUrl: string | null;
+}> {
+  const tabs = (await chrome.tabs.query({}).catch(() => [])).length;
+  const connection = await ensureExecutor().catch(() => undefined);
+  if (!connection || connection.socket.readyState !== WebSocket.OPEN)
+    return { connected: false, tabs, approvalsUrl: null };
+  return { connected: true, tabs, approvalsUrl: await askApprovalsUrl(connection) };
+}
 
+const approvalsWaiters = new Map<string, (url: string | null) => void>();
+
+function askApprovalsUrl(connection: ExecutorConnection): Promise<string | null> {
   const requestId = crypto.randomUUID();
-  const pending = waitForPageGrant(connection, requestId);
-  connection.socket.send(
-    JSON.stringify(
-      PageGrantIssueRequestSchema.parse({
-        kind: "grant.page.issue",
-        requestId,
-        pageInstanceId,
-        scope,
-      }),
-    ),
-  );
-  const response = await pending;
-  if (!response || !response.ok)
-    return NativePageGrantResponseSchema.parse({
-      ok: false,
-      code: response && !response.ok ? response.code : "CONNECTION_TIMEOUT",
+  return new Promise((resolve) => {
+    const timer = globalThis.setTimeout(() => {
+      approvalsWaiters.delete(requestId);
+      resolve(null);
+    }, 3_000);
+    approvalsWaiters.set(requestId, (url) => {
+      globalThis.clearTimeout(timer);
+      resolve(url);
     });
-  if (response.pageInstanceId !== pageInstanceId || !sameScope(response.scope, scope))
-    return NativePageGrantResponseSchema.parse({ ok: false, code: "BOOTSTRAP_UNAVAILABLE" });
-  return NativePageGrantResponseSchema.parse({
-    ok: true,
-    endpoint: response.endpoint,
-    connectionGrant: response.connectionGrant,
-    expiresAt: response.expiresAt,
-    protocolVersion: response.protocolVersion,
-    clientInstanceId: response.clientInstanceId,
-    browserRunId: response.browserRunId,
-    pageInstanceId: response.pageInstanceId,
-    scope: response.scope,
+    connection.socket.send(JSON.stringify({ kind: "graft.popup.approvals", requestId }));
   });
 }
 
-function waitForPageGrant(
-  connection: ExecutorConnection,
-  requestId: string,
-): Promise<PageGrantIssueResponse | undefined> {
-  return new Promise((resolve) => {
-    const timer = globalThis.setTimeout(() => {
-      connection.pending.delete(requestId);
-      resolve(undefined);
-    }, GRANT_WAIT_MS);
-    connection.pending.set(requestId, { resolve, timer });
-  });
+function handlePopupApprovalsResult(candidate: unknown): boolean {
+  const reply = candidate as { kind?: unknown; requestId?: unknown; url?: unknown } | null;
+  if (reply?.kind !== "graft.popup.approvals.result" || typeof reply.requestId !== "string")
+    return false;
+  const resolve = approvalsWaiters.get(reply.requestId);
+  if (!resolve) return true;
+  approvalsWaiters.delete(reply.requestId);
+  resolve(typeof reply.url === "string" ? reply.url : null);
+  return true;
 }
 
 listenToCompanions(async () => (await ensureExecutor()).socket);
@@ -338,12 +225,6 @@ async function ensureExecutor(): Promise<ExecutorConnection> {
     connecting = undefined;
   });
   return connecting;
-}
-
-async function ensureInventoryExecutor(): Promise<ExecutorConnection> {
-  const connection = await ensureExecutor();
-  await connection.inventoryReady;
-  return connection;
 }
 
 async function connectExecutor(): Promise<ExecutorConnection> {
@@ -370,7 +251,6 @@ async function connectExecutor(): Promise<ExecutorConnection> {
     ...identity,
     endpoint: native.endpoint,
     socket,
-    pending: new Map(),
   };
   socket.addEventListener("message", (event) => handleExecutorMessage(connection, event.data));
   socket.addEventListener("close", (event) => dropExecutor(connection, event), { once: true });
@@ -380,9 +260,6 @@ async function connectExecutor(): Promise<ExecutorConnection> {
   if (linkDownTimer !== undefined) globalThis.clearTimeout(linkDownTimer);
   linkDownTimer = undefined;
   reportLink("up", "connected");
-  installCoreAttentionBridge((request) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(request));
-  });
   connection.heartbeatTimer = startExecutorHeartbeat(socket, identity, extensionBuild);
   connection.inventoryReady = synchronizeBrowserInventory(socket, identity).then(() =>
     installBrowserPopupGuard(socket),
@@ -422,13 +299,9 @@ async function sendNativeBootstrap(identity: BrowserIdentity) {
   return parsed.data;
 }
 
-/** Messages core sends on its own: attention, companion results, chats to open. */
-function handleCoreMessage(candidate: unknown, socket: WebSocket): boolean {
-  return (
-    handleCoreAttentionMessage(candidate) ||
-    handleCompanionResult(candidate) ||
-    handleOpenChatMessage(candidate, socket)
-  );
+/** Messages core sends on its own: companion results and the popup's approvals answer. */
+function handleCoreMessage(candidate: unknown): boolean {
+  return handlePopupApprovalsResult(candidate) || handleCompanionResult(candidate);
 }
 
 /** Settings the daemon or CLI sets: agent flags, blocked sites, Chrome's own password saving. */
@@ -494,23 +367,14 @@ function handleExecutorMessage(connection: ExecutorConnection, data: unknown): v
     return;
   }
   ackBrowserCodeRun(connection.socket, candidate);
-  if (handleCoreMessage(candidate, connection.socket)) return;
+  if (handleCoreMessage(candidate)) return;
   if (handleNativeSettings(candidate, connection.socket)) return;
   if (handleHeartbeatMessage(connection, candidate)) return;
   if (BrowserInventoryReplySchema.safeParse(candidate).success) return;
   if (handleBrowserCodeMessage(connection, connection.socket, candidate)) return;
   resetReleasedRealm(candidate);
   if (handleBrowserExecutorMessage(connection, connection.socket, candidate)) return;
-  const response = PageGrantIssueResponseSchema.safeParse(candidate);
-  if (!response.success) {
-    connection.socket.close(4003, "Unsupported daemon response");
-    return;
-  }
-  const pending = connection.pending.get(response.data.requestId);
-  if (!pending) return;
-  connection.pending.delete(response.data.requestId);
-  globalThis.clearTimeout(pending.timer);
-  pending.resolve(response.data);
+  connection.socket.close(4003, "Unsupported daemon response");
 }
 
 function dropExecutor(connection: ExecutorConnection, event?: CloseEvent): void {
@@ -534,10 +398,9 @@ function dropExecutor(connection: ExecutorConnection, event?: CloseEvent): void 
     }, 45_000);
     scheduleExecutorReconnect(ensureExecutor);
   }
-  for (const [requestId, pending] of connection.pending) {
-    globalThis.clearTimeout(pending.timer);
-    pending.resolve(undefined);
-    connection.pending.delete(requestId);
+  for (const [requestId, resolve] of approvalsWaiters) {
+    approvalsWaiters.delete(requestId);
+    resolve(null);
   }
 }
 

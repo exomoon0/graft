@@ -3,14 +3,8 @@
   "compilerOptions": {
     "composite": true,
     "noEmit": true,
-    "jsx": "react-jsx",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["chrome"]
   },
-  "references": [
-    {
-      "path": "../../packages/ui"
-    }
-  ],
   "include": ["src/**/*.ts", "src/**/*.tsx"]
 }

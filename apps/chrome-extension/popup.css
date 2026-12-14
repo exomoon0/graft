@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  min-width: 180px;
+  background: Canvas;
+  color: CanvasText;
+  font:
+    13px system-ui,
+    sans-serif;
+}
+
+main {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+#status {
+  margin: 0;
+}
+
+button {
+  padding: 6px 10px;
+  border: 1px solid ButtonBorder;
+  border-radius: 6px;
+  background: ButtonFace;
+  color: ButtonText;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}

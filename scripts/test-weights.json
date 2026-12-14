@@ -1,12 +1,8 @@
 {
-  "apps/chrome-extension/test/answer-offer-learning.test.mjs": 2.2,
-  "apps/chrome-extension/test/home-model-accounts.test.mjs": 3.1,
-  "apps/chrome-extension/test/orb-session-reconnect.test.mjs": 4.4,
   "apps/cli/test/catalog-mcp.test.mjs": 1.2,
   "apps/cli/test/cli-fast-exit.test.mjs": 6.3,
   "apps/cli/test/cli.test.mjs": 7.7,
   "apps/cli/test/commands.test.mjs": 21.3,
-  "apps/cli/test/converse.test.mjs": 1,
   "apps/cli/test/fast-paths.test.mjs": 7.6,
   "apps/cli/test/mcp-code-mode.test.mjs": 2.6,
   "apps/cli/test/mcp-events-tap.test.mjs": 1.9,
@@ -21,13 +17,8 @@
   "apps/daemon/test/cli-mcp-bridge.test.mjs": 1,
   "apps/daemon/test/live-watchers.test.mjs": 2.1,
   "apps/daemon/test/stall-watch.test.mjs": 5.6,
-  "apps/daemon/test/thread-coordination-service.test.mjs": 1.6,
   "apps/native-host/test/node-health.test.mjs": 1.8,
   "apps/native-host/test/node-supervisor-contract.test.mjs": 8.4,
-  "packages/pi-adapter/test/agent-surface.test.mjs": 2.3,
-  "packages/pi-adapter/test/live-models.test.mjs": 1,
-  "packages/pi-adapter/test/session-recovery.test.mjs": 1.9,
-  "packages/pi-adapter/test/thread-coordination.test.mjs": 1.6,
   "scripts/mac-soak/comprehensive.test.mjs": 17.7,
   "scripts/mac-soak/mac-soak.test.mjs": 1.7
 }

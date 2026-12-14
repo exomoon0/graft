@@ -15,7 +15,6 @@ const UPDATE =
 const RELOAD = "Reload the Graft extension in chrome://extensions.";
 const OPEN_EXTENSION =
   "Run `graft setup --again`, then restart Chrome with the Graft extension loaded (in chrome://extensions: turn on Developer mode, click Load unpacked and choose Graft's folder).";
-const MODEL_FIX = "Sign in to a model from Graft's Models page.";
 const TASK_FIX =
   process.platform === "win32"
     ? "Reinstall the Graft login task (Graft-Core-Login) so the daemon starts at logon."
@@ -47,7 +46,6 @@ export type CheckName =
   | "protocol"
   | "extension"
   | "flags"
-  | "model"
   | "supervisor"
   | "data"
   // `graft doctor --stealth` reports these three, one line each, with the exact fix.
@@ -99,13 +97,10 @@ export interface DoctorFixActionLike {
 export interface DoctorFacts {
   daemon: HealthView | undefined;
   chromeCommandLines: string[];
-  modelSignedIn: boolean;
   loginTask: boolean;
   dirs: DataDir[];
   /** The OS the relaunch command is written for; defaults to this one. */
   platform?: NodeJS.Platform;
-  /** Graft uses the calling agent's model through MCP instead of a signed-in model. */
-  mcpUsesClientModel?: boolean;
   /** Set when the daemon is down and the supervisor remembered why the last start failed. */
   startError?: string;
 }
@@ -116,11 +111,6 @@ export function doctorChecks(facts: DoctorFacts): Check[] {
     protocolCheck(facts.daemon),
     extensionCheck(facts.daemon),
     flagsCheck(facts.chromeCommandLines, facts.platform ?? process.platform),
-    facts.mcpUsesClientModel
-      ? line("model", "ok", "Graft uses your agent's model through MCP.", MODEL_FIX)
-      : facts.modelSignedIn
-        ? line("model", "ok", "A model account is signed in.", MODEL_FIX)
-        : line("model", "fail", "No model account is signed in.", MODEL_FIX),
     facts.loginTask
       ? line("supervisor", "ok", `${SUPERVISOR_NAME} is running.`, TASK_FIX)
       : line("supervisor", "fail", `${SUPERVISOR_NAME} is not running.`, TASK_FIX),

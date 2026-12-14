@@ -1,8 +1,9 @@
 import { createInterface } from "node:readline/promises";
 import type { FlagResult } from "./chrome-flags.js";
 
-// Three opt-in questions at the end of `graft setup`. They only run on a terminal without --yes, so
-// CI and scripted installs never wait on input.
+// Two opt-in questions at the end of `graft setup`. They only run on a terminal without --yes, so
+// CI and scripted installs never wait on input. There is no model sign-in any more: Graft needs
+// no API key or model configuration to run.
 
 export interface PromptDeps {
   interactive: boolean;
@@ -12,8 +13,6 @@ export interface PromptDeps {
   /** Ids of coding agents with a config on this machine. */
   detectAgents: () => Promise<string[]>;
   connectAgents: () => Promise<void>;
-  connectedModels: () => Promise<number | undefined>;
-  login: () => Promise<number>;
 }
 
 /** Empty answers take the default; anything starting with y means yes. */
@@ -49,11 +48,6 @@ export async function setupPrompts(deps: PromptDeps): Promise<string[]> {
     ))
   )
     await deps.connectAgents();
-  const models = await deps.connectedModels().catch(() => undefined);
-  if (models === 0) {
-    if (await question("Sign in to an AI model now?", true)) await deps.login();
-    else deps.say("Later: connect an AI model with `graft login`.");
-  }
   return asked;
 }
 

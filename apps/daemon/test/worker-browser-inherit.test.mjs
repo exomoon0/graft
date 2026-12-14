@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import { BrowserInventoryFullSchema } from "@graft/protocol";
-import { graftBridge, inChat, sessionChatId } from "@graft/pi-adapter";
+import { graftBridge, inChat, sessionChatId } from "../dist/site-browser.js";
 import { WebSocket, WebSocketServer } from "ws";
 import { BrowserControlService } from "../dist/browser-control-service.js";
 import { BrowserInventoryRegistry } from "../dist/browser-inventory-registry.js";

@@ -14,13 +14,14 @@ export function doctorCommand(host: DaemonHost): Command {
     help: `Usage: graft doctor [--json] [--stealth] [--fix] [--dry-run]
 
 Checks the daemon health ping, protocol versions, the extension and engine, a normal Chrome
-launch (extra Chrome flags are optional), a signed-in model, the login task, and that data
-folders are writable. Each line is ok or fail with the one fix. --json prints the same checks.
+launch (extra Chrome flags are optional), the login task, and that data folders are writable.
+Graft needs no model configuration: outside agents bring their own. Each line is ok or fail with
+the one fix. --json prints the same checks.
 
 --fix also applies the safe repairs those checks diagnose: it creates or tightens the data
 folders to mode 700, tightens the owner key to mode 600 (its value never changes), and removes
-leftover doctor probe files, then re-checks. It never touches credentials, model sign-ins,
-Chrome flags or the login service. --fix --dry-run only lists what would change.
+leftover doctor probe files, then re-checks. It never touches credentials, Chrome flags or the
+login service. --fix --dry-run only lists what would change.
 
 --stealth instead opens one hidden tab and reports WebRTC leaks, exit IP vs time zone and
 languages, and page tells, one line per check with the exact environment fix. It never spoofs.`,
@@ -76,22 +77,18 @@ export async function runDoctor(
 }
 
 async function loadFacts(io: DoctorIo): Promise<DoctorFacts> {
-  const [daemon, chromeCommandLines, modelSignedIn, loginTask, dirs] = await Promise.all([
+  const [daemon, chromeCommandLines, loginTask, dirs] = await Promise.all([
     io.daemon(),
     io.chromeCommandLines(),
-    io.modelSignedIn(),
     io.loginTask(),
     io.dataDirs(),
   ]);
   const startError = io.startFailure ? await io.startFailure() : undefined;
-  const mcpUsesClientModel = io.mcpUsesClientModel ? await io.mcpUsesClientModel() : false;
   return {
     daemon,
     chromeCommandLines,
-    modelSignedIn,
     loginTask,
     dirs,
     ...(startError ? { startError } : {}),
-    ...(mcpUsesClientModel ? { mcpUsesClientModel } : {}),
   };
 }

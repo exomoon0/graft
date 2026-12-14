@@ -1,12 +1,20 @@
 {
   "files": [],
   "references": [
-    { "path": "./packages/domain" },
-    { "path": "./packages/location" },
-    { "path": "./packages/protocol" },
-    { "path": "./packages/store" },
-    { "path": "./apps/daemon" },
-    { "path": "./packages/pi-adapter" },
-    { "path": "./packages/ui" }
+    {
+      "path": "./packages/domain"
+    },
+    {
+      "path": "./packages/location"
+    },
+    {
+      "path": "./packages/protocol"
+    },
+    {
+      "path": "./packages/store"
+    },
+    {
+      "path": "./apps/daemon"
+    }
   ]
 }

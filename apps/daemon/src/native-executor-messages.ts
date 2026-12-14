@@ -1,6 +1,4 @@
-import type { CoreAttention } from "./core-attention.js";
-import { attachAttentionSocket, handleAttentionMessage } from "./core-attention-socket.js";
-import { asChatId } from "@graft/domain";
+import { approvalsUrl } from "./approvals-url.js";
 import {
   BrowserExecutorHeartbeatReplySchema,
   BrowserExecutorHeartbeatSchema,
@@ -15,7 +13,6 @@ import {
 } from "@graft/protocol";
 import { WebSocket, type RawData } from "ws";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
-import { ChatService } from "./chat-service.js";
 import { GrantAuthority, type GrantContext } from "./grant-authority.js";
 import { BrowserControlService } from "./browser-control-service.js";
 import { handleCompanionMessage } from "./companion-requests.js";
@@ -27,14 +24,11 @@ import { installedExtensionBuild, noteReportedExtensionBuild } from "./extension
 export function attachNativeExecutor(
   socket: WebSocket,
   executor: GrantContext,
-  service: ChatService,
   endpoint: string,
   grants: GrantAuthority,
   inventories: BrowserInventoryRegistry,
   browserControl: BrowserControlService,
-  attention?: CoreAttention,
 ): void {
-  if (attention) attachAttentionSocket(socket, attention);
   process.stderr.write(
     `[graft-native] executor authenticated: instance=${executor.clientInstanceId} run=${executor.browserRunId}\n`,
   );
@@ -47,25 +41,35 @@ export function attachNativeExecutor(
   socket.on("message", (data: RawData, binary: boolean) => {
     const candidate = parseJson(data, binary);
     if (candidate === undefined) return socket.close(1008, "Invalid executor message");
-    if (handleAttentionMessage(socket, candidate, attention)) return;
     if (handleExecutorHeartbeat(candidate, socket, executor)) return;
     if (handleInventory(socket, candidate, executor, inventories, state, browserControl)) return;
     if (browserControl.handleExecutorResult(candidate, socket)) return;
-    if (handleChatReply(candidate, browserControl)) return;
     if (handleRelayReply(candidate)) return;
     if (handleBlockedSitesReply(candidate)) return;
-    if (handleCompanionMessage(socket, candidate, { service, browserControl })) return;
+    if (handleCompanionMessage(socket, candidate)) return;
     if (browserControl.handleHealthReply(candidate)) return;
-    // Page grants authenticate the UI independently of browser inventory.
+    if (handlePopupApprovalsRequest(socket, candidate)) return;
+    // Page grants authenticate older UI pages independently of browser inventory. In the slim
+    // extension nothing asks for one; a chat scope is always refused (there are no chats).
     const request = PageGrantIssueRequestSchema.safeParse(candidate);
     if (!request.success) return socket.close(1008, "Unsupported executor message");
-    void issuePageGrant(socket, request.data, executor, service, endpoint, grants);
+    void issuePageGrant(socket, request.data, executor, endpoint, grants);
   });
 }
 
-/** The extension's answers to a chat it was asked to show or type into: the tab id, or the typed result. */
-function handleChatReply(candidate: unknown, browserControl: BrowserControlService): boolean {
-  return browserControl.handleChatTyped(candidate) || browserControl.handleChatOpened(candidate);
+/** The toolbar popup asks for the approvals inbox link (its token never leaves loopback). */
+function handlePopupApprovalsRequest(socket: WebSocket, candidate: unknown): boolean {
+  const request = candidate as { kind?: unknown; requestId?: unknown } | null;
+  if (request?.kind !== "graft.popup.approvals" || typeof request.requestId !== "string")
+    return false;
+  socket.send(
+    JSON.stringify({
+      kind: "graft.popup.approvals.result",
+      requestId: request.requestId,
+      url: approvalsUrl() ?? null,
+    }),
+  );
+  return true;
 }
 
 function handleExecutorHeartbeat(
@@ -227,11 +231,10 @@ function issuePageGrant(
   socket: WebSocket,
   request: PageGrantIssueRequest,
   executor: GrantContext,
-  service: ChatService,
   endpoint: string,
   grants: GrantAuthority,
 ): void {
-  if (request.scope.kind === "chat" && !service.getChat(asChatId(request.scope.chatId)))
+  if (request.scope.kind === "chat")
     return sendGrantFailure(socket, request.requestId, "INVALID_SCOPE");
   const issued = grants.issuePage(executor, request.pageInstanceId, request.scope);
   if (!issued) return sendGrantFailure(socket, request.requestId, "DAEMON_OFFLINE");

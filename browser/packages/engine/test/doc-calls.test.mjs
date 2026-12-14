@@ -233,10 +233,6 @@ function corpus() {
   const files = [
     { path: "browser/docs/agent/guidance.md", path: join(docs, "guidance.md") },
     { path: "browser/docs/agent/primer-browserkit.md", path: join(docs, "primer-browserkit.md") },
-    {
-      path: "packages/pi-adapter/guidance-extra.md",
-      path: join(repo, "packages", "pi-adapter", "guidance-extra.md"),
-    },
   ];
   for (const [prefix, folder] of [
     ["browser/docs/agent/sections", sections],

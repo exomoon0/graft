@@ -2,8 +2,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GraftClient, dataDirectory } from "./client.js";
 
-// graft tool / graft tools: the chat tools (browser_code, browser_tabs, crawl, site_mapper, extract)
-// from a shell, one call at a time, so an agent can use them in the same session without MCP.
+// graft tool / graft tools: the daemon's browser tools (browser_code, browser_tabs,
+// browser_context, crawl, site_mapper) and the routine tool, from a shell, one call at a time,
+// so an agent can use them in the same session without MCP.
 
 type Json = Record<string, unknown>;
 type Content = { type: string; text?: string; data?: string; mimeType?: string };
@@ -11,10 +12,10 @@ type Content = { type: string; text?: string; data?: string; mimeType?: string }
 const TOOL_NAMES = [
   "browser_code",
   "browser_tabs",
+  "browser_context",
   "crawl",
   "site_mapper",
-  "extract",
-  "chat_review",
+  "routine",
 ];
 
 /** Every tool with its full guidance, as the daemon describes it; --find narrows to a topic. */

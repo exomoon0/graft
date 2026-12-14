@@ -4,6 +4,7 @@
 // Measured from SOURCE, never from a checked-in dist: pi-adapter is compiled fresh to a temp
 // directory before the surface is built. A stale or missing dist, or a different checkout path,
 // can no longer change the number — the same commit measures the same bytes anywhere.
+// A checkout without pi-adapter (the slim build) skips: there is no surface to measure.
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +18,13 @@ const graftRepo = resolve(repo, "..");
 const baselinePath = join(repo, "docs", "agent", "footprint-baseline.json");
 const bump = process.argv.includes("--bump");
 const piAdapter = join(graftRepo, "packages", "pi-adapter");
+
+if (!existsSync(piAdapter)) {
+  // No pi-adapter in this checkout (the slim CLI+MCP build): there is no agent surface to
+  // measure, and the baseline belongs to it. Skip rather than fail the text check.
+  process.stdout.write("footprint skipped: no pi-adapter surface in this checkout\n");
+  process.exit(0);
+}
 
 const measured = await measure();
 const tokens = Math.ceil(measured.total / 4);

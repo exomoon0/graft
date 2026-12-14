@@ -3,10 +3,10 @@ import test from "node:test";
 import { graftCommands } from "../dist/commands.js";
 import { formatBrowser } from "../dist/browsers.js";
 
-test("graft browsers is a command, and run documents --browser", () => {
+test("graft browsers is a command, and tool documents --browser", () => {
   const commands = graftCommands({});
   assert.ok(commands.some((command) => command.name === "browsers"));
-  assert.match(commands.find((command) => command.name === "run").help, /--browser name/);
+  assert.match(commands.find((command) => command.name === "tool").help, /--browser name/);
 });
 
 test("a browser line shows its short id, name, tabs and sites", () => {

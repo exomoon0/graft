@@ -5,10 +5,9 @@ import { BrowserInventoryFullSchema } from "@graft/protocol";
 import { WebSocket, WebSocketServer } from "ws";
 import { BrowserControlService } from "../dist/browser-control-service.js";
 import { BrowserInventoryRegistry } from "../dist/browser-inventory-registry.js";
-import { promptedChatId } from "../dist/ui-browser-claim.js";
 import { findBrowser, renamed, sitesOf, summarize } from "../dist/core-browsers.js";
 
-// graft run --browser: a pinned chat opens and runs in its own Chrome profile only.
+// --browser pins: a pinned session runs in its own Chrome profile only.
 const main = "091b9308-1ee9-420e-b71f-a564a5a27701";
 const evalBrowser = "7c2f4b1e-0d5a-4e8b-9a61-3f2b8c9d0e14";
 const pinned = "968c135b-a48f-4f5e-9223-dff7f9a10a07";
@@ -46,31 +45,10 @@ test("a pinned chat's tab opens only in its browser; other chats still open ever
   }
 });
 
-test("with two browsers connected, a cursor-box chat runs only in its own browser", async () => {
+test("with two browsers connected, a chat claimed for one browser runs only there", async () => {
   const harness = await createHarness([main, evalBrowser]);
   try {
     const boxChat = "4b6eb584-7124-496a-b715-7890da274a5e";
-    const create = {
-      kind: "command",
-      operation: "chat.create",
-      requestId: "r1",
-      payload: { initialSubmit: { text: "hi" } },
-    };
-    assert.equal(promptedChatId(create), undefined, "its id comes from the create itself");
-    for (const operation of ["chat.submit", "chat.queue", "chat.image"])
-      assert.equal(
-        promptedChatId({
-          kind: "command",
-          operation,
-          requestId: "r",
-          payload: { chatId: boxChat },
-        }),
-        boxChat,
-      );
-    assert.equal(
-      promptedChatId({ kind: "command", operation: "chat.list", requestId: "r", payload: {} }),
-      undefined,
-    );
     assert.equal(harness.service.browserOf(boxChat), undefined, "ambiguous before binding");
     harness.service.claimChat(boxChat, evalBrowser);
     assert.equal(harness.service.browserOf(boxChat), evalBrowser);

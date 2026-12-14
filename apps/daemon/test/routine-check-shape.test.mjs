@@ -4,7 +4,7 @@ import {
   onceCheckWarning,
   undeclaredAssignments,
   withListenDirective,
-} from "../dist/routine-management-tools.js";
+} from "../dist/routine-tool.js";
 import { isListening } from "../dist/routine-listeners.js";
 
 test("a bare use listen line becomes the quoted directive, so the check listens instead of failing", () => {
