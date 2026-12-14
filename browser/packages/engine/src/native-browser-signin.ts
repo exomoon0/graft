@@ -38,6 +38,12 @@ import {
 } from "./native-browser-signin-find.js";
 import { bringTabToFront } from "./code-tab-front.js";
 import { currentFocusPolicy } from "./engine-config.js";
+import {
+  noteVaultLoginRefused,
+  vaultLoginRefused,
+  vaultRefusalsReady,
+  VAULT_REFUSED_DETAIL,
+} from "./native-browser-signin-vault-guard.js";
 
 // bu.signIn(): sign in to the page the agent is on with the login Chrome saved
 // (accounts the agent made or the user granted it, kept in the OS keychain). The machine looks
@@ -183,12 +189,24 @@ async function signInOnce(
     );
   const { login, provider } = chosen;
   const base = { site, provider, account: login.username || login.name };
+  // Lockout avoidance: a vault login this site already refused on this tab is
+  // never typed again; typing it twice only risks the account.
+  await vaultRefusalsReady();
+  if (vaultLoginRefused(tabId, provider, site, base.account))
+    return seen({
+      ...base,
+      signedIn: false,
+      reason: "SAVED_LOGIN_REJECTED",
+      detail: VAULT_REFUSED_DETAIL,
+    });
   const scripts = await prepareSignIn(tabId, url);
   if (scripts)
     return seen({ ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") });
   rememberSecrets([login.password]);
   markVaultFill(tabId);
   const result = await fill(tabId, { login, ask, url, inbox, account }, base);
+  if (result.reason === "SAVED_LOGIN_REJECTED")
+    noteVaultLoginRefused(tabId, provider, site, base.account);
   if (result.signedIn) await finishSignIn(tabId);
   return seen(result);
 }
