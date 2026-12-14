@@ -22,6 +22,7 @@ import { relayAgentSettings } from "./agent-settings.js";
 import { startApprovalsServer, type ApprovalsServer } from "./approvals.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
+import { handleCoreHandoff } from "./tab-handoff.js";
 import { useChangeSets, useDecisions, useLiveViews } from "@graft/pi-adapter";
 import { SqliteChangeSetsStore, SqliteEventLog } from "@graft/store";
 import { handleBlockedSites } from "./core-blocked-sites.js";
@@ -45,6 +46,7 @@ export async function startCoreTransport(
   activity: () => ActivityCounts = idleActivity,
 ): Promise<{ close(): Promise<void>; approvalsUrl?: string }> {
   const token = randomBytes(32).toString("base64url");
+  browser.tabHandoffs().setDataDirectory(directory);
   useLiveViews(liveViewCall);
   const changeSets = new SqliteChangeSetsStore(directory);
   useChangeSets(changeSets);
@@ -116,6 +118,7 @@ export async function startCoreTransport(
       await approvals?.close().catch(() => undefined);
       // Viewers belong to this daemon: they close with it.
       await liveViews.closeAll();
+      await browser.tabHandoffs().closeAll();
       useChangeSets(undefined);
       useDecisions(undefined);
       clearInterval(hygiene);
@@ -240,6 +243,7 @@ function routeAuthenticated(
     () => handleSettings(socket, candidate, browser),
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
+    () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),
     () => handleBrowserRun(socket, candidate, browser, directory, service),
     () => handleCdpRequest(socket, candidate, browser, directory),
     () => handleModelComplete(socket, candidate, service),

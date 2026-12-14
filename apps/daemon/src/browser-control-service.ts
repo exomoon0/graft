@@ -7,7 +7,6 @@ import {
   BrowserExecutorRequestSchema,
   NativeChatOpenedSchema,
   NativeChatTypedSchema,
-  BrowserPopupSchema,
   BrowserOperationResultSchema,
   readableSchemaError,
   type BrowserExecutorResult,
@@ -23,12 +22,14 @@ import {
 } from "./browser-code-cells.js";
 import { DomainPacer, hostOfUrl } from "./domain-pacing.js";
 import type { SiteScriptService } from "./site-script-service.js";
-import { CdpService } from "./cdp-service.js";
+import { BrowserCdpLink, HANDOFF_PAUSED_DETAIL } from "./browser-cdp-link.js";
+import type { TabHandoffHub } from "./tab-handoff.js";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
 import { HealthPings, type HealthReport } from "./health-ping.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
 import {
   activeOwnerChats,
+  adoptPopup,
   broadcastRelease,
   browserWaitMs,
   contextStale,
@@ -37,10 +38,10 @@ import {
   foreignAgentOwner,
   listBrowserTabs,
   namedOpenStep,
-  safeUrl,
   targetIdentity,
   sameTarget,
 } from "./browser-control-values.js";
+type TargetedStep = Exclude<BrowserStep, { op: "listTabs" | "openTab" | "attachTab" }>;
 type Ownership = "borrowed" | "agent-created";
 type AcquisitionSource = "user-context" | "user-picker" | "agent-open";
 interface Association {
@@ -70,7 +71,14 @@ export class BrowserControlService {
   private startupTidy = false;
   private ownerTitles: ((chatId: string) => string | undefined) | undefined;
   private spaceForChat: ((chatId: string) => "window" | "tabs" | undefined) | undefined;
-  private cdpService: CdpService | undefined;
+  private readonly cdpLink = new BrowserCdpLink({
+    socketFor: (id) => this.executors.get(id),
+    sockets: () => this.executorSockets(),
+    clientIdOf: (socket) => this.clientIdOf(socket),
+    ownerChatId: (target) => BrowserCdpLink.ownerOf(this.associations, target),
+    inventories: () => this.inventories,
+    clientIds: () => [...this.executors.keys()],
+  });
   private readonly health = new HealthPings();
   /** browser_code realms, one host per browser; it outlives that browser's reconnects. */
   private readonly realmServers = new Map<string, BrowserRealmServer>();
@@ -89,7 +97,6 @@ export class BrowserControlService {
   useDefaultSpaces(lookup: (chatId: string) => "window" | "tabs" | undefined): void {
     this.spaceForChat = lookup;
   }
-  /** Browser-code cells that have not finished. `graft update` waits for these. */
   activeCellCount(): number {
     return this.cells.activeCount();
   }
@@ -165,7 +172,6 @@ export class BrowserControlService {
       .flatMap((tab) => (tab.handoff ? [tab.handoff] : []))
       .sort((a, b) => a.startedAt - b.startedAt);
   }
-  /** The connected browsers, one per Chrome profile, with their inventory. */
   connectedBrowsers(): { clientInstanceId: string; urls: string[] }[] {
     return [...this.executors.keys()].map((clientInstanceId) => ({
       clientInstanceId,
@@ -237,10 +243,12 @@ export class BrowserControlService {
     this.resyncScripts(clientInstanceId);
     this.tidyOnStartup(clientInstanceId, socket);
     this.connectedHook?.(clientInstanceId, socket);
+    this.cdpLink.browserReconnected(clientInstanceId);
     socket.once("close", () => {
       realms.socketClosed(socket);
       if (this.executors.get(clientInstanceId) === socket) {
         this.lastDrop = Date.now();
+        this.cdpLink.browserDisconnected(clientInstanceId);
         this.executors.delete(clientInstanceId);
         this.actionClients.delete(clientInstanceId);
         this.runtimeClients.delete(clientInstanceId);
@@ -254,7 +262,8 @@ export class BrowserControlService {
   }
   /** CDP, browser_code realm, cell and popup frames, each owned by its own handler. */
   private routedFrame(candidate: unknown, socket: WebSocket): boolean {
-    if (this.cdpService?.handle(candidate)) return true;
+    if (this.cdpLink.tapHandoffFrame(candidate, socket)) return true;
+    if (this.cdpLink.handleEndpoint(candidate)) return true;
     if (this.realmOf.get(socket)?.handle(candidate, socket)) return true;
     if (this.cells.handle(candidate, socket)) return true;
     return this.adoptPopup(candidate, socket);
@@ -349,6 +358,8 @@ export class BrowserControlService {
     const socket = this.executors.get(clientInstanceId);
     if (!socket) return JSON.stringify({ error: "BROWSER_OFFLINE" });
     const targets = this.liveTargets(chatId).filter((t) => t.clientInstanceId === clientInstanceId);
+    if (await this.cdpLink.holdCodeTargets(targets, deadline))
+      return JSON.stringify({ error: "HANDOFF_PAUSED", detail: HANDOFF_PAUSED_DETAIL });
     try {
       return JSON.stringify(
         await this.cells.run(
@@ -398,18 +409,13 @@ export class BrowserControlService {
       ? { ...input, ...(title ? { ownerTitle: title } : {}), ...(space ? { space } : {}) }
       : input;
   }
-  /** After a stop (or a daemon restart), close the tabs a finished run no longer needs. */
   tidyChat(chatId: string): void {
     broadcastRelease(this.executors.values(), { chatId, reset: false, tidy: true });
   }
-  /**
-   * A routine check ended (or timed out): close every tab it opened. Its cell's own `finally`
-   * may never run after a timeout, so the cleanup happens here, outside the cell.
-   */
+  /** A routine check ended: close every tab it opened, even if its cell's cleanup never ran. */
   closeChatTabs(chatId: string): void {
     broadcastRelease(this.executors.values(), { chatId, reset: false, closeAll: true });
   }
-  /** One daemon start: tidying is safe only for runs this process never had. */
   tidyOnStartup(clientInstanceId: string, socket: WebSocket): void {
     if (!this.startupTidy || this.startupTidied.has(clientInstanceId)) return;
     this.startupTidied.add(clientInstanceId);
@@ -428,7 +434,6 @@ export class BrowserControlService {
   executorSockets(): WebSocket[] {
     return [...this.executors.values()];
   }
-  /** The socket a browser is connected on, when it is. */
   executorSocket(clientInstanceId: string): WebSocket | undefined {
     return this.executors.get(clientInstanceId);
   }
@@ -438,7 +443,7 @@ export class BrowserControlService {
    */
   pingHealth(budgetMs?: number): Promise<HealthReport> {
     return this.health.ping((body) => {
-      const socket = this.openExecutor();
+      const socket = this.executorSockets().find((item) => item.readyState === WebSocket.OPEN);
       if (!socket) return false;
       socket.send(JSON.stringify(body));
       return true;
@@ -448,24 +453,20 @@ export class BrowserControlService {
   handleHealthReply(candidate: unknown): boolean {
     return this.health.handleReply(candidate);
   }
-  /** Starts or reports the daemon CDP endpoint; calls travel over the existing executor socket. */
-  async startCdp(port: number, directory: string): Promise<unknown> {
-    this.cdpService ??= new CdpService((body) => this.sendCdp(body), directory);
-    return this.cdpService.start(port);
+  startCdp(port: number, directory: string): Promise<unknown> {
+    return this.cdpLink.startCdp(port, directory);
   }
   cdpStatus(): Promise<unknown> {
-    return this.cdpService?.status() ?? Promise.resolve({ running: false });
+    return this.cdpLink.cdpStatus();
   }
   stopCdp(): Promise<unknown> {
-    return this.cdpService?.stop() ?? Promise.resolve({ running: false });
+    return this.cdpLink.stopCdp();
   }
-  private openExecutor(): WebSocket | undefined {
-    return this.executorSockets().find((item) => item.readyState === WebSocket.OPEN);
+  tabHandoffs(): TabHandoffHub {
+    return this.cdpLink.handoffs;
   }
-  private sendCdp(body: Record<string, unknown>): void {
-    const socket = this.openExecutor();
-    if (!socket) throw new Error("BROWSER_OFFLINE: no browser connected");
-    socket.send(JSON.stringify(body));
+  private clientIdOf(socket: WebSocket): string | undefined {
+    return [...this.executors].find(([, item]) => item === socket)?.[0];
   }
   private typing = new Map<
     string,
@@ -611,9 +612,7 @@ export class BrowserControlService {
     this.setAssociation(chatId, step.target, "borrowed", "user-picker");
     return { result: { kind: "tab", tab } };
   }
-  private outdatedRuntime(
-    step: Exclude<BrowserStep, { op: "listTabs" | "openTab" | "attachTab" }>,
-  ): { code: string; detail: string } | undefined {
+  private outdatedRuntime(step: TargetedStep): { code: string; detail: string } | undefined {
     if (!this.runtimeAvailable(step))
       return {
         code: "UNSUPPORTED",
@@ -631,11 +630,22 @@ export class BrowserControlService {
     chatId: string,
     toolCallId: string,
     operationId: string,
-    step: Exclude<BrowserStep, { op: "listTabs" | "openTab" | "attachTab" }>,
+    step: TargetedStep,
     timeoutMs: number,
   ): Promise<{ result?: BrowserExecutorResult; code?: string; detail?: string }> {
     const outdated = this.outdatedRuntime(step);
     if (outdated) return outdated;
+    if (await this.cdpLink.holdTarget(step.target, timeoutMs))
+      return { code: "HANDOFF_PAUSED", detail: HANDOFF_PAUSED_DETAIL };
+    return this.dispatchTargetedStep(chatId, toolCallId, operationId, step, timeoutMs);
+  }
+  private async dispatchTargetedStep(
+    chatId: string,
+    toolCallId: string,
+    operationId: string,
+    step: TargetedStep,
+    timeoutMs: number,
+  ): Promise<{ result?: BrowserExecutorResult; code?: string; detail?: string }> {
     const tab = this.inventories?.findTarget(step.target);
     if (!tab || !drivableTab(tab)) return { code: "TARGET_LOST" };
     // A user tab is borrowable on its first step; another active session's tab is refused.
@@ -688,7 +698,7 @@ export class BrowserControlService {
     chatId: string,
     toolCallId: string,
     operationId: string,
-    step: Exclude<BrowserStep, { op: "listTabs" | "openTab" | "attachTab" }>,
+    step: TargetedStep,
     timeoutMs: number,
     documentEpoch: number,
   ): Promise<{ result?: BrowserExecutorResult; code?: string; detail?: string }> {
@@ -742,26 +752,17 @@ export class BrowserControlService {
     );
   }
   private adoptPopup(candidate: unknown, socket: WebSocket): boolean {
-    const popup = BrowserPopupSchema.safeParse(candidate);
-    if (!popup.success) return false;
-    const { chatId, opener, tab } = popup.data;
-    if (
-      this.executors.get(opener.clientInstanceId) !== socket ||
-      !this.getAssociation(chatId, opener) ||
-      tab.target.clientInstanceId !== opener.clientInstanceId ||
-      tab.target.browserRunId !== opener.browserRunId ||
-      !safeUrl(tab.url)
-    )
-      return true;
-    const live = this.inventories?.findTarget(tab.target);
-    if (live) this.setAssociation(chatId, live.target, "agent-created", "agent-open");
-    return true;
+    return adoptPopup(candidate, {
+      socketClientId: this.clientIdOf(socket),
+      associated: (chatId, target) => Boolean(this.getAssociation(chatId, target)),
+      liveTarget: (target) => this.inventories?.findTarget(target)?.target,
+      setAssociation: (chatId, target) =>
+        this.setAssociation(chatId, target, "agent-created", "agent-open"),
+    });
   }
   private connected = (clientInstanceId: string): boolean =>
     this.executors.get(clientInstanceId)?.readyState === WebSocket.OPEN;
-  private runtimeAvailable(
-    step: Exclude<BrowserStep, { op: "listTabs" | "openTab" | "attachTab" }>,
-  ): boolean {
+  private runtimeAvailable(step: TargetedStep): boolean {
     return !requiresBrowserRuntime(step) || this.runtimeClients.has(step.target.clientInstanceId);
   }
   private setAssociation(

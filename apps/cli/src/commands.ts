@@ -16,6 +16,7 @@ import { browserCommands } from "./browser-commands.js";
 import { fetchCommand } from "./fetch-cmd.js";
 import { readCommand } from "./read-cmd.js";
 import { liveCommand } from "./live-cmd.js";
+import { tabHandoffCommand } from "./tab-handoff-cmd.js";
 import { dataDirectory } from "./client.js";
 import type { DaemonHost } from "./host.js";
 import { install } from "./install.js";
@@ -707,6 +708,7 @@ browserkit, rebuilds Graft, updates the native host and waits for the extension 
     fetchCommand(host),
     readCommand(host),
     liveCommand(host),
+    tabHandoffCommand(host),
     eventsCommand(),
     pdfCommand(),
     otpCommand(host),
