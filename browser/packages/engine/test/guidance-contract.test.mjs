@@ -164,8 +164,8 @@ test("help('video') is present and teaches raw recording and its event log", asy
 // shared guidance and the external skill must say it, and both methods must be real runtime calls.
 test("watch requests create the routine first, with one targeted read only for an unknown target", () => {
   const text = agentText();
-  assert.match(text, /create the routine first when the URL and condition are clear/);
-  assert.match(text, /one fast check only for an unknown selector or endpoint/);
+  assert.match(text, /create the routine first when URL and condition are clear \(no page read\)/);
+  assert.match(text, /one fast check only for an unknown selector\/endpoint/);
   assert.match(text, /siteMapper\.watch\(/);
   assert.match(text, /browser\.changes\(/);
   assert.match(text, /never wait, poll or delete it/);
