@@ -2,6 +2,12 @@ import {
   BrowserExecutorHeartbeatReplySchema,
   BrowserExecutorHeartbeatSchema,
 } from "@browserkit/protocol";
+import {
+  createDisconnectAlertController,
+  createReconnectScheduler,
+  type DisconnectState,
+  type ReconnectScheduler,
+} from "./disconnect-alert.js";
 import { engineDebug } from "./native-debug-log.js";
 import type { BrowserIdentity } from "./native-worker-identity.js";
 
@@ -16,13 +22,41 @@ function log(message: string, data?: Record<string, unknown>): void {
   console.info("Graft native link: " + message, data ?? "");
 }
 
+let scheduler: ReconnectScheduler | undefined;
+
+/**
+ * The shared reconnect scheduler, built lazily from the real chrome APIs. Lazy matters: tests
+ * and other hosts may import this module before any chrome global exists, and importing must
+ * never touch chrome by itself. session storage carries the outage across worker sleeps.
+ */
+function linkScheduler(): ReconnectScheduler {
+  scheduler ??= createReconnectScheduler({
+    controller: createDisconnectAlertController({
+      action: chrome.action,
+      storage: chrome.storage?.session,
+    }),
+    wakeAlarmName: RECONNECT_NOW_ALARM,
+    alarms: chrome.alarms,
+    log,
+  });
+  return scheduler;
+}
+
 /** Prepare on worker load, browser startup, and wake before a page requests a grant. */
 export function installNativeStartup(connect: () => Promise<unknown>, retry: () => void): void {
   const warm = () => {
-    void connect().catch(retry);
+    void connect().then(
+      () => noteLinkUp(),
+      () => retry(),
+    );
   };
   chrome.runtime.onStartup.addListener(warm);
-  chrome.runtime.onInstalled.addListener(warm);
+  // An install or update starts the link from a clean slate: drop any persisted outage state
+  // and badge, then let this same warm-up try to connect.
+  chrome.runtime.onInstalled.addListener((details) => {
+    if (details.reason === "install" || details.reason === "update") resetLinkState();
+    warm();
+  });
   chrome.tabs.onActivated.addListener(warm);
   chrome.windows.onFocusChanged.addListener((windowId) => {
     if (windowId !== chrome.windows.WINDOW_ID_NONE) warm();
@@ -40,6 +74,10 @@ export function installNativeStartup(connect: () => Promise<unknown>, retry: () 
     log("wake alarm fired", { name: fired.name });
     warm();
   });
+  // Resume a persisted outage (failures, alert) from before this worker slept, then warm up.
+  // restore() re-asserts the badge when the outage had already crossed the alert threshold;
+  // a generation guard inside the controller stops it overwriting a faster warm-up result.
+  void linkScheduler().restore();
   warm();
 }
 
@@ -48,8 +86,6 @@ export const RECONNECT_NOW_ALARM = "graft-executor-reconnect-now";
 export function logNativeLink(message: string, data?: Record<string, unknown>): void {
   log(message, data);
 }
-let timer: number | undefined;
-let attempts = 0;
 /**
  * Re-establish the browser executor without replaying any browser operation.
  *
@@ -60,35 +96,48 @@ let attempts = 0;
  * is live, so a healthy extension does no extra wake-ups.
  */
 export function scheduleExecutorReconnect(connect: () => Promise<unknown>): void {
-  const delay = Math.min(250 * 2 ** Math.min(attempts++, 4), 4000);
-  // Always (re)arm the wake alarm, even when a fast timer from an earlier drop is still pending:
-  // the timer dies with a sleeping worker, the alarm does not. An early return here used to leave
-  // the link dead for good when the drop happened without a daemon restart.
-  const hasAlarms = typeof chrome.alarms?.create === "function";
-  if (hasAlarms) {
-    void chrome.alarms.create(RECONNECT_NOW_ALARM, { when: Date.now() + Math.max(delay, 30_000) });
-  }
-  log("reconnect scheduled", {
-    delayMs: delay,
-    wakeAlarm: hasAlarms ? "armed" : "unavailable",
-  });
-  if (timer !== undefined) return;
-  timer = globalThis.setTimeout(() => {
-    timer = undefined;
-    log("reconnect attempt (timer)");
-    void connect().then(noteExecutorConnected, () => scheduleExecutorReconnect(connect));
-  }, delay);
+  linkScheduler().schedule(connect);
+}
+
+/**
+ * Record one failed attempt and arm the retry through the shared scheduler: a jittered backoff
+ * timer for the fast loop, a wake alarm that survives worker sleep, and the red badge plus
+ * tooltip once the failure count crosses the alert threshold. See disconnect-alert.ts.
+ */
+export function scheduleReconnect(connect: () => Promise<unknown>): void {
+  linkScheduler().schedule(connect);
+}
+
+/**
+ * Try to reconnect right now, outside the backoff schedule. This is the toolbar-click and popup
+ * path: a user asking for the link gets an immediate attempt instead of waiting out a timer.
+ */
+export function reconnectNow(connect: () => Promise<unknown>): Promise<unknown> {
+  return linkScheduler().reconnectNow(connect);
 }
 
 /** Stop retrying once a connection is live: clear the timer, the wake alarm and the backoff. */
 export function noteExecutorConnected(): void {
-  attempts = 0;
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    timer = undefined;
-  }
-  if (chrome.alarms?.clear) void chrome.alarms.clear(RECONNECT_NOW_ALARM);
-  log("link up; reconnect stopped");
+  noteLinkUp();
+}
+
+/**
+ * The live link landed: stop the retry timer and wake alarm, reset the persisted outage state,
+ * and clear the badge plus tooltip. Safe after every successful connection - the clear is
+ * idempotent, and a badge left by an earlier worker incarnation is removed as well.
+ */
+export function noteLinkUp(): void {
+  linkScheduler().noteUp();
+}
+
+/** Forget the current outage entirely: timers, wake alarm, persisted state, badge and tooltip. */
+export function resetLinkState(): void {
+  linkScheduler().reset();
+}
+
+/** A copy of the current disconnect state, for the popup and tests. */
+export function disconnectSnapshot(): DisconnectState {
+  return linkScheduler().snapshot();
 }
 
 export function startExecutorHeartbeat(

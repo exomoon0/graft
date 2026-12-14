@@ -50,7 +50,19 @@ export {
   installNativeStartup,
   scheduleExecutorReconnect,
   startExecutorHeartbeat,
+  disconnectSnapshot,
+  noteLinkUp,
+  reconnectNow,
+  resetLinkState,
+  scheduleReconnect,
 } from "./native-executor-lifecycle.js";
+export {
+  DISCONNECT_ALERT_AFTER_ATTEMPTS,
+  DISCONNECT_BADGE_COLOR,
+  DISCONNECT_BADGE_TEXT,
+  DISCONNECT_TITLE,
+  type DisconnectState,
+} from "./disconnect-alert.js";
 export {
   getBrowserIdentity,
   hostErrorCode,
