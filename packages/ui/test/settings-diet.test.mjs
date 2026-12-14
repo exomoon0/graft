@@ -8,17 +8,17 @@ import { SiteSkillSection } from "../dist/management-sites.js";
 import { agentTabPlacement, agentTabPlacementWrite } from "../dist/agent-tab-view.js";
 import { ModelOptions } from "../dist/pi-model-options.js";
 
-// The Manage diet: four top-level tabs, no Automations surface, providers isolated on their
-// own tab, browser/privacy consolidated, and the site skill shown as readable text.
+// The Manage diet: five top-level tabs including Watchers & Routines, providers isolated on
+// their own tab, browser/privacy consolidated, and the site skill shown as readable text.
 
 const store = new Map();
-function stubBrowser(search = "") {
+function stubBrowser(search = "", hash = "") {
   globalThis.localStorage = {
     getItem: (key) => (store.has(key) ? store.get(key) : null),
     setItem: (key, value) => store.set(key, String(value)),
     removeItem: (key) => store.delete(key),
   };
-  globalThis.location = { search, hash: "" };
+  globalThis.location = { search, hash };
 }
 
 function unstubBrowser() {
@@ -86,22 +86,42 @@ function manageAt(view, extra = {}) {
   }
 }
 
-test("Manage has exactly the four diet tabs, in order", () => {
+function manageAtHash(hash, extra = {}) {
+  stubBrowser("", hash);
+  try {
+    return renderToStaticMarkup(createElement(NewTabHome, { ...baseProps, ...extra }));
+  } finally {
+    unstubBrowser();
+  }
+}
+
+test("Manage has exactly the five diet tabs, in order", () => {
   assert.deepEqual(
     MANAGE_NAV.map((item) => [item.view, item.label]),
     [
       ["providers", "Providers & API Keys"],
       ["browser", "Browser & Privacy"],
       ["sites", "Sites"],
+      ["routines", "Watchers & Routines"],
       ["health", "Setup / Health"],
     ],
   );
 });
 
-test("old Automations links land on Sites, never an automations view", () => {
-  for (const route of ["automations", "routines", "watchers", "watches", "schedules", "snipers"])
+test("old Automations links land on Watchers & Routines, other legacy links still land on Sites", () => {
+  for (const route of [
+    "automations",
+    "routines",
+    "watchers",
+    "watches",
+    "schedules",
+    "snipers",
+    "webhooks",
+  ])
+    assert.equal(viewFromRoute(route), "routines", route);
+  assert.equal(viewFromRoute("routines"), "routines");
+  for (const route of ["sessions", "blocked", "skills", "abilities", "learn"])
     assert.equal(viewFromRoute(route), "sites", route);
-  assert.notEqual(viewFromRoute("automations"), "automations");
 });
 
 test("the Providers tab is isolated: models only, no browser or health settings", () => {
@@ -238,10 +258,23 @@ test("Setup / Health hosts readiness and the helper, not provider keys", () => {
   assert.doesNotMatch(html, /Sign in with an account/);
 });
 
-test("no Automations entry point in the rendered Manage sidebar or palette surface", () => {
-  const html = manageAt("sites", { modelAccounts });
-  assert.doesNotMatch(html, />Automations</);
-  assert.doesNotMatch(html, /manage-automations-link/);
+test("the Watchers & Routines nav entry selects the routines panel", () => {
+  const html = manageAt("routines", { modelAccounts });
+  assert.match(html, /id="manage-routines-link"/);
+  assert.match(html, /aria-current="page"[^>]*>Watchers &amp; Routines</);
+  assert.match(html, /data-view="routines"/);
+  assert.match(html, /Watchers &amp; Routines/);
+  assert.match(html, /aria-label="Search automations"/);
+  assert.match(html, /Automations run a task on a schedule/);
+});
+
+test("the legacy #routines hash lands on the routines panel, not Sites", () => {
+  assert.equal(viewFromRoute("routines"), "routines");
+  const html = manageAtHash("#routines", { modelAccounts });
+  assert.match(html, /data-view="routines"/);
+  assert.match(html, /id="manage-routines-link"/);
+  assert.match(html, /aria-label="Search automations"/);
+  assert.doesNotMatch(html, /data-view="sites"/);
 });
 
 test("site skill text renders as readable text, with an honest empty state", () => {

@@ -22,7 +22,7 @@ graft otp fill          # put the code the site just mailed into the page
 graft otp link          # open the verification link from the site's own domain
 ```
 
-**3. Watchers and boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code and wakes the model only when the condition is met. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed under Settings → Site customizations.
+**3. Watchers and boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code and wakes the model only when the condition is met. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed under Settings → Site customizations. Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally.
 
 **4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json`) for demos and bug reports.
 
@@ -148,6 +148,7 @@ benchmarks/         kernel, chaos, stealth and installed-host benches
 
 - Graft drives your real Chrome profile and its signed-in sessions; there is no separate sandbox identity, and pages see the actions you or an agent you run take.
 - The daemon, approvals inbox and hand-off viewer listen on loopback (`127.0.0.1`) only by default; a hand-off may bind one named private address of this machine, and goes public only with the explicit `--tunnel` flag.
+- Patches pages are read-only static files: `GET /patches/<slug>/…` serves only `<dataDir>/patches/<slug>/` on loopback, with a strict slug rule, path-traversal and symlink guards, correct content types, `nosniff`, no directory listing (a directory serves its `index.html`) and dotfiles refused; it is same-origin with the daemon's own pages, so no CORS headers are added, and the daemon never writes through or executes a Patch page — other methods are refused.
 - Hand-off links carry a random token that is spent by the first socket connection, expires after a short TTL (default 10 minutes, at most 60), and cannot be reused; expiry, hand-back or stop revokes it.
 - A cross-site top-level navigation carrying a valid hand-off token may load the (read-only) viewer page; state-changing requests and the socket upgrade keep strict host and cross-site refusal, so the token alone navigates but does not drive the tab.
 - The extension socket accepts only this install's own `chrome-extension://` origin plus a short-lived connection grant delivered by the native messaging host; any other origin is refused, and a web page cannot mint a grant or complete the handshake.
