@@ -1,0 +1,444 @@
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  AGENT_CRAWL_ACTIONS,
+  AGENT_SITE_MAPPER_ACTIONS,
+  crawlTool,
+  siteMapperTool,
+  toolSchema,
+  type CrawlToolInput,
+  type SiteMapperToolInput,
+} from "@browserkit/tools/definitions";
+import { writeOutput, type PageResult } from "@browserkit/tools/browser-crawl";
+import { browserContextCode, browserContextDescription } from "@browserkit/tools/context";
+import { isSiteHelperRequest, siteHelperCall } from "@browserkit/tools/site-to-api";
+import type { BrowserControlService } from "./browser-control-service.js";
+import { createGraftHostHandler } from "./host-requests.js";
+import { serveMcpCall, type McpBridge } from "./mcp-code-bridge.js";
+import { isSavedReadRequest, putSavedRead } from "./saved-reads.js";
+import {
+  boundedResult,
+  errorResult,
+  fullOutput,
+  textResult,
+  type ToolText,
+} from "./site-tool-output.js";
+import { runCheck } from "./crawl-check.js";
+import { inChat, sessionChatId, siteMapperRequest, type BrowserToolRunner } from "./site-browser.js";
+import { cellWorkspaceCall } from "./workspace-call.js";
+
+// The browser tools for agents outside Graft, through the Graft MCP server and `graft tool`:
+// browser_code, browser_tabs, browser_context, crawl and site_mapper, run in the user's Chrome
+// through the daemon's executor. Each outside session has its own browser runtime, tabs and
+// workspace. There is no model in this layer: page.observe / page.act / page.extract answer
+// NEEDS_MODEL, exactly as a CLI cell without a chat around it always did.
+
+export interface ExternalToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+}
+
+export interface ExternalToolResult {
+  content: { type: string; [key: string]: unknown }[];
+  isError: boolean;
+  /** The JSON value a browser_code cell returned. Absent for tools that have none. */
+  value?: unknown;
+}
+
+export interface ExternalToolsDeps {
+  browser: BrowserControlService;
+  dataDirectory: string;
+  mcpBridge?: McpBridge;
+}
+
+const SESSION = {
+  type: "string",
+  maxLength: 100,
+  description: "Session name: calls in one session share variables, tabs and files.",
+};
+
+/** The browserkit tool schema with the outside session name added, as the old list did. */
+function withSession(schema: unknown): Record<string, unknown> {
+  const base = (schema ?? {}) as { properties?: Record<string, unknown> };
+  return { ...base, properties: { ...(base.properties ?? {}), session: SESSION } };
+}
+
+const TABS_CODE =
+  "(await browser.tabs()).map((tab) => ({ tabId: tab.target?.tabId, title: tab.title, url: tab.url, target: tab.target }))";
+
+const CELL_TIMEOUT_MS = 60_000;
+type Content = { type: string; [key: string]: unknown };
+
+export function externalToolDefinitions(): ExternalToolDefinition[] {
+  return [
+    {
+      name: "browser_code",
+      description:
+        "Run JavaScript in the user's real Chrome, in a persistent realm: browser.*, page.*, site.*, human.*, mcp.* and help(topic). Variables survive between calls in one session. " +
+        "Batch steps to avoid round trips; prefer crawl to read and browser_code to act.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          code: { type: "string", minLength: 1, maxLength: 16000 },
+          session: SESSION,
+        },
+        required: ["code"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "browser_tabs",
+      description:
+        "List the open tabs of the user's Chrome, with the ids to use in browser_code (bu.use(id); no attaching needed).",
+      inputSchema: {
+        type: "object",
+        properties: { session: SESSION },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "browser_context",
+      description: browserContextDescription,
+      inputSchema: {
+        type: "object",
+        properties: {
+          request: { type: "string", maxLength: 300 },
+          days: { type: "integer", minimum: 1, maximum: 3650 },
+          session: SESSION,
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "crawl",
+      description: crawlTool.description,
+      inputSchema: withSession(toolSchema(crawlTool, AGENT_CRAWL_ACTIONS, ["api"])),
+    },
+    {
+      name: "site_mapper",
+      description: siteMapperTool.description,
+      inputSchema: withSession(toolSchema(siteMapperTool, AGENT_SITE_MAPPER_ACTIONS)),
+    },
+  ];
+}
+
+export async function callExternalTool(
+  deps: ExternalToolsDeps,
+  name: string,
+  session: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ExternalToolResult> {
+  const full = args.__uxFull === true;
+  const clean = { ...args };
+  delete clean.__uxFull;
+  const execute = (): Promise<ExternalToolResult> => dispatch(deps, name, session, clean, signal);
+  return full ? fullOutput(execute) : execute();
+}
+
+async function dispatch(
+  deps: ExternalToolsDeps,
+  name: string,
+  session: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ExternalToolResult> {
+  const chatId = sessionChatId("external", session);
+  const workspace = join(deps.dataDirectory, "workspaces", chatId);
+  await mkdir(workspace, { recursive: true });
+  if (name === "browser_tabs") return browserCode(deps, chatId, workspace, TABS_CODE, args, signal);
+  if (name === "browser_code") {
+    const code = typeof args.code === "string" ? args.code : "";
+    if (!code.trim()) return asResult(errorResult(new Error("browser_code needs code")));
+    if (code.length > 16_000)
+      return asResult(errorResult(new Error("browser_code code is over 16000 characters")));
+    return browserCode(deps, chatId, workspace, code, args, signal);
+  }
+  if (name === "browser_context") {
+    const input = {
+      ...(typeof args.request === "string" ? { request: args.request } : {}),
+      ...(typeof args.days === "number" ? { days: args.days } : {}),
+    };
+    return browserCode(deps, chatId, workspace, browserContextCode(input), args, signal);
+  }
+  try {
+    if (name === "crawl")
+      return asResult(
+        await inChat(chatId, () =>
+          crawlAction(args as unknown as CrawlToolInput, workspace, signal),
+        ),
+      );
+    if (name === "site_mapper")
+      return asResult(
+        await inChat(chatId, () =>
+          siteMapperAction(args as unknown as SiteMapperToolInput, workspace, signal),
+        ),
+      );
+  } catch (error) {
+    return asResult(errorResult(error));
+  }
+  throw new Error(`Unknown tool ${name}`);
+}
+
+function asResult(outcome: ToolText): ExternalToolResult {
+  return {
+    content: outcome.content as Content[],
+    isError: outcome.isError === true,
+  };
+}
+
+async function browserCode(
+  deps: ExternalToolsDeps,
+  chatId: string,
+  workspace: string,
+  code: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ExternalToolResult> {
+  const timeoutMs =
+    typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+      ? Math.min(Math.max(args.timeoutMs, 1_000), 600_000)
+      : CELL_TIMEOUT_MS;
+  const skills = join(deps.dataDirectory, "site-skills");
+  const savedReads = join(deps.dataDirectory, "saved-reads");
+  const host = createGraftHostHandler({
+    source: "external",
+    siteMapper: (request) => siteMapperRequest(chatId, request),
+    extra: (request) =>
+      mcpRequest(request, deps.mcpBridge, signal) ??
+      skillRequest(request, skills) ??
+      savedReadRequest(request, savedReads) ??
+      cellWorkspaceCall(request, workspace),
+  });
+  const run: BrowserToolRunner = (id, toolCallId, input, runSignal) =>
+    deps.browser.execute(id, toolCallId, input, runSignal);
+  const output = await run(chatId, `external-${randomUUID()}`, {
+    codeCell: {
+      code,
+      timeoutMs,
+      ownerTitle: "Session · " + chatId.slice(0, 8),
+      onCall: (request) =>
+        host(request, { source: "external", scope: chatId }) ??
+        Promise.resolve({ error: "UNSUPPORTED" }),
+      onProgress: () => undefined,
+    },
+  }, signal);
+  return cellResult(output);
+}
+
+function mcpRequest(
+  request: unknown,
+  bridge: McpBridge | undefined,
+  signal?: AbortSignal,
+): Promise<unknown> | undefined {
+  const value = (request as { mcp?: Record<string, unknown> } | null)?.mcp;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return serveMcpCall(value, bridge, signal);
+}
+
+function skillRequest(request: unknown, skills: string): Promise<unknown> | undefined {
+  if (!isSiteHelperRequest(request)) return undefined;
+  return siteHelperCall(skills, request);
+}
+
+function savedReadRequest(
+  request: unknown,
+  savedReads: string,
+): Promise<unknown> | undefined {
+  if (!isSavedReadRequest(request)) return undefined;
+  return putSavedRead(savedReads, request.savedRead.url, request.savedRead.text).then(
+    (saved) => ({ saved }),
+  );
+}
+
+function cellResult(output: string): ExternalToolResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(output) as unknown;
+  } catch {
+    return { content: [{ type: "text", text: output }], isError: false };
+  }
+  const images = new Map<string, { data: string; mimeType: string }>();
+  stripScreenshots(parsed, images);
+  const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  return {
+    content: [
+      { type: "text", text: JSON.stringify(parsed) },
+      ...[...images.values()].slice(-3).map((image) => ({ type: "image", ...image })),
+    ],
+    isError: typeof record.error === "string" && record.error.length > 0,
+    ...("value" in record ? { value: record.value } : {}),
+  };
+}
+
+function stripScreenshots(
+  value: unknown,
+  images: Map<string, { data: string; mimeType: string }>,
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) stripScreenshots(item, images);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  const record = value as Record<string, unknown>;
+  if (
+    record.kind === "screenshot" &&
+    typeof record.dataBase64 === "string" &&
+    typeof record.mimeType === "string"
+  ) {
+    images.set(String(record.screenshotId ?? images.size), {
+      data: record.dataBase64,
+      mimeType: record.mimeType,
+    });
+    delete record.dataBase64;
+    return;
+  }
+  for (const item of Object.values(record)) stripScreenshots(item, images);
+}
+
+// crawl: the actions and parameters are browserkit's; Graft saves results in the session
+// workspace and scopes browser calls to the session (via inChat above).
+
+function preview(page: PageResult, chars = 600): Record<string, unknown> {
+  const text = page.fitMarkdown ?? page.markdown ?? page.text ?? "";
+  return {
+    url: page.finalUrl ?? page.url,
+    status: page.status,
+    title: page.title,
+    ...(page.error ? { error: page.error } : {}),
+    preview: text.slice(0, chars),
+  };
+}
+
+async function savePage(page: PageResult, workspace: string | undefined): Promise<ToolText> {
+  const reply: Record<string, unknown> = {
+    ...preview(page),
+    ...(page.score !== undefined ? { score: page.score } : {}),
+  };
+  if (!workspace) return textResult(reply);
+  const folder = join("crawls", new Date().toISOString().replace(/[:.]/g, "-"));
+  await mkdir(join(workspace, folder), { recursive: true });
+  await writeOutput([page], join(workspace, folder));
+  return textResult({ ...reply, savedIn: folder.replace(/\\/g, "/") });
+}
+
+async function saveCrawl(pages: PageResult[], workspace: string | undefined): Promise<ToolText> {
+  let saved: string | undefined;
+  if (workspace && pages.length) {
+    const folder = join("crawls", new Date().toISOString().replace(/[:.]/g, "-"));
+    await mkdir(join(workspace, folder), { recursive: true });
+    await writeOutput(pages, join(workspace, folder));
+    saved = folder.replace(/\\/g, "/");
+  }
+  return boundedResult(
+    {
+      pages: pages.length,
+      ...(saved ? { savedIn: saved } : {}),
+      results: pages.map((page) => preview(page, 300)),
+    },
+    workspace,
+    "crawls",
+    "summary",
+  );
+}
+
+async function crawlAction(
+  input: CrawlToolInput,
+  workspace: string,
+  signal?: AbortSignal,
+): Promise<ToolText> {
+  if (input.action === "check") return runCheck(input, workspace);
+  const value = await crawlTool.run(input, { ...(signal ? { signal } : {}) });
+  if (input.action === "crawl") return saveCrawl(value as PageResult[], workspace);
+  if (input.action === "scrape") return savePage(value as PageResult, workspace);
+  if (input.action === "map") return boundedResult(value, workspace, "crawls", "map");
+  if (input.action === "find") return boundedResult(value, workspace, "crawls", "find");
+  return textResult(value);
+}
+
+// site_mapper: the actions and parameters are browserkit's; Graft adds the session workspace,
+// a bounded preview and the action proof. Explore runs without a model in the slim daemon.
+
+function siteOf(input: SiteMapperToolInput): string {
+  return input.site ?? input.name ?? "site";
+}
+
+function label(input: SiteMapperToolInput): string {
+  const site = siteOf(input);
+  return input.operation ? `${site}-${input.action}-${input.operation}` : `${site}-${input.action}`;
+}
+
+function repairedVersionOf(record: Record<string, unknown> | undefined): number | undefined {
+  const healed =
+    record?.healed && typeof record.healed === "object"
+      ? (record.healed as { toVersion?: unknown })
+      : undefined;
+  const version = healed?.toVersion ?? record?.toVersion;
+  return typeof version === "number" && Number.isInteger(version) && version > 0
+    ? version
+    : undefined;
+}
+
+function abilityProof(
+  action: "action" | "heal",
+  site: string | undefined,
+  result: unknown,
+): Record<string, unknown> | undefined {
+  const record =
+    result && typeof result === "object" ? (result as Record<string, unknown>) : undefined;
+  const repairedVersion = repairedVersionOf(record);
+  if (action === "heal") {
+    return repairedVersion ? { repairedVersion, ...(site ? { site } : {}) } : undefined;
+  }
+  const proof: Record<string, unknown> = { usedAbility: true };
+  if (record?.compiled === true) {
+    proof.usedApi = true;
+    proof.compiled = true;
+  }
+  if (repairedVersion) proof.repairedVersion = repairedVersion;
+  if (site) proof.site = site;
+  return proof;
+}
+
+function proofForAction(
+  input: SiteMapperToolInput,
+  result: unknown,
+): Record<string, unknown> | undefined {
+  const site = typeof input.site === "string" && input.site.trim() ? input.site.trim() : undefined;
+  if (input.action === "call" || input.action === "watch") {
+    return site ? { usedApi: true, site } : { usedApi: true };
+  }
+  if (input.action === "action" || input.action === "heal") {
+    return abilityProof(input.action, site, result);
+  }
+  return undefined;
+}
+
+async function siteMapperAction(
+  input: SiteMapperToolInput,
+  workspace: string,
+  signal?: AbortSignal,
+): Promise<ToolText> {
+  const result = await siteMapperTool.run(input, {
+    workspace,
+    ...(signal ? { signal } : {}),
+  });
+  if (input.action === "explore" || input.action === "operations" || input.action === "import")
+    return textResult(result);
+  if (input.action === "sites") {
+    const siteResult = result as { sites: unknown[] };
+    return textResult(
+      siteResult.sites.length
+        ? result
+        : {
+            ...siteResult,
+            next: "Nothing is mapped yet. Sites you use in browser_code are learned as you go.",
+          },
+    );
+  }
+  const output = await boundedResult(result, workspace, "site-mapper", label(input));
+  const proof = proofForAction(input, result);
+  return proof ? { ...output, details: { ...(output.details ?? {}), proof } } : output;
+}

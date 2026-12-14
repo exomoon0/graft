@@ -25,7 +25,7 @@
 // credentials ride in responses: site-call returns the operation's data plus provenance.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { operationEffect, readSiteOps, type SiteOp } from "@browserkit/site-mapper";
-import { siteMapperRequest } from "@graft/pi-adapter";
+import { siteMapperRequest } from "./site-browser.js";
 import { openChatStore } from "@graft/store";
 import type { RoutineRecord } from "@graft/domain";
 

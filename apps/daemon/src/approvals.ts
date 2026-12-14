@@ -6,7 +6,7 @@ import type { AttentionEntry } from "./attention-queue.js";
 import type { AttentionRuntime } from "./attention-runtime.js";
 import { approvalsHtml } from "./approvals-html.js";
 import { loopbackHosts, loopbackRefusal } from "./loopback-guard.js";
-import { HttpError, readJsonBody, sameToken, sendJson } from "./model-accounts/http.js";
+import { HttpError, readJsonBody, sameToken, sendJson } from "./http-util.js";
 
 // The approvals inbox: a loopback page listing every tab paused on the user. Rows are derived
 // from the daemon's existing waiting queue (AttentionQueue entries fed by each browser's pending

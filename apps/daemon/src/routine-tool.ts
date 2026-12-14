@@ -1,7 +1,13 @@
 import { failingRoutines, lastRunOf, runRoutineNow } from "./routine-run-status.js";
 import { randomUUID } from "node:crypto";
-import type { GraftProductStore, ChatId, RoutineRecord } from "@graft/domain";
-import { exploreForRoutine } from "@graft/pi-adapter";
+import { join } from "node:path";
+import {
+  asChatId,
+  type ChatRecord,
+  type GraftProductStore,
+  type ChatId,
+  type RoutineRecord,
+} from "@graft/domain";
 import {
   inferRoutineEffect,
   optionalBoolean,
@@ -12,15 +18,17 @@ import {
 import { optionalListen } from "./routine-listen.js";
 import { nextRoutineOccurrence, parseRoutineSchedule } from "./routine-schedule.js";
 
-// Routines for outside agents (the CLI and MCP). A routine created this way lives in a chat that
-// the same caller created (origin cli or mcp); its alerts go to Graft's UI only, never back to the
-// caller. Pause and delete are limited to routines whose chat has the caller's own origin, so an
-// outside agent cannot manage the user's routines. The user can always manage everything in Graft.
+// Routines (watchers) for outside agents (the CLI and MCP). A routine created this way lives in a
+// chat scope the same caller created (origin cli or mcp) as a bare store draft — there is no
+// embedded agent behind it. Its check runs on schedule with no model; when it passes, the daemon
+// raises an attention alert, fires the watcher event and POSTs the webhook if one is set. Pause
+// and delete are limited to routines whose scope has the caller's own origin, so an outside agent
+// cannot manage the user's routines.
 
 export const EXTERNAL_ROUTINE_TOOL = {
   name: "routine",
   description:
-    "Create, list, pause, delete or run now a Graft routine (a scheduled agent task). Its alerts appear in Graft, not in this session. Only routines whose chat this origin created are listed or changed; run and failing see every routine. list shows each one's last run (state, error).",
+    "Create, list, pause, delete or run now a Graft watcher routine. Its check (browser code or a shell command) runs on schedule with no model; when it passes, the daemon alerts the user, fires the watcher event (graft mcp) and POSTs the webhook if set. Only routines this origin created are listed or changed; run and failing see every routine. list shows each one's last run (state, error).",
   inputSchema: {
     type: "object",
     properties: {
@@ -40,7 +48,7 @@ export const EXTERNAL_ROUTINE_TOOL = {
         type: "string",
         maxLength: 20_000,
         description:
-          "Optional browser_code that runs first; the agent run happens only when it returns true.",
+          "Browser code that runs on schedule with no model; the watcher fires only when it returns a truthy value.",
       },
       listen: {
         type: "object",
@@ -56,7 +64,7 @@ export const EXTERNAL_ROUTINE_TOOL = {
         type: "array",
         items: { type: "string", maxLength: 200 },
         maxItems: 10,
-        description: "Only these sites during the routine's own run.",
+        description: "Only these sites during the routine's checks.",
       },
       webhook: {
         type: "string",
@@ -72,12 +80,12 @@ export const EXTERNAL_ROUTINE_TOOL = {
       },
       webhookOnly: {
         type: "boolean",
-        description: "Deliver the webhook and do not start the agent.",
+        description: "Only deliver the webhook when the check passes (no attention alert).",
       },
       browser: {
         type: "string",
         maxLength: 80,
-        description: "Connected Chrome profile name. The check and the run stay on that browser.",
+        description: "Connected Chrome profile name. The checks stay on that browser.",
       },
       effect: { type: "string", enum: ["read", "write", "irreversible"] },
     },
@@ -87,6 +95,38 @@ export const EXTERNAL_ROUTINE_TOOL = {
 };
 
 type Origin = "cli" | "mcp";
+
+/**
+ * The routine's scope: a bare chat draft in the store (no session behind it — the slim daemon has
+ * no chats, but routines keep their chatId so pins, history and listings stay shaped as before;
+ * the draft's origin is also what limits list/pause/delete to the creating caller).
+ */
+export function createRoutineScopeChat(
+  store: { createDraft(record: ChatRecord): ChatRecord },
+  dataDirectory: string,
+  title: string,
+  origin: Origin,
+): { chatId: ChatId } {
+  const chatId = asChatId(randomUUID());
+  const now = new Date().toISOString();
+  const clean = title.trim().slice(0, 120) || "Routine";
+  const chat = store.createDraft({
+    chatId,
+    title: clean,
+    projectId: null,
+    origin,
+    pinned: false,
+    archived: false,
+    workingDirectory: join(dataDirectory, "workspaces", chatId),
+    status: "draft",
+    activationId: null,
+    piReference: null,
+    piMaterialized: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { chatId: chat.chatId };
+}
 
 export interface ExternalRoutineOptions {
   store: Pick<
@@ -170,7 +210,6 @@ async function create(options: ExternalRoutineOptions, origin: Origin): Promise<
     createdAt: timestamp,
     updatedAt: timestamp,
   });
-  exploreForRoutine([title, instruction, JSON.stringify(check ?? "")].join(" "));
   return project(saved);
 }
 
@@ -250,9 +289,7 @@ function owned(options: ExternalRoutineOptions, origin: Origin): RoutineRecord {
   const routine = options.store.getRoutine(routineId);
   if (!routine || routine.deletedAt) throw new Error(`No routine ${routineId}`);
   if (options.getChat(routine.chatId)?.origin !== origin)
-    throw new Error(
-      `Routine ${routineId} was not created by ${origin}; the user manages it in Graft Settings.`,
-    );
+    throw new Error(`Routine ${routineId} was not created by ${origin}.`);
   return routine;
 }
 
