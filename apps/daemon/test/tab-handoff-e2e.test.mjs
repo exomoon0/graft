@@ -9,6 +9,8 @@ import WebSocket, { WebSocketServer } from "ws";
 import { BrowserInventoryFullSchema } from "@graft/protocol";
 import { BrowserControlService } from "../dist/browser-control-service.js";
 import { BrowserInventoryRegistry } from "../dist/browser-inventory-registry.js";
+import { attachNativeExecutor } from "../dist/native-executor-messages.js";
+import { GrantAuthority } from "../dist/grant-authority.js";
 
 const CLIENT = "11111111-1111-4111-8111-111111111111";
 const RUN = "22222222-2222-4222-8222-222222222222";
@@ -236,6 +238,168 @@ test("human path: a link on another origin navigates to the viewer and goes live
     await hub.closeAll();
     extension.close();
     harness.browserSocket.close();
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
+/**
+ * The real executor socket path (`attachNativeExecutor`), not the result-only harness above:
+ * a frame the daemon cannot route closes this socket with 1008, exactly as in production.
+ * The fake browser answers every DevTools command like the extension does, including the
+ * fire-and-forget input and frame-ack commands whose replies carry no waiter of their own.
+ */
+async function createNativeHarness() {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const service = new BrowserControlService();
+  const inventory = new BrowserInventoryRegistry();
+  service.useInventories(inventory);
+  const grants = new GrantAuthority("chrome-extension://test-extension");
+  const executor = {
+    role: "extension-executor",
+    origin: "chrome-extension://test-extension",
+    clientInstanceId: CLIENT,
+    browserRunId: RUN,
+  };
+  server.on("connection", (socket) =>
+    attachNativeExecutor(
+      socket,
+      executor,
+      { getChat: () => undefined },
+      "ws://127.0.0.1/graft/v1",
+      grants,
+      inventory,
+      service,
+    ),
+  );
+  const extension = new WebSocket(`ws://127.0.0.1:${server.address().port}`);
+  await once(extension, "open");
+  extension.on("error", () => undefined);
+  const closed = { code: undefined, reason: undefined };
+  extension.on("close", (code, reason) => {
+    closed.code = code;
+    closed.reason = String(reason);
+  });
+  const cdpCommands = [];
+  extension.on("message", (data) => {
+    const message = JSON.parse(data.toString());
+    if (message.kind !== "cdp.command") return;
+    cdpCommands.push(message);
+    extension.send(JSON.stringify({ kind: "cdp.result", id: message.id, result: {} }));
+  });
+  extension.send(
+    JSON.stringify(
+      BrowserInventoryFullSchema.parse({
+        kind: "browser.inventory.full",
+        clientInstanceId: CLIENT,
+        browserRunId: RUN,
+        generation: 1,
+        windows: [{ windowId: 4, focused: true, state: "normal", type: "normal" }],
+        tabs: [
+          {
+            target: target(19),
+            windowId: 4,
+            index: 0,
+            url: "https://example.test/page",
+            title: "Page",
+            status: "complete",
+            active: true,
+            pinned: false,
+            groupId: -1,
+            documentEpoch: 4,
+          },
+        ],
+      }),
+    ),
+  );
+  const started = Date.now();
+  while (!service.executorSocket(CLIENT) && Date.now() - started < 3000) await wait(10);
+  assert.ok(service.executorSocket(CLIENT), "the fake browser connected as an executor");
+  return { service, extension, server, cdpCommands, closed };
+}
+
+const screencastFrame = (sessionId) => ({
+  kind: "cdp.event",
+  tabId: 19,
+  method: "Page.screencastFrame",
+  params: {
+    data: "QUJD",
+    sessionId,
+    metadata: { timestamp: sessionId, deviceWidth: 1000, deviceHeight: 500 },
+  },
+});
+
+async function frameWithSession(messages, sessionId) {
+  const started = Date.now();
+  while (Date.now() - started < 3000) {
+    const found = messages.find((m) => m.type === "frame" && m.sessionId === sessionId);
+    if (found) return found;
+    await wait(10);
+  }
+  assert.fail(`viewer never received frame session ${sessionId}`);
+}
+
+test("hand-off first, no CDP endpoint ever started: cast frames and input keep the socket open", async () => {
+  const harness = await createNativeHarness();
+  const { service, extension, cdpCommands, closed } = harness;
+  const hub = service.tabHandoffs();
+  try {
+    assert.deepEqual(await service.cdpStatus(), { running: false }, "no endpoint started");
+    const handle = await hub.start({ tabId: 19 });
+    const { socket, messages } = await viewerSocket(handle.url.replace("http://", "ws://"));
+    await nextMessage(messages, "state");
+    assert.ok(
+      cdpCommands.some((m) => m.method === "Page.startScreencast"),
+      "the cast starts with no pre-existing CDP consumer",
+    );
+    extension.send(JSON.stringify(screencastFrame(5)));
+    assert.equal((await frameWithSession(messages, 5)).data, "QUJD");
+    await wait(80);
+    assert.equal(closed.code, undefined, "a cast frame must not close the executor socket");
+    assert.equal(extension.readyState, WebSocket.OPEN, "the executor socket stays open");
+
+    socket.send(JSON.stringify({ type: "mouse", action: "down", fx: 0.5, fy: 0.5 }));
+    socket.send(JSON.stringify({ type: "key", action: "down", key: "a", code: "KeyA", text: "a" }));
+    await wait(120);
+    assert.ok(
+      cdpCommands.some((m) => m.method === "Input.dispatchMouseEvent"),
+      "viewer mouse input reaches the browser without an endpoint",
+    );
+    assert.ok(
+      cdpCommands.some((m) => m.method === "Input.dispatchKeyEvent"),
+      "viewer key input reaches the browser without an endpoint",
+    );
+    assert.ok(
+      cdpCommands.some((m) => m.method === "Page.screencastFrameAck" && m.params.sessionId === 5),
+      "the relay acks the frame back to the browser",
+    );
+    assert.equal(closed.code, undefined, "input replies must not close the executor socket");
+    assert.equal(extension.readyState, WebSocket.OPEN, "the executor socket stays open");
+
+    extension.send(JSON.stringify(screencastFrame(6)));
+    assert.equal((await frameWithSession(messages, 6)).data, "QUJD", "the cast survives input");
+    socket.send(JSON.stringify({ type: "handback" }));
+    await wait(100);
+    assert.equal(closed.code, undefined, "hand-back replies must not close the socket");
+  } finally {
+    await hub.closeAll();
+    extension.close();
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
+test("an unknown executor kind still closes the socket with 1008", async () => {
+  const harness = await createNativeHarness();
+  const { extension, closed } = harness;
+  try {
+    const closeSeen = once(extension, "close");
+    extension.send(JSON.stringify({ kind: "definitely.unknown-kind", hello: "world" }));
+    const [code, reason] = await closeSeen;
+    assert.equal(code, 1008);
+    assert.equal(String(reason), "Unsupported executor message");
+    assert.equal(closed.code, 1008);
+  } finally {
+    extension.close();
     await new Promise((resolve) => harness.server.close(resolve));
   }
 });

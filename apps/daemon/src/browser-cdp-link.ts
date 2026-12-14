@@ -37,9 +37,13 @@ type EventListener = HandoffCdpChannel["onEvent"] extends (handler: infer H) => 
 export const HANDOFF_PAUSED_DETAIL =
   "A person has this tab in a live hand-off viewer; hand the tab back there and the agent resumes. Nothing was sent to the tab meanwhile.";
 
+const HANDOFF_CDP_TIMEOUT_MS = 10_000;
+
 export class BrowserCdpLink {
   private cdpService: CdpService | undefined;
   private readonly waiters = new Map<string, Waiter>();
+  /** Browser tabs a hand-off has bound (`cdp.bind` sent, not yet released), as `clientId/tabId`. */
+  private readonly handedOffTabs = new Set<string>();
   private readonly listeners = new Set<EventListener>();
   readonly handoffs: TabHandoffHub;
 
@@ -64,21 +68,43 @@ export class BrowserCdpLink {
     return this.cdpService?.stop() ?? Promise.resolve({ running: false });
   }
 
-  /** The endpoint's own replies and events; routed before the hand-off tap sees its results. */
+  /** The endpoint's own replies and events. */
   handleEndpoint(candidate: unknown): boolean {
     return this.cdpService?.handle(candidate) ?? false;
   }
 
   /**
-   * One browser-socket frame for the hand-off channel: a reply completes its command waiter, a
-   * screencast event fans out to the relay. Events also continue to the endpoint router.
+   * One browser-socket frame for both DevTools channels. The hand-off tap and the endpoint each
+   * see the frame (a tab can be on both), and the frame is handled when either channel took it:
+   * the tap consumes replies to hand-off commands and events for handed-off tabs, the endpoint
+   * consumes its own. A hand-off therefore needs no endpoint to have been started first.
+   */
+  handleCdpFrame(candidate: unknown, socket: WebSocket): boolean {
+    const handedOff = this.tapHandoffFrame(candidate, socket);
+    const endpoint = this.handleEndpoint(candidate);
+    return handedOff || endpoint;
+  }
+
+  /**
+   * One browser-socket frame for the hand-off channel: a reply completes its command waiter
+   * (including fire-and-forget input replies), and a screencast event fans out to the relay.
+   * Events and detach notices for a handed-off tab are consumed here; other tabs fall through
+   * to the endpoint router.
    */
   tapHandoffFrame(candidate: unknown, socket: WebSocket): boolean {
     if (!candidate || typeof candidate !== "object") return false;
     const message = candidate as Record<string, unknown>;
     if (message.kind === "cdp.result") return this.settleWaiter(message);
     if (message.kind === "cdp.event") this.fanoutEvent(message, socket);
-    return false;
+    if (message.kind !== "cdp.event" && message.kind !== "cdp.detached") return false;
+    return this.isHandedOffTab(message, socket);
+  }
+
+  private isHandedOffTab(message: Record<string, unknown>, socket: WebSocket): boolean {
+    const clientId = this.deps.clientIdOf(socket);
+    return Boolean(
+      clientId && this.handedOffTabs.has(this.handedOffKey(clientId, Number(message.tabId))),
+    );
   }
 
   private settleWaiter(message: Record<string, unknown>): boolean {
@@ -180,16 +206,20 @@ export class BrowserCdpLink {
 
   private channel(): HandoffCdpChannel {
     return {
-      bind: (target) =>
+      bind: (target) => {
+        this.handedOffTabs.add(this.handedOffKey(target.clientInstanceId, target.tabId));
         this.sendTo(target, {
           kind: "cdp.bind",
           tabId: target.tabId,
           chatId: this.chatIdFor(target),
-        }),
-      release: (target) => this.sendTo(target, { kind: "cdp.release", tabId: target.tabId }),
+        });
+      },
+      release: (target) => {
+        this.handedOffTabs.delete(this.handedOffKey(target.clientInstanceId, target.tabId));
+        this.sendTo(target, { kind: "cdp.release", tabId: target.tabId });
+      },
       command: (target, method, params) => this.command(target, method, params),
-      fire: (target, method, params) =>
-        this.sendTo(target, this.commandBody(target, method, params, randomUUID())),
+      fire: (target, method, params) => this.fire(target, method, params),
       onEvent: (handler) => {
         this.listeners.add(handler);
         return () => this.listeners.delete(handler);
@@ -212,7 +242,7 @@ export class BrowserCdpLink {
       const timer = setTimeout(() => {
         this.waiters.delete(id);
         reject(new Error("HANDOFF_CDP_TIMEOUT: the browser did not answer in time"));
-      }, 10_000);
+      }, HANDOFF_CDP_TIMEOUT_MS);
       this.waiters.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify(this.commandBody(target, method, params, id)), (error) => {
         if (!error) return;
@@ -221,6 +251,34 @@ export class BrowserCdpLink {
         reject(new Error("BROWSER_OFFLINE: the browser socket failed"));
       });
     });
+  }
+
+  /**
+   * One command without waiting for its caller, but not without a waiter: the browser answers
+   * every command, and that reply (input, frame ack, cast stop) must settle here instead of
+   * falling through as an un-routable frame. The waiter only consumes the reply.
+   */
+  private fire(target: BrowserTargetKey, method: string, params: Record<string, unknown>): void {
+    const socket = this.deps.socketFor(target.clientInstanceId);
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const id = randomUUID();
+    const timer = setTimeout(() => this.waiters.delete(id), HANDOFF_CDP_TIMEOUT_MS);
+    timer.unref?.();
+    this.waiters.set(id, { resolve: () => undefined, reject: () => undefined, timer });
+    try {
+      socket.send(JSON.stringify(this.commandBody(target, method, params, id)), (error) => {
+        if (!error) return;
+        clearTimeout(timer);
+        this.waiters.delete(id);
+      });
+    } catch {
+      clearTimeout(timer);
+      this.waiters.delete(id);
+    }
+  }
+
+  private handedOffKey(clientInstanceId: string, tabId: number): string {
+    return `${clientInstanceId}/${tabId}`;
   }
 
   private commandBody(
