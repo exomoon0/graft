@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  AUTOFILL_BLOCKED_REASON,
   AUTOFILL_KEY,
   AUTOFILL_SUPPRESSED_ATTR,
   CHROME_AUTOFILL_SUPPRESSION_SCRIPT,
+  autofillPickPlan,
   isPasswordManagerFrame,
   mayClickAutofill,
   maySuppressChromeAutofill,
@@ -79,6 +81,21 @@ test("the answer is clicked only when the user opted in", () => {
   assert.equal(mayClickAutofill({ allowed: true }, anchored), true);
   assert.equal(mayClickAutofill({ allowed: true }, undefined), false);
   assert.equal(AUTOFILL_KEY, "graft-allow-password-manager-autofill");
+});
+
+test("the pick plan: overlay first when attach works, truthful blocked when it does not", () => {
+  const anchored = pickAutofillMenu([menu("https://bitwarden.com/x", { top: 250 })], field);
+  assert.equal(autofillPickPlan({ allowed: true }, anchored, false), "overlay");
+  // Setting off: no pick on either path, whatever the attach state.
+  assert.equal(autofillPickPlan({ allowed: false }, anchored, false), undefined);
+  assert.equal(autofillPickPlan({ allowed: false }, anchored, true), undefined);
+  // Attach blocked by the manager's own frame: the overlay path needs the same attach, so the
+  // plan is the blocked fallback, never an overlay attempt that cannot run.
+  assert.equal(autofillPickPlan({ allowed: true }, anchored, true), "blocked");
+  assert.equal(autofillPickPlan({ allowed: true }, undefined, true), "blocked");
+  assert.equal(AUTOFILL_BLOCKED_REASON, "MANAGER_MENU_BLOCKS_ATTACH");
+  // No anchored menu and attach fine: nothing to pick.
+  assert.equal(autofillPickPlan({ allowed: true }, undefined, false), undefined);
 });
 
 test("a button's label says what clicking it would do; purchases are never a target", () => {

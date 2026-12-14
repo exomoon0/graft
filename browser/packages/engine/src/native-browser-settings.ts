@@ -101,7 +101,7 @@ registerSetting("cursor", {
 });
 registerSetting("passwordManagerAutofill", {
   about:
-    "Let Graft click the first suggestion in your own password-manager menu (Proton Pass, 1Password, Bitwarden) on a sign-in form. Off unless you turn it on; it never reads a password",
+    "Let Graft click the first suggestion in your own password-manager menu on a sign-in form, when Chrome lets Graft attach while the menu is open. Off unless you turn it on; it never reads a password",
   values: [true, false],
   read: stored(AUTOFILL_KEY, false),
   write: store(AUTOFILL_KEY),

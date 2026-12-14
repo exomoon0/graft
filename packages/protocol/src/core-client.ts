@@ -290,6 +290,8 @@ export const AgentSettingsSchema = z
     recordAgentTabs: z.boolean().default(false),
     /** Curved pointer and real keystrokes. Off by default so actions stay fast. */
     humanLikeInput: z.boolean().default(false),
+    /** Click the first suggestion in the user's own password-manager menu on a sign-in form. */
+    passwordManagerAutofill: z.boolean().default(false),
     /** read-only refuses page writes; guard asks before the unexpected; full-access acts. */
     permissionMode: z.enum(["read-only", "guard", "full-access"]).default("guard"),
   })

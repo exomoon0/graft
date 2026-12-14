@@ -8,6 +8,7 @@ import {
   applyHumanLikeInput,
   humanLikeInputOn,
 } from "@browserkit/engine/native-browser-human-input";
+import { AUTOFILL_KEY } from "@browserkit/engine/native-browser-autofill";
 import {
   AGENT_IN_FRONT_KEY,
   HIDE_AGENT_CURSOR_KEY,
@@ -39,6 +40,8 @@ async function applySettings(set: {
   if (set.hideAgentCursor !== undefined) changes[HIDE_AGENT_CURSOR_KEY] = set.hideAgentCursor;
   if (set.recordAgentTabs !== undefined) changes[RECORD_AGENT_TABS_KEY] = set.recordAgentTabs;
   if (set.humanLikeInput !== undefined) changes[HUMAN_LIKE_INPUT_KEY] = set.humanLikeInput;
+  if (set.passwordManagerAutofill !== undefined)
+    changes[AUTOFILL_KEY] = set.passwordManagerAutofill;
   if (set.permissionMode !== undefined) changes[PERMISSION_MODE_KEY] = set.permissionMode;
   if (Object.keys(changes).length) await chrome.storage.local.set(changes);
   if (set.humanLikeInput !== undefined) applyHumanLikeInput(humanLikeInputOn(set.humanLikeInput));
@@ -55,5 +58,6 @@ async function applySettings(set: {
     agentTabView: "thumbnails",
     recordAgentTabs: await readAgentFlag(RECORD_AGENT_TABS_KEY),
     humanLikeInput: humanLikeInputOn(await readAgentFlag(HUMAN_LIKE_INPUT_KEY)),
+    passwordManagerAutofill: await readAgentFlag(AUTOFILL_KEY),
   };
 }

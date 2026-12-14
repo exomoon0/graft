@@ -7,15 +7,21 @@ import { send } from "./cdp/send.js";
 import { evalIsolated } from "./cdp/isolated-world.js";
 import { withBrowserDebugger } from "./native-browser-session.js";
 import {
+  AUTOFILL_BLOCKED_REASON,
   AUTOFILL_SCAN,
   CHROME_AUTOFILL_SUPPRESSION_SCRIPT,
-  mayClickAutofill,
+  autofillPickPlan,
   maySuppressChromeAutofill,
   pickAutofillMenu,
   type AutofillBox,
   type AutofillPick,
 } from "./native-browser-autofill.js";
 import { engineConfig } from "./engine-config.js";
+import { attachBlockHint, attachBlockedByFrame } from "./native-browser-attach-block.js";
+import {
+  clickExtensionOverlayInTab,
+  detectAutofillOverlayInTab,
+} from "./native-browser-extension-overlay-runtime.js";
 
 /** Whether the user opted in to password-manager autofill in this browser profile. */
 export async function passwordManagerAutofillOn(): Promise<boolean> {
@@ -88,14 +94,38 @@ async function clickAt(tabId: number, point: { x: number; y: number }): Promise<
  * Clicks the first suggestion in the user's password-manager menu when it is anchored to the
  * sign-in field. Returns what was clicked; a credential value is never read, only whether the
  * field filled afterwards (the caller checks that with its own field scan).
+ *
+ * With attach working, the protocol overlay path goes first: it clicks the suggestion node
+ * itself after proving the point hits the overlay, instead of the menu frame's centre. It is
+ * used only when protocol detection names the same manager the page scan anchored. When
+ * Chrome refuses attach because that manager's frame is in the tab, neither path can run
+ * (both travel over the attached session) and the pick reports the blocked reason instead of
+ * claiming a click.
  */
 export async function pickAutofillSuggestion(
   tabId: number,
-): Promise<{ clicked: boolean; provider?: string }> {
+): Promise<{ clicked: boolean; provider?: string; reason?: string; detail?: string }> {
   const allowed = await passwordManagerAutofillOn();
   if (!allowed) return { clicked: false };
-  const menu = await autofillMenuInTab(tabId).catch(() => undefined);
-  if (!mayClickAutofill({ allowed }, menu) || !menu) return { clicked: false };
+  let attachBlocked = false;
+  const menu = await autofillMenuInTab(tabId).catch((error: unknown) => {
+    attachBlocked = attachBlockedByFrame(error);
+    return undefined;
+  });
+  const plan = autofillPickPlan({ allowed }, menu, attachBlocked);
+  if (plan === "blocked")
+    return {
+      clicked: false,
+      reason: AUTOFILL_BLOCKED_REASON,
+      detail: attachBlockHint("extension-frame", true),
+    };
+  if (!plan || !menu) return { clicked: false };
+  const detection = await detectAutofillOverlayInTab(tabId).catch(() => undefined);
+  if (detection?.present && detection.provider === menu.provider) {
+    const overlay = await clickExtensionOverlayInTab(tabId, { index: 0 }).catch(() => undefined);
+    if (overlay?.clicked)
+      return { clicked: true, provider: overlay.overlay?.provider ?? menu.provider };
+  }
   await clickAt(tabId, { x: menu.x, y: menu.y });
   return { clicked: true, provider: menu.provider };
 }
