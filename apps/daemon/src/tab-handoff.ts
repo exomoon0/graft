@@ -17,9 +17,18 @@ import type { BrowserTargetKey } from "@graft/protocol";
 import { WebSocket, WebSocketServer } from "ws";
 import { graftDataDirectory } from "@graft/location";
 import { targetIdentity } from "./browser-control-values.js";
+import { validateHandoffBind, type HandoffBind } from "./tab-handoff-bind.js";
 import { ensureTunnelBinary, spawnEphemeralTunnel } from "./tab-handoff-tunnel.js";
 import { tabHandoffHtml } from "./tab-handoff-html.js";
-import { isHandbackMessage, mapViewerInput, type HandoffViewport } from "./tab-handoff-input.js";
+import {
+  cssViewportByMetrics,
+  frameGeometry,
+  isHandbackMessage,
+  mapViewerInput,
+  type HandoffViewport,
+} from "./tab-handoff-input.js";
+
+export { validateHandoffBind, type HandoffBind };
 
 export const HANDOFF_DEFAULT_TTL_MS = 10 * 60_000;
 export const HANDOFF_MAX_TTL_MS = 60 * 60_000;
@@ -239,6 +248,7 @@ interface Session {
   bind: string;
   viewer: WebSocket | null;
   viewport: HandoffViewport;
+  cssViewport?: { width: number; height: number };
   casting: boolean;
   ended: boolean;
   tunnel?: { publicUrl: string; stop(): void };
@@ -529,6 +539,11 @@ export class TabHandoffHub {
     await this.deps.cdp.command(session.target, "Emulation.setFocusEmulationEnabled", {
       enabled: true,
     });
+    // CSS viewport for the frame scale derivation (forwardFrame); best-effort.
+    const cssViewport = await cssViewportByMetrics((method, params) =>
+      this.deps.cdp.command(session.target, method, params),
+    );
+    if (cssViewport) session.cssViewport = cssViewport;
     await this.deps.cdp.command(session.target, "Page.startScreencast", {
       format: "jpeg",
       quality: 80,
@@ -553,6 +568,7 @@ export class TabHandoffHub {
     }
     let commands;
     try {
+      // Mapper errors never carry a paste payload, so this reply cannot echo clipboard text.
       commands = mapViewerInput(candidate, session.viewport);
     } catch (error) {
       return this.send(session, {
@@ -593,7 +609,8 @@ export class TabHandoffHub {
     const metadata = (params.metadata ?? {}) as Record<string, unknown>;
     const width = positiveNumber(metadata.deviceWidth);
     const height = positiveNumber(metadata.deviceHeight);
-    if (width && height) session.viewport = { width, height };
+    const geometry = frameGeometry(width, height, metadata.deviceScaleFactor, session.cssViewport);
+    if (geometry) session.viewport = geometry;
     const data = typeof params.data === "string" ? params.data : undefined;
     if (data)
       this.send(session, {
@@ -605,6 +622,7 @@ export class TabHandoffHub {
           timestamp: metadata.timestamp,
           deviceWidth: width,
           deviceHeight: height,
+          ...(geometry?.deviceScaleFactor ? { deviceScaleFactor: geometry.deviceScaleFactor } : {}),
         },
       });
     this.ack(session, frameSessionId);
@@ -695,47 +713,7 @@ function handleOf(session: Session, loopbackUrl: string): HandoffHandle {
   return handle;
 }
 
-export interface HandoffBind {
-  /** Address to listen on. */
-  listen: string;
-  /** Address to print in the link. */
-  display: string;
-}
-
-/** Bindable addresses: loopback, or a named private/shared (mesh-VPN) address. No wildcards. */
-export function validateHandoffBind(address: string | undefined): HandoffBind {
-  const named = (address ?? "").trim();
-  if (!named || named === "127.0.0.1" || named === "localhost")
-    return { listen: "127.0.0.1", display: "127.0.0.1" };
-  if (named === "::1") return { listen: "::1", display: "::1" };
-  if (named === "0.0.0.0" || named === "::")
-    throw new Error(
-      "HANDOFF_BIND_REFUSED: name one loopback or private address instead of every interface",
-    );
-  if (isPrivateIpv4(named)) return { listen: named, display: named };
-  throw new Error(
-    "HANDOFF_BIND_REFUSED: bind loopback or a named private address (for example a LAN or mesh-VPN address of this machine)",
-  );
-}
-
 const requestedBind = (address: string | undefined): HandoffBind => validateHandoffBind(address);
-
-const PRIVATE_IPV4_RANGES: ReadonlyArray<readonly [number, number]> = [
-  [0x0a00_0000, 0x0aff_ffff],
-  [0x7f00_0000, 0x7fff_ffff],
-  [0xac10_0000, 0xac1f_ffff],
-  [0xc0a8_0000, 0xc0a8_ffff],
-  [0x6440_0000, 0x647f_ffff],
-];
-
-function isPrivateIpv4(address: string): boolean {
-  const parts = address.split(".");
-  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part))) return false;
-  const octets = parts.map(Number);
-  if (octets.some((octet) => octet > 255)) return false;
-  const value = octets.reduce((acc, octet) => acc * 256 + octet, 0);
-  return PRIVATE_IPV4_RANGES.some(([lo, hi]) => value >= lo && value <= hi);
-}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {

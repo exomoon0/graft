@@ -4,10 +4,85 @@
 // Command shapes mirror the ones the browser engine already uses for its own mouse, key and
 // wheel steps: mousePressed carries buttons:1, mouseReleased buttons:0, a typed character is
 // a keyDown with text, and a named key is keyDown/keyUp with its code and virtual key code.
+//
+// Paste has two viewer paths, both OS-independent where it matters: the viewer's paste
+// event sends the clipboard text itself, mapped here to Input.insertText on the focused
+// remote element (the reliable path, e.g. Mac viewer -> Linux tab), and a Meta/Ctrl+V key
+// message maps to a rawKeyDown carrying its modifier bits plus the Blink editing command
+// "paste". The shipped viewer sends a paste chord only via the paste event, never both,
+// so one gesture inserts once. Pasted text is clipboard content: it is forwarded to the
+// tab and nowhere else -- never logged, never echoed in an error or status message.
 
 export interface HandoffViewport {
+  /** Frame width as reported (screencast deviceWidth); see deviceScaleFactor. */
   width: number;
+  /** Frame height as reported (screencast deviceHeight); see deviceScaleFactor. */
   height: number;
+  /**
+   * Reported frame pixels per CSS pixel for this frame, when known. CDP mouse and
+   * touch coordinates are CSS pixels, so a fraction of the reported frame size is
+   * divided by this factor: at dsf 1.2 a 1536-wide frame maps like a 1280 CSS
+   * viewport and clicks land on the element under the pointer instead of past it.
+   * Absent means the reported size already is the CSS size (factor 1).
+   */
+  deviceScaleFactor?: number;
+}
+
+/** A usable frame-to-CSS scale factor, or undefined when the value cannot be trusted. */
+export function saneDeviceScaleFactor(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0.25 && value <= 8
+    ? value
+    : undefined;
+}
+
+/** The layout viewport's CSS size from a Page.getLayoutMetrics result, when present. */
+export function cssViewportOf(metrics: unknown): { width: number; height: number } | undefined {
+  const root = recordOf(metrics);
+  const layout = recordOf(root?.layoutViewport) ?? recordOf(root?.cssVisualViewport);
+  const rawWidth = layout?.clientWidth;
+  const rawHeight = layout?.clientHeight;
+  const width = typeof rawWidth === "number" ? positive(rawWidth) : undefined;
+  const height = typeof rawHeight === "number" ? positive(rawHeight) : undefined;
+  return width && height ? { width, height } : undefined;
+}
+
+/**
+ * Reads the layout viewport in CSS pixels through one DevTools command. Best-effort:
+ * a tab that cannot answer yields undefined and the frame scale stays at its factor-1
+ * default, so the cast itself is never blocked by the derivation.
+ */
+export async function cssViewportByMetrics(
+  commandFn: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+): Promise<{ width: number; height: number } | undefined> {
+  try {
+    return cssViewportOf(await commandFn("Page.getLayoutMetrics", {}));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The input viewport for one cast frame: the reported frame size plus its scale factor.
+ * The factor is an explicitly reported deviceScaleFactor when the browser sends one,
+ * else the ratio of reported frame size to the layout viewport's CSS size (1 when the
+ * reported size already is CSS pixels, the common case). A ratio whose axes disagree
+ * wildly reads as unknown rather than mis-mapping every click.
+ */
+export function frameGeometry(
+  width: number | undefined,
+  height: number | undefined,
+  reportedScale: unknown,
+  cssViewport: { width: number; height: number } | undefined,
+): HandoffViewport | undefined {
+  if (!width || !height) return undefined;
+  let scale = saneDeviceScaleFactor(reportedScale);
+  if (!scale && cssViewport) {
+    const byWidth = saneDeviceScaleFactor(width / cssViewport.width);
+    const byHeight = saneDeviceScaleFactor(height / cssViewport.height);
+    if (!(byWidth && byHeight && Math.abs(byWidth - byHeight) / byWidth > 0.05))
+      scale = byWidth ?? byHeight;
+  }
+  return scale ? { width, height, deviceScaleFactor: scale } : { width, height };
 }
 
 export interface HandoffCdpCommand {
@@ -40,6 +115,7 @@ export function mapViewerInput(
   if (type === "handback") return [];
   if (type === "mouse") return mouse(input, viewport);
   if (type === "key") return [key(input)];
+  if (type === "paste") return paste(input);
   if (type === "touch") return touch(input, viewport);
   throw invalid(`unknown type ${JSON.stringify(type)}`);
 }
@@ -95,9 +171,51 @@ function keyParts(input: Record<string, unknown>): KeyParts {
     name,
     ...(text ? { text } : {}),
     ...(code ? { code } : {}),
-    modifiers: nonNegativeInt(input.modifiers),
+    modifiers: modifiersOf(input),
     virtual: virtualKeyCode(name, code),
   };
+}
+
+/**
+ * The DevTools modifier bit field for a viewer key message: the `modifiers` bitmask the
+ * viewer sends (Alt=1, Ctrl=2, Meta/Command=4, Shift=8), or the same bits built from
+ * boolean fields when a client sends those instead. Undefined when no modifier is held,
+ * so unmodified keys keep their modifier-free shape.
+ */
+const MODIFIER_FIELDS: ReadonlyArray<readonly [readonly string[], number]> = [
+  [["alt", "altKey"], 1],
+  [["ctrl", "control", "ctrlKey"], 2],
+  [["meta", "metaKey", "command"], 4],
+  [["shift", "shiftKey"], 8],
+];
+
+function modifiersOf(input: Record<string, unknown>): number | undefined {
+  const bitmask = nonNegativeInt(input.modifiers);
+  if (bitmask !== undefined) return bitmask > 0 ? bitmask : undefined;
+  let bits = 0;
+  for (const [names, bit] of MODIFIER_FIELDS)
+    if (names.some((name) => input[name] === true)) bits |= bit;
+  return bits > 0 ? bits : undefined;
+}
+
+/** True for a Meta/Ctrl+V key press: the paste chord, whatever the viewer's OS. */
+function isPasteChord(parts: KeyParts): boolean {
+  return (
+    parts.action === "down" &&
+    ((parts.modifiers ?? 0) & 0b0110) !== 0 &&
+    (parts.name.toLowerCase() === "v" || parts.code === "KeyV")
+  );
+}
+
+/**
+ * A viewer paste message -> Input.insertText on the focused remote element. The text is
+ * the viewer's clipboard content: forwarded to the tab only, never logged and never put
+ * in an error message. An empty paste inserts nothing.
+ */
+function paste(input: Record<string, unknown>): HandoffCdpCommand[] {
+  if (typeof input.text !== "string") throw invalid("paste input needs text");
+  if (!input.text) return [];
+  return [command("Input.insertText", { text: input.text })];
 }
 
 function key(input: Record<string, unknown>): HandoffCdpCommand {
@@ -108,6 +226,17 @@ function key(input: Record<string, unknown>): HandoffCdpCommand {
     ...(parts.virtual !== undefined ? { windowsVirtualKeyCode: parts.virtual } : {}),
     ...(parts.modifiers !== undefined ? { modifiers: parts.modifiers } : {}),
   };
+  // The paste chord carries no text of its own: as a rawKeyDown with its modifier bits
+  // and the Blink "paste" editing command, the remote tab runs its own paste instead of
+  // receiving a bare "v" that inserts nothing. (The shipped viewer sends the clipboard
+  // text itself via Input.insertText and does not also forward this chord.)
+  if (isPasteChord(parts))
+    return command("Input.dispatchKeyEvent", {
+      type: "rawKeyDown",
+      ...base,
+      windowsVirtualKeyCode: parts.virtual ?? 86,
+      commands: ["paste"],
+    });
   if (parts.action === "down" && parts.text)
     return command("Input.dispatchKeyEvent", {
       type: "keyDown",
@@ -175,9 +304,14 @@ function point(
 ): { x: number; y: number } {
   const width = positive(viewport.width) ?? DEFAULT_VIEWPORT.width;
   const height = positive(viewport.height) ?? DEFAULT_VIEWPORT.height;
+  // CDP input coordinates are CSS pixels. When the reported frame size is in device
+  // pixels (dsf != 1), the CSS size is the reported size divided by the scale factor;
+  // without the divide every click overshoots by that factor. Fractions are
+  // dimensionless, so the viewer's painted-rect mapping is unaffected.
+  const scale = saneDeviceScaleFactor(viewport.deviceScaleFactor) ?? 1;
   return {
-    x: Math.round(clamp01(input.fx) * width),
-    y: Math.round(clamp01(input.fy) * height),
+    x: Math.round((clamp01(input.fx) * width) / scale),
+    y: Math.round((clamp01(input.fy) * height) / scale),
   };
 }
 
@@ -203,6 +337,9 @@ function actionOf(input: Record<string, unknown>, allowed: string[]): string {
   }
   return action;
 }
+
+const recordOf = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
 
 function record(candidate: unknown): Record<string, unknown> {
   if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate))
