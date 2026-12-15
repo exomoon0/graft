@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { flag, has, list, type Args } from "browserkit/dist/args.js";
 import type { Command } from "browserkit/dist/usage.js";
 import {
+  generatePythonClient,
   generateStandaloneClient,
   loadFlows,
   loadModel,
@@ -139,11 +140,27 @@ async function restCommand(args: Args): Promise<number> {
   return 0;
 }
 
-/** Learn (when not mapped yet) → model-free build → a standalone typed client in the repo. */
-async function compileCommand(args: Args, map: Command | undefined): Promise<number> {
-  const input = args.positional[0];
-  if (!input) throw new Error("Usage: graft compile <url|site> [--out src/gen]");
-  const site = siteName(input);
+type CompileModel = Awaited<ReturnType<typeof loadModel>>;
+
+function compileLang(args: Args): "ts" | "py" {
+  const lang = flag(args, "lang") ?? "ts";
+  if (lang !== "ts" && lang !== "py") throw new Error(`Invalid --lang: ${lang} (use ts or py)`);
+  return lang;
+}
+
+function compileNextLine(site: string, firstRead: string | undefined): string {
+  return firstRead
+    ? `graft call ${site} ${firstRead} '{}'`
+    : `catalog_search {"query":"${site}"} (then run it from browser_code as site.run(name, inputs))`;
+}
+
+/** The site's model, learning it first when it is not mapped yet. */
+async function loadCompileModel(
+  args: Args,
+  map: Command | undefined,
+  input: string,
+  site: string,
+): Promise<NonNullable<CompileModel> | number> {
   let model = await loadModel(site);
   if (!model && !(await loadFlows(site)).exchanges.length) {
     if (!map) throw new Error(`${site} is not mapped. Map it first: graft map ${input}`);
@@ -156,21 +173,47 @@ async function compileCommand(args: Args, map: Command | undefined): Promise<num
     if (code !== 0) return code;
   }
   if (!model || has(args, "rebuild")) model = (await rebuild(site)).model;
-  const client = generateStandaloneClient(model);
+  return model as NonNullable<CompileModel>;
+}
+
+async function writePythonCompile(
+  model: NonNullable<CompileModel>,
+  site: string,
+  dir: string,
+  base: string,
+): Promise<number> {
+  const client = generatePythonClient(model);
+  await writeFile(join(dir, `${base}.py`), client.source);
+  process.stderr.write(
+    `Wrote ${join(dir, `${base}.py`)} (${model.operations.length} operations). ` +
+      "It calls graft auth-proxy (GRAFT_AUTH_PROXY_URL, default http://127.0.0.1:4792) " +
+      "with GRAFT_TOKEN from graft mcp token create; no secret is embedded.\n",
+  );
+  out(compileNextLine(site, client.firstRead));
+  return 0;
+}
+
+/** Learn (when not mapped yet) → model-free build → a standalone typed client in the repo. */
+async function compileCommand(args: Args, map: Command | undefined): Promise<number> {
+  const input = args.positional[0];
+  if (!input) throw new Error("Usage: graft compile <url|site> [--lang ts|py] [--out src/gen]");
+  const lang = compileLang(args);
+  const site = siteName(input);
+  const loaded = await loadCompileModel(args, map, input, site);
+  if (typeof loaded === "number") return loaded;
+  const model = loaded;
   const dir = resolve(flag(args, "out") ?? join("src", "gen"));
   const base = site.replace(/[^\w.-]/g, "_");
   await mkdir(dir, { recursive: true });
+  if (lang === "py") return writePythonCompile(model, site, dir, base);
+  const client = generateStandaloneClient(model);
   await writeFile(join(dir, `${base}.ts`), client.source);
   await writeFile(join(dir, `${base}.d.ts`), client.declarations);
   process.stderr.write(
     `Wrote ${join(dir, `${base}.ts`)} and ${base}.d.ts (${model.operations.length} operations). ` +
       "It calls graft rest with GRAFT_TOKEN from graft mcp token create.\n",
   );
-  out(
-    client.firstRead
-      ? `graft call ${site} ${client.firstRead} '{}'`
-      : `catalog_search {"query":"${site}"} (then run it from browser_code as site.run(name, inputs))`,
-  );
+  out(compileNextLine(site, client.firstRead));
   return 0;
 }
 
@@ -224,12 +267,15 @@ Bearer). Clients from graft compile call http://127.0.0.1:4791 by default: graft
       name: "compile",
       group: "Browser",
       summary: "turn a site into a zero-dependency typed client in your repo",
-      help: `Usage: graft compile <url|site> [--out src/gen] [--rebuild] [--until-idle <s>]
+      help: `Usage: graft compile <url|site> [--lang ts|py] [--out src/gen] [--rebuild] [--until-idle <s>]
 
 Learns the site when it is not mapped yet (you use the page while Graft records), builds it
 with no model, and writes <site>.ts and <site>.d.ts: typed methods, async iterators for
 paginated operations, and NOT_PROVEN for writes the page has not proven. The client calls
-graft rest (--port 4791, or GRAFT_REST_URL) with GRAFT_TOKEN. Prints one runnable next line.`,
+graft rest (--port 4791, or GRAFT_REST_URL) with GRAFT_TOKEN. Prints one runnable next line.
+--lang py instead writes <site>.py: a zero-dependency Python 3 client (stdlib urllib, TypedDict
+params/responses) that calls graft auth-proxy (GRAFT_AUTH_PROXY_URL, GRAFT_TOKEN) through your
+signed-in Chrome; no secret is embedded in the generated file.`,
       run: (args) => compileCommand(args, map),
     },
   ];

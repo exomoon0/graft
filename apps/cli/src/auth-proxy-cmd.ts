@@ -1,0 +1,108 @@
+import { flag, has, type Args } from "browserkit/dist/args.js";
+import type { Command } from "browserkit/dist/usage.js";
+import {
+  AUTH_PROXY_HOST,
+  DEFAULT_AUTH_PROXY_PORT,
+  makeTokenAuthorizer,
+  parseAllowlist,
+  proxyCell,
+  startAuthProxy,
+  type ProxySender,
+  type ProxyUpstreamResponse,
+} from "./auth-proxy.js";
+import type { DaemonHost } from "./host.js";
+import { readTokens, verifyToken } from "./mcp-tokens.js";
+
+// `graft auth-proxy --allow <domain,...>`: forwards local HTTP requests into the connected
+// Chrome (the locks live in auth-proxy.ts). Off unless started with an explicit allowlist;
+// clients authenticate with a `graft mcp token create` token (Bearer), reads only unless
+// --allow-write is given.
+
+const out = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+
+export const AUTH_PROXY_HELP = `Usage: graft auth-proxy --allow <domain[,domain...]> [--port ${DEFAULT_AUTH_PROXY_PORT}] [--allow-write]
+
+Serves a proxy on http://${AUTH_PROXY_HOST}:${DEFAULT_AUTH_PROXY_PORT} that makes each request
+through your signed-in Chrome (its cookies and TLS stack; no password or cookie is ever read out).
+Point scripts and generated SDKs at it with the full target URL as the path:
+
+  curl -H "Authorization: Bearer $GRAFT_TOKEN" \\
+    http://${AUTH_PROXY_HOST}:${DEFAULT_AUTH_PROXY_PORT}/https://example.com/api/items
+
+--allow is required, comma-separated hostnames. example.com matches only that host;
+*.example.com matches any subdomain of it (not the apex itself). There is no "*" allowlist.
+Every request needs Authorization: Bearer <token> from graft mcp token create (or the
+GRAFT_AUTH_PROXY_TOKEN environment secret); without a valid token the answer is 401.
+GET and HEAD only, unless --allow-write also allows POST, PUT, PATCH and DELETE (403 otherwise).
+The proxy binds 127.0.0.1 only, sends no CORS headers, and strips Set-Cookie from responses, so
+session cookies never leave Chrome. Generated Python clients (graft compile --lang py) speak
+exactly this protocol and read GRAFT_AUTH_PROXY_URL and GRAFT_TOKEN from the environment.`;
+
+function portOf(args: Args): number {
+  const raw = flag(args, "port");
+  if (raw === undefined) return DEFAULT_AUTH_PROXY_PORT;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535)
+    throw new Error(`Invalid --port: ${raw}`);
+  return port;
+}
+
+function browserSender(host: DaemonHost): ProxySender {
+  return async (request) => {
+    const reply = (await host.runInBrowser(proxyCell(request), {
+      session: "auth-proxy",
+      timeoutMs: 35_000,
+    })) as ProxyUpstreamResponse | undefined;
+    if (!reply || typeof reply.status !== "number")
+      throw new Error("Chrome returned no response for the proxied request");
+    return reply;
+  };
+}
+
+function waitForSignal(): Promise<void> {
+  return new Promise((resolve) => {
+    process.once("SIGINT", () => resolve());
+    process.once("SIGTERM", () => resolve());
+  });
+}
+
+async function runAuthProxy(host: DaemonHost, args: Args): Promise<number> {
+  const allow = parseAllowlist(flag(args, "allow"));
+  const allowWrite = has(args, "allow-write");
+  const envToken = process.env.GRAFT_AUTH_PROXY_TOKEN || undefined;
+  if (!envToken && !(await readTokens()).length)
+    process.stderr.write(
+      "Warning: no client token exists yet, so every request will be 401. Create one with " +
+        "`graft mcp token create --name <client>` (or set GRAFT_AUTH_PROXY_TOKEN).\n",
+    );
+  const server = await startAuthProxy({
+    allow,
+    allowWrite,
+    port: portOf(args),
+    send: browserSender(host),
+    authorize: makeTokenAuthorizer((token) => verifyToken(token), envToken),
+  });
+  out(`Auth proxy at ${server.url} (127.0.0.1 only)`);
+  out(
+    `Allowing ${server.allow.join(", ")} — ${server.allowWrite ? "reads and writes" : "reads only (GET/HEAD); writes need --allow-write"}.`,
+  );
+  out("Requests need Authorization: Bearer <token> from graft mcp token create.");
+  try {
+    await waitForSignal();
+  } finally {
+    await server.close();
+  }
+  return 0;
+}
+
+export function authProxyCommand(host: DaemonHost): Command {
+  return {
+    name: "auth-proxy",
+    group: "Browser",
+    summary: "localhost proxy that calls sites as you, through your signed-in Chrome",
+    help: AUTH_PROXY_HELP,
+    run: (args) => runAuthProxy(host, args),
+  };
+}
