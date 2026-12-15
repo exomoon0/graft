@@ -79,8 +79,8 @@ browser cell; --webhook POSTs {id, triggerId, on, match, event, firedAt} (X-Graf
 
 Patterns: re:<regex> is a regular expression; a pattern containing * is an anchored glob
 (* matches any run); anything else is a plain substring. Subjects: url = the page URL,
-dom = observed text (selector when there is none), ws = socket URL + payload preview,
-download = filename (URL when there is none).
+dom = observed text plus added-element selectors (div.hit, #id.cls), ws = socket URL +
+payload preview, download = filename (URL when there is none).
 Triggers persist in the Graft data directory (triggers.json).`,
     run: (args) => runTrigger(args),
   };

@@ -95,6 +95,42 @@ test("a --run trigger runs through the bridge's cell runner on a dom match", asy
   h.bridge.close();
 });
 
+test("a dom selector match fires on an inserted empty element (no text change)", async () => {
+  const dataDirectory = await tempDir();
+  await createTrigger({ on: "dom", match: ".gauntlet-dom-hit", run: "hit()" }, dataDirectory);
+  const h = harness(dataDirectory);
+  await h.bridge.start();
+  // The page text did not change; only the added-element selector names the insertion.
+  const miss = await h.bridge.receive({
+    kind: "dom",
+    url: "https://s.test/item",
+    text: "Hello",
+    selector: "div.other",
+  });
+  assert.equal(miss.fired.length, 0);
+  const hit = await h.bridge.receive({
+    kind: "dom",
+    url: "https://s.test/item",
+    text: "Hello",
+    selector: "div.gauntlet-dom-hit",
+  });
+  assert.equal(hit.fired.length, 1);
+  assert.deepEqual(
+    h.runs.map((r) => r.code),
+    ["hit()"],
+  );
+  // Selector-only events (empty page text) match too.
+  h.advance(2000);
+  const bare = await h.bridge.receive({
+    kind: "dom",
+    url: "https://s.test/item",
+    selector: "div.gauntlet-dom-hit",
+  });
+  assert.equal(bare.accepted, true);
+  assert.equal(bare.fired.length, 1);
+  h.bridge.close();
+});
+
 test("loop guards: extension pages rejected, in-flight and dedupe-window refires suppressed", async () => {
   const dataDirectory = await tempDir();
   await createTrigger({ on: "url", match: "s.test", run: "go()" }, dataDirectory);

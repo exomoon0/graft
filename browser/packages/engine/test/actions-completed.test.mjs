@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   actionsCompletedOf,
+  browserCodeTraceFields,
   completedActionsOf,
   completedActionsSummary,
   lastStateExcerptOf,
@@ -99,6 +100,41 @@ test("a refused write (effect refused) does not count as completed", () => {
     },
   ];
   assert.deepEqual(completedActionsOf(steps), []);
+});
+
+test("browserCodeTraceFields derives tabId, origin+path and actionsCompleted from the envelope", () => {
+  const traced = browserCodeTraceFields({
+    steps: [
+      {
+        action: { op: "openTab", url: "https://x.test/home?token=SUPERSECRET#frag" },
+        disposition: "completed",
+        result: { kind: "tab" },
+      },
+      {
+        action: { op: "click", target: { tabId: 42 } },
+        disposition: "completed",
+        result: { kind: "semantic", url: "https://x.test/home?token=SUPERSECRET" },
+      },
+    ],
+    opened: [{ tabId: 7 }],
+  });
+  assert.deepEqual(traced, {
+    tabId: 42,
+    url: "https://x.test/home",
+    actionsCompleted: true,
+  });
+  assert.equal(JSON.stringify(traced).includes("SUPERSECRET"), false);
+  // Opened-tab fallback when no step names a target; explicit envelope booleans win.
+  assert.deepEqual(
+    browserCodeTraceFields({
+      opened: [{ tabId: 7 }, { tabId: 8 }],
+      actions_completed: false,
+      steps: [],
+    }),
+    { tabId: 8, actionsCompleted: false },
+  );
+  assert.deepEqual(browserCodeTraceFields({ value: { tabId: 1, url: "https://x.test/" } }), {});
+  assert.deepEqual(browserCodeTraceFields("nope"), {});
 });
 
 test("a timeout excerpt is the last semantic state, capped, headed by its URL", () => {

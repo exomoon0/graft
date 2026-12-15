@@ -87,6 +87,19 @@ export function wsTriggerEvent(
 interface DomTriggerMessage {
   kind?: unknown;
   text?: unknown;
+  selector?: unknown;
+}
+
+function boundedString(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+function senderUrl(sender: Pick<chrome.runtime.MessageSender, "tab" | "url">): string {
+  return sender.tab?.url ?? sender.url ?? "";
+}
+
+function senderTabId(sender: Pick<chrome.runtime.MessageSender, "tab">): number | undefined {
+  return typeof sender.tab?.id === "number" ? sender.tab.id : undefined;
 }
 
 /** The companion data for one page-observer message, or undefined when it is not one. */
@@ -96,16 +109,93 @@ export function domTriggerData(
   ownId: string,
 ): TriggerEventData | undefined {
   if (message?.kind !== "graft.native.dom-trigger" || sender.id !== ownId) return undefined;
-  const url = sender.tab?.url ?? sender.url ?? "";
+  const url = senderUrl(sender);
   if (!isWebUrl(url)) return undefined;
-  const text = typeof message.text === "string" ? message.text.slice(0, 2000) : "";
-  if (!text) return undefined;
-  return {
-    kind: "dom",
-    url: url.slice(0, 2048),
-    text,
-    ...(typeof sender.tab?.id === "number" ? { tabId: sender.tab.id } : {}),
+  const text = boundedString(message.text, 2000);
+  const selector = boundedString(message.selector, 500);
+  if (!text && !selector) return undefined;
+  const data: TriggerEventData = { kind: "dom", url: url.slice(0, 2048) };
+  if (text) data.text = text;
+  if (selector) data.selector = selector;
+  const tabId = senderTabId(sender);
+  if (tabId !== undefined) data.tabId = tabId;
+  return data;
+}
+
+interface DomObserverState {
+  ensure: () => void;
+}
+
+/**
+ * Injected into a web page (isolated world, serialized as-is by chrome.scripting: this function
+ * must stay self-contained, referencing only page globals). Watches mutations outside Graft's
+ * own overlay, debounces, and reports the page text PLUS descriptors of the elements the
+ * mutation added (`div.gauntlet-dom-hit`, `#id.cls`): an inserted empty element changes no
+ * innerText, and text-only reporting deduped it away forever — the `--on dom` dynamic-insertion
+ * miss. Re-injection into a page that already has the observer re-arms it instead of stacking a
+ * second one: it re-observes the CURRENT documentElement (SPA root swaps strand an observer on
+ * the detached old root) and schedules a fresh report, so changes missed while disconnected
+ * still surface. The daemon bridge re-checks every field; nothing here is trusted.
+ */
+export function installDomObserverPage(): void {
+  const page = window as unknown as { __graftDomTriggerState?: DomObserverState };
+  if (page.__graftDomTriggerState) return page.__graftDomTriggerState.ensure();
+  const state = { last: "", timer: undefined as number | undefined, root: null as Element | null };
+  const pending: string[] = [];
+  const opts = { childList: true, subtree: true, characterData: true, attributes: true };
+  const collect = (node: unknown): boolean => {
+    const el = node as Record<string, unknown> | null;
+    if (!el || el.nodeType !== 1) return false;
+    const tag = String(el.tagName ?? "").toLowerCase();
+    const id = el.id ? "#" + String(el.id).slice(0, 64) : "";
+    const names = typeof el.className === "string" ? el.className.split(/\s+/) : [];
+    const cls = names
+      .filter(Boolean)
+      .slice(0, 4)
+      .map((n) => "." + n.slice(0, 64))
+      .join("");
+    if (tag + id + cls) pending.push(tag + id + cls);
+    return !!(tag + id + cls);
   };
+  const ownOverlay = (node: unknown): boolean =>
+    node instanceof Element && !!(node as Element).closest?.("[data-v-7f3a2c1e]");
+  const report = (): void => {
+    const text = (document.body?.innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 2000);
+    const selector = pending.splice(0, pending.length).join(" ").slice(0, 500);
+    const combined = (text + " " + selector).trim();
+    if (!combined || combined === state.last) return;
+    state.last = combined;
+    void chrome.runtime
+      .sendMessage({ kind: "graft.native.dom-trigger", text, selector })
+      .catch(() => undefined);
+  };
+  const schedule = (): void => {
+    if (state.timer !== undefined) clearTimeout(state.timer);
+    state.timer = window.setTimeout(report, 300);
+  };
+  const observer = new MutationObserver((records) => {
+    let hits = false;
+    for (const record of records) {
+      for (const node of Array.from(record.addedNodes))
+        if (!ownOverlay(node) && collect(node)) hits = true;
+      if (record.type !== "childList" && !ownOverlay(record.target) && collect(record.target))
+        hits = true;
+      else if (record.type === "characterData" && !ownOverlay(record.target)) hits = true;
+    }
+    if (hits) schedule();
+  });
+  const ensure = (): void => {
+    const current = document.documentElement;
+    if (current && current !== state.root) {
+      observer.disconnect();
+      observer.observe(current, opts);
+      state.root = current;
+    }
+    schedule();
+  };
+  page.__graftDomTriggerState = { ensure };
+  ensure();
+  report();
 }
 
 /** The kinds a daemon sync frame turns listening on, or undefined when it is not one. */

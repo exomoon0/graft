@@ -32,6 +32,7 @@ import {
   type BrowserToolRunner,
 } from "./site-browser.js";
 import { cellWorkspaceCall } from "./workspace-call.js";
+import { browserCodeTraceFields } from "@graft/protocol";
 
 // The browser tools for agents outside Graft, through the Graft MCP server and `graft tool`:
 // browser_code, browser_tabs, browser_context, crawl and site_mapper, run in the user's Chrome
@@ -50,6 +51,10 @@ export interface ExternalToolResult {
   isError: boolean;
   /** The JSON value a browser_code cell returned. Absent for tools that have none. */
   value?: unknown;
+  /** Allowlisted `graft trace` fields from the cell envelope (tabId, origin+path, boolean). */
+  tabId?: number;
+  url?: string;
+  actions_completed?: boolean;
 }
 
 export interface ExternalToolsDeps {
@@ -270,6 +275,7 @@ function cellResult(output: string): ExternalToolResult {
   const images = new Map<string, { data: string; mimeType: string }>();
   stripScreenshots(parsed, images);
   const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  const trace = browserCodeTraceFields(parsed);
   return {
     content: [
       { type: "text", text: JSON.stringify(parsed) },
@@ -277,6 +283,9 @@ function cellResult(output: string): ExternalToolResult {
     ],
     isError: typeof record.error === "string" && record.error.length > 0,
     ...("value" in record ? { value: record.value } : {}),
+    ...(trace.tabId !== undefined ? { tabId: trace.tabId } : {}),
+    ...(trace.url ? { url: trace.url } : {}),
+    ...(trace.actionsCompleted !== undefined ? { actions_completed: trace.actionsCompleted } : {}),
   };
 }
 

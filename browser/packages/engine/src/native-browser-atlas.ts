@@ -12,6 +12,7 @@ export const ATLAS_MAX_TEXT_CHARS = 1_000_000;
 export const ATLAS_MAX_TEXTS = 40;
 export const ATLAS_MAX_HARVEST = 100;
 export const ATLAS_MAX_DIFF = 25;
+export const ATLAS_MAX_VIEWPORT = 40;
 
 export interface AtlasControl {
   role?: unknown;
@@ -357,6 +358,87 @@ export function atlasDiffOf(before: unknown, after: unknown, max = ATLAS_MAX_DIF
   if (before === undefined) walk({}, after ?? {}, "");
   else walk(before, after, "");
   return { added, removed, changed };
+}
+
+export interface AtlasViewportItem {
+  key: string;
+  text: string;
+}
+
+/**
+ * The visible main-content items a page-side scan saw (headings, articles, feed rows in the
+ * viewport), bounded and deduped. This is page.diff()'s snapshot material, NOT atlas material:
+ * it never enters atlasOf (the 1.5KB budget stays atlas-only), it only rides the diff baseline
+ * so scrolling or a live feed actually diffs instead of comparing static header controls.
+ */
+export function atlasViewportOf(values: unknown): AtlasViewportItem[] {
+  const list = Array.isArray(values)
+    ? values
+    : values && typeof values === "object" && Array.isArray((values as { items?: unknown }).items)
+      ? ((values as { items: unknown[] }).items as unknown[])
+      : [];
+  const out: AtlasViewportItem[] = [];
+  const seen = new Set<string>();
+  for (const value of list) {
+    const entry: Record<string, unknown> =
+      value && typeof value === "object" ? (value as Record<string, unknown>) : { text: value };
+    const text = atlasSlice(entry.text, 160).replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const tag = atlasSlice(entry.tag, 16).toLowerCase();
+    const key = atlasSlice(entry.key, 120) || (tag ? tag + ":" : "") + text.slice(0, 80);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, text });
+    if (out.length >= ATLAS_MAX_VIEWPORT) break;
+  }
+  return out;
+}
+
+export interface AtlasScriptResource {
+  frameId: string;
+  url: string;
+}
+
+/**
+ * Script resources from a CDP `Page.getResourceTree` reply (the reply's `frameTree`, or a frame
+ * node itself): every already-loaded JS chunk whatever its origin (abs.twimg.com, static
+ * .licdn.com, ...), flattened over child frames and deduped by URL, bounded. URL + frame id
+ * only — the caller reads bodies with `Page.getResourceContent`, so no CORS read ever happens.
+ */
+export function atlasScriptResourcesOf(
+  tree: unknown,
+  max = ATLAS_MAX_TEXTS,
+): AtlasScriptResource[] {
+  const cap = Math.max(1, Math.min(Number(max) || ATLAS_MAX_TEXTS, 100));
+  const root =
+    tree && typeof tree === "object" && "frameTree" in (tree as Record<string, unknown>)
+      ? (tree as { frameTree?: unknown }).frameTree
+      : tree;
+  const out: AtlasScriptResource[] = [];
+  const seen = new Set<string>();
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== "object" || out.length >= cap) return;
+    const frameNode = node as Record<string, unknown>;
+    const frame = (frameNode.frame ?? frameNode) as Record<string, unknown>;
+    const frameId = String(frame.id ?? frame.frameId ?? "");
+    const resources = Array.isArray(frameNode.resources) ? frameNode.resources : [];
+    for (const resource of resources) {
+      if (out.length >= cap) break;
+      const entry = resource as Record<string, unknown>;
+      const url = atlasSlice(entry.url, 2000);
+      if (!url || seen.has(url)) continue;
+      const type = atlasSlice(entry.type, 24);
+      const byType = type === "Script";
+      // Inline regex (not a module const): this function is embedded in the sandbox by source.
+      if (!byType && !/\.m?js(\?|#|$)/i.test(url.split(/[?#]/)[0] ?? url)) continue;
+      seen.add(url);
+      out.push({ frameId, url });
+    }
+    const children = Array.isArray(frameNode.childFrames) ? frameNode.childFrames : [];
+    for (const child of children) walk(child);
+  };
+  walk(root);
+  return out;
 }
 
 /* ------------------------------------------------------------------ bundle harvest */

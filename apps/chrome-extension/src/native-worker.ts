@@ -360,6 +360,13 @@ function ackBrowserCodeRun(socket: WebSocket, candidate: unknown): void {
   );
 }
 
+/** A daemon-initiated optional frame (`graft.*`) with no handler in this build. */
+function isUnknownGraftFrame(candidate: unknown): boolean {
+  if (typeof candidate !== "object" || candidate === null) return false;
+  const kind = (candidate as { kind?: unknown }).kind;
+  return typeof kind === "string" && kind.startsWith("graft.");
+}
+
 function handleExecutorMessage(connection: ExecutorConnection, data: unknown): void {
   let candidate: unknown;
   try {
@@ -377,6 +384,13 @@ function handleExecutorMessage(connection: ExecutorConnection, data: unknown): v
   if (handleBrowserCodeMessage(connection, connection.socket, candidate)) return;
   resetReleasedRealm(candidate);
   if (handleBrowserExecutorMessage(connection, connection.socket, candidate)) return;
+  // Defence in depth for upgrade crossings: a daemon-initiated `graft.*` frame this build has no
+  // handler for means the daemon is newer than the loaded extension. Reloading (cooldown-bound)
+  // brings the current files back; closing 4003 would just strand the link until a manual reload.
+  if (isUnknownGraftFrame(candidate)) {
+    void reloadForNewBuild();
+    return;
+  }
   connection.socket.close(4003, "Unsupported daemon response");
 }
 

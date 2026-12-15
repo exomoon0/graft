@@ -77,6 +77,7 @@ export const BrowserInventoryFullSchema = z
           "browser-runtime-v3",
           "browser-runtime-v4",
           "browser-code-v1",
+          "trigger-sync-v1",
         ]),
       )
       .max(8)

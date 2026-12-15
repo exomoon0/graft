@@ -297,3 +297,72 @@ export function completedActionsSummary(steps: readonly StepRecord[] | undefined
   const more = done.length > max ? `, +${done.length - max} more` : "";
   return `actions_completed: true; completed before the failure: ${shown.join(", ")}${more}`;
 }
+
+export interface BrowserCodeTraceFields {
+  tabId?: number;
+  /** Origin + path only: a query or fragment may carry a session token, so both go. */
+  url?: string;
+  actionsCompleted?: boolean;
+}
+
+function traceInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+function traceUrl(raw: unknown): string | undefined {
+  const text = textOf(raw);
+  if (!text) return undefined;
+  try {
+    const parsed = new URL(text);
+    return `${parsed.origin}${parsed.pathname}`.slice(0, 2048);
+  } catch {
+    return text.split("#")[0]?.split("?")[0]?.slice(0, 2048) || undefined;
+  }
+}
+
+/**
+ * The allowlisted trace fields of one browser-code result envelope (`graft trace`): the last
+ * tab the cell touched, its page origin+path, and whether any click/write completed. Derived
+ * from the envelope's own opened/steps/tabStats — never from the cell's return value, code or
+ * arguments, so a trace line can hold these and nothing else.
+ */
+export function browserCodeTraceFields(envelope: unknown): BrowserCodeTraceFields {
+  const record = recordOf(envelope);
+  if (!record) return {};
+  const steps = (Array.isArray(record.steps) ? record.steps : [])
+    .map(recordOf)
+    .filter((step): step is StepRecord => !!step);
+  let tabId = traceInt(record.tabId);
+  let url: string | undefined;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i] as StepRecord;
+    const action = recordOf(step.action);
+    tabId ??=
+      traceInt(recordOf(action?.target)?.tabId) ?? traceInt(action?.tabId) ?? traceInt(step.tabId);
+    url ??= traceUrl(recordOf(step.result)?.url) ?? traceUrl(action?.url);
+    if (tabId !== undefined && url !== undefined) break;
+  }
+  if (tabId === undefined && Array.isArray(record.opened))
+    for (let i = record.opened.length - 1; i >= 0 && tabId === undefined; i--)
+      tabId = traceInt(recordOf(record.opened[i])?.tabId);
+  if (tabId === undefined) {
+    const mine = recordOf(record.tabStats)?.mine;
+    if (Array.isArray(mine))
+      for (let i = mine.length - 1; i >= 0 && tabId === undefined; i--) tabId = traceInt(mine[i]);
+  }
+  const actionsCompleted =
+    typeof record.actions_completed === "boolean"
+      ? record.actions_completed
+      : Array.isArray(record.completedActions)
+        ? record.completedActions.length > 0
+        : typeof record.completedSteps === "number"
+          ? record.completedSteps > 0
+          : steps.length
+            ? actionsCompletedOf(steps)
+            : undefined;
+  return {
+    ...(tabId !== undefined ? { tabId } : {}),
+    ...(url ? { url } : {}),
+    ...(actionsCompleted !== undefined ? { actionsCompleted } : {}),
+  };
+}

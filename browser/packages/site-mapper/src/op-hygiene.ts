@@ -4,6 +4,7 @@
 // are not listed as reads, and a call names them as account changes.
 
 import type { Operation } from "./types.js";
+import { isRandomCreateBeaconPath } from "./filter.js";
 
 const ACCOUNT_WORDS =
   /\b(?:update|change|set|edit|reset|generate[d]?)[\s_-]*(?:user[\s_-]*name|usernames?|password|email|phone|handle)s?\b|\b(?:sign[\s_-]*up|register|registration|onboarding|delete[\s_-]*account|deactivate)\b/i;
@@ -30,6 +31,9 @@ export function isTelemetryOperation(operation: HygieneOperation): boolean {
   const named = operation.match?.field?.value ?? operation.match?.graphql?.operationName;
   const text = `${spaced(operation.id)} ${operation.path} ${named ? spaced(named) : ""}`;
   if (SDK_WORDS.test(text)) return true;
+  // A single-segment random-hash beacon already captured as an operation (LinkedIn's
+  // /createMjlkwOFyb0Pg): no human endpoint is named create+hash, so it is never offered.
+  if (isRandomCreateBeaconPath(operation.path)) return true;
   if ((operation.params ?? []).some((param) => TELEMETRY_PARAM.test(param.name))) return true;
   // A path that only ever carries telemetry: the SDK's own envelope, RUM beacons, a replay post.
   return TELEMETRY_PATH.test(operation.path);

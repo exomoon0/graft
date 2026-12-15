@@ -4,7 +4,8 @@
 //   re:<regex>   a regular expression, tested against the event's subject
 //   <glob>       contains `*`: an anchored glob (`*` matches any run, including empty)
 //   <text>       anything else: a plain substring (case-sensitive)
-// Subjects per kind: url -> the page URL; dom -> observed text (selector when there is none);
+// Subjects per kind: url -> the page URL; dom -> observed text plus added-element selectors
+// (an inserted empty `<div class="hit">` changes no text, so the selector is half the subject);
 // ws -> the socket URL plus a bounded payload preview; download -> filename (URL when none).
 
 export const TRIGGER_KINDS = ["url", "dom", "ws", "download"] as const;
@@ -87,7 +88,7 @@ export function eventSubject(event: TriggerEvent): string {
     case "url":
       return (event.url ?? "").slice(0, MAX_SUBJECT_CHARS);
     case "dom":
-      return (event.text ?? event.selector ?? "").slice(0, MAX_SUBJECT_CHARS);
+      return [event.text, event.selector].filter(Boolean).join(" ").slice(0, MAX_SUBJECT_CHARS);
     case "ws":
       return [event.url, event.payload?.slice(0, 500)]
         .filter(Boolean)

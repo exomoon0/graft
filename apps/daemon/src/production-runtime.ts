@@ -25,6 +25,13 @@ import {
 } from "./site-browser.js";
 import { createGraftHostHandler } from "./host-requests.js";
 import { TriggerBridge, setTriggerSink } from "./trigger-bridge.js";
+import {
+  extensionPushDecision,
+  heartbeatReloadFrameFor,
+  installedExtensionBuild,
+  reportedExtensionBuild,
+  triggerSyncCapable,
+} from "./extension-build.js";
 
 // The slim daemon runtime: browser control, watcher routines (0-token checks), the waiting /
 // approvals runtime, the capability registry with its MCP bridge, and site scripts. There is no
@@ -184,17 +191,40 @@ function installTriggerBridge(
   dataRoot: string,
   browserControl: BrowserControlService,
 ): TriggerBridge {
+  // `graft.trigger.sync` is a new-kind frame: an extension from before it existed closes the
+  // link with 4003 on sight. Gate every push on the socket's negotiated capability + reported
+  // build (extension-build.ts): mismatched sockets get the reload ack they already understand,
+  // unknown sockets get nothing yet — never the unknown frame.
+  const reloadNotified = new WeakSet<object>();
+  const sendGated = (socket: WebSocket, message: Record<string, unknown>): void => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    void installedExtensionBuild().then((installed) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      const decision = extensionPushDecision(
+        reportedExtensionBuild(socket),
+        installed,
+        triggerSyncCapable(socket),
+      );
+      if (decision === "send") socket.send(JSON.stringify(message));
+      else if (decision === "reload" && !reloadNotified.has(socket)) {
+        const frame = heartbeatReloadFrameFor(socket);
+        if (frame) {
+          reloadNotified.add(socket);
+          socket.send(JSON.stringify(frame));
+        }
+      }
+    });
+  };
   const bridge = new TriggerBridge({
     dataDirectory: dataRoot,
     broadcast: (message) => {
-      for (const socket of browserControl.executorSockets())
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+      for (const socket of browserControl.executorSockets()) sendGated(socket, message);
     },
     runCell: (trigger, code) => triggerRunCell(browserControl, trigger, code),
   });
   setTriggerSink((data) => bridge.receive(data));
   browserControl.onBrowserConnected((_browserId, socket) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(bridge.syncMessage()));
+    sendGated(socket, bridge.syncMessage());
   });
   return bridge;
 }
