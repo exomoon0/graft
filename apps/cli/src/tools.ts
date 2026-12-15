@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GraftClient, dataDirectory } from "./client.js";
+import { appendTrace } from "./trace-log.js";
 
 // graft tool / graft tools: the daemon's browser tools (browser_code, browser_tabs,
 // browser_context, crawl, site_mapper) and the routine tool, from a shell, one call at a time,
@@ -179,6 +180,7 @@ async function invocationOf(rest: string[]): Promise<ToolInvocation> {
 /** graft tool <name> [json | @file | - | key=value ...] [--session s] [--json] [--no-color] */
 export async function runTool(client: GraftClient, rest: string[]): Promise<number> {
   const call = await invocationOf(rest);
+  const started = Date.now();
   const reply = await client.tool({
     kind: "core.tool.call",
     tool: call.name,
@@ -186,6 +188,16 @@ export async function runTool(client: GraftClient, rest: string[]): Promise<numb
     arguments: { ...call.input, ...(call.asJson ? { __uxFull: true } : {}) },
     ...(call.browser ? { browser: call.browser } : {}),
   });
+  // One allowlisted trace line per finished call (graft trace). Never the input.
+  const value = (reply.value ?? {}) as Json;
+  void appendTrace(call.session, {
+    op: call.name,
+    durationMs: Date.now() - started,
+    ok: reply.isError !== true,
+    tabId: reply.tabId ?? value.tabId,
+    url: reply.url ?? value.url,
+    actionsCompleted: reply.actions_completed ?? value.actions_completed,
+  }).catch(() => undefined);
   const content = (reply.content as Content[] | undefined) ?? [];
   const isError = reply.isError === true;
   if (call.asJson) {

@@ -528,8 +528,10 @@ function __extendPage(target, base) {
     getByText: (value, options = {}) => value instanceof RegExp
       ? __locator(target, {kind: 'query', by: 'text', regex: [value.source, value.flags]})
       : byText(value, options),
-    // click, type, hover, check and the rest name a target the one way (code-api-target.ts).
+    // click, type, hover, check and the rest name a target the one way (code-api-target.ts);
+    // click/fill carry the stale-node retry, try swallows an optional step's failure.
     type: actions.type, dblclick: actions.dblclick, hover: actions.hover, check: actions.check, uncheck: actions.uncheck,
+    click: actions.click, fill: actions.fill, try: actions.try,
     // Playwright-style text snapshot of the page: the same view as bu.state().
     ariaSnapshot: (options = {}) => bu.state({...options, target}),
     // A common guess for the same view.

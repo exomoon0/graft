@@ -30,6 +30,8 @@ import { blackCommand } from "./black.js";
 import { streamCommand } from "./stream-cmd.js";
 import { sqlCommand } from "./sql-cmd.js";
 import { authProxyCommand } from "./auth-proxy-cmd.js";
+import { traceCommand } from "./trace-cmd.js";
+import { triggerCommand } from "./trigger-cmd.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -286,6 +288,8 @@ restart.`,
     pdfCommand(),
     otpCommand(host),
     blackCommand(),
+    traceCommand(),
+    triggerCommand(),
   ];
   // A command Graft defines itself replaces browserkit's; help lists each name once.
   const taken = new Set(own.map((command) => command.name));
@@ -319,6 +323,8 @@ export const CORE: ReadonlySet<string> = new Set([
   "black",
   "stream",
   "sql",
+  "trigger",
+  "trace",
 ]);
 
 const SCOPED = new Set(["boosts", "map", "cookies"]);

@@ -89,6 +89,8 @@ export const BrowserCodeResultSchema = z
     /** Retry safety: a click/write reached the page before this cell failed. */
     actions_completed: z.boolean().optional(),
     completedActions: z.array(CompletedActionSchema).max(100).optional(),
+    /** How many completed (click/write) steps ran before the cell ended; next to actions_completed. */
+    completedSteps: z.number().int().nonnegative().max(10000).optional(),
     value: z.unknown().optional(),
     error: z.string().max(20000).optional(),
     reset: z.boolean().optional(),
@@ -241,6 +243,16 @@ export function completedActionsOf(
 /** Whether any click/write reached the page before the cell ended. */
 export function actionsCompletedOf(steps: readonly StepRecord[] | undefined): boolean {
   return completedActionsOf(steps, 1).length > 0;
+}
+
+/** How many completed steps ran before the cell ended (the count behind actions_completed). */
+export function completedStepsOf(steps: readonly StepRecord[] | undefined): number {
+  return completedActionsOf(steps).length;
+}
+
+/** `completed_steps: 3` — the count a failure reports next to its nearest controls. */
+export function completedStepsSummary(steps: readonly StepRecord[] | undefined): string {
+  return `completed_steps: ${completedStepsOf(steps)}`;
 }
 
 /** One completed action as a retry-safety line names it. */
