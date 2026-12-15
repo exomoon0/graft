@@ -6,13 +6,17 @@ import {
   listReadOperations,
   siteHost,
 } from "./mapped-call.js";
-import {
-  defaultDbPath,
-  formatRows,
-  queryRows,
-  syncResult,
-  type Projection,
-} from "./sql-store.js";
+import type { Projection } from "./sql-store.js";
+
+// sql-store (and with it node:sqlite, which warns as experimental on some Node versions) loads
+// lazily, only when `graft sql` actually runs: importing this command must stay silent, or
+// every other full command line invocation would carry the warning on stderr.
+let storeModule: Promise<typeof import("./sql-store.js")> | undefined;
+
+function loadStore(): Promise<typeof import("./sql-store.js")> {
+  storeModule ??= import("./sql-store.js");
+  return storeModule;
+}
 
 // `graft sql`: a local SQLite shelf over mapped sites. `sql sync <site> [--op <op>]` calls the
 // site's read operations and projects each answer into `<site_slug>_<op_slug>`; `sql "<query>"`
@@ -66,20 +70,21 @@ function paramsOf(args: Args): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function dbPathOf(args: Args, deps: SqlDeps): string {
-  return flag(args, "db") ?? deps.defaultDbPath?.() ?? defaultDbPath();
+async function dbPathOf(args: Args, deps: SqlDeps): Promise<string> {
+  const flagged = flag(args, "db") ?? deps.defaultDbPath?.();
+  return flagged ?? (await loadStore()).defaultDbPath();
 }
 
 async function syncSite(args: Args, deps: SqlDeps): Promise<number> {
   const site = args.positional[1] ?? "";
   if (!site) throw new Error("Usage: graft sql sync <site> [--op <operation>] [--db <path>]");
   const host = siteHost(site);
-  const dbPath = dbPathOf(args, deps);
+  const dbPath = await dbPathOf(args, deps);
   const only = flag(args, "op");
   const listReads = deps.listReadOperations ?? listReadOperations;
   const assertRead = deps.assertReadOperation ?? assertReadOperation;
   const call = deps.callOperation ?? callMappedOperation;
-  const syncOne = deps.syncOne ?? syncResult;
+  const syncOne = deps.syncOne ?? (await loadStore()).syncResult;
   const operations = only ? [only] : await listReads(host);
   if (only) await assertRead(host, only);
   if (!operations.length)
@@ -110,12 +115,14 @@ async function syncSite(args: Args, deps: SqlDeps): Promise<number> {
   return 0;
 }
 
-function runQuery(args: Args, deps: SqlDeps): number {
+async function runQuery(args: Args, deps: SqlDeps): Promise<number> {
   const query = args.positional.join(" ").trim();
   if (!query) throw new Error(`graft sql needs a query, e.g. graft sql "SELECT * FROM ..."`);
-  const rows = (deps.query ?? queryRows)(dbPathOf(args, deps), query) as Record<string, unknown>[];
+  const store = await loadStore();
+  const run = deps.query ?? store.queryRows;
+  const rows = run(await dbPathOf(args, deps), query) as Record<string, unknown>[];
   const format = has(args, "table") ? "table" : "json";
-  deps.stdout(formatRows(rows, format));
+  deps.stdout(store.formatRows(rows, format));
   return 0;
 }
 
@@ -123,7 +130,7 @@ function runQuery(args: Args, deps: SqlDeps): number {
 export async function runSql(args: Args, deps: SqlDeps): Promise<number> {
   try {
     if (args.positional[0] === "sync") return await syncSite(args, deps);
-    return runQuery(args, deps);
+    return await runQuery(args, deps);
   } catch (error) {
     const text = message(error);
     deps.stderr(`graft sql: ${text}\n`);
