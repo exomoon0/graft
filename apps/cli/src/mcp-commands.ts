@@ -23,12 +23,17 @@ import { createToken, readTokens, revokeToken, verifyToken } from "./mcp-tokens.
 const out = (line: string) => process.stdout.write(`${line}\n`);
 
 function surfaceOf(args: Args): McpSurface {
-  const requested = has(args, "memory")
-    ? "memory"
-    : (flag(args, "tools") ?? flag(args, "surface") ?? "code");
+  const requested =
+    has(args, "mapped-read") || has(args, "mapped")
+      ? "mapped"
+      : has(args, "memory")
+        ? "memory"
+        : (flag(args, "tools") ?? flag(args, "surface") ?? "code");
   const surface = requested === "all" ? "full" : requested === "legacy" ? "five" : requested;
-  if (!["code", "five", "full", "memory"].includes(surface))
-    throw new Error("--tools is code, five, all or memory (--surface takes the same values)");
+  if (!["code", "five", "full", "memory", "mapped"].includes(surface))
+    throw new Error(
+      "--tools is code, five, all, memory or mapped (--surface takes the same values; --mapped-read selects mapped)",
+    );
   return surface as McpSurface;
 }
 
@@ -64,6 +69,16 @@ async function tokenCommand(args: Args): Promise<number> {
   throw new Error("Usage: graft mcp token create|list|revoke [--name <client>]");
 }
 
+function guardSurfaceSite(surface: McpSurface, args: Args): void {
+  const site = flag(args, "site") ?? args.positional[0];
+  if (surface === "memory" && site)
+    throw new Error("--memory serves the browser's own memory; it takes no site");
+  if (surface === "mapped" && site)
+    throw new Error(
+      "--mapped-read serves only operations granted with graft permissions grant mapped; it takes no site",
+    );
+}
+
 async function mcpCommand(args: Args): Promise<number> {
   if (args.positional[0] === "token") return tokenCommand(args);
   // The raw words keep `-- <command> --its-flags` and repeated --header intact.
@@ -72,8 +87,7 @@ async function mcpCommand(args: Args): Promise<number> {
     return mcpServersCommand(argv.slice(argv.indexOf("mcp") + 1));
   }
   const surface = surfaceOf(args);
-  if (surface === "memory" && (flag(args, "site") ?? args.positional[0]))
-    throw new Error("--memory serves the browser's own memory; it takes no site");
+  guardSurfaceSite(surface, args);
   if (args.positional[0] === "webmcp")
     throw new Error("WebMCP was removed: graft mcp serves stdio, or Streamable HTTP with --http.");
   if (has(args, "http")) return httpCommand(args, surface);
@@ -295,7 +309,7 @@ export function mcpCommands(map: Command | undefined): Command[] {
       group: "Browser",
       summary:
         "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
-      help: `Usage: graft mcp [site] [--tools code|five|all|memory]
+      help: `Usage: graft mcp [site] [--tools code|five|all|memory|mapped]
        graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>]
        graft mcp token create|list|revoke --name <client>
 
@@ -307,7 +321,12 @@ or saved ability to call from code. --tools five is the older surface (browser_c
 graft_call); --tools all (same as --surface full) lists every browser tool and one tool per
 mapped operation too. --memory (same as --tools memory) is read-only: it lists only
 memory_lookup (open tabs, history, bookmarks, downloads, top sites), memory_top and
-memory_saved_sites, with no tool that opens, clicks, types or runs page code. With a site: that
+memory_saved_sites, with no tool that opens, clicks, types or runs page code. --mapped-read (same
+as --tools mapped) is the restricted mapped-read surface: it lists and runs only the mapped read
+operations granted to this server's trusted principal (GRAFT_GRANT_PRINCIPAL, grant-principal.json
+beside the grant store, or GRAFT_GRANT_USER; never a caller argument) via graft permissions grant
+mapped --site <host> --op <operation>, with each grant's parameter bounds enforced, and no browser
+tool at all. With a site: that
 site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
 GRAFT_MCP_HTTP_TOKEN environment secret or a per-client token from graft mcp token create. With
 no token configured it serves loopback requests only and refuses any non-loopback bind. Tokens
