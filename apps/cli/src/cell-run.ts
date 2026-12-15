@@ -16,6 +16,8 @@ export interface BrowserCell {
   tabId?: number;
   url?: string;
   actions_completed?: boolean;
+  /** Allowlisted per-action recorder metadata from the envelope steps. */
+  actions?: unknown;
 }
 
 export interface CellOptions {
@@ -69,6 +71,7 @@ async function record(session: string, result: BrowserCell, durationMs: number):
     tabId: trace.tabId,
     url: trace.url,
     actionsCompleted: trace.actionsCompleted,
+    actions: trace.actions,
   }).catch(() => undefined);
   const preview =
     result.error ?? result.detail ?? stringify(result.value) ?? result.output?.slice(0, 200) ?? "";

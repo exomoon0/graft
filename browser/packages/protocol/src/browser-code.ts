@@ -366,3 +366,193 @@ export function browserCodeTraceFields(envelope: unknown): BrowserCodeTraceField
     ...(actionsCompleted !== undefined ? { actionsCompleted } : {}),
   };
 }
+
+// --- Recorder action metadata (`graft record` events.json) --------------------
+// Screen recorders read the same envelope steps, with their timings. Only allowlisted
+// metadata leaves: op, tab id, times, box/point/scroll, origin+path URL and a safe
+// element label. Typed values, keys sequences, cookies, headers and evidence text
+// never leave the envelope — a sensitive-labelled step carries no label at all.
+
+/** One completed step's recorder metadata. Epoch-ms times on the trace clock. */
+export interface BrowserCodeActionTrace {
+  op: string;
+  tabId?: number;
+  tStart: number;
+  tEnd?: number;
+  box?: { x: number; y: number; width: number; height: number };
+  point?: { x: number; y: number };
+  scroll?: { direction: string; amount: number; before: number; after: number };
+  /** Origin + path only: query/fragment dropped (they may carry a session token). */
+  url?: string;
+  /** Safe element label/key name only; absent for sensitive steps and typed values. */
+  label?: string;
+  /** Acted element's role/name where non-sensitive (never a typed value). */
+  role?: string;
+  name?: string;
+}
+
+/** Step ops a recording may carry as action events (reads like observe never became actions). */
+const RECORDED_OPS = new Set([
+  "click",
+  "hold",
+  "dblclick",
+  "fill",
+  "paste",
+  "type",
+  "press",
+  "keys",
+  "pointer",
+  "scroll",
+  "navigate",
+  "openTab",
+  "goto",
+  "back",
+  "forward",
+  "reload",
+  "select",
+  "check",
+  "uncheck",
+  "switchTab",
+  "selectTab",
+  "tab-switch",
+]);
+
+const SENSITIVE_LABEL =
+  /password|passcode|one[- ]?time|\botp\b|verification code|security code|secret|token|cookie|auth|credential|api[- ]?key|private[- ]?key|card number|cvv/i;
+
+/** Key names that are metadata; a typed character sequence is a value and never leaves. */
+const SAFE_KEYS = new Set([
+  "enter",
+  "tab",
+  "escape",
+  "esc",
+  "backspace",
+  "delete",
+  "arrowup",
+  "arrowdown",
+  "arrowleft",
+  "arrowright",
+  "home",
+  "end",
+  "pageup",
+  "pagedown",
+  " ",
+  "space",
+  "spacebar",
+]);
+
+function safeKeyName(raw: unknown): string | undefined {
+  const text = textOf(raw);
+  if (!text) return undefined;
+  const lower = text.trim().toLowerCase();
+  if (SAFE_KEYS.has(lower)) return text.trim();
+  if (/^f(?:[1-9]|1[0-2])$/i.test(text.trim())) return text.trim().toUpperCase();
+  return undefined;
+}
+
+/** A label/role/name that carries no secret-shaped text, or undefined to drop it whole. */
+function safeLabelText(raw: unknown): string | undefined {
+  const text = textOf(raw)?.replace(/\s+/g, " ").trim().slice(0, 120);
+  if (!text || SENSITIVE_LABEL.test(text)) return undefined;
+  if (/eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(text)) return undefined;
+  if (/\b(?:bearer|basic)\s+[\w~+/.=-]{8,}/i.test(text)) return undefined;
+  if (/(?:password|passwd|secret|token|api[-_]?key)\s*[:=]/i.test(text)) return undefined;
+  return text;
+}
+
+function traceBox(raw: unknown): BrowserCodeActionTrace["box"] {
+  const box = recordOf(raw);
+  const x = traceFinite(box?.x);
+  const y = traceFinite(box?.y);
+  const width = traceFinite(box?.width);
+  const height = traceFinite(box?.height);
+  return x !== undefined && y !== undefined && width !== undefined && height !== undefined
+    ? { x, y, width, height }
+    : undefined;
+}
+
+function tracePoint(raw: unknown): BrowserCodeActionTrace["point"] {
+  const point = recordOf(raw);
+  return typeof point?.x === "number" &&
+    Number.isFinite(point.x) &&
+    typeof point.y === "number" &&
+    Number.isFinite(point.y)
+    ? { x: point.x, y: point.y }
+    : undefined;
+}
+
+function traceScroll(raw: unknown): BrowserCodeActionTrace["scroll"] {
+  const scroll = recordOf(raw);
+  if (!scroll) return undefined;
+  const direction = textOf(scroll.direction);
+  const amount = Number(scroll.amount);
+  const before = Number(scroll.before);
+  const after = Number(scroll.after);
+  return direction && [amount, before, after].every(Number.isFinite)
+    ? { direction: direction.slice(0, 10), amount, before, after }
+    : undefined;
+}
+
+function traceFinite(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+}
+
+/**
+ * The allowlisted per-step action metadata of one browser-code envelope, in step order.
+ * Only completed steps count (a failed step is not in the clip); internal steps and
+ * loop folds are skipped, as `completedActionsOf` skips them. Derived from the
+ * envelope's own steps/result/event — never the cell's value, code or arguments.
+ */
+export function browserCodeActionsOf(envelope: unknown, cap = 256): BrowserCodeActionTrace[] {
+  const record = recordOf(envelope);
+  if (!record || !Array.isArray(record.steps)) return [];
+  const out: BrowserCodeActionTrace[] = [];
+  for (const rawStep of record.steps) {
+    if (out.length >= cap) break;
+    const step = recordOf(rawStep);
+    if (!step || step.internal === true || step.loopFolded) continue;
+    const action = recordOf(step.action);
+    const op = textOf(action?.op);
+    if (!op || !RECORDED_OPS.has(op)) continue;
+    if (textOf(step.disposition) === "failed") continue;
+    const tStart = traceFinite(step.tStart);
+    if (tStart === undefined) continue;
+    const event = recordOf(step.event);
+    const target = recordOf(event?.target);
+    const sensitive = event?.sensitive === true || SENSITIVE_LABEL.test(textOf(target?.name) ?? "");
+    const role = sensitive ? undefined : safeLabelText(target?.role);
+    const name = sensitive ? undefined : safeLabelText(target?.name);
+    // fill/paste/type carry a typed value in the step: only the field's role/name may ride.
+    const typed = op === "fill" || op === "paste" || op === "type";
+    const keyLabel = op === "press" ? safeKeyName(action?.key) : undefined;
+    const label =
+      (sensitive ? undefined : (keyLabel ?? safeLabelText(event?.label))) ??
+      (typed || sensitive ? undefined : name);
+    const tabId =
+      traceInt(step.tabId) ?? traceInt(recordOf(action?.target)?.tabId) ?? traceInt(action?.tabId);
+    const tEnd = traceFinite(step.tEnd);
+    const box = traceBox(step.box);
+    const point =
+      tracePoint(step.point) ??
+      (box ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : undefined);
+    const scroll = traceScroll(step.scroll);
+    const url =
+      traceUrl(recordOf(step.result)?.url) ??
+      traceUrl(action?.url) ??
+      traceUrl(event?.site ? `https://${textOf(event.site)}` : undefined);
+    out.push({
+      op,
+      ...(tabId !== undefined ? { tabId } : {}),
+      tStart,
+      ...(tEnd !== undefined ? { tEnd } : {}),
+      ...(box ? { box } : {}),
+      ...(point ? { point } : {}),
+      ...(scroll ? { scroll } : {}),
+      ...(url ? { url } : {}),
+      ...(label ? { label } : {}),
+      ...(role ? { role } : {}),
+      ...(name ? { name } : {}),
+    });
+  }
+  return out;
+}

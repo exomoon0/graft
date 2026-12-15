@@ -24,7 +24,7 @@ graft otp link          # open the verification link from the site's own domain
 
 **3. Watchers and boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code with no model at all; when it passes, Graft alerts you, fires the watcher event over MCP and POSTs your webhook if you set one. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed from browser code (`browser.boosts`). Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally.
 
-**4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json`) for demos and bug reports.
+**4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json` with clip timing, any terminal cast and each action's metadata on the clip clock) for demos and bug reports.
 
 **5. A cursor, nothing more.** While an agent works, its tabs show only the subtle Obsidian cursor and a click ripple — no floating chat box, no working pill. The extension itself is a background worker plus a tiny toolbar popup (connection, tab count, and the approvals link).
 
