@@ -3,6 +3,7 @@ import { COMMANDS as BROWSERKIT_COMMANDS } from "browserkit/dist/commands/index.
 import { flag, has, type Args } from "browserkit/dist/args.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { blockedCommands } from "./blocked.js";
+import { cooldownsCommand } from "./cooldowns-cmd.js";
 import { eventsCommand } from "./events-cmd.js";
 import { browsersCommands } from "./browsers.js";
 import { browserCommands } from "./browser-commands.js";
@@ -238,6 +239,7 @@ export function graftCommands(host: DaemonHost): Command[] {
   ])
     overrides.set(command.name, command);
   overrides.set("attention", attentionCommand(host));
+  overrides.set("cooldowns", cooldownsCommand());
   for (const command of mcpCommands(BROWSERKIT_COMMANDS.find((item) => item.name === "map")))
     overrides.set(command.name, command);
   // Graft's `sites` hides zero-operation and ephemeral loopback/LAN clutter (see sites-cmd).

@@ -73,6 +73,15 @@ import type { BrowserIdentity } from "./native-worker-identity.js";
 import { uploadPaths } from "./code-upload-paths.js";
 import { recorderOf } from "./native-browser-network.js";
 import { stepWriteNote } from "./write-requests.js";
+import {
+  LOOP_HANDOFF,
+  LOOP_NUDGE,
+  LoopGuard,
+  WallClockCap,
+  WALL_CLOCK_HANDOFF,
+  createWallClockCap,
+  signatureOf,
+} from "./native-browser-loop-guard.js";
 
 const MAX_STEPS = 1000;
 const MAX_TRACE = 256;
@@ -101,6 +110,9 @@ export interface Cell {
   popupsAtStart: number;
   /** When the cell began; its result carries the total ms. */
   startedAt?: number;
+  /** Stuck-loop detector and wall-clock cap for this cell, created on its first step. */
+  opsGuard?: LoopGuard;
+  opsClock?: WallClockCap;
 }
 const cells = new Map<string, Cell>();
 
@@ -421,6 +433,7 @@ async function serve(cell: Cell, request: unknown): Promise<unknown> {
     }
     Object.assign(entry, { disposition: "completed", result });
     if ("target" in step) hideTypedPassword(cell, step.target.tabId);
+    await opsGuardAfterStep(cell, step, result).catch(() => undefined);
     const tabId = (resultTab =
       result.kind === "tab"
         ? result.tab.target.tabId
@@ -492,6 +505,40 @@ const STARTED_LIMIT_MS = 10 * 60_000;
 function endStartedHandoffs(cellId: string): void {
   for (const [tabId, started] of startedHandoffs)
     if (started.cellId === cellId) startedHandoffs.delete(tabId);
+}
+
+/**
+ * After a completed step: the stuck-loop detector hashes the action and the state it landed
+ * on (hash only — a step can carry a typed secret). One nudge rides the result; a stuck run
+ * or an expired wall clock pauses into the hand-off (the same present-to-user path behind
+ * `graft handoff --tunnel --qr`) and then resumes with fresh counters. Never fails the step.
+ */
+async function opsGuardAfterStep(cell: Cell, step: BrowserStep, result: unknown): Promise<void> {
+  cell.opsGuard ??= new LoopGuard();
+  cell.opsClock ??= createWallClockCap();
+  const seen = result as { kind?: unknown; tab?: { url?: unknown; target?: { tabId?: unknown } } };
+  const verdict = cell.opsGuard.observe(
+    signatureOf({
+      action: step,
+      state: { kind: seen?.kind ?? null, url: seen?.tab?.url ?? null },
+    }),
+  );
+  if (verdict.verdict === "nudged") addNote(result, LOOP_NUDGE);
+  const tabId =
+    "target" in step && typeof step.target.tabId === "number"
+      ? step.target.tabId
+      : typeof seen?.tab?.target?.tabId === "number"
+        ? seen.tab.target.tabId
+        : undefined;
+  if (tabId === undefined) return;
+  const expired = cell.opsClock.check().expired;
+  if (verdict.verdict !== "stuck" && !expired) return;
+  await handoff(cell, {
+    target: { tabId },
+    message: verdict.verdict === "stuck" ? LOOP_HANDOFF : WALL_CLOCK_HANDOFF,
+  }).catch(() => undefined);
+  cell.opsGuard.reset();
+  cell.opsClock.reset();
 }
 
 async function handoff(cell: Cell, request: object): Promise<unknown> {

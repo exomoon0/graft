@@ -127,6 +127,32 @@ export class HostIncidentLog {
     });
   }
 
+  /** Drops one host's incidents (a cleared check), keeping every other host's cooldown. */
+  forget(host: string): boolean {
+    return this.incidents.delete(hostOf(host));
+  }
+
+  /**
+   * The incidents still in force as plain data, for the machine-side persisted cooldown store
+   * (cooldowns.json) to keep across restarts. restore() is its mirror; expired entries drop.
+   */
+  snapshot(at = this.now()): PortalIncident[] {
+    return this.list(undefined, at).map((incident) => ({ ...incident }));
+  }
+
+  /** Loads a snapshot (from snapshot(), or the persisted store's shape) back into the log. */
+  restore(incidents: readonly PortalIncident[], at = this.now()): void {
+    for (const incident of incidents) {
+      if (!incident || typeof incident.host !== "string" || typeof incident.until !== "number")
+        continue;
+      if (incident.until <= at) continue;
+      const clean = hostOf(incident.host);
+      const list = (this.incidents.get(clean) ?? []).filter((item) => item.until > at);
+      list.push({ ...incident, host: clean });
+      this.incidents.set(clean, list.slice(-MAX_PER_HOST));
+    }
+  }
+
   reset(): void {
     this.incidents.clear();
   }

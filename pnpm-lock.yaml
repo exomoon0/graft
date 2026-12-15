@@ -319,6 +319,10 @@ importers:
         version: 8.70.1(eslint@10.11.0)(typescript@6.0.3)
 
   browser/packages/credentials:
+    dependencies:
+      tldts:
+        specifier: ^7.6.8
+        version: 7.6.8
     devDependencies:
       "@types/node":
         specifier: 26.6.3
@@ -2836,6 +2840,19 @@ packages:
       }
     engines: { node: ">=12.0.0" }
 
+  tldts-core@7.6.8:
+    resolution:
+      {
+        integrity: sha512-CChhaCa8RBvOIB7nSEntIWHyh9OBUr0ZrrBEDRhBf8BqCeXqzZcDQMEArtwdMRPrgWNXNMburI7RbkPnrcaKQg==,
+      }
+
+  tldts@7.6.8:
+    resolution:
+      {
+        integrity: sha512-ThrKz/7EJkhuYCHG89H9uWdrC22NGdmCVe741AiKpOTqVak56tpcx5U6GZGVS91tpOeuyNkrmlbuV5PumPgNdg==,
+      }
+    hasBin: true
+
   tmp@0.2.7:
     resolution:
       {
@@ -4628,6 +4645,12 @@ snapshots:
     dependencies:
       fdir: 6.5.0(picomatch@4.0.7)
       picomatch: 4.0.7
+
+  tldts-core@7.6.8: {}
+
+  tldts@7.6.8:
+    dependencies:
+      tldts-core: 7.6.8
 
   tmp@0.2.7: {}
 

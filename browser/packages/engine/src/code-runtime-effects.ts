@@ -54,6 +54,10 @@ import {
   visualEffect,
   workspacesEffect,
 } from "./native-browser-claw-effects.js";
+import { captureSecretOnPage } from "./native-browser-capture-secret.js";
+import { selectFreeScopesOnPage } from "./native-browser-scope-selection.js";
+import { regeneratePassword, type PasswordPolicy } from "./native-browser-password-policy.js";
+import { rememberSecrets } from "./native-browser-secrets.js";
 
 type Value = Record<string, unknown>;
 
@@ -142,6 +146,87 @@ function secretEffects(host: EffectHost): Effect<Cell>[] {
       },
     },
     ...signUpEffects(host),
+    ...opsSolverEffects(host),
+  ];
+}
+
+/** Ops-solver vault helpers: secrets stay between the page, the engine and the machine vault. */
+function opsSolverEffects(host: EffectHost): Effect<Cell>[] {
+  return [
+    {
+      name: "secret.capture",
+      match: has("captureSecret"),
+      tab: inner("captureSecret"),
+      run: async (cell, value, tabId = 0) =>
+        captureSecretOnPage(
+          tabId,
+          value.captureSecret as { selector?: string; name?: string; handle?: string },
+          (ask) => host.callCore(cell, ask),
+        ),
+    },
+    {
+      name: "secret.pinSignup",
+      match: has("pinSignupDomain"),
+      tab: inner("pinSignupDomain"),
+      run: async (cell, _value, tabId = 0) => {
+        const url = (await chrome.tabs.get(tabId).catch(() => undefined))?.url ?? "";
+        if (!url) throw new Error("INVALID_TARGET: pinSignupDomain needs the tab's page");
+        const answer = (await host
+          .callCore(cell, { credential: "pin-signup-domain", url })
+          .catch(() => undefined)) as
+          { pinned?: unknown; host?: unknown; registrableDomain?: unknown } | undefined;
+        if (!answer || answer.pinned !== true)
+          throw new Error("INVALID_TARGET: pinSignupDomain needs an http(s) page");
+        return {
+          pinned: true,
+          site: typeof answer.host === "string" ? answer.host : "",
+          registrableDomain:
+            typeof answer.registrableDomain === "string" ? answer.registrableDomain : "",
+        };
+      },
+    },
+    {
+      name: "secret.verifyKey",
+      match: has("verifyKey"),
+      run: async (cell, value) => {
+        const request = value.verifyKey as { handle?: unknown; url?: unknown; verifyUrl?: unknown };
+        const handle = String(request.handle ?? "");
+        const verifyUrl = String(request.verifyUrl ?? request.url ?? "");
+        if (!handle || !verifyUrl)
+          throw new Error("INVALID_INPUT: verifyKey needs a handle and a verify URL");
+        const answer = (await host
+          .callCore(cell, { credential: "verify-key", url: verifyUrl, handle })
+          .catch(() => undefined)) as
+          | { status?: unknown; httpStatus?: unknown; latencyMs?: unknown; reason?: unknown }
+          | undefined;
+        if (!answer || typeof answer.status !== "string")
+          return { status: "error", latencyMs: 0, reason: "the vault did not answer" };
+        return {
+          status: answer.status,
+          ...(typeof answer.httpStatus === "number" ? { httpStatus: answer.httpStatus } : {}),
+          latencyMs: typeof answer.latencyMs === "number" ? answer.latencyMs : 0,
+          ...(typeof answer.reason === "string" ? { reason: answer.reason } : {}),
+        };
+      },
+    },
+    {
+      name: "secret.regeneratePassword",
+      match: has("regeneratePassword"),
+      run: async (_, value) => {
+        const request = value.regeneratePassword as {
+          policy?: PasswordPolicy;
+          seed?: unknown;
+          level?: unknown;
+        };
+        const policy = (request.policy ?? {}) as PasswordPolicy;
+        const seed =
+          typeof request.seed === "string" && request.seed ? request.seed : "graft-password";
+        const level = Number(request.level ?? 0);
+        const password = regeneratePassword(policy, seed, Number.isFinite(level) ? level : 0);
+        rememberSecrets([password]);
+        return { password, level: Math.max(0, Math.floor(level) || 0), length: password.length };
+      },
+    },
   ];
 }
 
@@ -152,7 +237,12 @@ function signUpEffects(host: EffectHost): Effect<Cell>[] {
       name: "secret.newPassword",
       match: has("newPassword"),
       tab: inner("newPassword"),
-      run: async (_, __, tabId = 0) => newPasswordOnPage(tabId),
+      run: async (cell, value, tabId = 0) =>
+        newPasswordOnPage(
+          tabId,
+          (ask) => host.callCore(cell, ask),
+          value.newPassword as { policy?: PasswordPolicy; seed?: string; level?: number },
+        ),
     },
     {
       name: "secret.saveAccount",
@@ -341,6 +431,12 @@ function tabEffects(host: EffectHost): Effect<Cell>[] {
       match: named("permission", "set"),
       tab: target,
       run: (_, value, tabId = 0) => permissionCall(tabId, value),
+    },
+    {
+      name: "page.selectFreeScopes",
+      match: has("selectFreeScopes"),
+      tab: inner("selectFreeScopes"),
+      run: (_, __, tabId = 0) => selectFreeScopesOnPage(tabId),
     },
   ];
 }

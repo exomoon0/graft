@@ -325,6 +325,41 @@ export const EFFECTS = [
     needs: [],
     errors: ["INVALID_INPUT"],
   },
+  {
+    name: "secret.capture",
+    call: "page.captureSecret({selector?, name?, handle?}) / vault.captureFromSelector(selector, {name?, handle?})",
+    does: "reads a newly minted key or token from the page DOM in the engine and stores it in the machine-side vault bound to this site's registrable domain; returns only {captured, handle, site} and the value is scrubbed from every later step and answer",
+    needs: ["tab"],
+    errors: ["INVALID_TARGET", "TARGET_NOT_FOUND"],
+  },
+  {
+    name: "secret.pinSignup",
+    call: "page.pinSignupDomain()",
+    does: "pins this page's registrable domain as the signup domain for the profile before an external SSO/IdP redirect, so vault logins are served only on the pinned domain while the pin is fresh",
+    needs: ["tab"],
+    errors: ["INVALID_TARGET"],
+  },
+  {
+    name: "secret.verifyKey",
+    call: "vault.verifyKey(handle, verifyUrl)",
+    does: "presents the vault-captured secret for handle to the verify endpoint from the machine and returns sanitized status only (ok/unauthorized/forbidden/error with httpStatus and latency); the key never reaches code",
+    needs: [],
+    errors: ["INVALID_INPUT"],
+  },
+  {
+    name: "secret.regeneratePassword",
+    call: "vault.regeneratePassword(policy?, seed?, level?)",
+    does: "deterministically makes the password for a policy at a fallback level (simpler rules as the level rises, never below the strength floor); the same policy, seed and level always give the same password, and it is scrubbed from steps and answers",
+    needs: [],
+    errors: ["INVALID_INPUT"],
+  },
+  {
+    name: "page.selectFreeScopes",
+    call: "page.selectFreeScopes()",
+    does: "ticks every free OAuth/API permission checkbox on the page, skipping disabled, locked and paid-tier scopes (price markers and paid labels), and returns the selected and skipped labels",
+    needs: ["tab"],
+    errors: ["TARGET_NOT_FOUND"],
+  },
 ] as const satisfies readonly EffectDoc[];
 
 export type EffectName = (typeof EFFECTS)[number]["name"];
