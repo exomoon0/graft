@@ -35,6 +35,9 @@ import type { TaskContext } from "./mcp-tasks.js";
 import { CODE_SURFACE_NAMES, LEGACY_SURFACE_NAMES } from "./mcp-code-mode.js";
 import { codeSurfaceCall } from "./mcp-code-tools.js";
 import { FIXED_SURFACES, memoryCall } from "./mcp-memory.js";
+import { mappedReadCall, mappedReadTools, type MappedReadDeps } from "./mcp-mapped.js";
+import { assertReadOperation, callMappedOperation } from "./mapped-call.js";
+import { resolveTrustedPrincipal } from "@graft/location";
 import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
 import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text } from "./mcp-reply.js";
@@ -138,8 +141,9 @@ interface McpConnection {
   modern: boolean;
 }
 /** `code` (default): browser_code, catalog_search and send_feedback. `five`: the older five fixed
- * tools. `full`: one per mapped operation too. `memory`: read-only. */
-export type McpSurface = "code" | "five" | "full" | "memory";
+ * tools. `full`: one per mapped operation too. `memory`: read-only local reads. `mapped`:
+ * only the mapped read operations granted to this server's trusted principal. */
+export type McpSurface = "code" | "five" | "full" | "memory" | "mapped";
 type Send = (message: Json) => void;
 const stdoutSend: Send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 /** Where notifications and our own requests go: stdout, or the HTTP event streams. */
@@ -213,6 +217,23 @@ async function answerRequest(
 
 export interface McpServerOptions {
   surface?: McpSurface;
+  /** Grant-store data dir for the mapped-read surface (default: GRAFT_DATA_DIR / the app dir). */
+  dataDir?: string | undefined;
+}
+
+let mappedDataDir: string | undefined;
+
+/** How the restricted mapped-read surface runs a granted operation (reads re-verified). */
+function mappedDeps(): MappedReadDeps {
+  return {
+    dataDir: mappedDataDir,
+    trustedPrincipal: () => resolveTrustedPrincipal(mappedDataDir),
+    runOperation: (site, operation, params) => callMappedOperation(site, operation, params),
+    effectOf: async (site, operation) => {
+      await assertReadOperation(site, operation);
+      return "read";
+    },
+  };
 }
 
 /** A started server: feed it client messages, then close it. Used by stdio and HTTP alike. */
@@ -244,6 +265,7 @@ export async function runMcpServer(site?: string, options: McpServerOptions = {}
 /** Starts the shared server state; `notify` carries notifications to the client. */
 export async function startMcpServer(options: McpServerOptions, notify: Send): Promise<McpSession> {
   surface = options.surface ?? "code";
+  mappedDataDir = options.dataDir;
   notifySend = notify;
   let client: GraftClient | undefined;
   bindCatalog(
@@ -345,6 +367,27 @@ async function refuseIrreversibleSyncCall(
     );
 }
 
+async function fixedSurfaceCall(
+  clean: { name: string; arguments?: Json },
+  graft: () => Promise<GraftClient>,
+  session: string | undefined,
+  signal: AbortSignal | undefined,
+  context: TaskContext | undefined,
+  intent: string | undefined,
+): Promise<unknown> {
+  const args = clean.arguments ?? {};
+  if (surface === "mapped") return mappedReadCall(clean.name, args, mappedDeps());
+  if (surface === "memory")
+    return memoryCall(clean.name, args, async (code) =>
+      callChatTool(await graft(), "browser_code", { code }, "mcp-memory", signal),
+    );
+  if (surface === "code" && CODE_SURFACE_NAMES.has(clean.name))
+    return codeCall(clean, graft, session, signal, context, intent);
+  if (surface === "five" && LEGACY_SURFACE_NAMES.has(clean.name))
+    return codeCall(clean, graft, session, signal, context, intent);
+  return undefined;
+}
+
 async function callToolResult(
   params: { name: string; arguments?: Json },
   graft: () => Promise<GraftClient>,
@@ -356,14 +399,8 @@ async function callToolResult(
   // reaches the browser, a site, the daemon or a card. Only send_feedback may record it.
   const { args, intent } = stripIntent(params.arguments ?? {});
   const clean = { ...params, arguments: args };
-  if (surface === "memory")
-    return memoryCall(params.name, args, async (code) =>
-      callChatTool(await graft(), "browser_code", { code }, "mcp-memory", signal),
-    );
-  if (surface === "code" && CODE_SURFACE_NAMES.has(params.name))
-    return codeCall(clean, graft, session, signal, context, intent);
-  if (surface === "five" && LEGACY_SURFACE_NAMES.has(params.name))
-    return codeCall(clean, graft, session, signal, context, intent);
+  const fixed = await fixedSurfaceCall(clean, graft, session, signal, context, intent);
+  if (fixed !== undefined) return fixed;
   if (params.name === "send_feedback" && surface === "full") return sendFeedbackCall(args, intent);
   if (params.name === "catalog_search" || params.name.startsWith("site__")) {
     await refreshCatalogIfStale();
@@ -391,6 +428,8 @@ async function handle(
   if (method === "tools/list") {
     // Every listed tool gains the optional `intent` property at this one listing point (both
     // transports); the source definitions stay untouched (catalog fingerprints hash them).
+    if (surface === "mapped")
+      return mcpListResult({ tools: intentTools(await mappedReadTools(mappedDeps())) }, modern);
     if (surface !== "full")
       return mcpListResult({ tools: intentTools(FIXED_SURFACES[surface]) }, modern);
     const listed = await refreshCatalog(false);
