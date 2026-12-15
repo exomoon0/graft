@@ -80,7 +80,11 @@ export function parseArgs(argv: string[]): Args {
       positional.push(arg);
       continue;
     }
-    const [name, inline] = arg.slice(2).split("=", 2) as [string, string | undefined];
+    // Only the first "=" separates name from value; later ones belong to the value
+    // (a PAC URL query, a JSON-ish param), so split there rather than by count.
+    const eq = arg.indexOf("=");
+    const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    const inline = eq === -1 ? undefined : arg.slice(eq + 1);
     const next = argv[index + 1];
     let value: string | undefined;
     if (inline !== undefined) value = inline;

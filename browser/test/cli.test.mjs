@@ -118,6 +118,8 @@ test("arguments: flags keep their values, and boolean flags do not swallow a URL
   assert.equal(args.flags.limit, "5");
   assert.equal(args.flags["param.page"], "2");
   assert.equal(parseArgs(["--depth=3"]).flags.depth, "3");
+  // Only the first "=" splits name from value; the rest stays in the value.
+  assert.equal(parseArgs(["--filter=a=b=c"]).flags.filter, "a=b=c");
 });
 
 test("help lists every command, and each command has its own help", async () => {
