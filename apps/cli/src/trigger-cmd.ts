@@ -6,8 +6,10 @@ import { createTrigger, deleteTrigger, loadTriggers } from "./trigger-store.js";
 
 // `graft trigger create|list|delete`: instant, event-driven reflexes on the browser's existing
 // listeners — url (tabs.onUpdated), dom (the page observer), ws (Network.webSocketFrameReceived)
-// and download (downloads.onChanged). Stored triggers fire through trigger-dispatch.ts: --run
-// executes its JS in a browser cell, --webhook POSTs the matched event (bounded, reported).
+// and download (downloads.onChanged). The store/dispatcher live in @graft/location; the running
+// daemon's trigger bridge watches triggers.json, takes the extension's live events, and fires
+// through the same dispatch: --run executes its JS in a browser cell, --webhook POSTs the matched
+// event (bounded, reported).
 
 function triggerLine(trigger: TriggerRecord): string {
   const action = trigger.run

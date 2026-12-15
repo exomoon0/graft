@@ -235,7 +235,7 @@ export class BrowserControlService {
     this.realmOf.set(socket, realms);
     this.resyncScripts(clientInstanceId);
     this.tidyOnStartup(clientInstanceId, socket);
-    this.connectedHook?.(clientInstanceId, socket);
+    for (const hook of this.connectedHooks) hook(clientInstanceId, socket);
     this.cdpLink.browserReconnected(clientInstanceId);
     socket.once("close", () => {
       realms.socketClosed(socket);
@@ -413,11 +413,11 @@ export class BrowserControlService {
     this.startupTidied.add(clientInstanceId);
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ kind: "browser.tidy" }));
   }
-  /** Production calls this once; a bare service in tests leaves executors untouched. */
-  private connectedHook: ((browserId: string, socket: WebSocket) => void) | undefined;
-  /** Runs each time a browser connects (or reconnects) as an executor. */
+  /** Connect reactions (password-saving sync, trigger listening): each registered hook runs. */
+  private readonly connectedHooks: ((browserId: string, socket: WebSocket) => void)[] = [];
+  /** Runs each time a browser connects (or reconnects) as an executor. Hooks accumulate. */
   onBrowserConnected(hook: (browserId: string, socket: WebSocket) => void): void {
-    this.connectedHook = hook;
+    this.connectedHooks.push(hook);
   }
   enableStartupTidy(): void {
     this.startupTidy = true;

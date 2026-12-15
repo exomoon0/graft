@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 // Requests from other extensions (such as Site Boosts) that the browser extension passes to core:
-// a model completion with the user's sign-in, or a task for the agent (watch a price).
+// a model completion with the user's sign-in, or a task for the agent (watch a price). Graft's own
+// extension also relays instant-trigger events this way ("trigger"): the daemon's bridge matches
+// and dispatches them, so no new socket message kind is needed for the extension-to-daemon path.
 
 const ExtensionIdSchema = z.string().regex(/^[a-p]{32}$/);
 
@@ -10,7 +12,15 @@ export const CompanionRequestSchema = z
     kind: z.literal("companion.request"),
     requestId: z.string().uuid(),
     from: ExtensionIdSchema,
-    request: z.enum(["model.complete", "watch", "task", "siteMapper", "site", "notification"]),
+    request: z.enum([
+      "model.complete",
+      "watch",
+      "task",
+      "siteMapper",
+      "site",
+      "notification",
+      "trigger",
+    ]),
     data: z.record(z.string(), z.unknown()),
   })
   .strict();

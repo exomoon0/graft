@@ -6,6 +6,7 @@ import {
 import { WebSocket } from "ws";
 import { siteMapperRequest } from "./site-browser.js";
 import { deliverNotification } from "./web-notifications.js";
+import { deliverTrigger } from "./trigger-bridge.js";
 
 // Requests other extensions send through Graft's browser extension (which only passes on ones the
 // user allowed), plus Graft's own extension's notification relay. The model-and-chat kinds
@@ -29,6 +30,9 @@ async function answer(request: CompanionRequest): Promise<unknown> {
   if (request.request === "siteMapper") return callSiteMapper(data);
   // So is a web notification: the extension only sends ones its own content script saw.
   if (request.request === "notification") return deliverNotification(data);
+  // And a live trigger event (url/dom/ws/download): the extension forwards only kinds the
+  // daemon's bridge synced to it, and the bridge matches and dispatches.
+  if (request.request === "trigger") return deliverTrigger(data);
   throw new Error(
     `The ${request.request} companion request is no longer supported: Graft has no embedded agent. ` +
       "Use the CLI or MCP server instead.",
