@@ -42,7 +42,7 @@ await writeFile(
       type: "module",
       bin: { browserkit: "dist/cli.js" },
       files: ["dist", "skills"],
-      engines: { node: ">=22" },
+      engines: { node: ">=22.19.0" },
       repository: { type: "git", url: "git+https://github.com/gillasg/browserkit.git" },
       license: "MIT",
     },

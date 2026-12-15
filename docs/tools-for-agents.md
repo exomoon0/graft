@@ -98,6 +98,8 @@ The catalog is re-read every five seconds (`GRAFT_CATALOG_POLL_MS`). A new or re
 
 For a custom dashboard, a merged feed or a cross-site tool, reuse each site's read APIs first: call the mapped operation where one exists, and for an unmapped site visit it briefly to capture its reads, then map it. Compose those reads as static plain HTML/JS under `patches/<slug>/`. For mapped reads the page can refresh itself at zero model tokens by fetching `POST /patches/api/site-call` (same-origin page fetches only, behind the loopback guard, read-only by allowlist) or `GET /patches/api/watchers` on its own origin; `help('patches')` gives the shapes. Data with no mapped read is refreshed by re-running the collector that generated it (a saved read, a mapped operation or a browser-code cell) and rewriting the files.
 
+To design such a page, use the packaged `patches-design` skill (`skills/patches-design/SKILL.md`, installed by `graft install` beside the Graft skill, or by hand with `graft skill install skills/patches-design`): slug and file rules, the two api endpoints, layout and accessibility polish, loading/empty/error states, and the read-only security rules (relative same-origin fetches only, render with `textContent`, never fetch arbitrary URLs). Its reference implementation is `examples/patches/watcher-dashboard/` — copy that folder into `<dataDir>/patches/watcher-dashboard/`, point `SITE`/`OPERATION` in its `app.js` at a real mapped read, and open it with `graft patches open watcher-dashboard`.
+
 ## Daemon libraries (not agent-callable)
 
 These shipped as daemon modules. At this commit they have no CLI command, MCP tool or `browser_code` surface, so agents cannot call them; they are listed here so the record stays accurate:

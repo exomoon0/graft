@@ -2,6 +2,7 @@
 // cell's tabs and the user's login; everything else goes through runAbility.
 
 import { readAbility, withBuiltinWay, type AbilityVia } from "./abilities.js";
+import { wrapPageScriptCode } from "./ability-script-wrap.js";
 import { siteName } from "./registry.js";
 
 export interface AbilityPlan {
@@ -36,9 +37,7 @@ export async function abilityPlan(
   if (!runsInCell(ability) || way?.kind !== "script" || way.runtime !== "page")
     return { local: false };
   if (via && via !== "script") return { local: false };
-  const code = /^\s*(async\s*)?\(/.test(way.code)
-    ? way.code
-    : `async (page, bu, inputs) => { ${way.code}\n return inputs; }`;
+  const code = wrapPageScriptCode(way.code);
   const extra = (way.input && typeof way.input === "object" ? way.input : {}) as Record<
     string,
     unknown

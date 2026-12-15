@@ -3,6 +3,8 @@ node_modules/
 *.tsbuildinfo
 apps/chrome-extension/native-dist/
 apps/chrome-extension/dev-dist/
+dist-npm/
+graft-cli-*.tgz
 .slice0-audit/
 coverage/
 
@@ -42,6 +44,8 @@ coverage/
 # The skill is generated from these sources, and the bench has its own README.
 !/skills/graft/parts/*.md
 !/skills/storescore/SKILL.md
+!/skills/patches-design/SKILL.md
+!/examples/patches/watcher-dashboard/README.md
 !/benchmarks/README.md
 !/templates/video/*.md
 # Graft-only lines for the generated browser guidance.

@@ -11,12 +11,14 @@ You are helping a person connect Graft to the agent they use. Graft drives their
 
 ## 1. Check what is there
 
-Run `graft doctor`. If `graft` is not found, ask to install it:
+Run `graft doctor` (Node.js 22.19.0 or newer is required). If `graft` is not found, ask to install it:
 
-- macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh | sh`
-- Windows (PowerShell): `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 | iex`
+- Prebuilt npm package: `npm install -g @graft/cli`, then `graft setup`
+- macOS / Linux one-liner: `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh | sh`
+- Windows (PowerShell) one-liner: `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 | iex`
+- From a clone: `node scripts/setup.mjs`
 
-The installer opens `chrome://extensions`; the person loads the extension once (three clicks). Run `graft doctor` again until it reports no missing piece.
+`graft setup` (which the installers run for you) opens `chrome://extensions`; the person loads the extension once (three clicks). Run `graft doctor` again until it reports no missing piece.
 
 ## 2. Add the MCP server
 

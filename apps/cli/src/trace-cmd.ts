@@ -1,4 +1,4 @@
-import { flag, has, type Args } from "browserkit/dist/args.js";
+import { has, type Args } from "browserkit/dist/args.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { dataDirectory } from "./client.js";
 import { latestTraceSession, readTrace } from "./trace-log.js";
@@ -7,6 +7,14 @@ import { latestTraceSession, readTrace } from "./trace-log.js";
 // trace-log.ts). With no session it shows the most recently active one. Output is compact
 // JSONL — one record per line, the same shape the file holds — unless --json asks for an array.
 
+/** `--last N`: a positive integer (default 20); anything else is a usage error, never a silent 20. */
+export function parseTraceLast(raw: string | true | undefined): number {
+  if (raw === undefined) return 20;
+  if (raw === true || !/^\d+$/.test(raw.trim()) || Number(raw) < 1)
+    throw new Error(`Usage: graft trace --last <positive integer> (got "${String(raw)}")`);
+  return Number(raw);
+}
+
 async function runTrace(args: Args): Promise<number> {
   const dataDir = dataDirectory();
   const session = args.positional[0] ?? (await latestTraceSession(dataDir));
@@ -14,7 +22,7 @@ async function runTrace(args: Args): Promise<number> {
     process.stdout.write("No traces yet. Tool calls record themselves as they run.\n");
     return 0;
   }
-  const last = Math.max(1, Number(flag(args, "last") ?? 20) || 20);
+  const last = parseTraceLast(args.flags.last);
   const records = await readTrace(session, last, dataDir);
   if (!records.length) {
     process.stdout.write(`No trace lines for session ${JSON.stringify(session)} yet.\n`);

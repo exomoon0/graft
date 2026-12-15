@@ -577,7 +577,7 @@ bridgeSuite(
             await page.locator("#q").fill("Alpha");
             await page.getByRole("button", { name: "Add" }).click();
             const recorded = await demo.stop();
-            console.log("RESULT " + JSON.stringify({ steps: recorded.steps.length, kinds: recorded.steps.map((step) => step.kind), code: recorded.code.includes(".fill(") && recorded.code.includes(".click("), skill: recorded.skill.code.includes("async function") }))`,
+            console.log("RESULT " + JSON.stringify({ steps: recorded.steps.length, kinds: recorded.steps.map((step) => step.kind), code: recorded.code.includes(".fill(") && recorded.code.includes(".click("), skill: recorded.skill.code.includes("async function"), inputs: recorded.inputs.map((input) => input.name), parameterized: recorded.code.includes(".fill(inputs."), skillInputs: Object.keys(recorded.skill.inputs.properties) }))`,
         ],
         { env },
       );
@@ -588,6 +588,9 @@ bridgeSuite(
       assert.ok(result.kinds.includes("click"), JSON.stringify(result));
       assert.equal(result.code, true);
       assert.equal(result.skill, true);
+      assert.deepEqual(result.inputs, ["q"], JSON.stringify(result));
+      assert.equal(result.parameterized, true, JSON.stringify(result));
+      assert.deepEqual(result.skillInputs, ["q"], JSON.stringify(result));
     });
 
     // Waits use timers, not animation frames: macOS gives a background tab no frames, so a

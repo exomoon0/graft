@@ -208,6 +208,42 @@ export const CoreBrowserRunResultSchema = z
     tabId: z.number().int().nonnegative().optional(),
     url: z.string().max(2048).optional(),
     actions_completed: z.boolean().optional(),
+    /**
+     * Allowlisted per-action recorder metadata from the envelope steps (op, tab, times,
+     * box/point/scroll, origin+path url, safe label): the CLI's trace file keeps it so
+     * `graft record stop` can log actions on the clip clock. Never typed values or secrets.
+     */
+    actions: z
+      .array(
+        z
+          .object({
+            op: z.string().min(1).max(40),
+            tabId: z.number().int().nonnegative().optional(),
+            tStart: z.number(),
+            tEnd: z.number().optional(),
+            box: z
+              .object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })
+              .strict()
+              .optional(),
+            point: z.object({ x: z.number(), y: z.number() }).strict().optional(),
+            scroll: z
+              .object({
+                direction: z.string().max(10),
+                amount: z.number(),
+                before: z.number(),
+                after: z.number(),
+              })
+              .strict()
+              .optional(),
+            url: z.string().max(2048).optional(),
+            label: z.string().max(120).optional(),
+            role: z.string().max(120).optional(),
+            name: z.string().max(120).optional(),
+          })
+          .strict(),
+      )
+      .max(256)
+      .optional(),
   })
   .strict();
 export type CoreBrowserRunRequest = z.infer<typeof CoreBrowserRunRequestSchema>;

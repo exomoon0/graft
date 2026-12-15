@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import {
   CoreBrowserRunRequestSchema,
   CoreBrowserRunResultSchema,
+  browserCodeActionsOf,
   browserCodeTraceFields,
+  type BrowserCodeActionTrace,
 } from "@graft/protocol";
 import { join } from "node:path";
 import { createGraftHostHandler } from "./host-requests.js";
@@ -28,6 +30,8 @@ interface Cell {
   tabId?: number;
   url?: string;
   actions_completed?: boolean;
+  /** Allowlisted recorder action metadata from the envelope steps (never values/secrets). */
+  actions?: BrowserCodeActionTrace[];
 }
 
 export function handleBrowserRun(
@@ -203,6 +207,7 @@ function parseCell(output: string): Cell {
     // Trace fields come from the envelope (opened/steps/actions_completed), never the value:
     // the CLI's `graft trace` line can only ever hold tabId, origin+path and the boolean.
     const trace = browserCodeTraceFields(parsed);
+    const actions = browserCodeActionsOf(parsed);
     return {
       ...(parsed.value !== undefined ? { value: parsed.value } : {}),
       ...(parsed.output ? { output: parsed.output.slice(0, MAX_OUTPUT) } : {}),
@@ -213,6 +218,7 @@ function parseCell(output: string): Cell {
       ...(trace.actionsCompleted !== undefined
         ? { actions_completed: trace.actionsCompleted }
         : {}),
+      ...(actions.length ? { actions } : {}),
     };
   } catch {
     return { error: "The browser returned an unreadable answer." };

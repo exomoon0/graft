@@ -39,6 +39,7 @@ import {
   type Ability,
   type AbilityDemonstration,
   type AbilityVia,
+  wrapPageScriptCode,
   appendRestrictionNotices,
   withRestrictionNotices,
 } from "@browserkit/site-mapper";
@@ -249,9 +250,7 @@ async function answerAbilitySave(spec: Record<string, unknown>): Promise<unknown
           {
             kind: "script" as const,
             runtime: "page" as const,
-            code: /^\s*(async\s*)?\(/.test(spec.code)
-              ? spec.code
-              : `async (page, bu, inputs) => { ${spec.code}\n return inputs; }`,
+            code: wrapPageScriptCode(spec.code),
           },
         ]
       : [];

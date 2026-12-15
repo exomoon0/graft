@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   actionsCompletedOf,
+  browserCodeActionsOf,
   browserCodeTraceFields,
   completedActionsOf,
   completedActionsSummary,
@@ -165,4 +166,102 @@ test("a timeout excerpt is the last semantic state, capped, headed by its URL", 
     lastStateExcerptOf([{ action: { op: "click" }, disposition: "completed" }]),
     undefined,
   );
+});
+
+test("browserCodeActionsOf derives recorder metadata and drops every secret-shaped field", () => {
+  const actions = browserCodeActionsOf({
+    steps: [
+      {
+        action: { op: "navigate", url: "https://shop.test/pay?token=SUPERSECRET#frag" },
+        disposition: "completed",
+        tStart: 1000,
+        tEnd: 1100,
+        tabId: 7,
+        result: { kind: "tab", url: "https://shop.test/pay?token=SUPERSECRET" },
+      },
+      {
+        action: {
+          op: "click",
+          element: { kind: "locator", role: "button", name: "Pay now" },
+          target: { tabId: 7 },
+        },
+        disposition: "completed",
+        tStart: 1200,
+        tEnd: 1250,
+        tabId: 7,
+        box: { x: 10, y: 20, width: 30, height: 40 },
+        event: {
+          label: 'click button "Pay now"',
+          target: { role: "button", name: "Pay now" },
+        },
+        result: { kind: "action", effect: "confirmed" },
+      },
+      {
+        action: { op: "fill", text: "hunter2-password", value: "hunter2-password" },
+        disposition: "completed",
+        tStart: 1300,
+        tEnd: 1310,
+        tabId: 7,
+        point: { x: 1, y: 2 },
+        event: {
+          label: 'fill "Password" (sensitive)',
+          sensitive: true,
+          target: { role: "textbox", name: "Password" },
+        },
+        result: { kind: "action", effect: "confirmed" },
+      },
+      {
+        action: { op: "press", key: "hunter2-typed-chars" },
+        disposition: "completed",
+        tStart: 1400,
+        tabId: 7,
+        result: { kind: "action" },
+      },
+      {
+        action: { op: "press", key: "Enter" },
+        disposition: "completed",
+        tStart: 1500,
+        tabId: 7,
+        result: { kind: "action" },
+      },
+      {
+        action: { op: "click" },
+        disposition: "failed",
+        tStart: 1600,
+        tabId: 7,
+      },
+      {
+        action: { op: "scroll" },
+        disposition: "completed",
+        tStart: 1700,
+        tEnd: 1710,
+        tabId: 7,
+        scroll: { direction: "down", amount: 300, before: 0, after: 300 },
+        internal: false,
+      },
+      {
+        action: { op: "observe" },
+        disposition: "completed",
+        tStart: 1800,
+        tabId: 7,
+      },
+    ],
+  });
+  assert.deepEqual(
+    actions.map((a) => a.op),
+    ["navigate", "click", "fill", "press", "press", "scroll"],
+  );
+  assert.equal(actions[0].url, "https://shop.test/pay");
+  assert.equal(actions[0].tStart, 1000);
+  assert.deepEqual(actions[1].box, { x: 10, y: 20, width: 30, height: 40 });
+  assert.deepEqual(actions[1].point, { x: 25, y: 40 });
+  assert.equal(actions[1].name, "Pay now");
+  assert.equal(actions[1].role, "button");
+  // Sensitive fill: no label, role or name ride along; the typed value never appears.
+  assert.equal(actions[2].label, undefined);
+  assert.equal(actions[2].name, undefined);
+  assert.deepEqual(actions[5].scroll, { direction: "down", amount: 300, before: 0, after: 300 });
+  const json = JSON.stringify(actions);
+  for (const secret of ["SUPERSECRET", "hunter2-password", "hunter2-typed-chars", "#frag"])
+    assert.equal(json.includes(secret), false, `leaked ${secret}`);
 });
