@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Watcher Dashboard · Patches example</title>
+    <meta
+      name="description"
+      content="A polished local Patches page: live Graft watchers plus one mapped site read, refreshed from the page at zero model tokens."
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="header-text">
+        <p class="eyebrow">Local Patch example</p>
+        <h1>Watcher Dashboard</h1>
+        <p class="lede">
+          Live watchers and one mapped site read, refreshed by this page itself against the
+          daemon&rsquo;s loopback api &mdash; zero model tokens per refresh.
+        </p>
+      </div>
+      <div class="header-actions">
+        <p class="status-line" role="status" aria-live="polite" id="status">Loading&hellip;</p>
+        <p class="updated-line">Last updated <time id="updated" datetime="">not yet</time></p>
+        <button type="button" id="refresh" class="refresh-button">Refresh</button>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <p class="error-banner" role="alert" id="error" hidden></p>
+
+      <section aria-labelledby="watchers-heading">
+        <h2 id="watchers-heading">Watchers</h2>
+        <p class="section-note">
+          Every routine Graft is watching, with its latest recorded values.
+        </p>
+        <div class="card-grid" id="watchers-list" aria-busy="true"></div>
+        <p class="empty-state" id="watchers-empty" hidden>
+          No watchers yet. Create a watcher routine (&ldquo;tell me when&hellip;&rdquo;) and it will
+          appear here with its latest readings.
+        </p>
+      </section>
+
+      <section aria-labelledby="items-heading">
+        <h2 id="items-heading"><span id="items-source">Site items</span></h2>
+        <p class="section-note" id="items-note">
+          One mapped read-only operation, fetched from this page on each refresh.
+        </p>
+        <div class="card-grid" id="items-list" aria-busy="true"></div>
+        <p class="empty-state" id="items-empty" hidden>
+          No items returned. The mapped read answered, but with no rows to show &mdash; try Refresh,
+          or check the operation&rsquo;s params in <code>app.js</code>.
+        </p>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>
+        Served loopback-only from <code>patches/watcher-dashboard/</code>. Reads only: this page
+        cannot write, pay, send or delete anything.
+      </p>
+    </footer>
+
+    <noscript>
+      <p class="empty-state">
+        This dashboard needs JavaScript to fetch live watcher and site data from the local Graft
+        daemon.
+      </p>
+    </noscript>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

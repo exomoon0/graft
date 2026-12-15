@@ -96,7 +96,7 @@ No Chrome flags are needed. Re-run the install command to update; your data is k
 - From a clone: `node scripts/setup.mjs` — that one command installs dependencies, builds, registers the native host and service, installs the command and skill, then walks through the extension. Nothing else is needed by hand.
 - Maintainers, prebuilt tarball: `pnpm build && pnpm pack:npm` stages the `@graft/cli` package in `dist-npm/`; `npm pack ./dist-npm` makes `graft-cli-<version>.tgz` (`npm install -g ./graft-cli-<version>.tgz` installs it). `pnpm smoke:npm` packs, installs into a throwaway prefix and temp home, and verifies the command and setup without touching real services. Publishing is a separate manual step (`npm publish ./dist-npm`); building a tarball never publishes. A tarball staged on Windows also carries the compiled native-host exe; staged elsewhere, Windows setup compiles that one exe with `csc.exe` (shipped with Windows) on first run.
 
-Setup also installs a Graft skill in `~/.agents/skills` and `~/.claude/skills`, so agents on this machine find it from their shell (`graft tools`, `graft tool browser_code '{...}' --session s`). `graft install` sets it up again.
+Setup also installs a Graft skill in `~/.agents/skills` and `~/.claude/skills`, so agents on this machine find it from their shell (`graft tools`, `graft tool browser_code '{...}' --session s`). `graft install` sets it up again, and also links the `patches-design` skill beside it — how to design polished local Patches pages (the loopback site-call/watchers refresh, layout, empty/error states and read-only rules), with a copyable example in `examples/patches/watcher-dashboard/`.
 
 ## Measured
 
