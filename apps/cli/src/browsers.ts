@@ -64,6 +64,7 @@ async function managedOne(action: string, target: string | undefined, args: Args
     );
     return 0;
   }
+  if (action === "ensure") return ensureManaged(args, name, profiles);
   const port = args.flags.port !== undefined ? Number(args.flags.port) : undefined;
   const entry = await profiles.launch(name, { headless: has(args, "headless"), port });
   out(
@@ -76,7 +77,20 @@ async function managedOne(action: string, target: string | undefined, args: Args
   return 0;
 }
 
-const MANAGED_ACTIONS = new Set(["list", "create", "launch", "open", "stop"]);
+/** `graft browsers ensure <name>`: quiet reuse or relaunch of a managed profile. */
+async function ensureManaged(args: Args, name: string, profiles: ProfileManager): Promise<number> {
+  const port = args.flags.port !== undefined ? Number(args.flags.port) : undefined;
+  const entry = await profiles.ensureRunning(name, { headless: has(args, "headless"), port });
+  const how = entry.restarted ? " (restarted)" : entry.reused ? " (reused)" : "";
+  out(
+    has(args, "json")
+      ? JSON.stringify(entry)
+      : `Profile ${name} is running (pid ${entry.pid}, port ${entry.port})${how}.`,
+  );
+  return 0;
+}
+
+const MANAGED_ACTIONS = new Set(["list", "create", "launch", "open", "stop", "ensure"]);
 
 /** `graft browsers sandbox [url]` / `... sandbox stop <name>`: the sandbox runner, locally managed. */
 async function sandboxAction(
@@ -147,6 +161,7 @@ export function browsersCommands(host: DaemonHost): Command[] {
        graft browsers list [--json]
        graft browsers create <name>
        graft browsers launch|open <name> [--headless] [--port <n>] [--json]
+       graft browsers ensure <name> [--headless] [--port <n>] [--json]
        graft browsers stop <name>
        graft browsers sandbox [url] [--headless] [--port <n>] [--ttl <seconds>]
        graft browsers sandbox stop <name>
@@ -160,6 +175,8 @@ Managed profiles are named Chrome instances with their own cookies/login, starte
 Graft extension loaded. Same account, parallel work: one profile, separate --session values.
 Different accounts on one site: graft browsers create <name>, graft browsers launch <name>,
 then --browser <name>. Launching a running profile reuses it; stop ends only that profile.
+ensure quietly reuses a running, answering profile (never focusing it) or relaunches a stopped
+or crashed managed one; user-owned profiles are never stopped by it.
 Chrome is found per platform (macOS app bundles, Windows Program Files, Linux PATH and the
 Playwright cache; GRAFT_CHROME_BIN overrides). --no-sandbox is added only on Linux, only
 headless, and only in a server environment (root, CI, or GRAFT_CHROME_NO_SANDBOX).

@@ -1,11 +1,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
-import { dirname, join, posix, resolve, win32 } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { profileNotRunningHint } from "./hints.js";
+import {
+  ProfileLocks,
+  assertManagedProfileDir,
+  isManagedProfilePath,
+  managedProfileDir,
+} from "./profile-lifecycle.js";
 
 // Named Chrome profiles for parallel workers. Each profile is its own --user-data-dir Chrome
 // (its own cookies/auth, no bleed) with the Graft extension loaded, managed through a small
@@ -20,6 +27,12 @@ export interface ManagedProfile {
   clientInstanceId?: string | undefined;
   createdAt: number;
   launchedAt?: number | undefined;
+  /** Graft-managed marker: only managed profiles are ever stopped or deleted. */
+  managed?: boolean | undefined;
+  /** Per-launch ownership token, mirrored in the profile folder's token file. */
+  ownerToken?: string | undefined;
+  /** The pid's start time at launch, when the platform could provide it (pid-reuse guard). */
+  pidStartedAt?: number | undefined;
 }
 
 export type ProfileStatus = "running" | "stopped";
@@ -27,6 +40,7 @@ export type ProfileStatus = "running" | "stopped";
 export interface ProfileEntry extends ManagedProfile {
   status: ProfileStatus;
   reused?: boolean;
+  restarted?: boolean;
 }
 
 export interface LaunchOptions {
@@ -60,11 +74,17 @@ export interface ProfileDeps {
   now?: () => number;
   /** Asks Chrome to close itself over CDP (flushes storage like a user quitting). */
   gracefulClose?: (port: number) => Promise<boolean>;
+  /** The pid's process start time, when the platform can read it (ownership check). */
+  startedAtOfPid?: (pid: number) => number | undefined;
+  ownerToken?: () => string;
+  /** Other-process lifecycle lock wait, in ms (default 10s; then the operation is busy). */
+  lockTimeoutMs?: number;
 }
 
 const STATE_FILE = "profiles.json";
 const NAMES_FILE = "browser-names.json";
 const PID_FILE = "graft-chrome.pid";
+const OWNER_FILE = "graft-owner.token";
 const INSTANCE_KEY = "graft-client-instance-id";
 const PORT_BASE = 21_000;
 const PORT_SPAN = 6_000;
@@ -96,6 +116,7 @@ export function profileNotRunning(name: string): string {
 }
 
 export class ProfileManager {
+  private readonly locks: ProfileLocks;
   private readonly deps: Required<
     Pick<
       ProfileDeps,
@@ -123,6 +144,12 @@ export class ProfileManager {
       now: deps.now ?? Date.now,
       killPid: deps.killPid ?? defaultKillPid,
     };
+    this.locks = new ProfileLocks({
+      isAlive: this.deps.isAlive,
+      sleep: this.deps.sleep,
+      now: this.deps.now,
+      ...(deps.lockTimeoutMs !== undefined ? { lockTimeoutMs: deps.lockTimeoutMs } : {}),
+    });
   }
 
   get dataDir(): string {
@@ -132,20 +159,36 @@ export class ProfileManager {
   /** Creates the profile's folder and state entry. Idempotent: an existing profile is kept. */
   async create(name: string): Promise<ProfileEntry> {
     const checked = validateProfileName(name);
+    return this.locks.withLock(this.deps.dataDir, checked, () => this.createLocked(checked));
+  }
+
+  private async createLocked(checked: string): Promise<ProfileEntry> {
     const state = await this.readState();
     const existing = state.profiles[checked];
-    if (existing) return this.withStatus(existing);
-    const userDataDir = join(this.deps.dataDir, "chrome-profiles", checked);
+    if (existing) {
+      await assertManagedProfileDir(this.deps.dataDir, checked, existing.userDataDir);
+      return this.withStatus(existing);
+    }
+    const userDataDir = managedProfileDir(this.deps.dataDir, checked);
     await mkdir(userDataDir, { recursive: true });
     const entry: ManagedProfile = {
       name: checked,
       userDataDir,
       port: preferredPort(checked),
       createdAt: this.deps.now(),
+      managed: true,
     };
     state.profiles[checked] = entry;
     await this.writeState(state);
     return this.withStatus(entry);
+  }
+
+  /** Whether an entry is ours to stop/delete: managed and inside the managed root. */
+  private isOurs(entry: ManagedProfile): boolean {
+    return (
+      entry.managed !== false &&
+      isManagedProfilePath(this.deps.dataDir, entry.name, entry.userDataDir)
+    );
   }
 
   /**
@@ -155,10 +198,20 @@ export class ProfileManager {
    */
   async launch(name: string, options: LaunchOptions = {}): Promise<ProfileEntry> {
     const checked = validateProfileName(name);
+    return this.locks.withLock(this.deps.dataDir, checked, () =>
+      this.launchLocked(checked, options),
+    );
+  }
+
+  private async launchLocked(checked: string, options: LaunchOptions): Promise<ProfileEntry> {
     const listed = (await this.readState()).profiles[checked];
-    let entry: ManagedProfile = listed ?? (await this.create(checked));
+    let entry: ManagedProfile = listed ?? (await this.createLocked(checked));
+    await assertManagedProfileDir(this.deps.dataDir, checked, entry.userDataDir);
+    entry = { ...entry, managed: true };
     if (entry.pid !== undefined && this.deps.isAlive(entry.pid)) {
-      await this.focus(entry).catch(() => undefined);
+      await this.verifyOwnership(entry, entry.pid);
+      // Headless reuse is quiet: never focus a headless profile's window.
+      if (!options.headless) await this.focus(entry).catch(() => undefined);
       return { ...this.withStatus(entry), reused: true };
     }
     const port = await this.allocatePort(entry, options.port);
@@ -168,6 +221,17 @@ export class ProfileManager {
         "No Chrome found. Set GRAFT_CHROME_BIN=<path to Chrome> (or CHROME_PATH), then retry.",
       );
     entry = { ...entry, port, pid: undefined, launchedAt: this.deps.now() };
+    entry = await this.spawnProfileChrome(checked, entry, chrome, options);
+    return this.finishLaunch(checked, entry, options);
+  }
+
+  /** Spawns Chrome for the entry, records pid + ownership markers, and persists state. */
+  private async spawnProfileChrome(
+    checked: string,
+    entry: ManagedProfile,
+    chrome: string,
+    options: LaunchOptions,
+  ): Promise<ManagedProfile> {
     const args = await this.chromeArgs(entry, options);
     const child = (this.deps.spawnChrome ?? defaultSpawn)(chrome, args);
     const pid = child.pid;
@@ -175,23 +239,41 @@ export class ProfileManager {
       throw new Error(
         `Chrome did not start for ${checked}. Retry: graft browsers launch ${checked}.`,
       );
-    entry = { ...entry, pid };
+    const ownerToken = this.deps.ownerToken?.() ?? randomUUID();
+    const pidStartedAt = this.deps.startedAtOfPid?.(pid);
+    const launched: ManagedProfile = {
+      ...entry,
+      pid,
+      ownerToken,
+      ...(pidStartedAt !== undefined ? { pidStartedAt } : {}),
+    };
     child.unref();
-    await mkdir(entry.userDataDir, { recursive: true });
-    await writeFile(join(entry.userDataDir, PID_FILE), `${pid}\n`).catch(() => undefined);
+    await mkdir(launched.userDataDir, { recursive: true });
+    await writeFile(join(launched.userDataDir, PID_FILE), `${pid}\n`).catch(() => undefined);
+    await writeFile(join(launched.userDataDir, OWNER_FILE), `${ownerToken}\n`).catch(
+      () => undefined,
+    );
     const state = await this.readState();
-    state.profiles[checked] = entry;
+    state.profiles[checked] = launched;
     await this.writeState(state);
+    return launched;
+  }
+
+  /** Waits for the debugging endpoint, then binds the browser name when the extension answers. */
+  private async finishLaunch(
+    checked: string,
+    entry: ManagedProfile,
+    options: LaunchOptions,
+  ): Promise<ProfileEntry> {
     await this.waitForChrome(entry, options.waitMs ?? 10_000);
     const instanceId = await this.deps.readInstanceId(entry.port).catch(() => undefined);
-    if (instanceId) {
-      entry = { ...entry, clientInstanceId: instanceId };
-      const fresh = await this.readState();
-      if (fresh.profiles[checked]) fresh.profiles[checked] = entry;
-      await this.writeState(fresh);
-      await bindBrowserName(this.deps.dataDir, instanceId, checked).catch(() => undefined);
-    }
-    return this.withStatus(entry);
+    if (!instanceId) return this.withStatus(entry);
+    const bound: ManagedProfile = { ...entry, clientInstanceId: instanceId };
+    const fresh = await this.readState();
+    if (fresh.profiles[checked]) fresh.profiles[checked] = bound;
+    await this.writeState(fresh);
+    await bindBrowserName(this.deps.dataDir, instanceId, checked).catch(() => undefined);
+    return this.withStatus(bound);
   }
 
   /**
@@ -201,24 +283,81 @@ export class ProfileManager {
    */
   async stop(name: string, graceMs = STOP_GRACE_MS): Promise<StopResult> {
     const checked = validateProfileName(name);
+    return this.locks.withLock(this.deps.dataDir, checked, () => this.stopLocked(checked, graceMs));
+  }
+
+  private async stopLocked(checked: string, graceMs: number): Promise<StopResult> {
     const state = await this.readState();
     const entry = state.profiles[checked];
     if (!entry) throw new Error(profileNotRunningHint(checked));
+    if (!this.isOurs(entry))
+      throw new Error(
+        `Refusing to stop profile ${checked}: it is not a Graft-managed profile ` +
+          `(its folder is outside the managed profiles root). Nothing was signalled.`,
+      );
+    await assertManagedProfileDir(this.deps.dataDir, checked, entry.userDataDir);
     const pid = entry.pid ?? (await this.readPidFile(entry));
-    entry.pid = undefined;
-    delete entry.launchedAt;
-    state.profiles[checked] = entry;
-    await this.writeState(state);
-    await rm(join(entry.userDataDir, PID_FILE), { force: true }).catch(() => undefined);
-    if (pid === undefined || !this.deps.isAlive(pid))
+    if (pid === undefined || !this.deps.isAlive(pid)) {
+      await this.clearStoppedState(checked);
       return { name: checked, wasRunning: false, stopped: false };
+    }
+    await this.verifyOwnership(entry, pid);
     const graceful = this.deps.gracefulClose ?? gracefulCloseChrome;
     const closed = await graceful(entry.port).catch(() => false);
     if (!closed) this.deps.killPid(pid, "SIGTERM");
     const deadline = this.deps.now() + graceMs;
     while (this.deps.isAlive(pid) && this.deps.now() < deadline) await this.deps.sleep(100);
     if (this.deps.isAlive(pid)) this.deps.killPid(pid, "SIGKILL");
-    return { name: checked, wasRunning: true, stopped: !this.deps.isAlive(pid) };
+    if (this.deps.isAlive(pid)) {
+      // Fail closed: the pid/launchedAt stay in state and the pidfile stays on disk, so
+      // the profile still reads as running and a later remove cannot delete under it.
+      return { name: checked, wasRunning: true, stopped: false };
+    }
+    await this.clearStoppedState(checked);
+    return { name: checked, wasRunning: true, stopped: true };
+  }
+
+  /** Clears the running markers after a confirmed stop (never before one). */
+  private async clearStoppedState(checked: string): Promise<void> {
+    const state = await this.readState();
+    const entry = state.profiles[checked];
+    if (!entry) return;
+    entry.pid = undefined;
+    delete entry.launchedAt;
+    delete entry.ownerToken;
+    delete entry.pidStartedAt;
+    state.profiles[checked] = entry;
+    await this.writeState(state);
+    await rm(join(entry.userDataDir, PID_FILE), { force: true }).catch(() => undefined);
+    await rm(join(entry.userDataDir, OWNER_FILE), { force: true }).catch(() => undefined);
+  }
+
+  /**
+   * Verifies `pid` is still this profile's own Chrome before it is signalled or trusted:
+   * the pidfile (when present) must name the same pid, the owner-token file (when a token
+   * was recorded) must match, and a recorded pid start time must still match. Any mismatch
+   * (pid reuse, a swapped folder) refuses the operation and retains all state.
+   */
+  private async verifyOwnership(entry: ManagedProfile, pid: number): Promise<void> {
+    const refusal = (why: string): Error =>
+      new Error(
+        `Refusing to touch profile ${entry.name}: process ${pid} could not be verified ` +
+          `as this profile's Chrome (${why}). Nothing was signalled or deleted; ` +
+          `check the profile folder and retry.`,
+      );
+    const pidFilePid = await this.readPidFile(entry);
+    if (pidFilePid !== undefined && pidFilePid !== pid) throw refusal(`pidfile says ${pidFilePid}`);
+    if (entry.ownerToken) {
+      const token = (
+        await readFile(join(entry.userDataDir, OWNER_FILE), "utf8").catch(() => undefined)
+      )?.trim();
+      if (token !== undefined && token !== entry.ownerToken) throw refusal("owner token mismatch");
+    }
+    if (entry.pidStartedAt !== undefined) {
+      const startedAt = this.deps.startedAtOfPid?.(pid);
+      if (startedAt !== undefined && startedAt !== entry.pidStartedAt)
+        throw refusal(`pid started at ${startedAt}, recorded ${entry.pidStartedAt}`);
+    }
   }
 
   /**
@@ -228,18 +367,89 @@ export class ProfileManager {
    */
   async remove(name: string): Promise<StopResult & { removed: boolean }> {
     const checked = validateProfileName(name);
+    return this.locks.withLock(this.deps.dataDir, checked, () => this.removeLocked(checked));
+  }
+
+  private async removeLocked(checked: string): Promise<StopResult & { removed: boolean }> {
     const state = await this.readState();
     const entry = state.profiles[checked];
     if (!entry) throw new Error(profileNotRunningHint(checked));
-    const dir = entry.userDataDir;
+    if (!this.isOurs(entry))
+      throw new Error(
+        `Refusing to delete profile ${checked}: it is not a Graft-managed profile ` +
+          `(its folder is outside the managed profiles root). Nothing was deleted.`,
+      );
+    const dir = await assertManagedProfileDir(this.deps.dataDir, checked, entry.userDataDir);
     let result: StopResult = { name: checked, wasRunning: false, stopped: false };
     const pid = entry.pid ?? (await this.readPidFile(entry));
-    if (pid !== undefined && this.deps.isAlive(pid)) result = await this.stop(checked);
+    if (pid !== undefined && this.deps.isAlive(pid)) {
+      result = await this.stopLocked(checked, STOP_GRACE_MS);
+      if (!result.stopped)
+        throw new Error(
+          `Refusing to delete profile ${checked}: its Chrome (pid ${pid}) is still ` +
+            `running after stop. The profile folder and state were retained; ` +
+            `stop it with: graft browsers stop ${checked}, then retry.`,
+        );
+    }
     await rm(dir, { recursive: true, force: true });
     const fresh = await this.readState();
     delete fresh.profiles[checked];
     await this.writeState(fresh);
     return { ...result, removed: true };
+  }
+
+  /**
+   * Quietly makes a managed profile usable: running + answering its debugging endpoint
+   * means reuse it untouched (zero focus calls, ever); stopped, crashed or unresponsive
+   * means (re)launch. Only Graft-managed profiles are launched or stopped here — a
+   * user-owned/outside-root entry is refused, never auto-stopped.
+   */
+  async ensureRunning(name: string, options: LaunchOptions = {}): Promise<ProfileEntry> {
+    const checked = validateProfileName(name);
+    return this.locks.withLock(this.deps.dataDir, checked, () =>
+      this.ensureRunningLocked(checked, options),
+    );
+  }
+
+  private async ensureRunningLocked(
+    checked: string,
+    options: LaunchOptions,
+  ): Promise<ProfileEntry> {
+    const listed = (await this.readState()).profiles[checked];
+    if (listed && !this.isOurs(listed))
+      throw new Error(
+        `Refusing to manage profile ${checked}: it is not a Graft-managed profile ` +
+          `(its folder is outside the managed profiles root). User-owned profiles are ` +
+          `never stopped or relaunched by Graft.`,
+      );
+    if (listed?.pid !== undefined && this.deps.isAlive(listed.pid)) {
+      await assertManagedProfileDir(this.deps.dataDir, checked, listed.userDataDir);
+      await this.verifyOwnership(listed, listed.pid);
+      if (await this.isReady(listed)) return { ...this.withStatus(listed), reused: true };
+      // Alive but unresponsive: stop only this managed pid, then relaunch below.
+      const stopped = await this.stopLocked(checked, STOP_GRACE_MS);
+      if (!stopped.stopped)
+        throw new Error(
+          `Profile ${checked} is running (pid ${listed.pid}) but not answering, and it ` +
+            `could not be stopped. Nothing was relaunched or deleted.`,
+        );
+      const relaunched = await this.launchLocked(checked, options);
+      return { ...relaunched, restarted: true };
+    }
+    const hadPid = listed?.pid !== undefined;
+    const entry = await this.launchLocked(checked, options);
+    return hadPid ? { ...entry, restarted: true } : entry;
+  }
+
+  /** Readiness: the debugging endpoint answers on the profile's port. */
+  private async isReady(entry: ManagedProfile): Promise<boolean> {
+    const fetchJson = this.deps.fetchJson ?? defaultFetchJson;
+    try {
+      await fetchJson(`http://127.0.0.1:${entry.port}/json/version`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Every managed profile with its live status; a dead pid is a stopped profile, not an error. */
@@ -483,170 +693,14 @@ export function shouldUseNoSandbox(
   return uid === 0 || Boolean(env.CI) || Boolean(env.GRAFT_CHROME_NO_SANDBOX);
 }
 
-/** Injectable seams for Chrome discovery (tests fake the filesystem per platform). */
-export interface ChromeLookupDeps {
-  exists?: (path: string) => Promise<boolean>;
-  listDir?: (path: string) => Promise<string[]>;
-  homeDir?: string;
-}
+import { findChromeBinary } from "./chrome-discovery.js";
 
-const joinFor = (platform: NodeJS.Platform) => (platform === "win32" ? win32.join : posix.join);
-
-/**
- * Absolute Chrome install locations for a platform, best first. Pure (no filesystem):
- * macOS app bundles under /Applications and ~/Applications; Windows Program Files and
- * LocalAppData. Linux resolves through PATH and the Playwright cache in findChromeBinary.
- */
-export function chromeCandidates(
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv = process.env,
-  homeDir?: string,
-): string[] {
-  const join = joinFor(platform);
-  if (platform === "darwin") {
-    const home = homeDir ?? env.HOME ?? "";
-    const apps = ["/Applications", ...(home ? [join(home, "Applications")] : [])];
-    const bundles = [
-      ["Google Chrome.app", "Contents", "MacOS", "Google Chrome"],
-      ["Chromium.app", "Contents", "MacOS", "Chromium"],
-      ["Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"],
-      ["Chromium for Testing.app", "Contents", "MacOS", "Chromium"],
-    ];
-    return apps.flatMap((root) => bundles.map((parts) => join(root, ...parts)));
-  }
-  if (platform === "win32") {
-    const programFiles = env.ProgramFiles ?? "C:\\Program Files";
-    const programFilesX86 = env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
-    const localAppData =
-      env.LOCALAPPDATA ?? join(homeDir ?? env.USERPROFILE ?? "C:\\Users\\user", "AppData", "Local");
-    const roots = [programFiles, programFilesX86, localAppData];
-    return [
-      ...roots.map((root) => join(root, "Google", "Chrome", "Application", "chrome.exe")),
-      ...roots.map((root) => join(root, "Chromium", "Application", "chrome.exe")),
-    ];
-  }
-  return [];
-}
-
-/** Executable names looked up on PATH, per platform. */
-export function chromePathNames(platform: NodeJS.Platform): string[] {
-  if (platform === "win32") return ["chrome.exe", "google-chrome", "chromium"];
-  if (platform === "linux")
-    return [
-      "google-chrome",
-      "google-chrome-stable",
-      "chromium",
-      "chromium-browser",
-      "google-chrome-for-testing",
-    ];
-  return [];
-}
-
-/** The Playwright Chromium cache binary on Linux, newest layout first, when present. */
-async function playwrightChrome(
-  env: NodeJS.ProcessEnv,
-  homeDir: string,
-  deps: Required<Pick<ChromeLookupDeps, "exists" | "listDir">>,
-): Promise<string | undefined> {
-  const cacheBase = env.XDG_CACHE_HOME?.trim() || posix.join(homeDir, ".cache");
-  const root = posix.join(cacheBase, "ms-playwright");
-  const builds = ((await deps.listDir(root).catch(() => [])) as string[])
-    .filter((name) => /^chromium-/.test(name))
-    .sort()
-    .reverse();
-  for (const build of builds) {
-    const buildDir = posix.join(root, build);
-    const layouts = ((await deps.listDir(buildDir).catch(() => [])) as string[])
-      .filter((name) => /^chrome-linux/.test(name))
-      .sort()
-      .reverse();
-    for (const layout of layouts) {
-      const candidate = posix.join(buildDir, layout, "chrome");
-      if (await deps.exists(candidate)) return candidate;
-    }
-  }
-  return undefined;
-}
-
-async function defaultListDir(path: string): Promise<string[]> {
-  const { readdir } = await import("node:fs/promises");
-  return readdir(path);
-}
-
-async function defaultChromeExists(path: string): Promise<boolean> {
-  try {
-    await access(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The first PATH name that resolves on this platform (PATH splits on ";" on win32). */
-async function chromeOnPath(
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  exists: (path: string) => Promise<boolean>,
-): Promise<string | undefined> {
-  const join = joinFor(platform);
-  const separator = platform === "win32" ? ";" : ":";
-  for (const dir of String(env.PATH ?? "")
-    .split(separator)
-    .filter(Boolean)) {
-    const cleanDir = dir.replace(/^"|"$/g, "");
-    for (const name of chromePathNames(platform)) {
-      const full = join(cleanDir, name);
-      if (await exists(full)) return full;
-    }
-  }
-  return undefined;
-}
-
-/** The first existing absolute install location for this platform, when one is present. */
-async function chromeInInstallLocations(
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  homeDir: string,
-  exists: (path: string) => Promise<boolean>,
-): Promise<string | undefined> {
-  for (const candidate of chromeCandidates(platform, env, homeDir || undefined)) {
-    if (await exists(candidate)) return candidate;
-  }
-  return undefined;
-}
-
-/**
- * The Chrome binary: GRAFT_CHROME_BIN/CHROME_PATH first, then the platform's install
- * locations, then PATH names (split on the platform's own separator), then — on Linux —
- * the Playwright Chromium cache.
- */
-export async function findChromeBinary(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-  deps: ChromeLookupDeps = {},
-): Promise<string | undefined> {
-  const named = env.GRAFT_CHROME_BIN || env.CHROME_PATH;
-  if (named) return named;
-  const exists = deps.exists ?? defaultChromeExists;
-  const homeDir = deps.homeDir ?? env.HOME ?? "";
-  const installed = await chromeInInstallLocations(env, platform, homeDir, exists);
-  if (installed) return installed;
-  const onPath = await chromeOnPath(env, platform, exists);
-  if (onPath) return onPath;
-  return chromeInPlaywrightCache(env, platform, homeDir, exists, deps.listDir ?? defaultListDir);
-}
-
-/** The Playwright-cache Chromium on Linux (the last resort), undefined elsewhere. */
-async function chromeInPlaywrightCache(
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  homeDir: string,
-  exists: (path: string) => Promise<boolean>,
-  listDir: (path: string) => Promise<string[]>,
-): Promise<string | undefined> {
-  if (platform !== "linux" || !homeDir) return undefined;
-  return playwrightChrome(env, homeDir, { exists, listDir });
-}
+export {
+  chromeCandidates,
+  chromePathNames,
+  findChromeBinary,
+  type ChromeLookupDeps,
+} from "./chrome-discovery.js";
 
 /** The built extension folder to load, when this checkout has one. */
 export async function defaultExtensionDir(): Promise<string | undefined> {
