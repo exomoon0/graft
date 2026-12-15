@@ -15,6 +15,7 @@ import {
 } from "./agent-tab-view.js";
 import { backgroundModeFromStored } from "@browserkit/engine/native-browser-focus";
 import { installWebNotifications } from "./page-tools/web-notifications-worker.js";
+import { handleTriggerSync, installTriggerEvents } from "./trigger-worker.js";
 import { handleSettingsMessage } from "./native-worker-settings.js";
 import { handleBlockedSitesMessage } from "./native-worker-blocked-sites.js";
 import { handlePasswordSavingMessage } from "./native-worker-password-saving.js";
@@ -142,6 +143,7 @@ attempt("boosts", () =>
   }),
 );
 attempt("notification events", () => installWebNotifications());
+attempt("trigger events", () => installTriggerEvents());
 attempt("native startup", () =>
   installNativeStartup(ensureExecutor, () => {
     reportLink("reconnecting", "connect failed");
@@ -369,6 +371,7 @@ function handleExecutorMessage(connection: ExecutorConnection, data: unknown): v
   ackBrowserCodeRun(connection.socket, candidate);
   if (handleCoreMessage(candidate)) return;
   if (handleNativeSettings(candidate, connection.socket)) return;
+  if (handleTriggerSync(candidate)) return;
   if (handleHeartbeatMessage(connection, candidate)) return;
   if (BrowserInventoryReplySchema.safeParse(candidate).success) return;
   if (handleBrowserCodeMessage(connection, connection.socket, candidate)) return;

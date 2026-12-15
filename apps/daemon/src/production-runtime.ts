@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
+import { WebSocket } from "ws";
+import type { TriggerRecord } from "@graft/location";
 import { migrateAllAbilities } from "@browserkit/site-mapper";
 import { openChatStore } from "@graft/store";
 import { installAttention, type AttentionRuntime } from "./attention-runtime.js";
@@ -14,7 +17,14 @@ import { pinInherited } from "./core-browsers.js";
 import { migrateGraftSettings } from "./settings-migration.js";
 import { McpClientManager } from "./mcp-client-manager.js";
 import { McpCodeBridge } from "./mcp-code-bridge.js";
-import { browserNamedFor, browserParentChat, installGraftBrowser } from "./site-browser.js";
+import {
+  browserNamedFor,
+  browserParentChat,
+  installGraftBrowser,
+  siteMapperRequest,
+} from "./site-browser.js";
+import { createGraftHostHandler } from "./host-requests.js";
+import { TriggerBridge, setTriggerSink } from "./trigger-bridge.js";
 
 // The slim daemon runtime: browser control, watcher routines (0-token checks), the waiting /
 // approvals runtime, the capability registry with its MCP bridge, and site scripts. There is no
@@ -25,6 +35,7 @@ export interface ProductionRuntime {
   browserControl: BrowserControlService;
   waiting: AttentionRuntime;
   routines: RoutineScheduler;
+  triggers: TriggerBridge;
   store: ReturnType<typeof openChatStore>;
   mcpBridge: McpCodeBridge;
   ready: Promise<void>;
@@ -60,16 +71,19 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
   wireWatcherChecks(routines, store.watcherHistory, dataRoot);
   const waiting = installWaiting(dataRoot, browserControl, store);
   installNotificationEvents(dataRoot, routines);
-  const ready = runtimeReady(registry, routines, dataRoot);
+  const triggers = installTriggerBridge(dataRoot, browserControl);
+  const ready = runtimeReady(registry, routines, dataRoot, triggers);
   return {
     browserControl,
     waiting,
     routines,
+    triggers,
     store,
     mcpBridge,
     ready,
     activity: () => readDaemonActivity(routines, browserControl),
     close: async () => {
+      triggers.close();
       waiting.close();
       routines.close();
       siteScripts.close();
@@ -141,20 +155,85 @@ async function initializeRuntime(
   registry: CapabilityRegistry,
   routines: RoutineScheduler,
   dataRoot: string,
+  triggers: TriggerBridge,
 ): Promise<void> {
   await migrateGraftSettings(dataRoot);
   await registry.initialize();
   await routines.start();
+  // Stored triggers load before the runtime reports ready, so none is missed at startup.
+  await triggers.start();
 }
 
 function runtimeReady(
   registry: CapabilityRegistry,
   routines: RoutineScheduler,
   dataRoot: string,
+  triggers: TriggerBridge,
 ): Promise<void> {
-  return initializeRuntime(registry, routines, dataRoot).then(() =>
+  return initializeRuntime(registry, routines, dataRoot, triggers).then(() =>
     migrateAbilitiesOnStartup(dataRoot),
   );
+}
+
+/**
+ * The live trigger bridge: loads and watches triggers.json, syncs the listening kinds to every
+ * browser (on connect and on change), and takes the events the extension forwards. A --run hook
+ * runs in the trigger's own cell realm, like a routine check, and its tabs close afterwards.
+ */
+function installTriggerBridge(
+  dataRoot: string,
+  browserControl: BrowserControlService,
+): TriggerBridge {
+  const bridge = new TriggerBridge({
+    dataDirectory: dataRoot,
+    broadcast: (message) => {
+      for (const socket of browserControl.executorSockets())
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
+    runCell: (trigger, code) => triggerRunCell(browserControl, trigger, code),
+  });
+  setTriggerSink((data) => bridge.receive(data));
+  browserControl.onBrowserConnected((_browserId, socket) => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(bridge.syncMessage()));
+  });
+  return bridge;
+}
+
+async function triggerRunCell(
+  browser: BrowserControlService,
+  trigger: TriggerRecord,
+  code: string,
+): Promise<unknown> {
+  const chatId = `trigger:${trigger.id}`;
+  const host = createGraftHostHandler({
+    source: "routine",
+    siteMapper: (request) => siteMapperRequest(chatId, request),
+  });
+  let raw: string;
+  try {
+    raw = await browser.execute(chatId, `trigger:${randomUUID()}`, {
+      codeCell: {
+        code,
+        timeoutMs: 60_000,
+        onCall: async (request: unknown) => {
+          const answer = host(request, { source: "routine", scope: chatId });
+          if (answer) return answer;
+          throw new Error("Workspace calls are unavailable in trigger cells");
+        },
+        onProgress: () => undefined,
+      },
+    });
+  } finally {
+    browser.closeChatTabs(chatId);
+  }
+  let cell: { value?: unknown; error?: string; detail?: string };
+  try {
+    cell = JSON.parse(raw) as typeof cell;
+  } catch {
+    throw new Error("The trigger code returned an unreadable answer.");
+  }
+  if (cell.error) throw new Error(cell.detail ? `${cell.error}: ${cell.detail}` : cell.error);
+  return cell.value;
 }
 
 function attachSiteScripts(directory: string, browser: BrowserControlService): SiteScriptService {

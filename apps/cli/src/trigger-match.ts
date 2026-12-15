@@ -1,111 +1,12 @@
-// Trigger pattern matching, shared by the store, the dispatcher and tests.
-//
-// A --match pattern is one of three shapes, tried in this order:
-//   re:<regex>   a regular expression, tested against the event's subject
-//   <glob>       contains `*`: an anchored glob (`*` matches any run, including empty)
-//   <text>       anything else: a plain substring (case-sensitive)
-// Subjects per kind: url -> the page URL; dom -> observed text (selector when there is none);
-// ws -> the socket URL plus a bounded payload preview; download -> filename (URL when none).
-
-export const TRIGGER_KINDS = ["url", "dom", "ws", "download"] as const;
-export type TriggerKind = (typeof TRIGGER_KINDS)[number];
-
-export interface TriggerRecord {
-  id: string;
-  on: TriggerKind;
-  match: string;
-  run?: string;
-  webhook?: string;
-  createdAt: string;
-}
-
-/** One browser/docs event a trigger can reflex on. Only these fields ever reach a webhook. */
-export interface TriggerEvent {
-  kind: TriggerKind;
-  url?: string;
-  text?: string;
-  selector?: string;
-  payload?: string;
-  filename?: string;
-  mimeType?: string;
-  tabId?: number;
-}
-
-const MAX_PATTERN_CHARS = 2000;
-const MAX_SUBJECT_CHARS = 4096;
-const compiled = new Map<string, RegExp>();
-
-export function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Validate a --match pattern and return its trimmed form. Throws with the reason. */
-export function validateTriggerPattern(pattern: string | undefined): string {
-  const value = (pattern ?? "").trim();
-  if (!value) throw new Error("A trigger needs a non-empty --match pattern.");
-  if (value.length > MAX_PATTERN_CHARS)
-    throw new Error(`The --match pattern is too long (at most ${MAX_PATTERN_CHARS} characters).`);
-  compilePattern(value);
-  return value;
-}
-
-function compilePattern(pattern: string): RegExp {
-  const cached = compiled.get(pattern);
-  if (cached) return cached;
-  let regex: RegExp;
-  if (pattern.startsWith("re:")) {
-    try {
-      regex = new RegExp(pattern.slice(3));
-    } catch (error) {
-      throw new Error(
-        `The --match regex does not compile: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
-    }
-  } else if (pattern.includes("*")) {
-    regex = new RegExp(`^${pattern.split("*").map(escapeRegExp).join(".*")}$`);
-  } else {
-    regex = new RegExp(escapeRegExp(pattern));
-  }
-  if (compiled.size >= 256) compiled.clear();
-  compiled.set(pattern, regex);
-  return regex;
-}
-
-/** Whether one pattern matches one subject string. An uncompilable stored regex never matches. */
-export function patternMatches(pattern: string, subject: string): boolean {
-  try {
-    return compilePattern(pattern).test(subject);
-  } catch {
-    return false;
-  }
-}
-
-/** The string a trigger of this kind is tested against. */
-export function eventSubject(event: TriggerEvent): string {
-  switch (event.kind) {
-    case "url":
-      return (event.url ?? "").slice(0, MAX_SUBJECT_CHARS);
-    case "dom":
-      return (event.text ?? event.selector ?? "").slice(0, MAX_SUBJECT_CHARS);
-    case "ws":
-      return [event.url, event.payload?.slice(0, 500)]
-        .filter(Boolean)
-        .join(" ")
-        .slice(0, MAX_SUBJECT_CHARS);
-    case "download":
-      return (event.filename ?? event.url ?? "").slice(0, MAX_SUBJECT_CHARS);
-  }
-}
-
-/** Whether an event fires this trigger: same kind, and the pattern matches its subject. */
-export function matchesTrigger(
-  trigger: Pick<TriggerRecord, "on" | "match">,
-  event: TriggerEvent,
-): boolean {
-  return trigger.on === event.kind && patternMatches(trigger.match, eventSubject(event));
-}
-
-export function isTriggerKind(value: unknown): value is TriggerKind {
-  return typeof value === "string" && (TRIGGER_KINDS as readonly string[]).includes(value);
-}
+// The pattern engine lives in @graft/location so the daemon's live trigger bridge matches with
+// exactly the rules `graft trigger` stores by. This module stays as the CLI's import surface.
+export {
+  TRIGGER_KINDS,
+  escapeRegExp,
+  validateTriggerPattern,
+  patternMatches,
+  eventSubject,
+  matchesTrigger,
+  isTriggerKind,
+} from "@graft/location";
+export type { TriggerKind, TriggerRecord, TriggerEvent } from "@graft/location";
