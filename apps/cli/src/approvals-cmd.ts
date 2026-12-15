@@ -22,7 +22,7 @@ open     print the approvals inbox link (the page behind this command)
 approve  mark one done — you finished the check in its tab — so its run resumes
 deny     cancel one, so its waiting run stops instead of resuming
 
-Ids come from list (or graft attention). Everything talks to the running daemon's
+Ids come from list. Everything talks to the running daemon's
 loopback approvals inbox; nothing leaves this machine.`;
 
 export interface ApprovalsDeps {

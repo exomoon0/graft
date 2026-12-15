@@ -41,6 +41,7 @@ function deps(over = {}) {
       readDaemonBuild: async () => "build-new",
       readRunningBuild: async () => "build-new",
       stableFolder: FOLDER,
+      sleep: async () => undefined,
       presentExtension: async (folder) => {
         calls.presented.push(folder);
         return { copied: true };
@@ -99,6 +100,35 @@ test("mismatched builds: presents the folder, prints one Reload line, never clai
   assert.match(text, /clipboard/);
   assert.equal(count(text, EXTENSION_RELOAD_LINE), 1, "exactly one click-Reload instruction");
   assert.match(text, /not finished until the extension is reloaded/);
+});
+
+test("a self-reload reconnecting inside the wait stays silent: nothing presented, doctor verdict", async () => {
+  let reads = 0;
+  const { calls, lines, flow } = deps({
+    readRunningBuild: async () => (++reads >= 3 ? "build-new" : "build-old"),
+  });
+  assert.equal(await runUpdateFlow(flow), 0);
+  assert.deepEqual(calls.presented, [], "chrome://extensions never opens");
+  const text = lines.join("\n");
+  assert.equal(count(text, EXTENSION_SELF_RELOAD_LINE), 0, "no reload line when it landed");
+  assert.equal(count(text, EXTENSION_RELOAD_LINE), 0);
+});
+
+test("waitForExtensionReconnect: immediate match never sleeps; timeout returns the last read", async () => {
+  const { waitForExtensionReconnect } = await import("../dist/update-flow.js");
+  const sleeps = [];
+  const sleep = async (ms) => sleeps.push(ms);
+  assert.equal(
+    await waitForExtensionReconnect(async () => "build-new", "build-new", sleep),
+    "build-new",
+  );
+  assert.deepEqual(sleeps, [], "already reconnected: no waiting");
+  const values = ["build-old", null, "build-old"];
+  assert.equal(
+    await waitForExtensionReconnect(async () => values.shift(), "build-new", sleep, 500, 250),
+    "build-old",
+  );
+  assert.deepEqual(sleeps, [250, 250]);
 });
 
 test("a missing stable build mismatches a daemon build that exists", async () => {

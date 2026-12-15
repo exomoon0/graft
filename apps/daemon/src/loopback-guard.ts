@@ -53,9 +53,15 @@ function crossSiteRefused(
   // Extension pages are "cross-site" to a loopback server; their Origin is checked by the server.
   if (String(request.headers.origin ?? "").startsWith("chrome-extension://")) return false;
   if (!options.allowCrossSiteNavigation) return true;
+  // A top-level document navigation only: GET + navigate mode, and — when the browser
+  // sends a destination at all — a document destination (never a script/style/empty
+  // subresource load dressed up as a navigation). Header-less clients keep the old
+  // mode-only reading so non-browser navigations are unaffected.
+  const dest = request.headers["sec-fetch-dest"];
   const navigation =
     String(request.method ?? "").toUpperCase() === "GET" &&
-    request.headers["sec-fetch-mode"] === "navigate";
+    request.headers["sec-fetch-mode"] === "navigate" &&
+    (dest === undefined || dest === "document");
   return !navigation;
 }
 

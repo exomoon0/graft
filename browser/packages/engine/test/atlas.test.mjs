@@ -154,6 +154,57 @@ test("the harvester reads pairs, nested persisted hashes and graphql paths, boun
   );
 });
 
+test("the harvester reads minified unquoted webpack pairs in both orders, braces crossed", () => {
+  // The live x.com shape: unquoted keys inside an exports object.
+  const first = harvestGraphqlOf([
+    [
+      "api.js",
+      'e.exports={queryId:"abc1234567890",operationName:"HomeTimeline",operationType:"query"}',
+    ],
+  ]);
+  assert.deepEqual(first, [{ op: "HomeTimeline", queryId: "abc1234567890" }]);
+  const second = harvestGraphqlOf([
+    [
+      "main.js",
+      'e.exports={operationName:"HomeTimeline",queryId:"abc1234567890",operationType:"query"}',
+    ],
+  ]);
+  assert.deepEqual(second, [{ op: "HomeTimeline", queryId: "abc1234567890" }]);
+  // Fields separated by a nested object edge the tempered patterns refuse to cross.
+  const crossed = harvestGraphqlOf([
+    ["bundle.js", 'x={queryId:"abc1234567890",meta:{v:1},operationName:"SearchTimeline"};'],
+  ]);
+  assert.deepEqual(crossed, [{ op: "SearchTimeline", queryId: "abc1234567890" }]);
+  assert.deepEqual(harvestOneOf(crossed, "SearchTimeline"), {
+    op: "SearchTimeline",
+    queryId: "abc1234567890",
+  });
+});
+
+test("atlasScriptResourcesOf ranks api/main/bundle chunks ahead of tree order when capped", () => {
+  const filler = Array.from({ length: 45 }, (_, i) => ({
+    url: `https://cdn.test/chunk${i}.js`,
+    type: "Script",
+  }));
+  const tree = {
+    frameTree: {
+      frame: { id: "F1", url: "https://x.com/home" },
+      resources: [
+        ...filler,
+        { url: "https://abs.twimg.com/api.bundle.js", type: "Script" },
+        { url: "https://abs.twimg.com/main.js", type: "Script" },
+      ],
+    },
+  };
+  const ranked = atlasScriptResourcesOf(tree);
+  assert.equal(ranked.length, 40, "still capped");
+  assert.deepEqual(
+    ranked.slice(0, 2).map((entry) => entry.url),
+    ["https://abs.twimg.com/api.bundle.js", "https://abs.twimg.com/main.js"],
+    "api/main bundles survive the cap ahead of filler chunks",
+  );
+});
+
 test("rotated-failure detection and call refresh swap only the rotated value", () => {
   assert.equal(isRotatedGqlFailure({ status: 404 }), true);
   assert.equal(isRotatedGqlFailure({ status: 400 }), true);
@@ -327,6 +378,22 @@ test("atlasViewportOf bounds, dedupes and keys viewport items; atlasOf never car
   const atlas = atlasOf({ url: "https://x.test/app", viewport: items });
   assert.equal("viewport" in atlas, false);
   assert.ok(Buffer.byteLength(JSON.stringify(atlas)) <= ATLAS_MAX_BYTES);
+});
+
+test("atlasViewportOf collapses nested ancestors with identical text into one entry", () => {
+  const items = atlasViewportOf([
+    { tag: "article", text: "Ada on compilers" },
+    { tag: "div", text: "Ada on compilers" },
+    { tag: "li", text: "Ada on compilers" },
+    { key: "li:Grace on navies", tag: "li", text: "Grace on navies" },
+    { tag: "article", text: "Grace on navies" },
+    { tag: "h2", text: "Heading" },
+  ]);
+  assert.deepEqual(items, [
+    { key: "article:Ada on compilers", text: "Ada on compilers" },
+    { key: "li:Grace on navies", text: "Grace on navies" },
+    { key: "h2:Heading", text: "Heading" },
+  ]);
 });
 
 test("atlasScriptResourcesOf flattens cross-origin scripts from a CDP resource tree, bounded", () => {

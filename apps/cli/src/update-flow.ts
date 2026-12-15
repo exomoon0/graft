@@ -120,10 +120,18 @@ export interface RebuildResult {
   crossed: boolean;
 }
 
+/** How long verification waits for the extension's self-reload to reconnect before presenting. */
+export const EXTENSION_RECONNECT_WAIT_MS = 3_000;
+export const EXTENSION_RECONNECT_POLL_MS = 250;
+
 export interface UpdateVerifyDeps {
   doctor: () => Promise<number> | number;
   readStableBuild: () => Promise<string | undefined> | string | undefined;
   readDaemonBuild: () => Promise<string | undefined> | string | undefined;
+  /** Sleep for the reconnect wait (tests inject an instant one). Defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Reconnect-wait budget in ms (default EXTENSION_RECONNECT_WAIT_MS); 0 disables waiting. */
+  reconnectWaitMs?: number;
   /**
    * The build the RUNNING extension reports, per the daemon's health view: its string when it
    * reports one, null when it is connected but reports none (it predates the build field, so the
@@ -146,6 +154,31 @@ export interface UpdateFlowDeps extends UpdateVerifyDeps {
 }
 
 /**
+ * Polls the running extension's reported build until it matches the daemon's build (its
+ * self-reload reconnected) or the budget runs out, returning the last value read. The
+ * first read is immediate, so an already-current extension costs nothing; an extension
+ * mid-reload usually reconnects inside the wait, and the update then needs no visible
+ * chrome://extensions step at all.
+ */
+export async function waitForExtensionReconnect(
+  readRunning: () => Promise<string | null | undefined> | string | null | undefined,
+  daemonBuild: string | undefined,
+  sleep: (ms: number) => Promise<void>,
+  budgetMs: number = EXTENSION_RECONNECT_WAIT_MS,
+  intervalMs: number = EXTENSION_RECONNECT_POLL_MS,
+): Promise<string | null | undefined> {
+  let last: string | null | undefined;
+  for (let waited = 0; ; waited += intervalMs) {
+    last = await Promise.resolve()
+      .then(() => readRunning())
+      .catch(() => undefined);
+    if (last !== undefined && daemonBuild !== undefined && last === daemonBuild) return last;
+    if (waited >= budgetMs) return last;
+    await sleep(intervalMs);
+  }
+}
+
+/**
  * The post-build verification step, whoever runs it. Two extension states, two messages:
  * a running extension that reports a different build reloads itself (EXTENSION_SELF_RELOAD_LINE),
  * while one connected but reporting NO build can never be asked to reload -- it needs the Reload
@@ -153,7 +186,43 @@ export interface UpdateFlowDeps extends UpdateVerifyDeps {
  * stable folder before this runs, so stable-vs-daemon equality is a copy-integrity check on top
  * of the running-build check. Doctor always runs; its verdict is the result unless the extension
  * still needs a manual reload.
+ *
+ * Before anything is presented (or the self-reload line printed), verification waits up
+ * to EXTENSION_RECONNECT_WAIT_MS for the self-reload to reconnect: a reload that lands
+ * inside the wait makes the whole update silent — no chrome://extensions, no Reload line.
  */
+function isStaleBuild(value: string | null | undefined, daemonBuild: string | undefined): boolean {
+  return typeof value === "string" && daemonBuild !== undefined && value !== daemonBuild;
+}
+
+function reportsNoBuild(deps: UpdateVerifyDeps, value: string | null | undefined): boolean {
+  return deps.readRunningBuild !== undefined && value === null;
+}
+
+/**
+ * The reconnect wait, when there is anything to wait for: a copy mismatch, a stale
+ * reported build, or no build reported at all — with a daemon build to reconnect TO.
+ * Returns the running build afterwards (unchanged when no wait applied).
+ */
+async function maybeWaitForReconnect(
+  deps: UpdateVerifyDeps,
+  readRunning: () => Promise<string | null | undefined>,
+  daemonBuild: string | undefined,
+  runningBuild: string | null | undefined,
+  copyMismatch: boolean,
+): Promise<string | null | undefined> {
+  const waiting =
+    copyMismatch || isStaleBuild(runningBuild, daemonBuild) || reportsNoBuild(deps, runningBuild);
+  if (!deps.readRunningBuild || daemonBuild === undefined || !waiting) return runningBuild;
+  const waited = await waitForExtensionReconnect(
+    readRunning,
+    daemonBuild,
+    deps.sleep ?? ((ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms))),
+    deps.reconnectWaitMs ?? EXTENSION_RECONNECT_WAIT_MS,
+  );
+  return waited !== undefined ? waited : runningBuild;
+}
+
 export async function runUpdateVerifyFlow(deps: UpdateVerifyDeps): Promise<number> {
   const readOrUndefined = async (
     read: () => Promise<string | undefined> | string | undefined,
@@ -172,15 +241,23 @@ export async function runUpdateVerifyFlow(deps: UpdateVerifyDeps): Promise<numbe
       return undefined;
     }
   };
-  const [stableBuild, daemonBuild, runningBuild] = await Promise.all([
+  const [stableBuild, daemonBuild, initialRunning] = await Promise.all([
     readOrUndefined(deps.readStableBuild),
     readOrUndefined(deps.readDaemonBuild),
     readRunning(),
   ]);
   const copyMismatch = needsExtensionReload(stableBuild, daemonBuild);
-  const noBuildReported = deps.readRunningBuild !== undefined && runningBuild === null;
-  const staleReported =
-    typeof runningBuild === "string" && daemonBuild !== undefined && runningBuild !== daemonBuild;
+  // Wait (briefly) for a self-reload to reconnect before presenting anything: when the
+  // running build lands on the daemon's build inside the wait, no Reload step is needed.
+  const runningBuild = await maybeWaitForReconnect(
+    deps,
+    readRunning,
+    daemonBuild,
+    initialRunning,
+    copyMismatch,
+  );
+  const noBuildReported = reportsNoBuild(deps, runningBuild);
+  const staleReported = isStaleBuild(runningBuild, daemonBuild);
   let mismatch = false;
   if (copyMismatch || noBuildReported) {
     mismatch = true;

@@ -386,8 +386,12 @@ export function atlasViewportOf(values: unknown): AtlasViewportItem[] {
     if (!text) continue;
     const tag = atlasSlice(entry.tag, 16).toLowerCase();
     const key = atlasSlice(entry.key, 120) || (tag ? tag + ":" : "") + text.slice(0, 80);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    if (!key) continue;
+    // Ancestor dedupe: a feed row matches as li, div AND article with the same text, and
+    // the scan collects all of them. Identical text is one viewport item, whichever tag
+    // won the race — this is what keeps a diff payload ~3x smaller on nested lists.
+    if (seen.has(text)) continue;
+    seen.add(text);
     out.push({ key, text });
     if (out.length >= ATLAS_MAX_VIEWPORT) break;
   }
@@ -416,14 +420,17 @@ export function atlasScriptResourcesOf(
       : tree;
   const out: AtlasScriptResource[] = [];
   const seen = new Set<string>();
+  // Collect well past the cap, then rank: live pages load 40+ chunks and the GraphQL
+  // mappings sit in the api/main/bundle bundles, which walk order alone can cap out.
+  const collectCap = Math.min(400, cap * 10);
   const walk = (node: unknown): void => {
-    if (!node || typeof node !== "object" || out.length >= cap) return;
+    if (!node || typeof node !== "object" || out.length >= collectCap) return;
     const frameNode = node as Record<string, unknown>;
     const frame = (frameNode.frame ?? frameNode) as Record<string, unknown>;
     const frameId = String(frame.id ?? frame.frameId ?? "");
     const resources = Array.isArray(frameNode.resources) ? frameNode.resources : [];
     for (const resource of resources) {
-      if (out.length >= cap) break;
+      if (out.length >= collectCap) break;
       const entry = resource as Record<string, unknown>;
       const url = atlasSlice(entry.url, 2000);
       if (!url || seen.has(url)) continue;
@@ -438,7 +445,17 @@ export function atlasScriptResourcesOf(
     for (const child of children) walk(child);
   };
   walk(root);
-  return out;
+  // Inline rank (sandbox-embedded by source): api/main/bundle chunk basenames first,
+  // everything else keeps tree order (Array.sort is stable).
+  const rank = (url: string): number => {
+    const base = (url.split(/[?#]/)[0] ?? url).split("/").pop() ?? "";
+    return /^(api|main|bundle)/i.test(base) ? 0 : 1;
+  };
+  return out
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => rank(a.entry.url) - rank(b.entry.url) || a.index - b.index)
+    .slice(0, cap)
+    .map(({ entry }) => entry);
 }
 
 /* ------------------------------------------------------------------ bundle harvest */
@@ -451,6 +468,16 @@ export const ATLAS_PAIR_FIRST =
   /queryId["'`]?\s*[:=]\s*["'`]([A-Za-z0-9_-]{8,128})["'`](?:(?![;{}])[\s\S]){0,120}?operationName["'`]?\s*[:=]\s*["'`]([A-Za-z_][A-Za-z0-9_]*)["'`]/g;
 export const ATLAS_PAIR_SECOND =
   /operationName["'`]?\s*[:=]\s*["'`]([A-Za-z_][A-Za-z0-9_]*)["'`](?:(?![;{}])[\s\S]){0,120}?queryId["'`]?\s*[:=]\s*["'`]([A-Za-z0-9_-]{8,128})["'`]/g;
+// The minified-webpack shapes the tempered patterns above miss on live pages (x.com reads
+// 40 cross-origin chunks and harvested 0): unquoted keys, either order, with nested
+// braces between the fields. The gap may cross braces (the primary patterns' `{`/`}`
+// tempering is what missed) but never a `;` statement boundary or ANOTHER
+// operationName/queryId field — otherwise one operation steals the next pair's id.
+// Scanned after the strict patterns; harvestOneOf still demands one mapping.
+export const ATLAS_PAIR_FIRST_MIN =
+  /queryId\s*:\s*["']([A-Za-z0-9_-]{10,128})["'](?:(?!(?:operationName|queryId)\s*:|;)[\s\S]){0,120}?operationName\s*:\s*["']([A-Za-z0-9_]+)["']/g;
+export const ATLAS_PAIR_SECOND_MIN =
+  /operationName\s*:\s*["']([A-Za-z0-9_]+)["'](?:(?!(?:operationName|queryId)\s*:|;)[\s\S]){0,120}?queryId\s*:\s*["']([A-Za-z0-9_-]{10,128})["']/g;
 export const ATLAS_PATH_PAIR =
   /\/([A-Za-z0-9_-]{8,128})\/([A-Za-z_][A-Za-z0-9_]*)(?=["'`)\s,;]|$)/g;
 // Persisted hashes nest (extensions.persistedQuery), so braces may be crossed; a semicolon is
@@ -498,6 +525,8 @@ export function harvestGraphqlOf(
     if (!text) continue;
     for (const match of text.matchAll(ATLAS_PAIR_FIRST)) add(match[2], match[1]);
     for (const match of text.matchAll(ATLAS_PAIR_SECOND)) add(match[1], match[2]);
+    for (const match of text.matchAll(ATLAS_PAIR_FIRST_MIN)) add(match[2], match[1]);
+    for (const match of text.matchAll(ATLAS_PAIR_SECOND_MIN)) add(match[1], match[2]);
     for (const match of text.matchAll(ATLAS_HASH_FIRST)) add(match[1], undefined, match[2]);
     for (const match of text.matchAll(ATLAS_HASH_SECOND)) add(match[2], undefined, match[1]);
     for (const match of text.matchAll(ATLAS_PATH_PAIR)) {

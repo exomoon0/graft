@@ -1,6 +1,36 @@
 // Output for the command line: a line of text, a JSON document, or a table of rows.
+// A closed pipe (`| head`, `| jq` — on macOS, Linux and Windows alike) ends the command
+// quietly: EPIPE is ignored everywhere here, never a stack trace or a non-zero exit.
+function isEpipe(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EPIPE"
+  );
+}
+
+let guardInstalled = false;
+function installPipeGuard(): void {
+  if (guardInstalled) return;
+  guardInstalled = true;
+  const swallow = (error: Error): void => {
+    if (!isEpipe(error)) throw error;
+  };
+  process.stdout.on("error", swallow);
+  process.stderr.on("error", swallow);
+}
+
+function writeLine(stream: NodeJS.WriteStream, text: string): void {
+  installPipeGuard();
+  try {
+    stream.write(text + "\n", (error) => {
+      if (error && !isEpipe(error)) throw error;
+    });
+  } catch (error) {
+    if (!isEpipe(error)) throw error;
+  }
+}
+
 export function out(text: string): void {
-  process.stdout.write(text + "\n");
+  writeLine(process.stdout, text);
 }
 
 export function printJson(value: unknown): void {
@@ -13,5 +43,5 @@ export function printRows(rows: (string | number | undefined)[][]): void {
 }
 
 export function printError(error: unknown): void {
-  process.stderr.write((error instanceof Error ? error.message : String(error)) + "\n");
+  writeLine(process.stderr, error instanceof Error ? error.message : String(error));
 }

@@ -53,3 +53,17 @@ test("exitAfterFlush ends even when a drain callback never fires", async () => {
   assert.equal(code, 3);
   assert.ok(Date.now() - started < 6000, "exitAfterFlush did not end the process");
 });
+
+// `graft <anything> | head` closes stdout under the writer: the flush must treat the
+// broken pipe as drained (reader is done) and still exit with the command's own code.
+test("exitAfterFlush treats a broken pipe as drained and keeps the exit code", async () => {
+  const script = `
+    const { exitAfterFlush } = await import(${JSON.stringify("file://" + exitModule.replace(/\\/g, "/"))});
+    process.stdout.write("line\\n");
+    process.stdout.destroy();
+    await exitAfterFlush(0);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script]);
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  assert.equal(code, 0);
+});

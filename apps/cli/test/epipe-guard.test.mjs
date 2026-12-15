@@ -4,7 +4,12 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { handleStreamError, installEpipeGuard, isEpipeError } from "../dist/epipe-guard.js";
+import {
+  handleStreamError,
+  installEpipeGuard,
+  installGlobalEpipeGuard,
+  isEpipeError,
+} from "../dist/epipe-guard.js";
 
 test("EPIPE is recognised; other errors are not swallowed", () => {
   assert.equal(isEpipeError(Object.assign(new Error("boom"), { code: "EPIPE" })), true);
@@ -44,4 +49,32 @@ test("installEpipeGuard turns a stdout EPIPE into a clean exit and disposes", ()
     stream.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" })),
   );
   assert.equal(exits, 1);
+});
+
+test("installGlobalEpipeGuard guards stdout and stderr (Windows pipes fail there too)", () => {
+  const stdout = new EventEmitter();
+  const stderr = new EventEmitter();
+  const realOut = process.stdout;
+  const realErr = process.stderr;
+  let exits = 0;
+  Object.defineProperty(process, "stdout", { value: stdout, configurable: true });
+  Object.defineProperty(process, "stderr", { value: stderr, configurable: true });
+  try {
+    const dispose = installGlobalEpipeGuard(() => {
+      exits++;
+    });
+    stdout.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    assert.equal(exits, 1);
+    stderr.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    assert.equal(exits, 2);
+    // A non-EPIPE error is not swallowed into an exit.
+    stderr.emit("error", Object.assign(new Error("other"), { code: "EINVAL" }));
+    assert.equal(exits, 2);
+    dispose();
+    assert.equal(stdout.listenerCount("error"), 0);
+    assert.equal(stderr.listenerCount("error"), 0);
+  } finally {
+    Object.defineProperty(process, "stdout", { value: realOut, configurable: true });
+    Object.defineProperty(process, "stderr", { value: realErr, configurable: true });
+  }
 });

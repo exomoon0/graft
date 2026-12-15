@@ -4,6 +4,11 @@
 // `graft record` scripted actions likewise (record-fast.ts), and `graft call|find|status`
 // (site-fast.ts). `--version` reads package.json and nothing else. Help prints from the text the
 // build wrote (help-fast.ts). Every other command loads the full command line (cli-main.ts).
+// A closed pipe (`graft sites --all | head`, `graft stream ... | head`, on macOS, Linux and
+// Windows alike) is a normal ending, not a crash: guard stdout and stderr before anything
+// can write, so every command exits 0 cleanly when its reader is done.
+const { installGlobalEpipeGuard } = await import("./epipe-guard.js");
+installGlobalEpipeGuard();
 const argv = process.argv.slice(2);
 const help = argv.some((arg) => arg === "--help" || arg === "-h");
 const helpText =

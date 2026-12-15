@@ -42,3 +42,17 @@ export function installEpipeGuard(
   stream.on("error", onError);
   return () => stream.removeListener("error", onError);
 }
+
+/**
+ * The process-wide guard installed at CLI startup: piping ANY command into `head`/`jq`
+ * (or a closed Windows pipe) ends it with exit 0 instead of a stack trace. Both streams
+ * are guarded because Windows can surface EPIPE on stderr writes too. Returns a disposer.
+ */
+export function installGlobalEpipeGuard(exit: ExitFn = () => process.exit(0)): () => void {
+  const disposeStdout = installEpipeGuard(process.stdout, exit);
+  const disposeStderr = installEpipeGuard(process.stderr, exit);
+  return () => {
+    disposeStdout();
+    disposeStderr();
+  };
+}

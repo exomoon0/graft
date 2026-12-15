@@ -18,14 +18,15 @@ function harness(dataDirectory, extras = {}) {
   const broadcasts = [];
   const runs = [];
   const posts = [];
+  const errors = [];
   let now = 1_000_000;
   const bridge = new TriggerBridge({
     dataDirectory,
     broadcast: (message) => broadcasts.push(message),
     runCell:
       extras.runCell ??
-      (async (trigger, code) => {
-        runs.push({ triggerId: trigger.id, code });
+      (async (trigger, code, event) => {
+        runs.push({ triggerId: trigger.id, code, event });
         return "ran";
       }),
     fetchFn: async (url, init) => {
@@ -33,13 +34,16 @@ function harness(dataDirectory, extras = {}) {
       return { status: 204 };
     },
     now: () => now,
+    logError: (line) => errors.push(line),
     ...(extras.dedupeMs ? { dedupeMs: extras.dedupeMs } : {}),
+    ...(extras.logError ? { logError: extras.logError } : {}),
   });
   return {
     bridge,
     broadcasts,
     runs,
     posts,
+    errors,
     advance: (ms) => {
       now += ms;
     },
@@ -92,6 +96,64 @@ test("a --run trigger runs through the bridge's cell runner on a dom match", asy
     h.runs.map((r) => r.code),
     ["return page.url()"],
   );
+  h.bridge.close();
+});
+
+test("a live url match executes --run with the event (tab) in hand; failures log cleanly", async () => {
+  const dataDirectory = await tempDir();
+  const trigger = await createTrigger(
+    { on: "url", match: "checkout", run: "markDone()" },
+    dataDirectory,
+  );
+  const seen = [];
+  const h = harness(dataDirectory, {
+    runCell: async (record, code, event) => {
+      seen.push({ id: record.id, code, tabId: event?.tabId, url: event?.url });
+      return "done";
+    },
+  });
+  await h.bridge.start();
+  const hit = await h.bridge.receive({
+    kind: "url",
+    url: "https://s.test/checkout/pay",
+    tabId: 42,
+  });
+  assert.equal(hit.fired.length, 1);
+  assert.equal(hit.fired[0].outcome.ok, true);
+  assert.equal(hit.fired[0].outcome.via, "run");
+  // The cell runner gets the event, so it can pin itself to the browser owning tab 42
+  // instead of failing AMBIGUOUS_BROWSER when a second browser is connected.
+  assert.deepEqual(seen, [
+    { id: trigger.id, code: "markDone()", tabId: 42, url: "https://s.test/checkout/pay" },
+  ]);
+  assert.deepEqual(h.errors, [], "a successful firing logs nothing");
+  h.bridge.close();
+});
+
+test("a failing --run is logged as one clean line and still reports its outcome", async () => {
+  const dataDirectory = await tempDir();
+  const trigger = await createTrigger(
+    { on: "url", match: "checkout", run: "boom()" },
+    dataDirectory,
+  );
+  const h = harness(dataDirectory, {
+    runCell: async () => {
+      throw new Error("AMBIGUOUS_BROWSER: pick one\nsecond line");
+    },
+  });
+  await h.bridge.start();
+  const hit = await h.bridge.receive({
+    kind: "url",
+    url: "https://s.test/checkout/pay",
+    tabId: 7,
+  });
+  assert.equal(hit.accepted, true);
+  assert.equal(hit.fired.length, 1);
+  assert.equal(hit.fired[0].outcome.ok, false);
+  assert.equal(hit.fired[0].outcome.via, "run");
+  assert.equal(h.errors.length, 1);
+  assert.match(h.errors[0], new RegExp(`trigger ${trigger.id} run failed: AMBIGUOUS_BROWSER`));
+  assert.ok(!h.errors[0].includes("\n"), "one line, no stack trace");
   h.bridge.close();
 });
 

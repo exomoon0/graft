@@ -10,7 +10,19 @@ export const browserSurfaceApi =
   `
 // ---------- page helpers (serialized into the page) ----------
 function __htmlOf(options) {
-  var root = options.selector ? document.querySelector(options.selector) : (options.outer ? document.documentElement : document.body);
+  // Self-contained (serialized alone into the page): pierce open shadow roots locally.
+  var deepQuery = function (selector) {
+    var roots = [document];
+    for (var index = 0; index < roots.length; index++) {
+      var root = roots[index];
+      var hit = typeof root.querySelector === 'function' ? root.querySelector(selector) : null;
+      if (hit) return hit;
+      if (typeof root.querySelectorAll === 'function')
+        for (var host of root.querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
+    }
+    return null;
+  };
+  var root = options.selector ? deepQuery(options.selector) : (options.outer ? document.documentElement : document.body);
   if (!root) return { error: 'nothing matches ' + options.selector };
   var clone = root.cloneNode(true);
   if (options.stripScripts !== false) for (var el of clone.querySelectorAll('script,style,noscript,link[rel=stylesheet]')) el.remove();
@@ -39,20 +51,41 @@ function __findIn(text, options) {
   var pattern = options.regex ? new RegExp(text, options.flags || 'i') : null;
   var max = Math.min(Math.max(options.max || 20, 1), 100);
   var matches = [];
-  var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (var node = walker.nextNode(); node && matches.length < max; node = walker.nextNode()) {
-    var value = (node.textContent || '').replace(/\\s+/g, ' ').trim();
-    if (!value) continue;
-    var hit = pattern ? pattern.test(value) : value.toLowerCase().includes(needle);
-    if (!hit) continue;
-    var el = node.parentElement;
-    if (!el || el.closest('script,style,noscript')) continue;
-    matches.push({ text: value.slice(0, 300), tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '', id: el.id || undefined, className: typeof el.className === 'string' ? el.className.slice(0, 120) : undefined });
-  }
+  // Open shadow roots are walked too (each root gets its own TreeWalker; a walker never
+  // crosses a shadow boundary), so web-component text is findable like light-DOM text.
+  // Shadow hits carry shadow: true; light-DOM hits are unchanged.
+  var visit = function (root, inShadow) {
+    if (!root || matches.length >= max) return;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (var node = walker.nextNode(); node && matches.length < max; node = walker.nextNode()) {
+      var value = (node.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!value) continue;
+      var hit = pattern ? pattern.test(value) : value.toLowerCase().includes(needle);
+      if (!hit) continue;
+      var el = node.parentElement;
+      if (!el || el.closest('script,style,noscript')) continue;
+      matches.push({ text: value.slice(0, 300), tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '', id: el.id || undefined, className: typeof el.className === 'string' ? el.className.slice(0, 120) : undefined, ...(inShadow ? { shadow: true } : {}) });
+    }
+    if (typeof root.querySelectorAll === 'function')
+      for (var host of root.querySelectorAll('*')) if (host.shadowRoot) visit(host.shadowRoot, true);
+  };
+  visit(document.body, false);
   return { matches, count: matches.length, query: String(text) };
 }
 function __stylesOf(selector, props) {
-  var el = document.querySelector(selector);
+  // Self-contained (serialized alone into the page): pierce open shadow roots locally.
+  var deepQuery = function (selector) {
+    var roots = [document];
+    for (var index = 0; index < roots.length; index++) {
+      var root = roots[index];
+      var hit = typeof root.querySelector === 'function' ? root.querySelector(selector) : null;
+      if (hit) return hit;
+      if (typeof root.querySelectorAll === 'function')
+        for (var host of root.querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
+    }
+    return null;
+  };
+  var el = deepQuery(selector);
   if (!el) return { error: 'nothing matches ' + selector };
   var computed = getComputedStyle(el);
   var wanted = props && props.length ? props : ['display', 'position', 'color', 'backgroundColor', 'fontSize', 'fontWeight', 'visibility', 'opacity', 'zIndex', 'width', 'height', 'overflow'];

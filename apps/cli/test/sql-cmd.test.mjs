@@ -191,6 +191,39 @@ test("read-only gate: writes, WITH...DELETE and second statements never run", as
   assert.deepEqual(queryRows(db, "SELECT id FROM s_test_list_items"), [{ id: 1 }]);
 });
 
+test("sync with no read operations points at graft sites, never the stale graft ops", async (t) => {
+  const db = await tempDb(t);
+  const io = { stdout: "", stderr: "" };
+  const deps = {
+    stdout: (text) => (io.stdout += text),
+    stderr: (text) => (io.stderr += text),
+    listReadOperations: async () => [],
+    callOperation: async () => {
+      throw new Error("must not be called");
+    },
+  };
+  assert.equal(await runSql(args(["sync", "shop.test", "--db", db]), deps), 1);
+  assert.match(io.stderr, /has no read operations to sync/);
+  assert.match(io.stderr, /graft sites/);
+  assert.ok(!io.stderr.includes("graft ops"), "no stale graft ops hint");
+});
+
+test("a query before any sync explains the shelf is empty instead of raw sqlite errors", async (t) => {
+  const db = await tempDb(t);
+  const io = { stdout: "", stderr: "" };
+  const deps = {
+    stdout: (text) => (io.stdout += text),
+    stderr: (text) => (io.stderr += text),
+    // The exact raw error node:sqlite raises for a not-yet-created shelf file.
+    query: () => {
+      throw new Error("unable to open database file");
+    },
+  };
+  assert.equal(await runSql(args(["SELECT * FROM anything", "--db", db]), deps), 1);
+  assert.match(io.stderr, /No synced tables yet\. Run: graft sql sync <site> --op <op>/);
+  assert.ok(!io.stderr.includes("unable to open database file"));
+});
+
 test("a query against a missing shelf fails cleanly on stderr", async (t) => {
   const db = await tempDb(t);
   const io = { stdout: "", stderr: "" };

@@ -3,6 +3,7 @@
 // the tab's browser, queue entries ended or kept). Loading the page reads only — no tab focus.
 /* global AbortController, AbortSignal, Response, TextDecoder, URLSearchParams */
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -296,6 +297,69 @@ test("actions need the token, a JSON body and a same-site origin; unknown ids ar
     assert.deepEqual(fx.answers, []);
     assert.deepEqual(fx.focused, []);
     assert.equal(fx.runtime.queue.list().length, 1, "refused actions mutate nothing");
+  } finally {
+    await fx.close();
+  }
+});
+
+test("a cross-site top-level navigation loads the inbox page; api routes stay strict", async () => {
+  const fx = await fixture();
+  try {
+    const navigate = {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+    };
+    const raw = (path, headers, method = "GET", body) =>
+      new Promise((resolve, reject) => {
+        const url = new URL(path, fx.server.origin);
+        const req = httpRequest(
+          {
+            hostname: url.hostname,
+            port: url.port,
+            path: url.pathname + url.search,
+            method,
+            headers,
+          },
+          (res) => {
+            const chunks = [];
+            res.on("data", (chunk) => chunks.push(chunk));
+            res.on("end", () =>
+              resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }),
+            );
+          },
+        );
+        req.on("error", reject);
+        if (body) req.write(body);
+        req.end();
+      });
+    // Opening the link from a terminal/chat/other page: cross-site document navigation.
+    const page = await raw("/approvals", navigate);
+    assert.equal(page.status, 200, "the inbox page loads from a cross-site navigation");
+    assert.match(page.body, /approvals/i);
+    // A subresource-shaped load is not a navigation and stays refused.
+    assert.equal(
+      (await raw("/approvals", { ...navigate, "sec-fetch-dest": "script" })).status,
+      403,
+    );
+    // The api routes never get the navigation allowance, even for a navigate-shaped GET.
+    const state = await raw(`/approvals/state?t=${fx.server.token}`, navigate);
+    assert.equal(state.status, 403, "state stays same-origin + token checked");
+    // And a mutation dressed as a navigation is refused by the guard before anything runs.
+    const [{ id }] = fx.runtime.queue.list();
+    const action = await raw(
+      "/approvals/action",
+      {
+        ...navigate,
+        "content-type": "application/json",
+        "x-graft-approvals-token": fx.server.token,
+      },
+      "POST",
+      JSON.stringify({ id, action: "approve" }),
+    );
+    assert.equal(action.status, 403);
+    assert.deepEqual(fx.answers, [], "refused actions mutate nothing");
+    assert.equal(fx.runtime.queue.list().length, 1);
   } finally {
     await fx.close();
   }
