@@ -283,6 +283,18 @@ test("stdio five and memory surfaces list intent; send_feedback stays off both",
   const memoryTools = (await memory.request("tools/list", {})).result.tools;
   assertIntentListed(memoryTools);
   assert.ok(!memoryTools.some((tool) => tool.name === "send_feedback"));
+  // Saved sites are a granted local read: give the default caller ("local") its grant first.
+  await new Promise((resolve, reject) => {
+    const grant = spawn(
+      process.execPath,
+      [cli, "permissions", "grant", "savedSites.list", "--user", "local"],
+      { env: { ...process.env, GRAFT_DATA_DIR: join(home, "data") } },
+    );
+    grant.on("error", reject);
+    grant.on("close", (code) =>
+      code === 0 ? resolve() : reject(new Error(`grant exited ${code}`)),
+    );
+  });
   const saved = await memory.request("tools/call", {
     name: "memory_saved_sites",
     arguments: { intent: "which sites did I map" },
