@@ -4,8 +4,12 @@ import {
   assertReadOperation,
   callMappedOperation,
   listReadOperations,
+  resolveMappedBrowser,
   siteHost,
+  type MappedCallOptions,
 } from "./mapped-call.js";
+import type { ConnectedBrowser, ResolvedBrowser } from "./browser-selection.js";
+import type { DaemonHost } from "./host.js";
 import type { Projection, SyncMeta } from "./sql-store.js";
 import { installEpipeGuard } from "./epipe-guard.js";
 
@@ -24,8 +28,8 @@ function loadStore(): Promise<typeof import("./sql-store.js")> {
 // runs one read-only query over that shelf. Results go to stdout (JSON by default, so jq,
 // sqlite3, duckdb and pandas interoperate); receipts and errors go to stderr only.
 
-export const SQL_HELP = `Usage: graft sql "<query>" [--db <path>] [--json | --table] [--fresh <duration>]
-       graft sql sync <site> [--op <operation>] [--db <path>] [--params '<json>']
+export const SQL_HELP = `Usage: graft sql "<query>" [--db <path>] [--json | --table] [--fresh <duration>] [--browser <name>]
+       graft sql sync <site> [--op <operation>] [--db <path>] [--params '<json>'] [--browser <name>]
 
 Sync a mapped site's read operations into clean SQLite tables, then ask the shelf questions
 with ordinary SQL that any tool can read:
@@ -35,6 +39,9 @@ with ordinary SQL that any tool can read:
   graft sql "SELECT * FROM substack_com_list_inbox" --table | head
   duckdb -c "SELECT count(*) FROM 'substack_com_list_inbox'" ~/.local/share/graft/web.sqlite
 
+  --browser <name>   sync in this connected Chrome profile only (see graft browsers); the
+                     resolved profile scopes the site session, and a disconnected or unknown
+                     profile refuses the sync instead of falling back to another Chrome
   --db <path>        the SQLite file (default ~/.local/share/graft/web.sqlite)
   --op <operation>   sync only this read operation (default: every read operation of the site)
   --params '<json>'  inputs for the operation being called, as one JSON object
@@ -57,7 +64,11 @@ export interface SqlDeps {
     site: string,
     operation: string,
     params: Record<string, unknown>,
+    options?: MappedCallOptions,
   ): Promise<unknown>;
+  /** `--browser <name>` (or the host-pinned browser): syncs run scoped to that profile only. */
+  browser?: string | undefined;
+  connectedBrowsers?: MappedCallOptions["connectedBrowsers"];
   query?(dbPath: string, query: string): unknown[];
   syncOne?(dbPath: string, site: string, operation: string, result: unknown): Projection;
   defaultDbPath?(): string;
@@ -76,6 +87,36 @@ function paramsOf(args: Args): Record<string, unknown> {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new Error("--params must be a JSON object");
   return parsed as Record<string, unknown>;
+}
+
+/**
+ * The browser identity one sync runs in: the --browser flag (or the deps/host pin), resolved
+ * against the connected Chromes. Undefined when no browser was named; refuses when a named
+ * browser cannot be established, so a sync never lands in another profile by accident.
+ */
+async function syncBrowserOf(
+  args: Args,
+  deps: SqlDeps,
+  context: string,
+): Promise<ResolvedBrowser | undefined> {
+  const requested = flag(args, "browser") ?? deps.browser;
+  if (!requested && !deps.connectedBrowsers) return undefined;
+  return resolveMappedBrowser({
+    ...(requested ? { browser: requested } : {}),
+    connectedBrowsers: deps.connectedBrowsers,
+    context,
+  });
+}
+
+function callOptionsOf(
+  deps: SqlDeps,
+  resolved: ResolvedBrowser | undefined,
+): MappedCallOptions | undefined {
+  if (!resolved && !deps.connectedBrowsers) return undefined;
+  return {
+    ...(resolved ? { resolvedBrowser: resolved } : {}),
+    connectedBrowsers: deps.connectedBrowsers,
+  };
 }
 
 async function dbPathOf(args: Args, deps: SqlDeps): Promise<string> {
@@ -100,9 +141,11 @@ async function syncSite(args: Args, deps: SqlDeps): Promise<number> {
       `${host} has no read operations to sync (see graft sites; operations come from siteMapper.operations())`,
     );
   const params = paramsOf(args);
+  const resolved = await syncBrowserOf(args, deps, "graft sql sync");
+  const callOptions = callOptionsOf(deps, resolved);
   const synced: Projection[] = [];
   for (const operation of operations) {
-    const result = await call(host, operation, params);
+    const result = await call(host, operation, params, callOptions);
     const projection = syncOne(dbPath, host, operation, result);
     synced.push(projection);
     deps.stderr(`synced ${projection.table} (${projection.rows} rows) -> ${dbPath}\n`);
@@ -156,9 +199,11 @@ async function refreshFresh(
   const call = deps.callOperation ?? callMappedOperation;
   const syncOne = deps.syncOne ?? store.syncResult;
   const params = paramsOf(args);
+  const resolved = await syncBrowserOf(args, deps, "graft sql --fresh");
+  const callOptions = callOptionsOf(deps, resolved);
   for (const entry of stale) {
     await assertRead(entry.site, entry.operation);
-    const result = await call(entry.site, entry.operation, params);
+    const result = await call(entry.site, entry.operation, params, callOptions);
     const projection = syncOne(dbPath, entry.site, entry.operation, result);
     const ageMs = Math.max(0, now() - entry.syncedAt);
     deps.stderr(
@@ -204,7 +249,7 @@ export async function runSql(args: Args, deps: SqlDeps): Promise<number> {
   }
 }
 
-export function sqlCommand(): Command {
+export function sqlCommand(host?: DaemonHost): Command {
   return {
     name: "sql",
     group: "Use a site",
@@ -217,6 +262,16 @@ export function sqlCommand(): Command {
         return await runSql(args, {
           stdout: (text) => process.stdout.write(text),
           stderr: (text) => process.stderr.write(text),
+          ...(host?.browser ? { browser: host.browser } : {}),
+          ...(host
+            ? {
+                connectedBrowsers: async () => {
+                  const reply = await host.browsers();
+                  if (reply.error) throw new Error(String(reply.error));
+                  return (reply.browsers as ConnectedBrowser[] | undefined) ?? [];
+                },
+              }
+            : {}),
         });
       } finally {
         dispose();

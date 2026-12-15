@@ -135,6 +135,11 @@ async function start(host: DaemonHost, args: Args): Promise<number> {
   log(`Recording ${state.source} into ${folder}`);
   if (state.source === "tabs") log("Graft's hidden tab takes are on; they are collected at stop.");
   else log("Keep the window unminimized. Run `graft record stop` when done.");
+  if (!chatId)
+    log(
+      "Tip: pass --chat <session> to start and stop to scope this recording to one session " +
+        "(the recommended default); without it, stop logs every session's actions.",
+    );
   return 0;
 }
 
@@ -432,6 +437,10 @@ Windows) into a folder with frames, clip.mp4 and events.json. clip.startedAt is 
 clock's t=0 (epoch ms of the first frame); event t is ms from there and at is epoch ms.
 --tabs records every tab a session drives, including one opened mid-run, and stop writes
 one clip per tab in clips[] (each with its own startedAt); the top clip stays the recording.
+Scoped recording is the recommended default: pass the same --chat <session> to start and
+stop so the clip, the takes and events.json describe only that session's work. Without
+--chat, stop reads every session's trace lines into one log, which mixes parallel agents
+together; use that only when you really mean every session.
 stop writes events.json: clip size, fps, start time and duration, plus any terminal cast.
 Stop also logs each click, type, press, scroll, navigate and tab-switch Graft did while
 recording, from the session trace lines inside the clip window (--chat <session> reads

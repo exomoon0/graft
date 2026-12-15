@@ -9,7 +9,11 @@ import {
   type ParamBound,
   type ParamBounds,
 } from "@graft/location";
-import { resolveExplicitBrowser, type ConnectedBrowser } from "./browser-selection.js";
+import {
+  resolveExplicitBrowser,
+  type ConnectedBrowser,
+  type ResolvedBrowser,
+} from "./browser-selection.js";
 
 // `graft mcp --mapped-read` (alias `--tools mapped`): the restricted mapped-read surface.
 // It lists and runs ONLY the mapped read operations granted to the server's trusted
@@ -35,8 +39,17 @@ export const PRINCIPAL_ARG_KEYS = [
 ] as const;
 
 export interface MappedReadDeps {
-  /** Runs one granted mapped operation (production: mapped-call's callMappedOperation). */
-  runOperation: (site: string, operation: string, params: Json) => Promise<unknown>;
+  /**
+   * Runs one granted mapped operation (production: mapped-call's callMappedOperation). The
+   * resolved browser identity from the gate above is passed through so execution runs scoped
+   * to that profile; undefined only when no browser gate is configured (legacy fake deps).
+   */
+  runOperation: (
+    site: string,
+    operation: string,
+    params: Json,
+    browser?: ResolvedBrowser | undefined,
+  ) => Promise<unknown>;
   /** The operation's current effect, server-side; anything but "read" refuses the call. */
   effectOf?: ((site: string, operation: string) => Promise<string> | string) | undefined;
   /** Trusted principal: fixed string, a resolver, or (default) operator config resolution. */
@@ -198,9 +211,10 @@ async function runGranted(
   grant: MappedReadGrant,
   params: Json,
   deps: MappedReadDeps,
+  browser?: ResolvedBrowser | undefined,
 ): Promise<unknown> {
   try {
-    const result = await deps.runOperation(grant.site, grant.operation, params);
+    const result = await deps.runOperation(grant.site, grant.operation, params, browser);
     return {
       content: [
         {
@@ -215,19 +229,47 @@ async function runGranted(
   }
 }
 
-/** The explicit-browser refusal for one call, or undefined when the browser resolves. */
-async function browserGateProblem(deps: MappedReadDeps): Promise<string | undefined> {
-  if (!deps.connectedBrowsers) return undefined;
+type BrowserGate = { browser: ResolvedBrowser | undefined } | { error: string };
+
+/**
+ * Resolves the explicit browser for one call, keeping the resolved identity (not just the
+ * pass/fail): execution must run scoped to exactly this profile. With no connected-browser
+ * source configured there is no gate and the identity stays undefined (legacy fake deps).
+ */
+async function browserGate(deps: MappedReadDeps): Promise<BrowserGate> {
+  if (!deps.connectedBrowsers) return { browser: undefined };
   try {
-    resolveExplicitBrowser({
-      requested: deps.browser,
-      connected: await deps.connectedBrowsers(),
-      context: "the mapped-read surface",
-    });
-    return undefined;
+    return {
+      browser: resolveExplicitBrowser({
+        requested: deps.browser,
+        connected: await deps.connectedBrowsers(),
+        context: "the mapped-read surface",
+      }),
+    };
   } catch (error) {
-    return `BROWSER_UNAVAILABLE: ${error instanceof Error ? error.message : String(error)}`;
+    return {
+      error: `BROWSER_UNAVAILABLE: ${error instanceof Error ? error.message : String(error)}`,
+    };
   }
+}
+
+/**
+ * The browser identity execution may run in: resolved at the gate, then re-resolved
+ * immediately before execution, so a browser that disconnected (or was replaced) between the
+ * grant check and now refuses here, and a changed identity never runs.
+ */
+async function browserForExecution(deps: MappedReadDeps): Promise<BrowserGate> {
+  const gate = await browserGate(deps);
+  if ("error" in gate) return gate;
+  const rechecked = await browserGate(deps);
+  if ("error" in rechecked) return rechecked;
+  if (gate.browser && rechecked.browser && gate.browser.identity !== rechecked.browser.identity)
+    return {
+      error:
+        `BROWSER_UNAVAILABLE: the browser for the mapped-read surface changed between authorization ` +
+        `and execution (${gate.browser.identity} -> ${rechecked.browser.identity}); refusing to run.`,
+    };
+  return { browser: rechecked.browser ?? gate.browser };
 }
 
 /**
@@ -272,7 +314,7 @@ export async function mappedReadCall(
     return errorResult(
       `PERMISSION_NEEDED: ${check.operation} on ${check.site} for principal "${check.trustedPrincipal}" is not granted (${check.code}: ${check.reason}). Grant it with: ${check.hint}`,
     );
-  const browserProblem = await browserGateProblem(deps);
-  if (browserProblem) return errorResult(browserProblem);
-  return runGranted(grant, check.params, deps);
+  const execution = await browserForExecution(deps);
+  if ("error" in execution) return errorResult(execution.error);
+  return runGranted(grant, check.params, deps, execution.browser);
 }

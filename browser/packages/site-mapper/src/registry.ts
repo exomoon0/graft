@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mergeRotated } from "./rotated-merge.js";
 import { appendFile, chmod, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -266,12 +267,29 @@ export async function versions(site: string): Promise<VersionEntry[]> {
 export const loadVersion = (site: string, version: number): Promise<SiteModel | undefined> =>
   readJson<SiteModel>(join(siteDir(site), "versions", `${version}.json`));
 
-export const readSession = (site: string): Promise<SessionFile | undefined> =>
-  readJson<SessionFile>(join(siteDir(site), "session.json"));
+/** The session file for one browser identity (hashed, never the raw id); legacy when unscoped. */
+export function sessionFileName(browserIdentity?: string): string {
+  if (!browserIdentity) return "session.json";
+  return `session-${createHash("sha256").update(browserIdentity).digest("hex").slice(0, 16)}.json`;
+}
+
+export async function readSession(
+  site: string,
+  browserIdentity?: string,
+): Promise<SessionFile | undefined> {
+  const session = await readJson<SessionFile>(
+    join(siteDir(site), sessionFileName(browserIdentity)),
+  );
+  if (!session) return undefined;
+  // An identity-scoped read only ever accepts a session exported from that same profile; the
+  // legacy unscoped session.json is never borrowed for a scoped call.
+  if (browserIdentity && session.browserIdentity !== browserIdentity) return undefined;
+  return session;
+}
 
 export async function writeSession(session: SessionFile): Promise<string> {
   await mkdir(siteDir(session.site), { recursive: true });
-  const path = join(siteDir(session.site), "session.json");
+  const path = join(siteDir(session.site), sessionFileName(session.browserIdentity));
   await writeAtomic(path, JSON.stringify(session, null, 2), 0o600);
   return path;
 }

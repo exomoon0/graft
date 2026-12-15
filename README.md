@@ -22,7 +22,7 @@ graft otp fill          # put the code the site just mailed into the page
 graft otp link          # open the verification link from the site's own domain
 ```
 
-**3. Watchers and boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code with no model at all; when it passes, Graft alerts you, fires the watcher event over MCP and POSTs your webhook if you set one. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed from browser code (`browser.boosts`). Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally.
+**3. Watchers, Patches and Boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code with no model at all; when it passes, Graft alerts you, fires the watcher event over MCP and POSTs your webhook if you set one. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed from browser code (`browser.boosts`). Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally.
 
 **4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json` with clip timing, any terminal cast and each action's metadata on the clip clock) for demos and bug reports.
 
@@ -47,7 +47,7 @@ graft abilities            # list, run, test and version saved abilities
 graft doctor               # check every piece; names the one fix if something is missing
 graft mcp                  # stdio MCP server
 graft mcp --http           # the same server over Streamable HTTP, for web clients (docs/web-mcp.md)
-graft auth-proxy --allow example.com,*.example.com   # localhost proxy into your signed-in Chrome (127.0.0.1, token required, reads only unless --allow-write)
+graft auth-proxy --allow example.com,*.example.com --browser <profile>   # localhost proxy into one signed-in Chrome profile (127.0.0.1, token required, reads only unless --allow-write; --browser is required, see graft browsers)
 graft compile example.com --lang py   # a typed Python client that calls graft auth-proxy
 graft read https://example.com/story   # a page as clean Markdown, in a hidden background tab
 ```

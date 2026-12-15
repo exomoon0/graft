@@ -22,7 +22,7 @@ import {
 import { FileHttpCache } from "./http-cache.js";
 import { readTokens, verifyToken } from "./mcp-tokens.js";
 
-// `graft auth-proxy --allow <domain,...>`: forwards local HTTP requests into the connected
+// `graft auth-proxy --allow <domain,...> --browser <name>`: forwards local HTTP requests into the connected
 // Chrome (the locks live in auth-proxy.ts). Off unless started with an explicit allowlist;
 // clients authenticate with a `graft mcp token create` token (Bearer), reads only unless
 // --allow-write is given.
