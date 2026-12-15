@@ -13,3 +13,5 @@ export * from "./event-log.js";
 export * from "./trigger-match.js";
 export * from "./trigger-store.js";
 export * from "./trigger-dispatch.js";
+export * from "./user-grants.js";
+export * from "./mapped-params.js";

@@ -2,10 +2,12 @@
 // and saved sites; nothing that opens, clicks, types or runs page code.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { grantLocalRead } from "@graft/location";
 import { MEMORY_TOOLS, memoryCall, memoryCode } from "../dist/mcp-memory.js";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -73,8 +75,25 @@ test("lookup arguments are JSON data in a fixed cell, never code", () => {
   );
 });
 
-test("memory_lookup defaults to every source", async () => {
+test("memory_lookup defaults to every source the caller is granted", async (t) => {
+  // Deny by default: the caller needs a grant per source operation (graft permissions).
+  const dataDir = await mkdtemp(join(tmpdir(), "graft-memory-grants-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  for (const operation of [
+    "tabs.list",
+    "history.search",
+    "bookmarks.search",
+    "downloads.list",
+    "topSites.list",
+  ])
+    await grantLocalRead({ user: "tester", operation }, dataDir);
   let cell;
-  await memoryCall("memory_lookup", { query: "rust" }, async (code) => (cell = code));
-  assert.equal(cell, 'return await browser.context("rust", {"sources":"all"});');
+  await memoryCall("memory_lookup", { query: "rust" }, async (code) => (cell = code), {
+    user: "tester",
+    dataDir,
+  });
+  assert.equal(
+    cell,
+    'return await browser.context("rust", {"sources":["tabs","history","bookmarks","downloads","topSites"]});',
+  );
 });

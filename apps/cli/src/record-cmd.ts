@@ -21,6 +21,8 @@ import {
 } from "./record-capture.js";
 import {
   clipScale,
+  collectRecordEvents,
+  normalizeVideoEvents,
   tabClips,
   writeEvents,
   type ClipMeta,
@@ -28,6 +30,7 @@ import {
   type TerminalCast,
   type VideoEvent,
 } from "./record-events.js";
+import { readTraceWindow, readTraceWindowAllSessions } from "./trace-log.js";
 import { useRecordingBrowser } from "./record-browsers.js";
 import {
   refuseIfRecording,
@@ -100,11 +103,11 @@ async function start(host: DaemonHost, args: Args): Promise<number> {
     saveState(folder, state);
   }
   if (opts.source === "tabs") await armTabTakes(host, state);
+  // --chat names the session (chat) whose trace stop reads for action events; with
+  // --tabs it also selects whose tab takes stop collects.
   const chatId = typeof args.flags?.chat === "string" ? args.flags.chat : undefined;
   if (chatId) {
     state.chatId = chatId;
-    // Persist the chat id too: start writes the state before we add it here.
-    const { saveState } = await import("./record-capture.js");
     saveState(folder, state);
   }
   // A log exists from the first moment: the folder is never missing events.json, even if stop is
@@ -257,12 +260,69 @@ async function releaseTabTakes(host: DaemonHost, state: RecordState): Promise<vo
   }
 }
 
-/** Why events[] is empty, or undefined when the chat's trace was attached. */
-export function traceNote(chatId: string | undefined, traced: boolean): string | undefined {
-  if (traced) return undefined;
-  if (chatId)
-    return `The trace of chat ${chatId} could not be read (is it a chat id from \`graft run\` or \`graft chats\`?); the clip metadata and frames are still recorded.`;
-  return "No chat was named (use --chat <id> at start or stop to log Graft's actions); the clip metadata and frames are still recorded.";
+/**
+ * Why events[] is empty, or undefined when actions were logged. Stop reads the session
+ * trace lines inside the clip window (--chat <session>, else every session), so an empty
+ * list after a successful read means genuinely no actions ran in the clip; an unreadable
+ * source says so instead. Either way clip timing stays recorded on the clip clock.
+ */
+export function emptyEventsNote(
+  events: readonly VideoEvent[],
+  opts: { chatId?: string | undefined; traced?: boolean } = {},
+): string | undefined {
+  if (events.length > 0) return undefined;
+  const clock =
+    "The clip timing (clip.startedAt is t=0 on the clip clock, each event's t/tMs is ms from " +
+    "there and at is epoch ms), frames and any terminal cast are still recorded; an editor " +
+    "must not invent actions that are not in this file.";
+  if (opts.traced === false && opts.chatId)
+    return (
+      `events[] is empty: the trace of session ${opts.chatId} could not be read, so click, ` +
+      `type, press, scroll, navigate and tab-switch actions are not logged. ${clock}`
+    );
+  if (opts.traced === false)
+    return (
+      "events[] is empty: no session trace could be read (drive Graft with browser_code " +
+      "cells or name --chat <session> at start or stop), so click, type, press, scroll, " +
+      `navigate and tab-switch actions are not logged. ${clock}`
+    );
+  return (
+    "events[] is empty: the session trace was read, but no Graft actions fell inside this " +
+    `clip. ${clock}`
+  );
+}
+
+/** Back-compatible alias: traced=true kept meaning "trace read"; count settles the empty case. */
+export function traceNote(
+  chatId: string | undefined,
+  traced: boolean,
+  eventCount = traced ? 1 : 0,
+): string | undefined {
+  if (traced && eventCount > 0) return undefined;
+  return emptyEventsNote([], { chatId, traced });
+}
+
+/**
+ * Collect action events for stop from the session trace inside the clip window.
+ * `--chat <session>` reads only that session's trace lines; without one, every
+ * session's lines except the recorder's own cell session are read. Best effort:
+ * an unreadable trace yields no events and `traced: false` for the note.
+ */
+export async function collectStopEvents(
+  state: RecordState,
+  now: number = Date.now(),
+): Promise<{ events: VideoEvent[]; traced: boolean }> {
+  try {
+    const records = state.chatId
+      ? await readTraceWindow(state.chatId, state.startedAt, now)
+      : await readTraceWindowAllSessions(state.startedAt, now, RECORD_SESSION);
+    return {
+      events: collectRecordEvents({ t0: state.startedAt, records }),
+      traced: true,
+    };
+  } catch {
+    return { events: [], traced: false };
+  }
 }
 
 export function stopRecording(
@@ -272,13 +332,27 @@ export function stopRecording(
   terminal: TerminalCast | undefined,
   note: string | undefined,
 ): RecordingEvents {
+  // clip stays the recording clip: its startedAt is the events'/terminal's t=0. Per-tab
+  // clips keep their own startedAt in clips[]; borrow only their size and overall span here.
+  const spanEnd = clips.reduce(
+    (end, tab) => Math.max(end, (tab.startedAt || clip.startedAt) + tab.durationMs),
+    clip.startedAt,
+  );
+  const first = clips[0];
+  const top: ClipMeta = {
+    ...clip,
+    ...(first && (!clip.width || !clip.height) ? { width: first.width, height: first.height } : {}),
+    ...(spanEnd > clip.startedAt
+      ? { durationMs: Math.max(clip.durationMs, spanEnd - clip.startedAt) }
+      : {}),
+  };
   return {
     version: 1,
     recorder: "graft",
     clock: "clip",
-    clip: clips[0] ?? clip,
+    clip: top,
     ...(clips.length > 0 ? { clips } : {}),
-    events,
+    events: normalizeVideoEvents(events),
     ...(terminal ? { terminal } : {}),
     ...(note ? { note } : {}),
   };
@@ -300,25 +374,22 @@ async function stop(host: DaemonHost, args: Args): Promise<number> {
   nameStopChat(state, args);
   const size = frameSize(folder, ffprobeBinary(opts));
   const clip = baseClip(state, size, clipDuration(state.frames, state.fps));
-  // No chat trace any more (there are no chats): a recording's clips come from its takes alone.
-  const events: RecordingEvents["events"] = [];
+  // Real actions from the opted-in session trace inside the clip window, on the clip
+  // clock (clip.startedAt is t=0; each event's t/tMs is its offset, `at` its epoch ms).
+  const { events, traced } = await collectStopEvents(state);
   const clips = await clipsForStop(host, state, events, clip);
   await releaseTabTakes(host, state);
   // Decided before events.json is written, so a refused take says so in the folder itself, not
   // only in the exit code (a refused 12% take otherwise looked like a good one).
   const verdict = stutterVerdict(clip, args.flags?.["allow-stutter"] === true);
-  const recording = stopRecording(
-    clip,
-    clips,
-    events,
-    keptTerminal(folder),
-    traceNote(state.chatId, false),
-  );
+  const note = emptyEventsNote(events, { chatId: state.chatId, traced });
+  const recording = stopRecording(clip, clips, events, keptTerminal(folder), note);
   await writeEvents(
     folder,
     verdict.message ? { ...recording, stutter: verdict.message } : recording,
   );
   log(`Stopped. ${state.frames} frames, ${events.length} action(s). Folder: ${folder}`);
+  if (note) log("No action events were logged (events[] is empty; events.json says why).");
   if (state.encodePid) log("clip.mp4 is encoding in the background (--defer-clip).");
   const keepFrames = args.flags?.["keep-frames"] === true;
   if (dropFrames(folder, { keepFrames, deferred: Boolean(state.encodePid) }))
@@ -357,10 +428,19 @@ export function recordCommand(original: Command | undefined, host: DaemonHost): 
        graft record gif|video|trace …   (the original screen recordings)
 
 start captures the real window (x11grab on Linux, avfoundation on macOS, gdigrab on
-Windows) into a folder with frames, clip.mp4 and events.json. --tabs records every tab
-the chat drives, including one opened mid-run, and stop writes one clip per tab.
-stop writes events.json: clip size, fps, start time, and each click, type, press, scroll,
-navigate and tab switch Graft did (from --chat's trace) on the clip's clock.
+Windows) into a folder with frames, clip.mp4 and events.json. clip.startedAt is the clip
+clock's t=0 (epoch ms of the first frame); event t is ms from there and at is epoch ms.
+--tabs records every tab a session drives, including one opened mid-run, and stop writes
+one clip per tab in clips[] (each with its own startedAt); the top clip stays the recording.
+stop writes events.json: clip size, fps, start time and duration, plus any terminal cast.
+Stop also logs each click, type, press, scroll, navigate and tab-switch Graft did while
+recording, from the session trace lines inside the clip window (--chat <session> reads
+only that session; without one, every session's lines count), each with t/tMs in ms from
+clip.startedAt and at in epoch ms. Metadata only: kind, tab, times, box/point/scroll,
+origin+path URL and safe element role/name — never typed values, cookies, auth headers,
+tokens or query strings. events[] is empty only when no actions fell inside the clip or
+the trace could not be read, and the note in events.json then says why; an editor must
+not invent actions that are not in the file.
 terminal records a command and its output into that folder's events.json. Run it after
 start and before stop.
 stop refuses (exit 1) a take where ffmpeg dropped or duplicated over 0.5% of frames;

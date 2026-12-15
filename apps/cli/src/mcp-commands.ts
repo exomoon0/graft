@@ -23,12 +23,17 @@ import { createToken, readTokens, revokeToken, verifyToken } from "./mcp-tokens.
 const out = (line: string) => process.stdout.write(`${line}\n`);
 
 function surfaceOf(args: Args): McpSurface {
-  const requested = has(args, "memory")
-    ? "memory"
-    : (flag(args, "tools") ?? flag(args, "surface") ?? "code");
+  const requested =
+    has(args, "mapped-read") || has(args, "mapped")
+      ? "mapped"
+      : has(args, "memory")
+        ? "memory"
+        : (flag(args, "tools") ?? flag(args, "surface") ?? "code");
   const surface = requested === "all" ? "full" : requested === "legacy" ? "five" : requested;
-  if (!["code", "five", "full", "memory"].includes(surface))
-    throw new Error("--tools is code, five, all or memory (--surface takes the same values)");
+  if (!["code", "five", "full", "memory", "mapped"].includes(surface))
+    throw new Error(
+      "--tools is code, five, all, memory or mapped (--surface takes the same values; --mapped-read selects mapped)",
+    );
   return surface as McpSurface;
 }
 
@@ -64,6 +69,16 @@ async function tokenCommand(args: Args): Promise<number> {
   throw new Error("Usage: graft mcp token create|list|revoke [--name <client>]");
 }
 
+function guardSurfaceSite(surface: McpSurface, args: Args): void {
+  const site = flag(args, "site") ?? args.positional[0];
+  if (surface === "memory" && site)
+    throw new Error("--memory serves the browser's own memory; it takes no site");
+  if (surface === "mapped" && site)
+    throw new Error(
+      "--mapped-read serves only operations granted with graft permissions grant mapped; it takes no site",
+    );
+}
+
 async function mcpCommand(args: Args): Promise<number> {
   if (args.positional[0] === "token") return tokenCommand(args);
   // The raw words keep `-- <command> --its-flags` and repeated --header intact.
@@ -72,8 +87,7 @@ async function mcpCommand(args: Args): Promise<number> {
     return mcpServersCommand(argv.slice(argv.indexOf("mcp") + 1));
   }
   const surface = surfaceOf(args);
-  if (surface === "memory" && (flag(args, "site") ?? args.positional[0]))
-    throw new Error("--memory serves the browser's own memory; it takes no site");
+  guardSurfaceSite(surface, args);
   if (args.positional[0] === "webmcp")
     throw new Error("WebMCP was removed: graft mcp serves stdio, or Streamable HTTP with --http.");
   if (has(args, "http")) return httpCommand(args, surface);
@@ -155,18 +169,44 @@ function compileNextLine(site: string, firstRead: string | undefined): string {
     : `catalog_search {"query":"${site}"} (then run it from browser_code as site.run(name, inputs))`;
 }
 
-/** `python3 -m py_compile` over the written file, when python3 is on PATH (or --verify demands it). */
-export function verifyPythonFile(file: string, required: boolean): void {
-  const result = spawnSync("python3", ["-m", "py_compile", file], { encoding: "utf8" });
-  if ((result.error as { code?: string } | undefined)?.code === "ENOENT") {
+export interface PyCompileResult {
+  status: number | null;
+  error?: { code?: string };
+  stderr?: string;
+  stdout?: string;
+}
+
+export type PyCompileSpawn = (command: string, args: string[]) => PyCompileResult;
+
+const defaultPySpawn: PyCompileSpawn = (command, args) =>
+  spawnSync(command, args, { encoding: "utf8" }) as PyCompileResult;
+
+/**
+ * `python3 -m py_compile` over the written file, when python3 is on PATH (or --verify demands
+ * it). Returns "ok" when the check ran and passed, "skipped" when python3 is absent and the
+ * check was not required; a missing python3 with `required` (i.e. --verify) is an error, as
+ * is any non-zero compile.
+ */
+export function verifyPythonFile(
+  file: string,
+  required: boolean,
+  spawnImpl: PyCompileSpawn = defaultPySpawn,
+): "ok" | "skipped" {
+  const result = spawnImpl("python3", ["-m", "py_compile", file]);
+  if (result.error?.code === "ENOENT") {
     if (required)
       throw new Error("--verify needs python3 on PATH to check the generated Python client");
-    return;
+    return "skipped";
   }
+  if (result.error)
+    throw new Error(
+      `generated Python does not compile (${file}):\n${result.error.code ?? "python3 failed to run"}`,
+    );
   if (result.status !== 0)
     throw new Error(
       `generated Python does not compile (${file}):\n${result.stderr || result.stdout || "py_compile failed"}`,
     );
+  return "ok";
 }
 
 async function writePythonCompileChecked(
@@ -178,8 +218,15 @@ async function writePythonCompileChecked(
 ): Promise<number> {
   const code = await writePythonCompile(model, site, dir, base);
   // Automatic whenever python3 is on PATH (invalid Python never ships silently); --verify
-  // additionally fails when python3 is missing instead of skipping the check.
-  verifyPythonFile(join(dir, `${base}.py`), verify);
+  // additionally fails when python3 is missing instead of skipping the check. The outcome is
+  // reported on stderr either way, so a skipped check is never silent.
+  const file = join(dir, `${base}.py`);
+  const outcome = verifyPythonFile(file, verify);
+  process.stderr.write(
+    outcome === "ok"
+      ? `Python compile check passed (${file}).\n`
+      : "Python compile check skipped (no python3 on PATH).\n",
+  );
   return code;
 }
 
@@ -227,6 +274,8 @@ async function compileCommand(args: Args, map: Command | undefined): Promise<num
   const input = args.positional[0];
   if (!input) throw new Error("Usage: graft compile <url|site> [--lang ts|py] [--out src/gen]");
   const lang = compileLang(args);
+  if (lang !== "py" && has(args, "verify"))
+    throw new Error("--verify only applies to --lang py (it runs python3 -m py_compile)");
   const site = siteName(input);
   const loaded = await loadCompileModel(args, map, input, site);
   if (typeof loaded === "number") return loaded;
@@ -260,7 +309,7 @@ export function mcpCommands(map: Command | undefined): Command[] {
       group: "Browser",
       summary:
         "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
-      help: `Usage: graft mcp [site] [--tools code|five|all|memory]
+      help: `Usage: graft mcp [site] [--tools code|five|all|memory|mapped]
        graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>]
        graft mcp token create|list|revoke --name <client>
 
@@ -272,7 +321,12 @@ or saved ability to call from code. --tools five is the older surface (browser_c
 graft_call); --tools all (same as --surface full) lists every browser tool and one tool per
 mapped operation too. --memory (same as --tools memory) is read-only: it lists only
 memory_lookup (open tabs, history, bookmarks, downloads, top sites), memory_top and
-memory_saved_sites, with no tool that opens, clicks, types or runs page code. With a site: that
+memory_saved_sites, with no tool that opens, clicks, types or runs page code. --mapped-read (same
+as --tools mapped) is the restricted mapped-read surface: it lists and runs only the mapped read
+operations granted to this server's trusted principal (GRAFT_GRANT_PRINCIPAL, grant-principal.json
+beside the grant store, or GRAFT_GRANT_USER; never a caller argument) via graft permissions grant
+mapped --site <host> --op <operation>, with each grant's parameter bounds enforced, and no browser
+tool at all. With a site: that
 site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
 GRAFT_MCP_HTTP_TOKEN environment secret or a per-client token from graft mcp token create. With
 no token configured it serves loopback requests only and refuses any non-loopback bind. Tokens

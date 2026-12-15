@@ -41,13 +41,35 @@ export function isEphemeralSite(site: string): boolean {
   return isPrivateIpv4(host);
 }
 
+/**
+ * One row per site, keeping the entry with the most operations (ties: the newest update).
+ * The registry can list a site twice after a remap; showing it twice is clutter either way.
+ */
+export function dedupeSites<T extends { site: string; operations: number; updated?: string }>(
+  entries: T[],
+): T[] {
+  const best = new Map<string, T>();
+  for (const entry of entries) {
+    const kept = best.get(entry.site);
+    if (
+      !kept ||
+      entry.operations > kept.operations ||
+      (entry.operations === kept.operations &&
+        String(entry.updated ?? "") > String(kept.updated ?? ""))
+    )
+      best.set(entry.site, entry);
+  }
+  return entries.filter((entry) => best.get(entry.site) === entry);
+}
+
 /** The sites `graft sites` shows: with operations and a public host, unless `all`. */
 export function visibleSites<T extends { site: string; operations: number }>(
   entries: T[],
   all: boolean,
 ): T[] {
-  if (all) return entries;
-  return entries.filter((entry) => entry.operations > 0 && !isEphemeralSite(entry.site));
+  const deduped = dedupeSites(entries);
+  if (all) return deduped;
+  return deduped.filter((entry) => entry.operations > 0 && !isEphemeralSite(entry.site));
 }
 
 async function runSites(args: Args): Promise<number> {

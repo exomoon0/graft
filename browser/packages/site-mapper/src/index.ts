@@ -79,6 +79,7 @@ export { PLAYBOOKS, playbookBrief, playbookFor, playbookUrl } from "./builtin-pl
 export { googleFileId, notionPageId, youtubeId } from "./builtin-clients.js";
 export { hostsNamed, matchAbilities, scoreAbility, type AbilityMatch } from "./match.js";
 export { abilityPlan, type AbilityPlan } from "./ability-plan.js";
+export { wrapPageScriptCode } from "./ability-script-wrap.js";
 export { detectCapabilities, capabilityIndex } from "./infer/capabilities.js";
 export {
   clearTransportPreferences,

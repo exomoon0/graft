@@ -116,6 +116,135 @@ export interface Projection {
   columns: string[];
 }
 
+/** One synced table's provenance: which mapped operation filled it, and when (`--fresh` needs it). */
+export interface SyncMeta {
+  site: string;
+  operation: string;
+  table: string;
+  syncedAt: number;
+  rows: number;
+}
+
+export const SYNC_META_TABLE = "_graft_sync_meta";
+
+function ensureSyncMeta(db: DatabaseSync): void {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS ${quoteIdent(SYNC_META_TABLE)} ` +
+      `("site" TEXT, "operation" TEXT, "table" TEXT, "synced_at" INTEGER, "rows" INTEGER, ` +
+      `PRIMARY KEY ("site", "operation"))`,
+  );
+}
+
+/** Records (or refreshes) one table's sync time inside the shelf. */
+export function recordSyncMeta(
+  db: DatabaseSync,
+  site: string,
+  operation: string,
+  table: string,
+  rows: number,
+  syncedAt: number,
+): void {
+  ensureSyncMeta(db);
+  db.prepare(
+    `INSERT INTO ${quoteIdent(SYNC_META_TABLE)} ("site", "operation", "table", "synced_at", "rows") ` +
+      `VALUES (?, ?, ?, ?, ?) ON CONFLICT ("site", "operation") DO UPDATE SET ` +
+      `"table" = excluded."table", "synced_at" = excluded."synced_at", "rows" = excluded."rows"`,
+  ).run(site, operation, table, syncedAt, rows);
+}
+
+/** Every recorded sync in the shelf ([] when the shelf or its meta table does not exist yet). */
+export function readSyncMeta(dbPath: string): SyncMeta[] {
+  let db: DatabaseSync | undefined;
+  try {
+    db = openDb(dbPath, true);
+    const found = db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+      .get(SYNC_META_TABLE) as Row | undefined;
+    if (!found) return [];
+    const rows = db
+      .prepare(
+        `SELECT "site", "operation", "table", "synced_at", "rows" FROM ${quoteIdent(SYNC_META_TABLE)} ` +
+          `ORDER BY "table"`,
+      )
+      .all() as Row[];
+    return rows.map((row) => ({
+      site: String(row["site"] ?? ""),
+      operation: String(row["operation"] ?? ""),
+      table: String(row["table"] ?? ""),
+      syncedAt: Number(row["synced_at"] ?? 0),
+      rows: Number(row["rows"] ?? 0),
+    }));
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
+const FRESH_UNIT_MS: Record<string, number> = {
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+  w: 604_800_000,
+};
+
+/**
+ * A `--fresh` duration as milliseconds: `30s`, `5m`, `1h`, `2d`, compounds like `1h30m`, or a bare
+ * number of seconds. Anything else is a usage error naming the accepted shapes.
+ */
+export function parseFreshDuration(value: string): number {
+  const text = value.trim().toLowerCase();
+  const groups = [...text.matchAll(/(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w)?/g)];
+  const joined = groups.map((group) => group[0].replace(/\s+/g, "")).join("");
+  const total = groups.reduce(
+    (sum, group) => sum + Number(group[1]) * (FRESH_UNIT_MS[group[2] ?? "s"] ?? 1_000),
+    0,
+  );
+  if (!text || joined !== text.replace(/\s+/g, "") || !(total > 0) || !Number.isFinite(total))
+    throw new Error(
+      `Usage: graft sql --fresh <duration> (30s, 5m, 1h, 2d or a bare number of seconds); got "${value}"`,
+    );
+  return Math.round(total);
+}
+
+/** Single-quoted literals blanked out, so keyword/semicolon checks never read inside a string. */
+export function maskStringLiterals(sql: string): string {
+  return sql.replace(/'(?:[^']|'')*'/g, "''");
+}
+
+/** The tables a query reads (FROM/JOIN targets, quoted or bare), deduped in first-seen order. */
+export function tablesInQuery(query: string): string[] {
+  const masked = maskStringLiterals(query);
+  const tables: string[] = [];
+  const pattern =
+    /\b(?:from|join)\s+(?:"([^"]+)"|\[([^\]]+)\]|`([^`]+)`|([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$"]*)?))/gi;
+  for (const match of masked.matchAll(pattern)) {
+    const raw = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").split(".").at(-1) ?? "";
+    const table = raw.replace(/"/g, "").trim();
+    if (table && !tables.some((seen) => seen.toLowerCase() === table.toLowerCase()))
+      tables.push(table);
+  }
+  return tables;
+}
+
+/** Sync records for `tables` whose age exceeds `freshMs`, in the order the query names them. */
+export function staleSyncEntries(
+  meta: SyncMeta[],
+  tables: string[],
+  nowMs: number,
+  freshMs: number,
+): SyncMeta[] {
+  const byTable = new Map(meta.map((entry) => [entry.table.toLowerCase(), entry]));
+  const stale: SyncMeta[] = [];
+  for (const table of tables) {
+    const entry = byTable.get(table.toLowerCase());
+    if (entry && nowMs - entry.syncedAt > freshMs) stale.push(entry);
+  }
+  return stale;
+}
+
 /** Replaces one table with a mapped answer's rows, in one transaction, typed by their values. */
 export function projectResult(db: DatabaseSync, table: string, result: unknown): Projection {
   const rows = rowsFromResult(result);
@@ -145,10 +274,12 @@ const WRITE_WORD = /\b(insert|update|delete|replace|drop|alter|create|vacuum|att
 export function assertReadOnlyQuery(query: string): string {
   const sql = query.trim().replace(/;+\s*$/, "");
   if (!sql) throw new Error('graft sql needs a query, e.g. graft sql "SELECT * FROM ... LIMIT 5"');
-  if (sql.includes(";")) throw new Error("graft sql runs one read-only query at a time");
+  // A semicolon or write word inside a string literal is data, not a second statement.
+  const masked = maskStringLiterals(sql);
+  if (masked.includes(";")) throw new Error("graft sql runs one read-only query at a time");
   if (!/^(select|with|explain)\b/i.test(sql))
     throw new Error("graft sql is read-only: only SELECT, WITH ... SELECT and EXPLAIN queries run");
-  if (/^with\b/i.test(sql) && WRITE_WORD.test(sql))
+  if (/^with\b/i.test(masked) && WRITE_WORD.test(masked))
     throw new Error("graft sql is read-only: WITH ... INSERT/UPDATE/DELETE queries do not run");
   return sql;
 }
@@ -172,10 +303,14 @@ export function syncResult(
   site: string,
   operation: string,
   result: unknown,
+  nowMs: number = Date.now(),
 ): Projection {
   const db = openDb(dbPath);
   try {
-    return projectResult(db, tableNameFor(site, operation), result);
+    const table = tableNameFor(site, operation);
+    const projection = projectResult(db, table, result);
+    recordSyncMeta(db, site, operation, table, projection.rows, nowMs);
+    return projection;
   } finally {
     db.close();
   }

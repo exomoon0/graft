@@ -6,7 +6,7 @@ import {
   listReadOperations,
   siteHost,
 } from "./mapped-call.js";
-import type { Projection } from "./sql-store.js";
+import type { Projection, SyncMeta } from "./sql-store.js";
 import { installEpipeGuard } from "./epipe-guard.js";
 
 // sql-store (and with it node:sqlite, which warns as experimental on some Node versions) loads
@@ -24,7 +24,7 @@ function loadStore(): Promise<typeof import("./sql-store.js")> {
 // runs one read-only query over that shelf. Results go to stdout (JSON by default, so jq,
 // sqlite3, duckdb and pandas interoperate); receipts and errors go to stderr only.
 
-export const SQL_HELP = `Usage: graft sql "<query>" [--db <path>] [--json | --table]
+export const SQL_HELP = `Usage: graft sql "<query>" [--db <path>] [--json | --table] [--fresh <duration>]
        graft sql sync <site> [--op <operation>] [--db <path>] [--params '<json>']
 
 Sync a mapped site's read operations into clean SQLite tables, then ask the shelf questions
@@ -40,6 +40,10 @@ with ordinary SQL that any tool can read:
   --params '<json>'  inputs for the operation being called, as one JSON object
   --json             print the query answer as a JSON array (the default)
   --table            print the query answer as an aligned text table
+  --fresh <duration> before querying, re-sync every queried table whose last sync is older than
+                     the duration (30s, 5m, 1h, 2d, or seconds); synced tables are named on
+                     stderr, stdout stays pure query output. Tables with no sync record are
+                     left as they are — sync them first with graft sql sync
 
 Queries are read-only: SELECT, WITH ... SELECT and EXPLAIN only, one statement at a time.
 Syncing never writes to the site; it only calls read operations and writes the local file.`;
@@ -57,6 +61,9 @@ export interface SqlDeps {
   query?(dbPath: string, query: string): unknown[];
   syncOne?(dbPath: string, site: string, operation: string, result: unknown): Projection;
   defaultDbPath?(): string;
+  /** `--fresh`: the shelf's sync records (defaults to the real meta table) and the clock. */
+  syncStates?(dbPath: string): SyncMeta[] | Promise<SyncMeta[]>;
+  now?(): number;
 }
 
 const message = (error: unknown): string =>
@@ -118,12 +125,57 @@ async function syncSite(args: Args, deps: SqlDeps): Promise<number> {
   return 0;
 }
 
+type SqlStore = typeof import("./sql-store.js");
+
+/**
+ * `--fresh <duration>`: re-sync the queried tables whose recorded sync is older than the
+ * duration, before the query runs. Status goes to stderr only, so stdout stays parseable.
+ * A table with no sync record cannot be refreshed (its site/operation are unknown) and is
+ * skipped silently — the query then answers from whatever is on the shelf.
+ */
+async function refreshFresh(
+  args: Args,
+  deps: SqlDeps,
+  store: SqlStore,
+  dbPath: string,
+  query: string,
+): Promise<void> {
+  if (args.flags.fresh === true)
+    throw new Error("Usage: graft sql --fresh <duration> (30s, 5m, 1h, 2d)");
+  const raw = flag(args, "fresh");
+  if (raw === undefined) return;
+  const freshMs = store.parseFreshDuration(raw);
+  const now = deps.now ?? Date.now;
+  const states = deps.syncStates ? await deps.syncStates(dbPath) : store.readSyncMeta(dbPath);
+  const stale = store.staleSyncEntries(states, store.tablesInQuery(query), now(), freshMs);
+  if (!stale.length) {
+    deps.stderr(`graft sql: --fresh ${raw}: every queried table is fresh enough\n`);
+    return;
+  }
+  const assertRead = deps.assertReadOperation ?? assertReadOperation;
+  const call = deps.callOperation ?? callMappedOperation;
+  const syncOne = deps.syncOne ?? store.syncResult;
+  const params = paramsOf(args);
+  for (const entry of stale) {
+    await assertRead(entry.site, entry.operation);
+    const result = await call(entry.site, entry.operation, params);
+    const projection = syncOne(dbPath, entry.site, entry.operation, result);
+    const ageMs = Math.max(0, now() - entry.syncedAt);
+    deps.stderr(
+      `graft sql: --fresh ${raw}: synced ${projection.table} (${projection.rows} rows, ` +
+        `was ${Math.round(ageMs / 1000)}s old) -> ${dbPath}\n`,
+    );
+  }
+}
+
 async function runQuery(args: Args, deps: SqlDeps): Promise<number> {
   const query = args.positional.join(" ").trim();
   if (!query) throw new Error(`graft sql needs a query, e.g. graft sql "SELECT * FROM ..."`);
   const store = await loadStore();
+  const dbPath = await dbPathOf(args, deps);
+  await refreshFresh(args, deps, store, dbPath, query);
   const run = deps.query ?? store.queryRows;
-  const rows = run(await dbPathOf(args, deps), query) as Record<string, unknown>[];
+  const rows = run(dbPath, query) as Record<string, unknown>[];
   const format = has(args, "table") ? "table" : "json";
   deps.stdout(store.formatRows(rows, format));
   return 0;

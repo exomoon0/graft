@@ -1,6 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { requestToken } from "./mcp-tokens.js";
+import {
+  cacheKeyFor,
+  cacheableResponse,
+  etagOf,
+  originOf,
+  type HttpResponseCache,
+} from "./http-cache.js";
+import type { ResolvedBrowser } from "./browser-selection.js";
 
 // `graft auth-proxy`: a localhost HTTP proxy whose upstream is the user's already-connected
 // Chrome (through browser.fetch in the extension), so local scripts and generated SDKs can call
@@ -14,6 +22,10 @@ import { requestToken } from "./mcp-tokens.js";
 //  3. Read-only by default: GET/HEAD only; POST/PUT/PATCH/DELETE are 403 unless --allow-write.
 //  4. Bound to 127.0.0.1 only, no CORS headers are ever sent, and Set-Cookie is stripped from
 //     upstream responses so raw session cookies never leave Chrome.
+//  5. Account isolation: when a browser identity provider is set (the shipped command always
+//     sets one and requires an explicit --browser), every request resolves its browser first
+//     — disconnected/unknown/ambiguous refuses before upstream — and cache keys + sender
+//     sessions are scoped by that identity, so two accounts never share a reply or session.
 //
 // Target addressing: `http://127.0.0.1:<port>/https://host/path?query` (the path is the full
 // upstream URL, percent-encoded or plain), the HTTP absolute-form (`GET https://host/path`),
@@ -51,6 +63,10 @@ export interface ProxyRequest {
   url: string;
   headers: Record<string, string>;
   body?: string;
+  /** Account scope resolved for this request (browser identity), when the proxy has one. */
+  browserIdentity?: string;
+  /** The exact connected browser the request must run in (client instance id), when resolved. */
+  browserClientInstanceId?: string;
 }
 
 export interface ProxyUpstreamResponse {
@@ -74,6 +90,16 @@ export interface AuthProxyOptions {
   send: ProxySender;
   authorize: (token: string) => Promise<boolean>;
   maxBodyBytes?: number;
+  /** Opt-in ordinary HTTP cache for GETs (see http-cache.ts); off when absent. */
+  cache?: HttpResponseCache;
+  /**
+   * Resolves the explicit browser/account for each request (throws when the requested
+   * browser is disconnected, unknown or ambiguous). The identity scopes cache keys and
+   * is handed to the sender, so two accounts on one endpoint never share a reply/session.
+   */
+  browserIdentity?: () => Promise<ResolvedBrowser | undefined>;
+  /** When true, a request with no resolved browser is refused (502) before upstream. */
+  requireBrowser?: boolean;
 }
 
 export interface AuthProxyServer {
@@ -350,6 +376,190 @@ async function readRequestBody(
   }
 }
 
+function respond(
+  response: ServerResponse,
+  status: number,
+  headers: Record<string, string | string[]> | undefined,
+  payload: Buffer,
+  cacheState?: string,
+): void {
+  const safe = responseHeaders(headers, payload.length);
+  if (cacheState) safe["x-graft-cache"] = cacheState;
+  response.writeHead(status, safe);
+  response.end(payload);
+}
+
+/** A cache that throws (disk full, corrupt file) must never break the proxy: reads miss. */
+async function cacheGet(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    return await run();
+  } catch {
+    return undefined;
+  }
+}
+
+type CacheEntry = Awaited<ReturnType<HttpResponseCache["getStale"]>>;
+
+/** Answers from a fresh cache entry; returns true when it did (the caller is done). */
+async function respondFresh(
+  cache: HttpResponseCache,
+  key: string,
+  response: ServerResponse,
+): Promise<boolean> {
+  const fresh = (await cacheGet(() => cache.getFresh(key))) as CacheEntry;
+  if (!fresh) return false;
+  respond(response, fresh.status, fresh.headers, Buffer.from(fresh.bodyBase64, "base64"), "hit");
+  return true;
+}
+
+/** The stale entry for a conditional request, with If-None-Match armed on the forwarded headers. */
+async function staleFor(
+  cache: HttpResponseCache,
+  key: string,
+  forwarded: Record<string, string>,
+): Promise<CacheEntry> {
+  const stale = (await cacheGet(() => cache.getStale(key))) as CacheEntry;
+  if (stale?.etag && !forwarded["if-none-match"]) forwarded["if-none-match"] = stale.etag;
+  return stale;
+}
+
+/** A stale entry revalidated by a 304: serve the cached body afresh. True when it answered. */
+async function respondRevalidated(
+  cache: HttpResponseCache | undefined,
+  key: string,
+  stale: CacheEntry,
+  upstream: ProxyUpstreamResponse,
+  response: ServerResponse,
+): Promise<boolean> {
+  if (!cache || !stale || upstream.status !== 304) return false;
+  await cacheGet(() => cache.refresh(key, upstream.headers));
+  respond(
+    response,
+    stale.status,
+    stale.headers,
+    Buffer.from(stale.bodyBase64, "base64"),
+    "revalidated",
+  );
+  return true;
+}
+
+async function storeInCache(
+  cache: HttpResponseCache,
+  key: string,
+  target: URL,
+  upstream: ProxyUpstreamResponse,
+  payload: Buffer,
+): Promise<void> {
+  if (!cacheableResponse(upstream.status, upstream.headers)) return;
+  const etag = etagOf(upstream.headers);
+  await cacheGet(() =>
+    cache.set({
+      key,
+      url: target.href,
+      host: target.hostname,
+      status: upstream.status,
+      headers: upstream.headers ?? {},
+      bodyBase64: payload.toString("base64"),
+      ...(etag ? { etag } : {}),
+    }),
+  );
+}
+
+/** A successful write invalidates the target origin's cached reads (conservative, ordinary). */
+async function invalidateAfterWrite(
+  cache: HttpResponseCache | undefined,
+  method: string,
+  target: URL,
+  status: number,
+): Promise<void> {
+  if (!cache || READ_METHODS.has(method) || status < 200 || status >= 400) return;
+  await cacheGet(() => cache.invalidateOrigin(originOf(target.href)));
+}
+
+/** Sends one request upstream; answers 502 itself (and returns undefined) on any failure. */
+async function sendUpstream(
+  options: AuthProxyOptions,
+  method: string,
+  target: URL,
+  forwarded: Record<string, string>,
+  body: Buffer,
+  response: ServerResponse,
+  resolved?: ResolvedBrowser,
+): Promise<ProxyUpstreamResponse | undefined> {
+  let upstream: ProxyUpstreamResponse;
+  try {
+    upstream = await options.send({
+      method,
+      url: target.href,
+      headers: forwarded,
+      ...(body.length && !READ_METHODS.has(method) ? { body: body.toString("utf8") } : {}),
+      ...(resolved
+        ? { browserIdentity: resolved.identity, browserClientInstanceId: resolved.clientInstanceId }
+        : {}),
+    });
+  } catch (error) {
+    sendError(response, 502, error instanceof Error ? error.message : "upstream request failed");
+    return undefined;
+  }
+  if (!upstream || typeof upstream.status !== "number") {
+    sendError(response, 502, "the browser returned no response");
+    return undefined;
+  }
+  return upstream;
+}
+
+/**
+ * Whether this proxied request may use the response cache at all. The cache is only for
+ * replies fetched as one known browser/account: an unknown/ambiguous identity bypasses
+ * it entirely (no read, no write), as does caller-supplied identity material — an inbound
+ * Cookie header (the proxy's own Bearer token is consumed and stripped, never forwarded,
+ * so it is not caller identity; anything that would be forwarded as Authorization/Cookie
+ * also bypasses, defensively). Anonymous clean GETs under a resolved identity are the
+ * only cacheable traffic.
+ */
+function cacheMayServe(
+  request: IncomingMessage,
+  forwarded: Record<string, string>,
+  resolved: ResolvedBrowser | undefined,
+): boolean {
+  if (!resolved?.identity) return false;
+  if (request.headers.cookie !== undefined) return false;
+  return forwarded.authorization === undefined && forwarded.cookie === undefined;
+}
+
+type BrowserResolution =
+  { refused: true } | { refused: false; resolved?: ResolvedBrowser | undefined };
+
+/**
+ * Resolves the explicit browser once per request: the same resolution scopes the cache
+ * key and tells the sender exactly which Chrome (and session) to run in, so an account
+ * change mid-run takes effect on the next request instead of bleeding the old account.
+ * Answers 502 itself (refused) when resolution fails or a required browser is missing.
+ */
+async function resolveRequestBrowser(
+  options: AuthProxyOptions,
+  response: ServerResponse,
+): Promise<BrowserResolution> {
+  if (!options.browserIdentity && !options.requireBrowser) return { refused: false };
+  let resolved: ResolvedBrowser | undefined;
+  try {
+    resolved = await options.browserIdentity?.();
+  } catch (error) {
+    sendError(response, 502, error instanceof Error ? error.message : "browser unavailable");
+    return { refused: true };
+  }
+  if (!resolved?.identity && options.requireBrowser) {
+    sendError(
+      response,
+      502,
+      "no explicit browser is resolved for this proxy (--browser <name>); " +
+        "refusing to fall back to another connected Chrome",
+    );
+    return { refused: true };
+  }
+  return { refused: false, resolved };
+}
+
 async function sendAndRespond(
   request: IncomingMessage,
   response: ServerResponse,
@@ -358,25 +568,45 @@ async function sendAndRespond(
   target: URL,
   body: Buffer,
 ): Promise<void> {
-  let upstream: ProxyUpstreamResponse;
-  try {
-    upstream = await options.send({
-      method,
-      url: target.href,
-      headers: forwardHeaders(request.headers as HeaderMap),
-      ...(body.length && !READ_METHODS.has(method) ? { body: body.toString("utf8") } : {}),
-    });
-  } catch (error) {
-    sendError(response, 502, error instanceof Error ? error.message : "upstream request failed");
-    return;
-  }
-  if (!upstream || typeof upstream.status !== "number") {
-    sendError(response, 502, "the browser returned no response");
-    return;
-  }
+  const forwarded = forwardHeaders(request.headers as HeaderMap);
+  const resolution = await resolveRequestBrowser(options, response);
+  if (resolution.refused) return;
+  const resolved = resolution.resolved;
+  const cache = usableCache(options, method, request, forwarded, resolved);
+  const key = cache ? cacheKeyFor(method, target.href, resolved?.identity) : "";
+  const cached = await staleForRequest(cache, key, forwarded, response);
+  if (cached.answered) return;
+  const upstream = await sendUpstream(options, method, target, forwarded, body, response, resolved);
+  if (!upstream) return;
+  if (await respondRevalidated(cache, key, cached.stale, upstream, response)) return;
   const payload = upstreamBody(upstream, method === "HEAD");
-  response.writeHead(upstream.status, responseHeaders(upstream.headers, payload.length));
-  response.end(payload);
+  if (cache) await storeInCache(cache, key, target, upstream, payload);
+  await invalidateAfterWrite(options.cache, method, target, upstream.status);
+  respond(response, upstream.status, upstream.headers, payload, cache ? "miss" : undefined);
+}
+
+/** The cache usable for this request, or undefined (non-GET, unconfigured, or not cacheable). */
+function usableCache(
+  options: AuthProxyOptions,
+  method: string,
+  request: IncomingMessage,
+  forwarded: Record<string, string>,
+  resolved: ResolvedBrowser | undefined,
+): HttpResponseCache | undefined {
+  if (method !== "GET" || !options.cache) return undefined;
+  return cacheMayServe(request, forwarded, resolved) ? options.cache : undefined;
+}
+
+/** A fresh hit answers immediately; otherwise the stale entry for a possible 304. */
+async function staleForRequest(
+  cache: HttpResponseCache | undefined,
+  key: string,
+  forwarded: Record<string, string>,
+  response: ServerResponse,
+): Promise<{ answered: boolean; stale: CacheEntry }> {
+  if (!cache) return { answered: false, stale: undefined };
+  if (await respondFresh(cache, key, response)) return { answered: true, stale: undefined };
+  return { answered: false, stale: await staleFor(cache, key, forwarded) };
 }
 
 async function handleRequest(

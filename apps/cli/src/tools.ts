@@ -200,6 +200,7 @@ export async function runTool(client: GraftClient, rest: string[]): Promise<numb
     tabId: trace.tabId ?? value.tabId,
     url: trace.url ?? value.url,
     actionsCompleted: trace.actionsCompleted ?? value.actions_completed,
+    actions: trace.actions,
   }).catch(() => undefined);
   const content = (reply.content as Content[] | undefined) ?? [];
   const isError = reply.isError === true;

@@ -437,6 +437,18 @@ export interface RebuildOverrides extends PnpmProbeDeps {
   write?: (line: string) => void;
 }
 
+/**
+ * A prebuilt npm install has no .git to pull: say how that install updates instead of failing
+ * on git/pnpm preflight. Injected runners (tests) keep their own verdicts.
+ */
+function prebuiltNpmUpdateLine(root: string, gitInjected: boolean): string | undefined {
+  if (gitInjected || existsSync(join(root, ".git"))) return undefined;
+  return (
+    "This Graft was installed as the prebuilt @graft/cli npm package, not a git checkout, " +
+    "so `graft update` cannot pull it. Update with: npm install -g @graft/cli@latest && graft setup --again\n"
+  );
+}
+
 function pullFailureLine(root: string, reason: "dirty" | "pull" | "git"): string {
   if (reason === "dirty") return `Local changes in ${root}; commit or stash them first.\n`;
   if (reason === "pull")
@@ -466,6 +478,11 @@ export function rebuildCheckout(
   overrides: RebuildOverrides = {},
 ): RebuildResult {
   const write = overrides.write ?? ((line: string) => process.stdout.write(line));
+  const npmLine = prebuiltNpmUpdateLine(root, overrides.runGit !== undefined);
+  if (npmLine) {
+    write(npmLine);
+    return { code: 1, crossed: false };
+  }
   const git: GitRunner =
     overrides.runGit ??
     ((args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim());

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import test from "node:test";
 import { join } from "node:path";
 import {
@@ -369,6 +371,19 @@ test("rebuildCheckout reports a crossing only when HEAD actually moved", () => {
     code: 0,
     crossed: false,
   });
+});
+
+test("a prebuilt npm install (no .git) is told the npm update, not git", () => {
+  const root = mkdtempSync(join(tmpdir(), "graft-npm-update-"));
+  try {
+    const lines = [];
+    const result = rebuildCheckout(root, { write: (line) => lines.push(line) });
+    assert.deepEqual(result, { code: 1, crossed: false });
+    assert.match(lines.join("\n"), /npm install -g @graft\/cli@latest/);
+    assert.match(lines.join("\n"), /graft setup --again/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("pullFastForwardOnly refuses a dirty tree without pulling or discarding", () => {

@@ -69,6 +69,43 @@ test("install removes a linked browserkit skill and leaves a real folder alone",
   assert.equal((await lstat(real)).isDirectory(), true);
 });
 
+test("install also links a sibling patches-design skill when the checkout carries one", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "graft-install-patches-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const skillsRoot = join(root, "skills");
+  const skill = join(skillsRoot, "graft");
+  const patchesSkill = join(skillsRoot, "patches-design");
+  await mkdir(skill, { recursive: true });
+  await mkdir(patchesSkill, { recursive: true });
+  await writeFile(join(skill, "SKILL.md"), "---\nname: graft\ndescription: Graft\n---\n");
+  await writeFile(
+    join(patchesSkill, "SKILL.md"),
+    "---\nname: patches-design\ndescription: Patches design\n---\n",
+  );
+  await withHome(root, () => install(skill));
+  assert.equal(
+    (await lstat(join(root, ".agents", "skills", "patches-design"))).isSymbolicLink(),
+    true,
+  );
+  assert.equal(
+    await readFile(join(root, ".agents", "skills", "patches-design", "SKILL.md"), "utf8"),
+    "---\nname: patches-design\ndescription: Patches design\n---\n",
+  );
+  assert.equal(
+    (await lstat(join(root, ".claude", "skills", "patches-design"))).isSymbolicLink(),
+    true,
+  );
+  assert.equal((await lstat(join(root, ".agents", "skills", "graft"))).isSymbolicLink(), true);
+  // No sibling, no error and no dangling expectation: a graft-only folder installs as before.
+  const bare = join(root, "bare", "skills", "graft");
+  await mkdir(bare, { recursive: true });
+  await writeFile(join(bare, "SKILL.md"), "---\nname: graft\ndescription: Graft\n---\n");
+  const bareHome = join(root, "bare-home");
+  await mkdir(bareHome, { recursive: true });
+  await withHome(bareHome, () => install(bare));
+  assert.equal(existsSync(join(bareHome, ".agents", "skills", "patches-design")), false);
+});
+
 test(
   "install puts the graft command on the shell PATH once (POSIX)",
   { skip: process.platform === "win32" },
