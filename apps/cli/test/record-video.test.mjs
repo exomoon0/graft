@@ -70,10 +70,12 @@ test(
       const initial = JSON.parse(readFileSync(join(folder, "events.json"), "utf8"));
       assert.equal(initial.clip.source, "screen");
       assert.ok(initial.note, "an in-progress log says so");
+      assert.deepEqual(initial.events, []);
 
       const stopped = await graft(home, ["record", "stop", "--out", folder], env);
       assert.equal(stopped.code, 0, stopped.stderr);
       assert.match(stopped.stdout, /Stopped/);
+      assert.match(stopped.stdout, /0 action\(s\)/);
       const events = JSON.parse(readFileSync(join(folder, "events.json"), "utf8"));
       assert.equal(events.version, 1);
       assert.equal(events.recorder, "graft");
@@ -82,8 +84,25 @@ test(
       assert.equal(events.clip.width, 1280);
       assert.equal(events.clip.height, 800);
       assert.ok(events.clip.startedAt > 0);
-      assert.ok(events.clip.frames >= 1);
-      assert.ok(Array.isArray(events.events));
+      assert.ok(events.clip.startedAt <= Date.now(), "t=0 is never in the future");
+      assert.equal(
+        events.clip.startedAt,
+        initial.clip.startedAt,
+        "start and stop agree on the clip clock's t=0",
+      );
+      assert.equal(events.clip.frames, 3, "the fake ffmpeg wrote three frames");
+      assert.equal(
+        events.clip.durationMs,
+        Math.round(((events.clip.frames - 1) / events.clip.fps) * 1000),
+        "duration is the frame span at the clip fps",
+      );
+      // No chat trace any more: the action list is honestly empty, and the note says why
+      // without sending the reader to removed commands.
+      assert.deepEqual(events.events, []);
+      assert.match(events.note, /events\[\] is empty/);
+      assert.match(events.note, /clip\.startedAt is t=0/);
+      assert.doesNotMatch(events.note, /graft run/);
+      assert.doesNotMatch(events.note, /use --chat/);
       assert.ok((await readdir(join(folder, "frames"))).some((f) => f.endsWith(".jpg")));
       assert.ok(existsSync(join(folder, "clip.mp4")));
       assert.equal(
@@ -113,7 +132,13 @@ test("graft record start --tabs records the folder and stop finishes it without 
     assert.equal(stopped.code, 0, stopped.stderr);
     const events = JSON.parse(readFileSync(join(folder, "events.json"), "utf8"));
     assert.equal(events.clip.source, "tabs");
-    assert.ok(Array.isArray(events.events));
+    assert.equal(
+      events.clip.startedAt,
+      initial.clip.startedAt,
+      "the recording clip clock does not move at stop",
+    );
+    assert.deepEqual(events.events, []);
+    assert.match(events.note, /events\[\] is empty/);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

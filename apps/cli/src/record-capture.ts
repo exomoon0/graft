@@ -42,7 +42,7 @@ export type RecordState = {
   frames: number;
   /** Set for --tabs: takes are collected at stop through the daemon. */
   tabSession?: string;
-  /** Chat whose trace supplies events.json at stop. */
+  /** Session/chat id whose tab takes stop collects with --tabs. It supplies no action events. */
   chatId?: string;
   /** The ffmpeg input chosen at start (gdigrab `title=…`/`desktop`, avfoundation `N:none`). */
   input?: string;

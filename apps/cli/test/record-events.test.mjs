@@ -155,6 +155,119 @@ test("eventsFromTrace keeps element bounds in page and calibrated window space",
   assert.deepEqual(calibrated[0].window, { x: 150, y: 295 });
 });
 
+test("eventsFromTrace keeps trace order at one timestamp and anchors at/t to the clip clock", () => {
+  const t0 = 10_000;
+  const events = eventsFromTrace(
+    {
+      trace: [
+        {
+          actions: [
+            // Same millisecond, deliberately not alphabetical: fill, press, click.
+            { kind: "fill", tStart: t0 + 500, text: "lamp" },
+            { kind: "press", tStart: t0 + 500, text: "Enter" },
+            { kind: "click", tStart: t0 + 500, point: { x: 1, y: 2 } },
+            { kind: "navigate", tStart: t0 + 100, url: "https://example.com/" },
+            { kind: "click", tStart: t0, point: { x: 0, y: 0 } }, // exactly t=0 is in the clip
+            { kind: "click", tStart: t0 - 1, point: { x: 9, y: 9 } }, // before the first frame
+            { kind: "click", tStart: Number.NaN, point: { x: 9, y: 9 } }, // no usable time
+          ],
+        },
+      ],
+    },
+    t0,
+  );
+  assert.deepEqual(
+    events.map((e) => [e.kind, e.t, e.at]),
+    [
+      ["click", 0, t0],
+      ["navigate", 100, t0 + 100],
+      ["type", 500, t0 + 500],
+      ["press", 500, t0 + 500],
+      ["click", 500, t0 + 500],
+    ],
+  );
+  assert.deepEqual(
+    events.map((e) => e.id),
+    ["e1", "e2", "e3", "e4", "e5"],
+  );
+  assert.ok(events.every((e) => e.t === e.at - t0));
+});
+
+test("eventsFromTrace maps goto/openTab, point-only scroll and tab switches", () => {
+  const t0 = 2_000;
+  const events = eventsFromTrace(
+    {
+      trace: [
+        {
+          actions: [
+            { kind: "goto", tabId: 3, tStart: t0 + 10, url: "https://a.test/" },
+            { kind: "scroll", tabId: 3, tStart: t0 + 20, point: { x: 40, y: 50 } },
+            { kind: "selectTab", tabId: 4, tStart: t0 + 30, text: "Next" },
+          ],
+        },
+      ],
+    },
+    t0,
+  );
+  assert.deepEqual(
+    events.map((e) => e.kind),
+    ["navigate", "scroll", "tab-switch"],
+  );
+  assert.equal(events[0].text, "https://a.test/");
+  assert.deepEqual(events[1].page, { x: 40, y: 50 });
+  assert.deepEqual(events[1].scroll, { x: 0, y: 0 });
+  assert.equal(events[2].tabId, 4);
+  assert.equal(events[2].text, "Next");
+});
+
+test("writeEvents orders and clamps times so the file never holds a backwards clock", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "graft-events-norm-"));
+  try {
+    const path = await writeEvents(folder, {
+      version: 1,
+      recorder: "graft",
+      clock: "clip",
+      clip: {
+        file: "clip.mp4",
+        source: "window",
+        width: 640,
+        height: 480,
+        fps: 30,
+        startedAt: 1000,
+        durationMs: 1000,
+        frames: 31,
+      },
+      events: [
+        { id: "late", kind: "click", t: 300.4, at: 1300.6 },
+        { id: "early", kind: "navigate", t: -50, at: 950 },
+      ],
+      terminal: {
+        version: 1,
+        command: "echo hi",
+        startedAt: 1100,
+        events: [
+          { t: 200, kind: "out", text: "b\n" },
+          { t: -5, kind: "in", text: "echo hi" },
+        ],
+      },
+    });
+    const back = JSON.parse(await readFile(path, "utf8"));
+    assert.deepEqual(
+      back.events.map((e) => [e.id, e.kind, e.t, e.at]),
+      [
+        ["e1", "navigate", 0, 950],
+        ["e2", "click", 300, 1301],
+      ],
+    );
+    assert.deepEqual(
+      back.terminal.events.map((e) => e.t),
+      [0, 200],
+    );
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 test("clipScale records dpr and logical size only when known", () => {
   assert.deepEqual(clipScale({ width: 3840, height: 2160 }, 3), {
     dpr: 3,

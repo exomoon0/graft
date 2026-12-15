@@ -115,11 +115,15 @@ export type TerminalCast = {
 export type RecordingEvents = {
   version: 1;
   recorder: "graft";
-  /** `t` is ms from clip t=0; the clip's frames use the same origin. */
+  /** `t` is ms from the recording clip's t=0 (`clip.startedAt`); frames use the same origin. */
   clock: "clip";
   clip: ClipMeta;
-  /** With --tabs there is one clip per recorded tab; the first is also `clip`. */
+  /** With --tabs there is one clip per recorded tab, each with its own `startedAt`. `clip`
+   * stays the recording clip, so `clip.startedAt` remains the t=0 `t` and terminal times
+   * are measured from; convert a per-tab time as `at - clip.startedAt`. */
   clips?: ClipMeta[];
+  /** Action events on the clip clock. Empty since the embedded agent/chat trace was removed:
+   * `note` says so, and an editor must never invent actions that are not listed here. */
   events: VideoEvent[];
   /** A terminal session recorded beside the tab. The kit draws it as a pane. */
   terminal?: TerminalCast;
@@ -165,6 +169,19 @@ export function tabClips(
   });
 }
 
+/**
+ * The invariant every written log keeps: events ordered by clip time (`t`, then epoch `at`
+ * for ties, preserving trace order within one millisecond), non-negative rounded times, and
+ * sequential ids. Events without finite times are dropped rather than written with NaN.
+ */
+export function normalizeVideoEvents(events: readonly VideoEvent[]): VideoEvent[] {
+  return events
+    .filter((event) => Number.isFinite(event.t) && Number.isFinite(event.at))
+    .map((event) => ({ ...event, t: Math.max(0, Math.round(event.t)), at: Math.round(event.at) }))
+    .sort((a, b) => a.t - b.t || a.at - b.at)
+    .map((event, i) => ({ ...event, id: `e${i + 1}` }));
+}
+
 /** Write events.json atomically so a reader never sees a half-written log. */
 export async function writeEvents(
   folder: string,
@@ -181,7 +198,21 @@ export async function writeEvents(
   const { join } = await import("node:path");
   const target = join(folder, "events.json");
   const temp = join(folder, ".events.json.tmp");
-  await write(temp, JSON.stringify(events, null, 2) + "\n");
+  const terminal = events.terminal
+    ? {
+        ...events.terminal,
+        events: events.terminal.events
+          .filter((event) => Number.isFinite(event.t))
+          .sort((a, b) => a.t - b.t)
+          .map((event) => ({ ...event, t: Math.max(0, Math.round(event.t)) })),
+      }
+    : undefined;
+  const normalized: RecordingEvents = {
+    ...events,
+    events: normalizeVideoEvents(events.events),
+    ...(terminal ? { terminal } : {}),
+  };
+  await write(temp, JSON.stringify(normalized, null, 2) + "\n");
   await rename(temp, target);
   return target;
 }
@@ -323,7 +354,8 @@ export function eventsFromTrace(
   };
   const out: VideoEvent[] = [];
   for (const a of trace.trace.flatMap((step) => step.actions ?? [])) {
-    if (a.failed || a.tStart < t0) continue; // failed or before the first frame is not in the clip
+    // Failed, before the first frame, or without a usable time: not in the clip, never invented.
+    if (a.failed || !Number.isFinite(a.tStart) || a.tStart < t0) continue;
     const common = { at: a.tStart, ...(a.tabId === undefined ? {} : { tabId: a.tabId }) };
     const event =
       a.kind === "film"
@@ -331,7 +363,6 @@ export function eventsFromTrace(
         : oneEvent(a, a.tStart - t0, common, pointOf(a), win, winBox);
     if (event) out.push(event);
   }
-  return out
-    .sort((a, b) => a.t - b.t || a.id.localeCompare(b.id))
-    .map((e, i) => ({ ...e, id: `e${i + 1}` }));
+  // Stable by clip time, then epoch time: actions sharing a millisecond keep trace order.
+  return normalizeVideoEvents(out);
 }
