@@ -51,11 +51,18 @@ if ! command -v node >/dev/null 2>&1; then
     curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
     sudo apt-get install -y nodejs
   else
-    die "Node.js 22 or newer is missing. Install it, then run this again."
+    die "Node.js 22.19.0 or newer is missing. Install it, then run this again."
   fi
 fi
-major=$(node --version | sed 's/^v//' | cut -d. -f1)
-[ "$major" -ge 22 ] || die "Graft needs Node.js 22 or newer (found $(node --version))."
+# The minimum is 22.19.0 (the workspace engines floor), not merely major 22: Node 22.0-22.18
+# must stop here with the reason, not after a clone and a failed build.
+version=$(node --version | sed 's/^v//')
+major=$(printf '%s' "$version" | cut -d. -f1)
+minor=$(printf '%s' "$version" | cut -d. -f2)
+minor=${minor:-0}
+if [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 19 ]; }; then
+  die "Graft needs Node.js 22.19.0 or newer (found $(node --version))."
+fi
 if ! command -v pnpm >/dev/null 2>&1; then
   say "Installing pnpm into $HOME/.local..."
   # npm's global prefix is root-owned when Node came from NodeSource, so install where the user

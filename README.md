@@ -6,7 +6,7 @@ It does not run in a sandbox, a cloud VM or a headless copy. It drives the Chrom
 
 ## What it does
 
-**1. Sites compile into APIs.** The first run explores a site and records the private API its own page calls. Graft compiles that into a typed ability. Later runs replay it at rung 0: no model, milliseconds, $0. When the site shifts, the replay notices and heals the mapping instead of failing. Mapped sites export as OpenAPI or MCP.
+**1. Sites compile into APIs.** The first run explores a site and records the private API its own page calls. Graft compiles that into a typed ability. Later runs replay it at rung 0: no model call for the replay itself. When the site shifts, the replay notices and heals the mapping instead of failing. Mapped sites export as OpenAPI or MCP.
 
 ```sh
 graft map https://shop.example  # record a flow once, build its API
@@ -73,29 +73,34 @@ Failed browser calls say whether a change may have reached the site (`writeStatu
 
 ## Install
 
-| OS                   | One-line install                                                                   |
-| -------------------- | ---------------------------------------------------------------------------------- |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 \| iex`      |
-| macOS / Linux        | `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh \| sh` |
+Requires Node.js 22.19.0 or newer (`node --version`); every installer checks the same minimum.
 
-The installer builds Graft, installs the background service and the `graft` command, then runs `graft setup`, which opens `chrome://extensions` with the extension folder on your clipboard. Chrome requires three clicks, once. That is the whole setup — no API key and no model configuration, because Graft has no embedded agent: your coding agent drives it over the CLI or MCP:
+| Method               | Install                                                                                       |
+| -------------------- | --------------------------------------------------------------------------------------------- |
+| npm (prebuilt)       | `npm install -g @graft/cli`, then `graft setup`                                               |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 \| iex`                 |
+| macOS / Linux        | `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh \| sh`            |
+| From a clone         | `node scripts/setup.mjs`                                                                      |
+
+The npm package is prebuilt — the bundled CLI, daemon, native host and extension, with no clone and no build to run. (That row needs the maintainer publish step described at the end of this section; the tarball commands there work from a built checkout today.) The one-line installers and the clone path build Graft from source instead. Either way the result is the same: the background service and the `graft` command are installed, then `graft setup` opens `chrome://extensions` with the extension folder on your clipboard. Chrome requires three clicks, once. That is the whole setup — no API key and no model configuration, because Graft has no embedded agent: your coding agent drives it over the CLI or MCP:
 
 1. Turn on **Developer mode** (top right).
 2. Click **Load unpacked**.
 3. Paste the folder (Ctrl+V / Cmd+V) and choose it.
 
-No Chrome flags are needed. Re-run the install command to update; your data is kept. Once installed, `graft update` is the one update command: it waits for running work to finish, checks pnpm is reachable, fast-forwards the checkout, rebuilds, restarts the daemon, then runs `graft doctor` (whose verdict is the update's verdict). If the running extension reports an older build it reloads itself on the next heartbeat (about 20 seconds); if it reports no build, update opens `chrome://extensions`, prints the Reload instruction and exits non-zero until the extension is reloaded. `graft setup` ends with a first-run check (one real read in a hidden background tab, skipped with `--no-smoke`) and copy-paste MCP lines for other agents. Chrome shows a _Disable developer mode extensions_ banner for any unpacked extension; dismiss it and leave Developer mode on.
+No Chrome flags are needed. Re-run the install command to update; your data is kept. How an update runs depends on how Graft was installed: for the npm package, `npm install -g @graft/cli@latest && graft setup --again` (`graft update` itself says this when it finds no git checkout). For a clone or one-line install, `graft update` is the one update command: it waits for running work to finish, checks pnpm is reachable, fast-forwards the checkout, rebuilds, restarts the daemon, then runs `graft doctor` (whose verdict is the update's verdict). If the running extension reports an older build it reloads itself on the next heartbeat (about 20 seconds); if it reports no build, update opens `chrome://extensions`, prints the Reload instruction and exits non-zero until the extension is reloaded. `graft setup` ends with a first-run check (one real read in a hidden background tab, skipped with `--no-smoke`) and copy-paste MCP lines for other agents. Chrome shows a _Disable developer mode extensions_ banner for any unpacked extension; dismiss it and leave Developer mode on.
 
 - Data lives in `~/.local/share/graft` (Linux), `~/Library/Application Support/Graft` (macOS) or `%LOCALAPPDATA%\Graft` (Windows).
 - Linux: `sudo loginctl enable-linger "$USER"` keeps the service running while you are logged out (optional).
 - Custom `--user-data-dir`: copy `com.graft.native_host.json` from the default profile into `<user-data-dir>/NativeMessagingHosts/`.
-- From a clone: `node scripts/setup.mjs`. By hand: `pnpm install --ignore-scripts`, `pnpm build`, `node apps/native-host/scripts/install.mjs`, then load `apps/chrome-extension/native-dist`.
+- From a clone: `node scripts/setup.mjs` — that one command installs dependencies, builds, registers the native host and service, installs the command and skill, then walks through the extension. Nothing else is needed by hand.
+- Maintainers, prebuilt tarball: `pnpm build && pnpm pack:npm` stages the `@graft/cli` package in `dist-npm/`; `npm pack ./dist-npm` makes `graft-cli-<version>.tgz` (`npm install -g ./graft-cli-<version>.tgz` installs it). `pnpm smoke:npm` packs, installs into a throwaway prefix and temp home, and verifies the command and setup without touching real services. Publishing is a separate manual step (`npm publish ./dist-npm`); building a tarball never publishes. A tarball staged on Windows also carries the compiled native-host exe; staged elsewhere, Windows setup compiles that one exe with `csc.exe` (shipped with Windows) on first run.
 
 Setup also installs a Graft skill in `~/.agents/skills` and `~/.claude/skills`, so agents on this machine find it from their shell (`graft tools`, `graft tool browser_code '{...}' --session s`). `graft install` sets it up again.
 
 ## Measured
 
-Latest run: 14 Dec 2026, post-Wave-2 build (`2c915946`), graded by the final state of the page, not by asking a model how it went. Full method, failures and caveats in [docs/evals.md](docs/evals.md); model-free benches in [benchmarks/](benchmarks/README.md).
+Latest run: 14 Dec 2026, post-Wave-2 build (`2c915946`), one machine, graded by the final state of the page, not by asking a model how it went. These are single-run figures from that date and build, not guarantees for other machines or sites: the fixture suite ran against local copies of real sites, and the bot-detector rows against public detector pages on a home connection. Full method, failures and caveats in [docs/evals.md](docs/evals.md); model-free benches in [benchmarks/](benchmarks/README.md).
 
 | Suite                                             | Result                                                                                                              |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -104,7 +109,7 @@ Latest run: 14 Dec 2026, post-Wave-2 build (`2c915946`), graded by the final sta
 | Site API vs clicking through pages (5 tasks)      | API path **0.4–2.5 s, 0 tokens**; agent clicking through pages **6.8–56.3 s**                                       |
 | Idle watchers (5 watchers armed for 10 minutes)   | **0 model tokens**; daemon 322 MB RSS at the reading (+45 MB supervisor; varies with GC)                            |
 
-Where a measurement could not be made, [docs/evals.md](docs/evals.md) says so instead of estimating — for this run: the BotD demo host did not resolve from either machine, and two of the five API-vs-page tasks returned different answers because the listing rotated between runs, not because either path failed to extract.
+Where a measurement could not be made, [docs/evals.md](docs/evals.md) says so instead of estimating — for this run: the BotD demo host did not resolve from either machine, and two of the five API-vs-page tasks returned different answers because the listing rotated between runs, not because either path failed to extract. Counting the retry of the four interrupted fixture tasks, the decided result was 19 pass / 6 fail of 25 (the table above reports the first pass with harness errors excluded); the Pixelscan pass is the later visible-state re-reading documented in the evals page; and the memory readings move with garbage collection (the daemon reading grew from 293 MB when the watchers were created).
 
 ## How it works
 

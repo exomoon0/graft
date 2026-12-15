@@ -10,6 +10,10 @@
 //   node scripts/setup.mjs --again      repeat only the pieces that are missing or broken
 //   node scripts/setup.mjs --extension  guided extension step only (used by `graft setup`)
 //   node scripts/setup.mjs --yes        non-interactive: short wait, no first-run tab (CI)
+//
+// From an installed prebuilt package (@graft/cli from npm) there is no pnpm-workspace.yaml at
+// this root: the build step is already done inside the package, so setup skips straight to
+// the native host, the service, the command and the extension. From a clone it builds first.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -19,6 +23,7 @@ import {
   nativeDist,
   stableFolder,
 } from "../apps/native-host/scripts/extension-folder.mjs";
+import { meetsMinimumNodeVersion, nodeTooOldMessage } from "./node-version.mjs";
 import { pnpmMissingMessage, resolvePnpm, runCommand } from "./setup-process.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -33,6 +38,14 @@ const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
 const linux = process.platform === "linux";
 const pasteKey = mac ? "Cmd+V" : "Ctrl+V";
+// The prebuilt npm package ships built files and no pnpm-workspace.yaml; a clone has both.
+// That one file is the discriminator, so the same setup works from either install.
+const prebuilt = !existsSync(join(root, "pnpm-workspace.yaml"));
+
+if (!meetsMinimumNodeVersion(process.version)) {
+  say(nodeTooOldMessage(process.version));
+  process.exit(1);
+}
 
 if (!windows && !mac && !linux) {
   say(`Graft does not support ${process.platform} yet.`);
@@ -48,7 +61,16 @@ const built = () =>
   existsSync(join(nativeDist, "manifest.json"));
 
 if (!extensionOnly) {
-  if (!again || !built()) {
+  if (prebuilt && !built()) {
+    say(
+      "This prebuilt Graft package is missing its built files. Reinstall it with " +
+        "`npm install -g @graft/cli@latest`, then run `graft setup` again.",
+    );
+    process.exit(1);
+  }
+  if (prebuilt) {
+    say("1/4 Prebuilt Graft is already in place (no build needed).");
+  } else if (!again || !built()) {
     // Resolve pnpm before building anything: a bare PATH (non-login shell) must fail here with a
     // named cause, not as a spawn ENOENT after earlier steps have run.
     const pnpm = resolvePnpm();
@@ -73,7 +95,10 @@ if (!extensionOnly) {
 
 say(extensionOnly ? "Loading the Graft extension" : "4/4 The extension");
 if (!existsSync(cli)) {
-  say("Graft is not built in this folder. Run the one-line installer first, then `graft setup`.");
+  say(
+    "Graft is not built in this folder. Run `node scripts/setup.mjs` from a clone, or reinstall " +
+      "the prebuilt package (`npm install -g @graft/cli@latest`), then run `graft setup`.",
+  );
   process.exit(1);
 }
 // The new build always replaces the files Chrome loads, before anything else: an update with
@@ -106,6 +131,14 @@ say(
 process.exit(1);
 
 function installWindowsHost() {
+  // A package staged on another OS cannot carry the compiled host, so a prebuilt install
+  // compiles just that one executable here (csc.exe ships with the .NET Framework on Windows);
+  // a clone already built it in step 1.
+  const hostExe = join(root, "apps", "native-host", "dist", "graft-native-host.exe");
+  if (!existsSync(hostExe)) {
+    say("   Building the Windows native host…");
+    run(process.execPath, [join("apps", "native-host", "build.mjs")]);
+  }
   const installed = (() => {
     try {
       execFileSync(

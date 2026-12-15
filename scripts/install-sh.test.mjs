@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +35,9 @@ function sandbox(options = {}) {
   const env = {
     ...process.env,
     HOME: home,
-    PATH: `${bin}:/usr/bin:/bin`,
+    // Hermetic PATH: only the fakes and the coreutils install.sh calls. A system /usr/bin/pnpm
+    // (present on some machines) must not make the "pnpm is missing" path untestable.
+    PATH: bin,
     GRAFT_DIR: checkout,
     SANDBOX: root,
   };
@@ -52,10 +55,14 @@ function sandbox(options = {}) {
 }
 
 function writeFakes(bin) {
+  for (const tool of ["sed", "cut", "uname", "mkdir", "dirname", "chmod"]) {
+    const source = [`/usr/bin/${tool}`, `/bin/${tool}`].find((candidate) => existsSync(candidate));
+    if (source) symlinkSync(source, join(bin, tool));
+  }
   writeScript(
     bin,
     "node",
-    'if [ "$1" = "--version" ]; then echo v22.0.0; exit 0; fi\nprintf ran > "$SANDBOX/setup-ran"\nexit 0\n',
+    'if [ "$1" = "--version" ]; then echo "${FAKE_NODE_VERSION:-v22.19.0}"; exit 0; fi\nprintf ran > "$SANDBOX/setup-ran"\nexit 0\n',
   );
   writeScript(bin, "git", 'printf "%s\\n" "$*" >> "$SANDBOX/git-args"\nexit 0\n');
   writeScript(bin, "npm", npmScript());
@@ -124,6 +131,25 @@ test(
       assert.equal(existsSync(join(box.root, "setup-ran")), true);
     } finally {
       box.cleanup();
+    }
+  },
+);
+
+test(
+  "Node below 22.19.0 stops before pnpm or setup, naming the minimum",
+  { skip: skipOnWindows },
+  () => {
+    for (const version of ["v22.18.9", "v21.9.0"]) {
+      const box = sandbox({ env: { FAKE_NODE_VERSION: version } });
+      try {
+        const result = install(box.env);
+        assert.notEqual(result.status, 0, version);
+        assert.match(result.stderr, /22\.19\.0 or newer/);
+        assert.equal(existsSync(join(box.root, "setup-ran")), false, version);
+        assert.equal(existsSync(join(box.root, "npm-args")), false, version);
+      } finally {
+        box.cleanup();
+      }
     }
   },
 );

@@ -44,7 +44,7 @@ $expectedPublicKey = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA89DgbMVu50oH2A
 if (-not (Test-Path -LiteralPath $nativeOutput -PathType Leaf) -or
     -not (Test-Path -LiteralPath $daemonEntry -PathType Leaf) -or
     ($extensionManifest -and -not (Test-Path -LiteralPath $extensionManifest -PathType Leaf))) {
-    throw 'Build Graft first with pnpm build.'
+    throw 'Graft is not built here. From a clone run pnpm build first; from the prebuilt npm package reinstall with npm install -g @graft/cli@latest.'
 }
 if ($extensionManifest) {
     $manifest = Get-Content -LiteralPath $extensionManifest -Raw | ConvertFrom-Json

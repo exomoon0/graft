@@ -19,6 +19,8 @@
     "test:claws": "node --test --test-timeout=60000 \"browser/packages/engine/test/claws-contract/*.test.mjs\"",
     "test:artifact-gate": "node scripts/evals/artifact-gate.mjs && node scripts/store/store-lock.mjs",
     "package:cws": "node scripts/store/package-cws.mjs",
+    "pack:npm": "node scripts/pack-npm.mjs",
+    "smoke:npm": "node scripts/clean-install-smoke.mjs",
     "stress:dry-run": "node scripts/stress/run-scenarios.mjs --dry-run",
     "check": "pnpm build && pnpm --dir browser run check && pnpm format:check && pnpm lint && pnpm agent-text:check && pnpm typecheck && pnpm test && pnpm test:artifact-gate",
     "agent-text": "node browser/scripts/build-agent-text.mjs",
