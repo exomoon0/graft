@@ -49,11 +49,43 @@ export function attachNativeExecutor(
     if (handleCompanionMessage(socket, candidate)) return;
     if (browserControl.handleHealthReply(candidate)) return;
     if (handlePopupApprovalsRequest(socket, candidate)) return;
+    // An extension from before the slim-down still sends removed core.* messages (its first
+    // core.attention.watch lands before any heartbeat). Closing 1008 here would kill the link
+    // before the reload flow could ever fire, stranding the old extension on a manual Reload
+    // click in chrome://extensions. Answer in the heartbeat-ack shape with reload:true instead:
+    // the old extension reloads itself and reconnects as the current build. Anything that is
+    // not a legacy core.* message keeps the hard close below.
+    const legacyReload = legacyCoreReloadReply(candidate, executor);
+    if (legacyReload) {
+      socket.send(JSON.stringify(legacyReload));
+      return;
+    }
     // Page grants authenticate older UI pages independently of browser inventory. In the slim
     // extension nothing asks for one; a chat scope is always refused (there are no chats).
     const request = PageGrantIssueRequestSchema.safeParse(candidate);
     if (!request.success) return socket.close(1008, "Unsupported executor message");
     void issuePageGrant(socket, request.data, executor, endpoint, grants);
+  });
+}
+
+/**
+ * The reload reply for a legacy `core.*` executor message (removed in the slim-down, still sent
+ * by an older loaded extension), or null when `candidate` is not one. The reply rides the
+ * heartbeat-ack shape the extension's self-reload already listens for; it carries no build, so
+ * a strict older ack parser sees only the reload it already knows.
+ */
+export function legacyCoreReloadReply(
+  candidate: unknown,
+  executor: GrantContext,
+): ReturnType<typeof BrowserExecutorHeartbeatReplySchema.parse> | null {
+  if (typeof candidate !== "object" || candidate === null) return null;
+  const kind = (candidate as { kind?: unknown }).kind;
+  if (typeof kind !== "string" || !kind.startsWith("core.")) return null;
+  return BrowserExecutorHeartbeatReplySchema.parse({
+    kind: "browser.executor.heartbeat.ack",
+    clientInstanceId: executor.clientInstanceId,
+    browserRunId: executor.browserRunId,
+    reload: true,
   });
 }
 

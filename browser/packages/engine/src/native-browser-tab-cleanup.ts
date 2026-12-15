@@ -21,6 +21,7 @@ import {
   setTabOwnership,
   type ClosedTabReason,
 } from "./native-browser-tab-ownership.js";
+import { chatRunActive, releaseStaleOwner } from "./native-browser-session.js";
 
 type Tracked = {
   touched: number;
@@ -196,6 +197,26 @@ export function isAgentTab(tabId: number): boolean {
   return tracked.has(tabId);
 }
 
+/** How long an owner with no cell in flight keeps its claim before another session may reclaim it. */
+export const OWNER_STALE_MS = 5 * 60_000;
+
+/**
+ * Whether another session may take over this tab: its owner chat has no cell in flight and
+ * nobody touched the tab within the stale window. A stopped worker's pooled tabs are exactly
+ * this; a live chat's tab never is.
+ */
+export function foreignTabReclaimable(tabId: number, owner: string): boolean {
+  if (chatRunActive(owner)) return false;
+  const entry = tracked.get(tabId) ?? tracked.get(followReplacement(tabId));
+  return entry !== undefined && Date.now() - entry.touched > OWNER_STALE_MS;
+}
+
+/** Releases a reclaimable foreign tab's stale claim; true when the claim was dropped. */
+export function reclaimForeignTab(tabId: number, owner: string): boolean {
+  if (!foreignTabReclaimable(tabId, owner)) return false;
+  return releaseStaleOwner(tabId);
+}
+
 /** A tab the agent did not open: it may read and drive it, but closeTab only lets it go. */
 export function borrowAgentTab(tabId: number): void {
   if (!tracked.has(tabId)) setTabOwnership(tabId, "borrowed");
@@ -249,12 +270,15 @@ export async function closeChatTab(
   }
   const owner = tabOwnerChat(tabId) ?? tracked.get(tabId)?.chatId;
   if (!options.anyChat && owner !== undefined && owner !== chatId) {
-    // Another chat's tab: this chat only borrowed it. Leave it, and its owner's hold, untouched.
-    return {
-      closed: 0,
-      detached: true,
-      note: `tab ${tabId} belongs to another chat, so browser.closeTab let it go and left it open`,
-    };
+    // Another chat's tab: this chat only borrowed it. Leave it, and its owner's hold, untouched —
+    // unless the owner is gone (no cell in flight, tab untouched past the stale window), in
+    // which case the orphaned claim is released and the tab closes like any owned tab.
+    if (!reclaimForeignTab(tabId, owner))
+      return {
+        closed: 0,
+        detached: true,
+        note: `tab ${tabId} belongs to another chat, so browser.closeTab let it go and left it open`,
+      };
   }
   const agentTab = isOwnedTab(tabId, options.anyChat ? owner : chatId) || agentOpenedTab(tabId);
   if (!agentTab) {

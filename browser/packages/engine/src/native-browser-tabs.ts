@@ -14,6 +14,7 @@ import {
   ensureAgentTabsRestored,
   borrowAgentTab,
   mineTabIds,
+  reclaimForeignTab,
 } from "./native-browser-tab-cleanup.js";
 import { drivablePage, sameTarget } from "./native-browser-common.js";
 import { controlOf } from "./native-browser-control.js";
@@ -100,10 +101,14 @@ export function assertNotForeignTab(tabId: number, chatId: string): void {
     holder !== chatId &&
     tabOwnerChat(tabId) === holder &&
     !tabSharedWith(tabId, chatId)
-  )
+  ) {
+    // An orphaned claim (the owning session died between calls: no cell in flight, tab long
+    // untouched) is released, not honoured — the tab is reclaimable like a finished session's.
+    if (reclaimForeignTab(tabId, holder)) return;
     throw new Error(
       "CLAIM_CONFLICT: that tab belongs to another active session; open your own instead: browser.openTab(url, {newTab: true}). For a different account: graft browsers launch <name>, then --browser <name>.",
     );
+  }
 }
 
 // Attach is the explicit opt-in sharing primitive: it gives this chat that same tab (no

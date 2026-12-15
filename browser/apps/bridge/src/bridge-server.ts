@@ -1,9 +1,9 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { dnsAnswers } from "./dns-answers.js";
 import { createHostHandler } from "@browserkit/tools/host";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { dataDirectory, statePath, type BridgeState } from "./paths.js";
 import { BrowserLevelSession, answerBrowserLevel } from "./browser-level.js";
 import { CdpServer } from "@browserkit/cdp";
@@ -29,6 +29,9 @@ import { isWorkspaceRequest, validateUploadFiles, workspaceCall } from "./worksp
 import { watchClientPid, type LivenessOptions } from "./client-liveness.js";
 import { deadlineResult, rememberSteps } from "./cell-deadline.js";
 import { cellsOfClient } from "./client-gone.js";
+import { ClientSessions, parse, send, sessionId, tabIdOf } from "./client-sessions.js";
+
+export { sessionId } from "./client-sessions.js";
 import { sessionCloseCode, sessionOpenCode } from "./session-code.js";
 
 // The bridge sits between the browser (extension executors) and agents (CLI and MCP clients).
@@ -75,6 +78,7 @@ export class Bridge {
   private readonly sessionTargets = new Map<string, Map<string, Target>>();
   /** One FIFO per session: a session's own cells run in the order it sent them. */
   private readonly sessionQueues = new Map<string, Promise<unknown>>();
+  private readonly clientSessions = new ClientSessions();
   private readonly sessionQueued = new Map<string, number>();
   private restoredSessions = false;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -195,8 +199,23 @@ export class Bridge {
       if (cell) send(cell.executor.socket, { kind: "browser.code.cancel", cellId, reset: true });
       this.end(cellId, { error: CLIENT_GONE });
     }
-    for (const session of new Set(gone.map((cell) => cell.session)))
-      void this.sessionCleanup(session).catch(() => undefined);
+    const sessions = this.clientSessions.ended(
+      socket,
+      gone.map((cell) => cell.session),
+    );
+    // Only the one-shot pooled-transport session releases here: a user session's jobs and live
+    // watchers outlive their cells and must keep their tabs attached past a client's exit.
+    for (const session of sessions)
+      if (session === sessionId("site-to-api")) this.releaseSession(session);
+  }
+
+  /** Drops a departed session's tab claims without closing its tabs (see client-sessions.ts). */
+  private releaseSession(session: string): void {
+    // No reset: a reset release wipes the session's realm (its variables and tab cache), which
+    // a later client of the same named session still needs. Claims drop either way; the
+    // in-flight cancel above already resets realms a dead cell was running in.
+    for (const executor of this.executors.values())
+      send(executor.socket, { kind: "browser.release", chatId: session });
   }
 
   /** Closes everything a session opened; the name stays for a later reopen. */
@@ -251,6 +270,7 @@ export class Bridge {
         error: "BROWSER_OFFLINE: open Chrome with browserkit installed (see `browserkit setup`).",
       };
     const session = sessionId(String(request.session ?? "default"));
+    this.clientSessions.note(owner, session);
     const timeoutMs = Math.min(Math.max(Number(request.timeoutMs ?? 60000), 1000), 600000);
     const cellId = randomUUID();
     await this.restoreSessions();
@@ -746,33 +766,6 @@ const hostHandler = createHostHandler({
     return undefined;
   },
 });
-
-function tabIdOf(tab: Json): number {
-  return Number((tab.target as Json | undefined)?.tabId);
-}
-
-/** Session names map to stable UUIDs: the extension keys REPL realms and tab ownership by them. */
-export function sessionId(name: string): string {
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(name))
-    return name;
-  const hex = createHash("sha256")
-    .update("session:" + name)
-    .digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
-function parse(raw: RawData): Json | undefined {
-  try {
-    const value = JSON.parse(String(raw)) as unknown;
-    return typeof value === "object" && value !== null ? (value as Json) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function send(socket: WebSocket, message: unknown): void {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-}
 
 /** Starts the bridge on a free local port and publishes its port and token. */
 export async function startBridge(

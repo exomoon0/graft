@@ -103,6 +103,62 @@ export function endBrowserRun(chatId: string): void {
 export function browserRun(chatId: string, started: boolean): void {
   if (started) beginBrowserRun(chatId);
   else endBrowserRun(chatId);
+  notifyRunChange();
+}
+
+/** Chats with a browser-code cell in flight right now (the tab-group title's "active"). */
+export function activeRunChats(): Set<string> {
+  return new Set([...runs].filter(([, count]) => count > 0).map(([chatId]) => chatId));
+}
+
+/** Whether this chat has a cell in flight: its tab claims are live, never stale. */
+export function chatRunActive(chatId: string): boolean {
+  return (runs.get(chatId) ?? 0) > 0;
+}
+
+const runListeners = new Set<() => void>();
+/** Runs when a cell starts or ends, or a cell starts/stops waiting on the user. */
+export function onBrowserRunChange(listener: () => void): void {
+  runListeners.add(listener);
+}
+function notifyRunChange(): void {
+  for (const listener of runListeners) {
+    try {
+      listener();
+    } catch {
+      // A listener (the tab-group title) must never break the run lifecycle.
+    }
+  }
+}
+
+/** Chats whose cell is paused waiting on the user (an approval or a hand-off). */
+const waitingChatsSet = new Set<string>();
+export function noteWaitingForUser(chatId: string, waiting: boolean): void {
+  if (waiting) waitingChatsSet.add(chatId);
+  else waitingChatsSet.delete(chatId);
+  notifyRunChange();
+}
+export function waitingChats(): Set<string> {
+  return new Set(waitingChatsSet);
+}
+
+/**
+ * Drops a stale holder's claim on one tab (its chat has no cell in flight and the tab sat
+ * untouched past the caller's TTL): the debugger detaches and ownership clears, so another
+ * session can drive or close the tab instead of finding it locked forever. True when a
+ * claim was actually held.
+ */
+export function releaseStaleOwner(tabId: number): boolean {
+  const id = followReplacement(tabId);
+  const hadOwner = owners.has(id) || owners.has(tabId);
+  const hadAttachment = attachments.has(id) || attachments.has(tabId);
+  if (!hadOwner && !hadAttachment) return false;
+  void detach(id);
+  if (id !== tabId) void detach(tabId);
+  owners.delete(id);
+  owners.delete(tabId);
+  persistBrowserOwners(owners);
+  return true;
 }
 
 function armIdle(tabId: number, entry: Attachment): void {

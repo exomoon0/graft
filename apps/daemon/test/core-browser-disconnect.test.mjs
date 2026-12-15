@@ -46,23 +46,31 @@ test("closing the client mid-cell aborts the cell and tidies the session's tabs"
   ws.readyState = WebSocket.CLOSED;
   ws.emit("close");
   assert.equal(cell.signal.aborted, true, "the in-flight cell is aborted at once");
-  const release = browser.calls.find((call) => call.raw.release);
+  // The in-flight abandon keeps its reset release (its realm goes with the dead cell); the
+  // last-client release that fires with it carries no reset.
+  const release = browser.calls.find((call) => call.raw.release && call.raw.reset === true);
   assert.deepEqual(release.raw, { release: true, reset: true, tidy: true });
   assert.equal(release.chatId, cell.chatId);
   await new Promise((done) => setTimeout(done, 0));
   assert.equal(ws.sent.length, 0, "nothing is sent to a closed socket");
 });
 
-test("a finished cell leaves nothing to clean up when the client later closes", async () => {
+test("a finished cell's session still releases when its last client later closes", async () => {
+  // The claims outlive the cell: a worker stopped between calls has nothing in flight to
+  // abandon, so the socket close is the only release signal. Leaving it undone strands the
+  // session's tabs locked for every later session.
   const ws = socket();
   const browser = fakeBrowser();
   browser.execute = (chatId, id, raw, signal) => {
     browser.calls.push({ chatId, raw, signal });
     return Promise.resolve(JSON.stringify({ value: 2 }));
   };
-  handleBrowserRun(ws, run(), browser, "/tmp");
+  handleBrowserRun(ws, { ...run(), session: "site-to-api" }, browser, "/tmp");
   await new Promise((done) => setTimeout(done, 10));
   assert.equal(ws.sent[0].value, 2);
   ws.emit("close");
-  assert.equal(browser.calls.filter((call) => call.raw.release).length, 0);
+  const releases = browser.calls.filter((call) => call.raw.release);
+  assert.equal(releases.length, 1);
+  // No reset: a later client rebinds this session with its realm intact.
+  assert.deepEqual(releases[0].raw, { release: true, tidy: true });
 });
