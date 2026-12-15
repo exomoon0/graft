@@ -155,18 +155,44 @@ function compileNextLine(site: string, firstRead: string | undefined): string {
     : `catalog_search {"query":"${site}"} (then run it from browser_code as site.run(name, inputs))`;
 }
 
-/** `python3 -m py_compile` over the written file, when python3 is on PATH (or --verify demands it). */
-export function verifyPythonFile(file: string, required: boolean): void {
-  const result = spawnSync("python3", ["-m", "py_compile", file], { encoding: "utf8" });
-  if ((result.error as { code?: string } | undefined)?.code === "ENOENT") {
+export interface PyCompileResult {
+  status: number | null;
+  error?: { code?: string };
+  stderr?: string;
+  stdout?: string;
+}
+
+export type PyCompileSpawn = (command: string, args: string[]) => PyCompileResult;
+
+const defaultPySpawn: PyCompileSpawn = (command, args) =>
+  spawnSync(command, args, { encoding: "utf8" }) as PyCompileResult;
+
+/**
+ * `python3 -m py_compile` over the written file, when python3 is on PATH (or --verify demands
+ * it). Returns "ok" when the check ran and passed, "skipped" when python3 is absent and the
+ * check was not required; a missing python3 with `required` (i.e. --verify) is an error, as
+ * is any non-zero compile.
+ */
+export function verifyPythonFile(
+  file: string,
+  required: boolean,
+  spawnImpl: PyCompileSpawn = defaultPySpawn,
+): "ok" | "skipped" {
+  const result = spawnImpl("python3", ["-m", "py_compile", file]);
+  if (result.error?.code === "ENOENT") {
     if (required)
       throw new Error("--verify needs python3 on PATH to check the generated Python client");
-    return;
+    return "skipped";
   }
+  if (result.error)
+    throw new Error(
+      `generated Python does not compile (${file}):\n${result.error.code ?? "python3 failed to run"}`,
+    );
   if (result.status !== 0)
     throw new Error(
       `generated Python does not compile (${file}):\n${result.stderr || result.stdout || "py_compile failed"}`,
     );
+  return "ok";
 }
 
 async function writePythonCompileChecked(
@@ -178,8 +204,15 @@ async function writePythonCompileChecked(
 ): Promise<number> {
   const code = await writePythonCompile(model, site, dir, base);
   // Automatic whenever python3 is on PATH (invalid Python never ships silently); --verify
-  // additionally fails when python3 is missing instead of skipping the check.
-  verifyPythonFile(join(dir, `${base}.py`), verify);
+  // additionally fails when python3 is missing instead of skipping the check. The outcome is
+  // reported on stderr either way, so a skipped check is never silent.
+  const file = join(dir, `${base}.py`);
+  const outcome = verifyPythonFile(file, verify);
+  process.stderr.write(
+    outcome === "ok"
+      ? `Python compile check passed (${file}).\n`
+      : "Python compile check skipped (no python3 on PATH).\n",
+  );
   return code;
 }
 
@@ -227,6 +260,8 @@ async function compileCommand(args: Args, map: Command | undefined): Promise<num
   const input = args.positional[0];
   if (!input) throw new Error("Usage: graft compile <url|site> [--lang ts|py] [--out src/gen]");
   const lang = compileLang(args);
+  if (lang !== "py" && has(args, "verify"))
+    throw new Error("--verify only applies to --lang py (it runs python3 -m py_compile)");
   const site = siteName(input);
   const loaded = await loadCompileModel(args, map, input, site);
   if (typeof loaded === "number") return loaded;

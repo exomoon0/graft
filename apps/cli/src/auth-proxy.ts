@@ -1,6 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { requestToken } from "./mcp-tokens.js";
+import {
+  cacheKeyFor,
+  cacheableResponse,
+  etagOf,
+  originOf,
+  type HttpResponseCache,
+} from "./http-cache.js";
 
 // `graft auth-proxy`: a localhost HTTP proxy whose upstream is the user's already-connected
 // Chrome (through browser.fetch in the extension), so local scripts and generated SDKs can call
@@ -74,6 +81,8 @@ export interface AuthProxyOptions {
   send: ProxySender;
   authorize: (token: string) => Promise<boolean>;
   maxBodyBytes?: number;
+  /** Opt-in ordinary HTTP cache for GETs (see http-cache.ts); off when absent. */
+  cache?: HttpResponseCache;
 }
 
 export interface AuthProxyServer {
@@ -350,6 +359,134 @@ async function readRequestBody(
   }
 }
 
+function respond(
+  response: ServerResponse,
+  status: number,
+  headers: Record<string, string | string[]> | undefined,
+  payload: Buffer,
+  cacheState?: string,
+): void {
+  const safe = responseHeaders(headers, payload.length);
+  if (cacheState) safe["x-graft-cache"] = cacheState;
+  response.writeHead(status, safe);
+  response.end(payload);
+}
+
+/** A cache that throws (disk full, corrupt file) must never break the proxy: reads miss. */
+async function cacheGet(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    return await run();
+  } catch {
+    return undefined;
+  }
+}
+
+type CacheEntry = Awaited<ReturnType<HttpResponseCache["getStale"]>>;
+
+/** Answers from a fresh cache entry; returns true when it did (the caller is done). */
+async function respondFresh(
+  cache: HttpResponseCache,
+  key: string,
+  response: ServerResponse,
+): Promise<boolean> {
+  const fresh = (await cacheGet(() => cache.getFresh(key))) as CacheEntry;
+  if (!fresh) return false;
+  respond(response, fresh.status, fresh.headers, Buffer.from(fresh.bodyBase64, "base64"), "hit");
+  return true;
+}
+
+/** The stale entry for a conditional request, with If-None-Match armed on the forwarded headers. */
+async function staleFor(
+  cache: HttpResponseCache,
+  key: string,
+  forwarded: Record<string, string>,
+): Promise<CacheEntry> {
+  const stale = (await cacheGet(() => cache.getStale(key))) as CacheEntry;
+  if (stale?.etag && !forwarded["if-none-match"]) forwarded["if-none-match"] = stale.etag;
+  return stale;
+}
+
+/** A stale entry revalidated by a 304: serve the cached body afresh. True when it answered. */
+async function respondRevalidated(
+  cache: HttpResponseCache,
+  key: string,
+  stale: CacheEntry,
+  upstream: ProxyUpstreamResponse,
+  response: ServerResponse,
+): Promise<boolean> {
+  if (!stale || upstream.status !== 304) return false;
+  await cacheGet(() => cache.refresh(key, upstream.headers));
+  respond(
+    response,
+    stale.status,
+    stale.headers,
+    Buffer.from(stale.bodyBase64, "base64"),
+    "revalidated",
+  );
+  return true;
+}
+
+async function storeInCache(
+  cache: HttpResponseCache,
+  key: string,
+  target: URL,
+  upstream: ProxyUpstreamResponse,
+  payload: Buffer,
+): Promise<void> {
+  if (!cacheableResponse(upstream.status, upstream.headers)) return;
+  const etag = etagOf(upstream.headers);
+  await cacheGet(() =>
+    cache.set({
+      key,
+      url: target.href,
+      host: target.hostname,
+      status: upstream.status,
+      headers: upstream.headers ?? {},
+      bodyBase64: payload.toString("base64"),
+      ...(etag ? { etag } : {}),
+    }),
+  );
+}
+
+/** A successful write invalidates the target origin's cached reads (conservative, ordinary). */
+async function invalidateAfterWrite(
+  cache: HttpResponseCache | undefined,
+  method: string,
+  target: URL,
+  status: number,
+): Promise<void> {
+  if (!cache || READ_METHODS.has(method) || status < 200 || status >= 400) return;
+  await cacheGet(() => cache.invalidateOrigin(originOf(target.href)));
+}
+
+/** Sends one request upstream; answers 502 itself (and returns undefined) on any failure. */
+async function sendUpstream(
+  options: AuthProxyOptions,
+  method: string,
+  target: URL,
+  forwarded: Record<string, string>,
+  body: Buffer,
+  response: ServerResponse,
+): Promise<ProxyUpstreamResponse | undefined> {
+  let upstream: ProxyUpstreamResponse;
+  try {
+    upstream = await options.send({
+      method,
+      url: target.href,
+      headers: forwarded,
+      ...(body.length && !READ_METHODS.has(method) ? { body: body.toString("utf8") } : {}),
+    });
+  } catch (error) {
+    sendError(response, 502, error instanceof Error ? error.message : "upstream request failed");
+    return undefined;
+  }
+  if (!upstream || typeof upstream.status !== "number") {
+    sendError(response, 502, "the browser returned no response");
+    return undefined;
+  }
+  return upstream;
+}
+
 async function sendAndRespond(
   request: IncomingMessage,
   response: ServerResponse,
@@ -358,25 +495,21 @@ async function sendAndRespond(
   target: URL,
   body: Buffer,
 ): Promise<void> {
-  let upstream: ProxyUpstreamResponse;
-  try {
-    upstream = await options.send({
-      method,
-      url: target.href,
-      headers: forwardHeaders(request.headers as HeaderMap),
-      ...(body.length && !READ_METHODS.has(method) ? { body: body.toString("utf8") } : {}),
-    });
-  } catch (error) {
-    sendError(response, 502, error instanceof Error ? error.message : "upstream request failed");
-    return;
+  const cache = method === "GET" ? options.cache : undefined;
+  const key = cacheKeyFor(method, target.href);
+  const forwarded = forwardHeaders(request.headers as HeaderMap);
+  let stale: CacheEntry;
+  if (cache) {
+    if (await respondFresh(cache, key, response)) return;
+    stale = await staleFor(cache, key, forwarded);
   }
-  if (!upstream || typeof upstream.status !== "number") {
-    sendError(response, 502, "the browser returned no response");
-    return;
-  }
+  const upstream = await sendUpstream(options, method, target, forwarded, body, response);
+  if (!upstream) return;
+  if (cache && stale && (await respondRevalidated(cache, key, stale, upstream, response))) return;
   const payload = upstreamBody(upstream, method === "HEAD");
-  response.writeHead(upstream.status, responseHeaders(upstream.headers, payload.length));
-  response.end(payload);
+  if (cache) await storeInCache(cache, key, target, upstream, payload);
+  await invalidateAfterWrite(options.cache, method, target, upstream.status);
+  respond(response, upstream.status, upstream.headers, payload, cache ? "miss" : undefined);
 }
 
 async function handleRequest(

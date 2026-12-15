@@ -188,16 +188,28 @@ function streamParams(args: Args): Record<string, unknown> {
   return params;
 }
 
+function checkStreamFlags(
+  operation: string | undefined,
+  wsPattern: string | undefined,
+  dedupe: boolean,
+): void {
+  if (operation && wsPattern) throw new Error("Give only one of --op or --ws");
+  if (dedupe && wsPattern)
+    throw new Error("--dedupe only applies to --op polling; --ws frames are already sequenced");
+  if (!operation && !wsPattern)
+    throw new Error("Give --op <operation> or --ws <pattern> (see graft stream --help)");
+}
+
 function checkStreamChoice(
   help: boolean,
   site: string,
   operation: string | undefined,
   wsPattern: string | undefined,
+  dedupe = false,
 ): void {
-  if (!help && !site) throw new Error(STREAM_HELP);
-  if (!help && operation && wsPattern) throw new Error("Give only one of --op or --ws");
-  if (!help && !operation && !wsPattern)
-    throw new Error("Give --op <operation> or --ws <pattern> (see graft stream --help)");
+  if (help) return;
+  if (!site) throw new Error(STREAM_HELP);
+  checkStreamFlags(operation, wsPattern, dedupe);
 }
 
 /** Parses the flags; usage problems throw the help text or a one-line reason (exit 2). */
@@ -206,7 +218,7 @@ export function parseStreamArgs(args: Args): StreamOptions {
   const site = args.positional[0] ?? "";
   const operation = valuedFlag(args, "op");
   const wsPattern = valuedFlag(args, "ws");
-  checkStreamChoice(help, site, operation, wsPattern);
+  checkStreamChoice(help, site, operation, wsPattern, has(args, "dedupe"));
   const options: StreamOptions = {
     site: siteHost(site),
     params: streamParams(args),

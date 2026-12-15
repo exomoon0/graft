@@ -5,6 +5,7 @@ import { SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol/version";
 import { graftDataDirectory } from "@graft/location";
 import WebSocket from "ws";
 import { notRunningMessage, readStartFailure } from "./start-failure.js";
+import { createHeartbeat, type Heartbeat } from "./session-recovery.js";
 
 // One connection to the running Graft daemon through its local Core endpoint. The daemon writes
 // the endpoint and a fresh token to core-connection.json in its data folder each time it starts.
@@ -44,16 +45,19 @@ export function connectionCloseMessage(code: number, reason: string): string {
 
 export class GraftClient {
   private readonly waiting = new Map<string, (message: Json) => void>();
-  private pinger: ReturnType<typeof setInterval> | undefined;
+  private pinger: Heartbeat | undefined;
   /** Requests that fail at once when the daemon's socket drops, instead of waiting out a timer. */
   private readonly failers = new Map<string, (error: Error) => void>();
 
   private constructor(private readonly socket: WebSocket) {
-    socket.on("message", (raw) => this.receive(JSON.parse(String(raw)) as Json));
+    socket.on("message", (raw) => {
+      this.pinger?.noteActivity();
+      this.receive(JSON.parse(String(raw)) as Json);
+    });
     // A daemon that restarts or crashes mid-request closes the socket without answering: fail
     // every request still waiting now, so a command never sits silent until its own timer.
     socket.on("close", (code, reason) => {
-      if (this.pinger) clearInterval(this.pinger);
+      this.pinger?.stop();
       const error = new Error(connectionCloseMessage(code, String(reason)));
       for (const fail of [...this.failers.values()]) fail(error);
       this.failers.clear();
@@ -113,11 +117,14 @@ export class GraftClient {
     );
     await ready;
     const client = new GraftClient(socket);
-    // Liveness: the daemon answers pings, so long waits are never mistaken for a dead daemon.
-    client.pinger = setInterval(
-      () => client.socket.send(JSON.stringify({ kind: "ping", requestId: randomUUID() })),
-      15_000,
-    );
+    // Liveness: ping every 15 s so long waits are never mistaken for a dead daemon. The
+    // heartbeat also probes at once after a laptop-sleep-sized gap instead of waiting out the
+    // interval, so a socket the sleep/Wi-Fi switch left half-open is found immediately.
+    client.pinger = createHeartbeat({
+      intervalMs: 15_000,
+      onHeartbeat: () =>
+        client.socket.send(JSON.stringify({ kind: "ping", requestId: randomUUID() })),
+    });
     return client;
   }
 
@@ -349,7 +356,7 @@ export class GraftClient {
   }
 
   close(): void {
-    if (this.pinger) clearInterval(this.pinger);
+    this.pinger?.stop();
     // The CLI is exiting: drop the socket now instead of waiting for a close handshake that can
     // keep the process (and a command substitution's stdout pipe) alive for minutes on macOS.
     this.socket.terminate();

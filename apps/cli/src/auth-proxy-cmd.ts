@@ -10,7 +10,10 @@ import {
   type ProxySender,
   type ProxyUpstreamResponse,
 } from "./auth-proxy.js";
+import { join } from "node:path";
 import type { DaemonHost } from "./host.js";
+import { dataDirectory } from "./client.js";
+import { FileHttpCache } from "./http-cache.js";
 import { readTokens, verifyToken } from "./mcp-tokens.js";
 
 // `graft auth-proxy --allow <domain,...>`: forwards local HTTP requests into the connected
@@ -22,7 +25,7 @@ const out = (line: string): void => {
   process.stdout.write(`${line}\n`);
 };
 
-export const AUTH_PROXY_HELP = `Usage: graft auth-proxy --allow <domain[,domain...]> [--port ${DEFAULT_AUTH_PROXY_PORT}] [--allow-write]
+export const AUTH_PROXY_HELP = `Usage: graft auth-proxy --allow <domain[,domain...]> [--port ${DEFAULT_AUTH_PROXY_PORT}] [--allow-write] [--cache [--cache-ttl <seconds>] [--cache-file <path>]]
 
 Serves a proxy on http://${AUTH_PROXY_HOST}:${DEFAULT_AUTH_PROXY_PORT} that makes each request
 through your signed-in Chrome (its cookies and TLS stack; no password or cookie is ever read out).
@@ -38,7 +41,12 @@ GRAFT_AUTH_PROXY_TOKEN environment secret); without a valid token the answer is 
 GET and HEAD only, unless --allow-write also allows POST, PUT, PATCH and DELETE (403 otherwise).
 The proxy binds 127.0.0.1 only, sends no CORS headers, and strips Set-Cookie from responses, so
 session cookies never leave Chrome. Generated Python clients (graft compile --lang py) speak
-exactly this protocol and read GRAFT_AUTH_PROXY_URL and GRAFT_TOKEN from the environment.`;
+exactly this protocol and read GRAFT_AUTH_PROXY_URL and GRAFT_TOKEN from the environment.
+--cache opts into an ordinary local response cache for GETs (default off): fresh replies are
+served from ~/.local/share/graft/http-cache.json within their TTL (Cache-Control max-age, or
+--cache-ttl seconds, default 60), stale ETag replies revalidate with a 304, and a successful
+write clears that origin's cached reads. Only 200s without Set-Cookie are stored; replies
+carry x-graft-cache: hit|miss|revalidated.`;
 
 function portOf(args: Args): number {
   const raw = flag(args, "port");
@@ -68,9 +76,26 @@ function waitForSignal(): Promise<void> {
   });
 }
 
+function cacheTtlMs(args: Args): number {
+  if (args.flags["cache-ttl"] === true)
+    throw new Error("Usage: graft auth-proxy --cache-ttl <seconds>");
+  const raw = flag(args, "cache-ttl");
+  if (raw === undefined) return 60_000;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 86_400)
+    throw new Error(`--cache-ttl must be seconds up to 86400 (got "${raw}")`);
+  return Math.round(seconds * 1000);
+}
+
 async function runAuthProxy(host: DaemonHost, args: Args): Promise<number> {
   const allow = parseAllowlist(flag(args, "allow"));
   const allowWrite = has(args, "allow-write");
+  const cache = has(args, "cache")
+    ? new FileHttpCache({
+        filePath: flag(args, "cache-file") ?? join(dataDirectory(), "http-cache.json"),
+        defaultTtlMs: cacheTtlMs(args),
+      })
+    : undefined;
   const envToken = process.env.GRAFT_AUTH_PROXY_TOKEN || undefined;
   if (!envToken && !(await readTokens()).length)
     process.stderr.write(
@@ -83,12 +108,17 @@ async function runAuthProxy(host: DaemonHost, args: Args): Promise<number> {
     port: portOf(args),
     send: browserSender(host),
     authorize: makeTokenAuthorizer((token) => verifyToken(token), envToken),
+    ...(cache ? { cache } : {}),
   });
   out(`Auth proxy at ${server.url} (127.0.0.1 only)`);
   out(
     `Allowing ${server.allow.join(", ")} — ${server.allowWrite ? "reads and writes" : "reads only (GET/HEAD); writes need --allow-write"}.`,
   );
   out("Requests need Authorization: Bearer <token> from graft mcp token create.");
+  if (cache)
+    out(
+      "GET response cache on (hit/miss/revalidated in x-graft-cache); writes clear their origin.",
+    );
   try {
     await waitForSignal();
   } finally {
