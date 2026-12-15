@@ -36,6 +36,7 @@ import { triggerCommand } from "./trigger-cmd.js";
 import { approvalsCommand } from "./approvals-cmd.js";
 import { patchesCommand } from "./patches-cmd.js";
 import { sitesCliCommand } from "./sites-cmd.js";
+import { permissionsCommand } from "./permissions-cmd.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -299,6 +300,7 @@ restart.`,
     triggerCommand(),
     approvalsCommand(),
     patchesCommand(),
+    permissionsCommand(),
   ];
   // A command Graft defines itself replaces browserkit's; help lists each name once.
   const taken = new Set(own.map((command) => command.name));
