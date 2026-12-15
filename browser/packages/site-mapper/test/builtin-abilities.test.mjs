@@ -188,3 +188,36 @@ test("site pages fill their addresses, and ids come from links", async () => {
     "01234567-89ab-cdef-0123-456789abcdef",
   );
 });
+
+test("a demonstration-style named function saves as a read ability and runs with its inputs", async () => {
+  const now = new Date().toISOString();
+  await saveAbility({
+    name: "demo_catalog",
+    site: "fixture.local",
+    kind: "read",
+    description: "recorded demonstration",
+    inputs: {
+      type: "object",
+      properties: { q: { type: "string", example: "Alpha" } },
+      required: ["q"],
+      additionalProperties: false,
+    },
+    ways: [
+      {
+        kind: "script",
+        runtime: "page",
+        code: "async function runFixtureDemo(inputs) { return String(inputs.q); }",
+      },
+    ],
+    options: {},
+    stats: { runs: 0, failures: 0 },
+    createdBy: "user",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const plan = await abilityPlan("fixture.local", "demo_catalog", { q: "Beta" });
+  assert.equal(plan.local, true, "a page-script read runs in the cell");
+  const fn = new Function(`return (${plan.code});`)();
+  assert.equal(await fn({}, {}, { q: "Beta" }), "Beta");
+  assert.equal(await fn({}, {}, { q: "Gamma" }), "Gamma");
+});

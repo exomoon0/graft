@@ -1,0 +1,7 @@
+[
+  { "name": "Alpha Tea", "category": "tea", "stock": 12 },
+  { "name": "Beta Tea", "category": "tea", "stock": 0 },
+  { "name": "Alpha Coffee", "category": "coffee", "stock": 3 },
+  { "name": "Gamma Coffee", "category": "coffee", "stock": 7 },
+  { "name": "Delta Mug", "category": "kitchen", "stock": 5 }
+]

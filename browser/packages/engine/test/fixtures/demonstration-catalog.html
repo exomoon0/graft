@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Demo Catalog</title>
+  </head>
+  <body>
+    <h1>Demo catalog</h1>
+    <form id="search-form">
+      <label for="q">Search</label>
+      <input id="q" name="q" type="search" placeholder="Search items" />
+      <label for="category">Category</label>
+      <select id="category" name="category">
+        <option value="all">All</option>
+        <option value="tea">Tea</option>
+        <option value="coffee">Coffee</option>
+      </select>
+      <label><input id="inStock" name="inStock" type="checkbox" /> In stock only</label>
+      <label for="limit">Limit</label>
+      <input id="limit" name="limit" type="number" />
+      <label for="pin">PIN</label>
+      <input id="pin" name="pin" type="password" autocomplete="off" />
+      <button id="search" type="button">Search</button>
+    </form>
+    <div id="results" role="status"></div>
+    <script type="application/json" id="catalog-data">
+      [
+        { "name": "Alpha Tea", "category": "tea", "stock": 12 },
+        { "name": "Beta Tea", "category": "tea", "stock": 0 },
+        { "name": "Alpha Coffee", "category": "coffee", "stock": 3 },
+        { "name": "Gamma Coffee", "category": "coffee", "stock": 7 },
+        { "name": "Delta Mug", "category": "kitchen", "stock": 5 }
+      ]
+    </script>
+    <script>
+      (function () {
+        var items = JSON.parse(document.getElementById("catalog-data").textContent);
+        document.getElementById("search").addEventListener("click", function () {
+          var q = document.getElementById("q").value.trim().toLowerCase();
+          var category = document.getElementById("category").value;
+          var inStock = document.getElementById("inStock").checked;
+          var limit = Number(document.getElementById("limit").value);
+          var found = items.filter(function (item) {
+            return (
+              (!q || item.name.toLowerCase().includes(q)) &&
+              (category === "all" || item.category === category) &&
+              (!inStock || item.stock > 0)
+            );
+          });
+          if (Number.isFinite(limit) && limit > 0) found = found.slice(0, limit);
+          document.getElementById("results").textContent = found.length
+            ? found
+                .map(function (item) {
+                  return item.name;
+                })
+                .join(", ")
+            : "No matches";
+        });
+      })();
+    </script>
+  </body>
+</html>

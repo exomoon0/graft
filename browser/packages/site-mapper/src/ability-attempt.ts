@@ -2,6 +2,7 @@
 // or a script. The runner decides the order and what a failure means; this file only attempts.
 
 import { runNodeScript } from "./ability-node.js";
+import { wrapPageScriptCode } from "./ability-script-wrap.js";
 import { refuseUnsettled } from "./ability-writes.js";
 import { closestControls, resolveControlDetailed, type FallbackTarget } from "./step-fallbacks.js";
 import type {
@@ -296,9 +297,7 @@ async function runPageScript(
   host: AbilityHost,
 ): Promise<unknown> {
   if (!host.script) throw new Error("No browser is attached for a page script");
-  const code = /^\s*(async\s*)?\(/.test(way.code)
-    ? way.code
-    : `async (page, bu, inputs) => { ${way.code}\n return inputs; }`;
+  const code = wrapPageScriptCode(way.code);
   const extra = (way.input && typeof way.input === "object" ? way.input : {}) as Record<
     string,
     unknown
