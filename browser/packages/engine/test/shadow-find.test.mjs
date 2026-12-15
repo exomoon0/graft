@@ -47,6 +47,7 @@ function element(tagName, { id = "", className = "", text, shadowRoot = null } =
     querySelector(selector) {
       return el.querySelectorAll(selector)[0] ?? null;
     },
+    getBoundingClientRect: () => ({ x: 1, y: 2, width: 10, height: 5 }),
   };
   if (text !== undefined) appendText(el, text);
   return el;
@@ -139,9 +140,24 @@ test("page.find pierces open shadow roots and flags shadow hits", () => {
   assert.equal(light.matches[0].shadow, undefined, "light-DOM hits carry no shadow flag");
 });
 
-test("CSS lookup pierces open shadow roots", () => {
-  const { document, shadowButton } = fakeDocument();
+test("serialized page.styles pierces open shadow roots (self-contained expression)", () => {
+  const { document } = fakeDocument();
   const context = realm(document);
-  assert.equal(context.__deepQuery("#shadow-btn"), shadowButton);
-  assert.equal(context.__deepQuery("#nope"), null);
+  // Exactly how the engine sends it: the function's own source, alone in a fresh realm.
+  const source = context.__stylesOf.toString();
+  assert.ok(!source.includes("__deepQuery"), "no sibling helper leaked into the serialized fn");
+  const isolated = vm.createContext({
+    document,
+    getComputedStyle: () => ({ getPropertyValue: () => "inline" }),
+    console,
+  });
+  const stylesOf = vm.runInContext(`(${source})`, isolated);
+  const found = stylesOf("#shadow-btn", ["display"]);
+  assert.equal(found.tag, "button");
+  assert.equal(found.styles.display, "inline");
+  assert.match(found.selector, /shadow-btn/);
+  assert.equal(
+    JSON.stringify(stylesOf("#nope", ["display"])),
+    JSON.stringify({ error: "nothing matches #nope" }),
+  );
 });

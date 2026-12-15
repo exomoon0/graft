@@ -10,7 +10,19 @@ export const browserSurfaceApi =
   `
 // ---------- page helpers (serialized into the page) ----------
 function __htmlOf(options) {
-  var root = options.selector ? __deepQuery(options.selector) : (options.outer ? document.documentElement : document.body);
+  // Self-contained (serialized alone into the page): pierce open shadow roots locally.
+  var deepQuery = function (selector) {
+    var roots = [document];
+    for (var index = 0; index < roots.length; index++) {
+      var root = roots[index];
+      var hit = typeof root.querySelector === 'function' ? root.querySelector(selector) : null;
+      if (hit) return hit;
+      if (typeof root.querySelectorAll === 'function')
+        for (var host of root.querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
+    }
+    return null;
+  };
+  var root = options.selector ? deepQuery(options.selector) : (options.outer ? document.documentElement : document.body);
   if (!root) return { error: 'nothing matches ' + options.selector };
   var clone = root.cloneNode(true);
   if (options.stripScripts !== false) for (var el of clone.querySelectorAll('script,style,noscript,link[rel=stylesheet]')) el.remove();
@@ -60,21 +72,20 @@ function __findIn(text, options) {
   visit(document.body, false);
   return { matches, count: matches.length, query: String(text) };
 }
-// First element matching a CSS selector, piercing open shadow roots (document order,
-// a host's shadow content right after the host — the locator resolver's tree order).
-function __deepQuery(selector) {
-  var roots = [document];
-  for (var index = 0; index < roots.length; index++) {
-    var root = roots[index];
-    var hit = typeof root.querySelector === 'function' ? root.querySelector(selector) : null;
-    if (hit) return hit;
-    if (typeof root.querySelectorAll === 'function')
-      for (var host of root.querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
-  }
-  return null;
-}
 function __stylesOf(selector, props) {
-  var el = __deepQuery(selector);
+  // Self-contained (serialized alone into the page): pierce open shadow roots locally.
+  var deepQuery = function (selector) {
+    var roots = [document];
+    for (var index = 0; index < roots.length; index++) {
+      var root = roots[index];
+      var hit = typeof root.querySelector === 'function' ? root.querySelector(selector) : null;
+      if (hit) return hit;
+      if (typeof root.querySelectorAll === 'function')
+        for (var host of root.querySelectorAll('*')) if (host.shadowRoot) roots.push(host.shadowRoot);
+    }
+    return null;
+  };
+  var el = deepQuery(selector);
   if (!el) return { error: 'nothing matches ' + selector };
   var computed = getComputedStyle(el);
   var wanted = props && props.length ? props : ['display', 'position', 'color', 'backgroundColor', 'fontSize', 'fontWeight', 'visibility', 'opacity', 'zIndex', 'width', 'height', 'overflow'];
