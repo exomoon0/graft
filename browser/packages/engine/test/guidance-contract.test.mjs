@@ -156,6 +156,34 @@ test("every help topic the agent text names exists, and guidance lists them all"
   assert.deepEqual([...listed].sort(), [...topics].sort(), "guidance.md's help() topic list");
 });
 
+test("help('patches') is present and teaches the static page rules", async () => {
+  const { HELP_TOPICS } = await import("../dist/code-api-help.js");
+  assert.ok(HELP_TOPICS.patches, "the patches topic exists");
+  // The real resolved roots per platform, never an invented home folder.
+  assert.match(HELP_TOPICS.patches, /Library\/Application Support\/Graft\/data/);
+  assert.match(HELP_TOPICS.patches, /\.local\/share\/graft\/data/);
+  assert.match(HELP_TOPICS.patches, /LOCALAPPDATA/);
+  assert.doesNotMatch(HELP_TOPICS.patches, /\.graft\//);
+  assert.match(HELP_TOPICS.patches, /\^\[a-z0-9\]\(/);
+  assert.match(HELP_TOPICS.patches, /index\.html.*required/);
+  assert.match(HELP_TOPICS.patches, /GET\/HEAD only/);
+  assert.match(HELP_TOPICS.patches, /no directory listing/);
+  assert.match(HELP_TOPICS.patches, /no dotfiles/);
+  assert.match(HELP_TOPICS.patches, /symlinked slug or file escaping/);
+});
+
+test("Patch guidance documents the live api refresh path, not a bare promise", () => {
+  const text = agentText();
+  // The old wording claimed zero-token refreshes with no mechanism behind them.
+  assert.doesNotMatch(text, /refreshes run local, 0 tokens/);
+  assert.doesNotMatch(text, /refreshes run locally at zero tokens/);
+  // The shipped path: a page fetches the patches api on its own origin; anything
+  // without a mapped read is refreshed by re-running the collector.
+  assert.match(text, /\/patches\/api\/site-call/);
+  assert.match(text, /\/patches\/api\/watchers/);
+  assert.match(text, /re-running (your|its) collector/);
+});
+
 test("help('video') is present and teaches raw recording and its event log", async () => {
   const { HELP_TOPICS } = await import("../dist/code-api-help.js");
   assert.ok(HELP_TOPICS.video, "the video topic exists");

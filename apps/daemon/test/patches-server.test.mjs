@@ -210,3 +210,93 @@ test("never lists a directory and refuses dotfiles, escapes and missing patches"
     await f.cleanup();
   }
 });
+
+/** One raw HTTP request, so Fetch Metadata headers reach the server exactly as written. */
+async function rawRequest(url, { method = "GET", headers = {} } = {}) {
+  const { request } = await import("node:http");
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method, headers }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () =>
+        resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }),
+      );
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test("a programmatic open loads the patch; every other cross-site shape is still refused", async () => {
+  const f = await fixture();
+  try {
+    const page = `${f.base}/${f.slug}/`;
+    // What a browser sends for a programmatic tab open (CDP navigation): cross-site,
+    // top-level navigate. Curl and omnibox typing never send this, which hid the 403.
+    const opened = await rawRequest(page, {
+      headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" },
+    });
+    assert.equal(opened.status, 200, "the agent can open the patch it just built");
+    assert.match(opened.body, /fixture home/);
+    // A fetch/XHR load from another site is not a navigation.
+    assert.equal(
+      (
+        await rawRequest(page, {
+          headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors" },
+        })
+      ).status,
+      403,
+    );
+    // A cross-site POST is a mutation, not a page load: refused by the guard, never served.
+    assert.equal(
+      (
+        await rawRequest(page, {
+          method: "POST",
+          headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" },
+        })
+      ).status,
+      403,
+    );
+    // A navigation to a foreign Host is refused before the allowance applies.
+    assert.equal(
+      (
+        await rawRequest(page, {
+          headers: {
+            host: `example.com:${f.server.port}`,
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+          },
+        })
+      ).status,
+      403,
+    );
+    // The navigation allowance never reaches the api routes on the same origin: a cross-site
+    // navigate GET to watchers is refused by the guard before the api handler runs.
+    assert.equal(
+      (
+        await rawRequest(`${f.server.origin}/patches/api/watchers`, {
+          headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" },
+        })
+      ).status,
+      403,
+    );
+    // Same-origin writes still hit the read-only wall, guard and server alike.
+    assert.equal((await fetch(page, { method: "POST" })).status, 405);
+    assert.equal(
+      (
+        await rawRequest(page, {
+          method: "POST",
+          headers: {
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "content-type": "text/plain",
+          },
+        })
+      ).status,
+      415,
+      "a same-origin form-shaped post is refused by the guard before the 405",
+    );
+  } finally {
+    await f.cleanup();
+  }
+});

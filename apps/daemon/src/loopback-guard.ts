@@ -19,23 +19,44 @@ export function loopbackHosts(port: number): Set<string> {
   return new Set(LOOPBACK_NAMES.map((name) => `${name}:${port}`));
 }
 
-/** Why a request must be refused, or undefined when it may go on to the token check. */
+/**
+ * Why a request must be refused, or undefined when it may go on to the token check.
+ * `allowCrossSiteNavigation` is an opt-in for read-only static pages only: a top-level GET
+ * navigation (Fetch Metadata mode `navigate`, as a programmatic tab open sends) is served
+ * cross-site because the URL itself is the capability. Everything else — non-GET, fetch/cors
+ * modes, and any server that does not opt in (every API or state-changing route) — stays refused.
+ */
 export function loopbackRefusal(
   request: Pick<IncomingMessage, "headers" | "method">,
   hosts: ReadonlySet<string>,
-  options: { allowBody?: (contentType: string) => boolean } = {},
+  options: {
+    allowBody?: (contentType: string) => boolean;
+    allowCrossSiteNavigation?: boolean;
+  } = {},
 ): LoopbackRefusal | undefined {
   const host = String(request.headers.host ?? "").toLowerCase();
   if (!hosts.has(host))
     return { status: 421, error: "wrong host: open it at 127.0.0.1 or localhost" };
-  const site = request.headers["sec-fetch-site"];
-  const origin = request.headers.origin ?? "";
-  // Extension pages are "cross-site" to a loopback server; their Origin is checked by the server.
-  if (site === "cross-site" && !origin.startsWith("chrome-extension://"))
+  if (crossSiteRefused(request, options))
     return { status: 403, error: "cross-site request refused" };
   if (MUTATING.has(String(request.method ?? "").toUpperCase()) && !jsonBody(request, options))
     return { status: 415, error: "send application/json" };
   return undefined;
+}
+
+/** Whether the browser's cross-site mark refuses this request (see the opt-in above). */
+function crossSiteRefused(
+  request: Pick<IncomingMessage, "headers" | "method">,
+  options: { allowCrossSiteNavigation?: boolean },
+): boolean {
+  if (request.headers["sec-fetch-site"] !== "cross-site") return false;
+  // Extension pages are "cross-site" to a loopback server; their Origin is checked by the server.
+  if (String(request.headers.origin ?? "").startsWith("chrome-extension://")) return false;
+  if (!options.allowCrossSiteNavigation) return true;
+  const navigation =
+    String(request.method ?? "").toUpperCase() === "GET" &&
+    request.headers["sec-fetch-mode"] === "navigate";
+  return !navigation;
 }
 
 function jsonBody(
