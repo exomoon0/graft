@@ -226,6 +226,12 @@ export {
   provenWrite,
   type StandaloneClient,
 } from "./emit/client-standalone.js";
+export {
+  generatePythonClient,
+  pyType,
+  snakeName,
+  type PythonClient,
+} from "./emit/client-python.js";
 export { generateDirectClient } from "./emit/standalone-client.js";
 export { observations, type Observations } from "./emit/observations.js";
 export {
