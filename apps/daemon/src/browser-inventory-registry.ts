@@ -80,6 +80,17 @@ export class BrowserInventoryRegistry {
     return tabs.delete(target.tabId);
   }
 
+  /** The one browser currently showing `tabId`, or undefined when none — or several — do. */
+  findClientForTab(tabId: number): string | undefined {
+    let found: string | undefined;
+    for (const [clientInstanceId, snapshot] of this.clients) {
+      if (!snapshot.tabs.has(tabId)) continue;
+      if (found !== undefined && found !== clientInstanceId) return undefined;
+      found = clientInstanceId;
+    }
+    return found;
+  }
+
   findTarget(target: BrowserTargetKey): BrowserTab | undefined {
     const tab = this.clients.get(target.clientInstanceId)?.tabs.get(target.tabId);
     return tab && sameKey(tab.target, target) ? tab : undefined;

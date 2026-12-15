@@ -115,10 +115,15 @@ function fixtureModel() {
 test("python type mapping and snake_case names", () => {
   assert.equal(pyType({ type: "integer" }), "int");
   assert.equal(pyType({ type: "number" }), "float");
-  assert.equal(pyType({ type: "array", items: { type: "string" } }), "list[str]");
+  assert.equal(pyType({ type: "array", items: { type: "string" } }), "List[str]");
   assert.equal(pyType({ $ref: "#/components/schemas/Product" }), "Product");
   assert.equal(pyType({ type: "string", enum: ["a", "b"] }), 'Literal["a", "b"]');
-  assert.equal(pyType({ type: ["string", "null"] }), "str | None");
+  assert.equal(pyType({ type: ["string", "null"] }), "Optional[str]");
+  assert.equal(pyType({ type: "object" }), "Dict[str, Any]");
+  assert.equal(
+    pyType({ anyOf: [{ type: "object" }, { type: "array", items: { type: "integer" } }] }),
+    "Union[Dict[str, Any], List[int]]",
+  );
   assert.equal(snakeName("listProducts"), "list_products");
   assert.equal(snakeName("getURLPath"), "get_url_path");
   assert.equal(snakeName("class"), "class_");
@@ -226,6 +231,54 @@ test("hyphenated keys use functional TypedDict and the client still compiles", a
   assert.equal(compile.status, 0, compile.stderr);
 });
 
+test("module-level type aliases are Python 3.9-safe (no PEP 604 unions, no builtin generics)", async (t) => {
+  const python = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  if (python.error?.code === "ENOENT") {
+    t.skip("python3 not available");
+    return;
+  }
+  const model = fixtureModel();
+  // A component and a response that are bare unions/aliases: emitted as module-level
+  // assignments, which Python evaluates at import (the 3.9 crash this guards).
+  model.components.Widget = {
+    anyOf: [{ type: "object" }, { type: "array", items: { type: "string" } }],
+  };
+  model.operations[1].responses = {
+    200: {
+      mime: "application/json",
+      schema: {
+        anyOf: [{ $ref: "#/components/schemas/Product" }, { type: "null" }],
+      },
+    },
+  };
+  const client = generatePythonClient(model);
+  assert.match(client.source, /^Widget = Union\[Dict\[str, Any\], List\[str\]\]$/m);
+  assert.match(client.source, /^GetProductResponse = Optional\[Product\]$/m);
+  // No top-level assignment carries a `|` union or a builtin-generic subscript.
+  for (const line of client.source.split("\n")) {
+    if (/^[A-Za-z_]\w* = /.test(line)) {
+      assert.ok(!line.includes(" | "), `no module-level | union: ${line}`);
+      assert.ok(!/\b(list|dict|tuple)\[/.test(line), `no builtin generic: ${line}`);
+    }
+  }
+  // The module must actually import and run on this interpreter (3.9 on the gauntlet Mac).
+  const dir = await mkdtemp(join(tmpdir(), "graft-py39-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "widget39.py");
+  await writeFile(file, client.source);
+  const run = spawnSync(
+    "python3",
+    [
+      "-c",
+      "import importlib.util,sys; s=importlib.util.spec_from_file_location('w',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.Widget, m.GetProductResponse)",
+      file,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stdout.length > 0);
+});
+
 test("ORIGIN picks the site API origin, never a cdn/static asset host", () => {
   const model = fixtureModel();
   model.site = "discord.com";
@@ -262,7 +315,7 @@ test("the python SDK is stdlib-only, typed, secret-free and proves its wiring", 
   assert.match(client.source, /class Product\(TypedDict/);
   assert.match(
     client.source,
-    /def list_products\(self, q: str \| None = None, limit: int \| None = None/,
+    /def list_products\(self, q: Optional\[str\] = None, limit: Optional\[int\] = None/,
   );
   assert.match(client.source, /def get_product\(self, product_id: str\) -> GetProductResponse:/);
   assert.match(client.source, /def paginate_list_products\(/);

@@ -126,7 +126,10 @@ A name (for example "eval") lets \`graft run --browser eval\` keep chats in that
 Managed profiles are named Chrome instances with their own cookies/login, started with the
 Graft extension loaded. Same account, parallel work: one profile, separate --session values.
 Different accounts on one site: graft browsers create <name>, graft browsers launch <name>,
-then --browser <name>. Launching a running profile reuses it; stop ends only that profile.`,
+then --browser <name>. Launching a running profile reuses it; stop ends only that profile.
+Chrome is found per platform (macOS app bundles, Windows Program Files, Linux PATH and the
+Playwright cache; GRAFT_CHROME_BIN overrides). --no-sandbox is added only on Linux, only
+headless, and only in a server environment (root, CI, or GRAFT_CHROME_NO_SANDBOX).`,
       run: (args) => browsers(host, args),
     },
   ];

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
-import type { TriggerRecord } from "@graft/location";
+import type { TriggerEvent, TriggerRecord } from "@graft/location";
 import { migrateAllAbilities } from "@browserkit/site-mapper";
 import { openChatStore } from "@graft/store";
 import { installAttention, type AttentionRuntime } from "./attention-runtime.js";
@@ -233,8 +233,16 @@ async function triggerRunCell(
   browser: BrowserControlService,
   trigger: TriggerRecord,
   code: string,
+  event?: TriggerEvent,
 ): Promise<unknown> {
   const chatId = `trigger:${trigger.id}`;
+  // Pin the trigger's own cell realm to one browser before it runs: the browser owning the
+  // event's tab when known, else the one unambiguous code client. Unpinned, a second
+  // connected browser makes every --run fail AMBIGUOUS_BROWSER (and the failure was
+  // swallowed, so the callback simply never fired while --webhook, needing no cell, did).
+  const owner = event?.tabId !== undefined ? browser.browserForTabId(event.tabId) : undefined;
+  const picked = owner ?? browser.codeBrowserOf(chatId);
+  if (picked) browser.pinChat(chatId, picked);
   const host = createGraftHostHandler({
     source: "routine",
     siteMapper: (request) => siteMapperRequest(chatId, request),

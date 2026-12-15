@@ -4,11 +4,29 @@
 // a hard cap: a command that just closed a WebSocket can otherwise sit on an async drain callback
 // that never fires, holding a command substitution's stdout pipe open for minutes.
 
+import { isEpipeError } from "./epipe-guard.js";
+
 function drained(stream: NodeJS.WriteStream): Promise<void> {
   return new Promise((resolve) => {
     if (stream.destroyed || !stream.writable) return resolve();
+    // A pipe whose reader already left (`| head`) answers EPIPE: there is nothing left to
+    // flush, and it must never surface as an unhandled stream error or a failed exit.
+    const onError = (error: Error): void => {
+      if (isEpipeError(error)) finish();
+    };
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      stream.removeListener("error", onError);
+      resolve();
+    };
+    stream.once("error", onError);
     // Writes are ordered: the callback of an empty write runs after every earlier chunk is out.
-    stream.write("", () => resolve());
+    stream.write("", (error) => {
+      if (!error || isEpipeError(error)) finish();
+      else finish();
+    });
   });
 }
 

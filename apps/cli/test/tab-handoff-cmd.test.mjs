@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { graftCommands } from "../dist/commands.js";
-import { HANDOFF_HELP, tabHandoffCommand } from "../dist/tab-handoff-cmd.js";
+import { HANDOFF_HELP, formatHandoffExpiry, tabHandoffCommand } from "../dist/tab-handoff-cmd.js";
 
 test("graft handoff is a registered command with the full help", () => {
   const commands = graftCommands({});
@@ -14,6 +14,19 @@ test("graft handoff is a registered command with the full help", () => {
   assert.match(command.help, /--bind <addr>/);
   assert.match(command.help, /--browser <id-prefix>/);
   assert.match(command.help, /Hand Back/);
+});
+
+test("expiry reads as countdown plus clock time, never a raw epoch", () => {
+  const expiry = new Date(2026, 0, 1, 14, 32, 0).getTime(); // local 14:32
+  const now = expiry - 10 * 60_000;
+  assert.equal(formatHandoffExpiry(expiry, now), "expires in 10 min (14:32)");
+  assert.equal(formatHandoffExpiry(expiry, expiry - 90 * 60_000), "expires in 1 h 30 min (14:32)");
+  assert.equal(formatHandoffExpiry(expiry, expiry - 120 * 60_000), "expires in 2 h (14:32)");
+  assert.equal(formatHandoffExpiry(expiry, expiry - 30_000), "expires in under a minute (14:32)");
+  assert.equal(formatHandoffExpiry(expiry, expiry + 60_000), "expired at 14:32");
+  assert.equal(formatHandoffExpiry(undefined, now), "expires soon");
+  assert.equal(formatHandoffExpiry("soon", now), "expires soon");
+  assert.ok(!/\d{10,}/.test(formatHandoffExpiry(1797330800267, 1797330800267 - 600_000)));
 });
 
 test("help states the tunnel needs no account and downloads are verified", () => {

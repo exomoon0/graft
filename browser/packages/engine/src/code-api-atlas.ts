@@ -22,7 +22,9 @@ import {
   ATLAS_MAX_VIEWPORT,
   ATLAS_OP_NAME,
   ATLAS_PAIR_FIRST,
+  ATLAS_PAIR_FIRST_MIN,
   ATLAS_PAIR_SECOND,
+  ATLAS_PAIR_SECOND_MIN,
   ATLAS_PATH_PAIR,
   ATLAS_QUERY_ID,
   ATLAS_ROTATED_TEXT,
@@ -94,7 +96,9 @@ var ATLAS_OP_NAME = ${String(ATLAS_OP_NAME)};
 var ATLAS_QUERY_ID = ${String(ATLAS_QUERY_ID)};
 var ATLAS_SHA256 = ${String(ATLAS_SHA256)};
 var ATLAS_PAIR_FIRST = ${String(ATLAS_PAIR_FIRST)};
+var ATLAS_PAIR_FIRST_MIN = ${String(ATLAS_PAIR_FIRST_MIN)};
 var ATLAS_PAIR_SECOND = ${String(ATLAS_PAIR_SECOND)};
+var ATLAS_PAIR_SECOND_MIN = ${String(ATLAS_PAIR_SECOND_MIN)};
 var ATLAS_PATH_PAIR = ${String(ATLAS_PATH_PAIR)};
 var ATLAS_HASH_FIRST = ${String(ATLAS_HASH_FIRST)};
 var ATLAS_HASH_SECOND = ${String(ATLAS_HASH_SECOND)};
@@ -218,7 +222,15 @@ async function __atlasCollect(base, target) {
 // never returns it, so the atlas byte budget is untouched, but scrolling a feed now diffs.
 function __atlasViewportScan() {
   var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
-  var nodes = document.querySelectorAll('main h1, main h2, main h3, main h4, h1, h2, article, [role="article"], [role="feed"] > *, main li');
+  var selector = 'main h1, main h2, main h3, main h4, h1, h2, article, [role="article"], [role="feed"] > *, main li';
+  // Open shadow roots are scanned too (web-component content is viewport content), and
+  // ancestors dedupe by TEXT: the same row matching as li/div/article is one item.
+  var nodes = [];
+  var collect = function (root) {
+    for (var found of root.querySelectorAll(selector)) nodes.push(found);
+    for (var host of root.querySelectorAll('*')) if (host.shadowRoot) collect(host.shadowRoot);
+  };
+  collect(document);
   var items = [], seen = {};
   for (var node of nodes) {
     var rect = node.getBoundingClientRect();
@@ -228,8 +240,8 @@ function __atlasViewportScan() {
     if (!text) continue;
     var tag = String(node.tagName || '').toLowerCase();
     var key = tag + ':' + text.slice(0, 80);
-    if (seen[key]) continue;
-    seen[key] = true;
+    if (seen[text]) continue;
+    seen[text] = true;
     items.push({key: key, tag: tag, text: text});
     if (items.length >= 40) break;
   }

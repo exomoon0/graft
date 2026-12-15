@@ -190,6 +190,25 @@ test("--op refuses a write operation before any stdout", async () => {
   assert.match(io.stderr, /not a read operation/);
 });
 
+test("--op with an unknown operation fails fast: exit 1 on attempt 1, zero calls, zero retries", async () => {
+  let calls = 0;
+  const { io, deps } = harness({
+    assertReadOperation: async () => {
+      throw new Error("shop.test has no operation nope. See its operations: graft sites");
+    },
+    callOperation: async () => {
+      calls++;
+      return [];
+    },
+  });
+  const code = await runStream(args(["shop.test", "--op", "nope"]), deps);
+  assert.equal(code, 1);
+  assert.equal(calls, 0, "the operation is never called");
+  assert.equal(io.stdout, "");
+  assert.match(io.stderr, /has no operation nope/);
+  assert.ok(!io.stderr.includes("(retrying)"), "no retry loop for a name that does not exist");
+});
+
 test("--ws resolves a tab, streams buffered then live frames, and stops the tap", async () => {
   const at0 = Date.parse("2026-01-01T00:00:00.000Z");
   const batches = [

@@ -218,7 +218,13 @@ function is(request: IncomingMessage, method: string, path: string, url: URL): b
 
 async function route(ctx: Ctx, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  const refused = loopbackRefusal(request, ctx.hosts);
+  // Opening the inbox link from a terminal, chat or another page is a cross-site top-level
+  // document navigation (the patches-server allowance, #202): the page itself loads, but
+  // every API route below keeps the strict same-origin + token guard with no allowance.
+  const isPageNavigation = request.method === "GET" && url.pathname === "/approvals";
+  const refused = loopbackRefusal(request, ctx.hosts, {
+    allowCrossSiteNavigation: isPageNavigation,
+  });
   if (refused) throw new HttpError(refused.status === 421 ? 403 : refused.status, refused.error);
   if (is(request, "GET", "/approvals", url)) return sendHtml(response, approvalsHtml());
   if (!sameToken(tokenOf(request, url.searchParams), ctx.token))

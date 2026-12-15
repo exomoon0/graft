@@ -89,7 +89,9 @@ async function syncSite(args: Args, deps: SqlDeps): Promise<number> {
   const operations = only ? [only] : await listReads(host);
   if (only) await assertRead(host, only);
   if (!operations.length)
-    throw new Error(`${host} has no read operations to sync (see graft ops ${host})`);
+    throw new Error(
+      `${host} has no read operations to sync (see graft sites; operations come from siteMapper.operations())`,
+    );
   const params = paramsOf(args);
   const synced: Projection[] = [];
   for (const operation of operations) {
@@ -127,6 +129,9 @@ async function runQuery(args: Args, deps: SqlDeps): Promise<number> {
   return 0;
 }
 
+/** The friendly line for a query before anything was ever synced into the shelf. */
+export const NO_TABLES_MESSAGE = "No synced tables yet. Run: graft sql sync <site> --op <op>";
+
 /** The command; exit 2 for usage, 1 for a failed query or sync, 0 when the answer printed. */
 export async function runSql(args: Args, deps: SqlDeps): Promise<number> {
   try {
@@ -134,6 +139,12 @@ export async function runSql(args: Args, deps: SqlDeps): Promise<number> {
     return await runQuery(args, deps);
   } catch (error) {
     const text = message(error);
+    // sqlite's raw "unable to open database file" (the shelf does not exist yet) means
+    // one thing to the user: nothing has been synced. Say that, with the next command.
+    if (/unable to open database file/i.test(text)) {
+      deps.stderr(`graft sql: ${NO_TABLES_MESSAGE}\n`);
+      return 1;
+    }
     deps.stderr(`graft sql: ${text}\n`);
     return /^(Usage:|--params|graft sql (needs|is read-only)|.*\bnot a read operation\b)/.test(text)
       ? 2

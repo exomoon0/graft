@@ -38,6 +38,29 @@ hand-off onto a phone instead of copying the URL.`;
 
 type Json = Record<string, unknown>;
 
+/**
+ * The expiry of a hand-off link as a person reads it: `expires in 10 min (14:32)` — how
+ * long is left from `nowMs`, plus the local clock time it expires at. Raw epoch values
+ * (and a missing or already-spent expiry) degrade to plain words, never a bare number.
+ */
+export function formatHandoffExpiry(expiresAt: unknown, nowMs: number = Date.now()): string {
+  const expiry = typeof expiresAt === "number" ? expiresAt : Number(expiresAt);
+  if (!Number.isFinite(expiry) || expiry <= 0) return "expires soon";
+  const clock = new Date(expiry);
+  const hh = String(clock.getHours()).padStart(2, "0");
+  const mm = String(clock.getMinutes()).padStart(2, "0");
+  const remainingMs = expiry - nowMs;
+  if (remainingMs <= 0) return `expired at ${hh}:${mm}`;
+  if (remainingMs < 60_000) return `expires in under a minute (${hh}:${mm})`;
+  const remainingMin = Math.ceil(remainingMs / 60_000);
+  if (remainingMin < 60) return `expires in ${remainingMin} min (${hh}:${mm})`;
+  const hours = Math.floor(remainingMin / 60);
+  const minutes = remainingMin % 60;
+  return minutes
+    ? `expires in ${hours} h ${minutes} min (${hh}:${mm})`
+    : `expires in ${hours} h (${hh}:${mm})`;
+}
+
 async function listHandoffs(host: DaemonHost, json: boolean): Promise<number> {
   const client = await host.connect();
   const sessions = ((await client.handoff({ handoff: "list" })) as Json[]) ?? [];
@@ -103,7 +126,7 @@ async function startHandoff(host: DaemonHost, args: Args, json: boolean): Promis
   if (json) process.stdout.write(JSON.stringify(handle, null, 2) + "\n");
   else {
     process.stdout.write(
-      `Open this link once (it expires ${String(handle.expiresAt)}): ${String(handle.url)}\n`,
+      `Open this link once (it ${formatHandoffExpiry(handle.expiresAt)}): ${String(handle.url)}\n`,
     );
     if (has(args, "qr")) printQr(String(handle.url));
     if (handle.tunnelError)

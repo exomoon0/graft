@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseArgs } from "browserkit/dist/args.js";
-import { runApprovals } from "../dist/approvals-cmd.js";
+import { APPROVALS_HELP, runApprovals } from "../dist/approvals-cmd.js";
 import { runPatches } from "../dist/patches-cmd.js";
 
 const args = (argv) => parseArgs(argv);
@@ -36,6 +36,11 @@ function fakeFetch(calls, responder) {
     };
   };
 }
+
+test("approvals help names list as the id source (no stale graft attention reference)", () => {
+  assert.match(APPROVALS_HELP, /Ids come from list\./);
+  assert.ok(!APPROVALS_HELP.includes("graft attention"), "no stale attention reference");
+});
 
 test("approvals list reads /approvals/state with the token header; approve/deny post actions", async () => {
   const calls = [];

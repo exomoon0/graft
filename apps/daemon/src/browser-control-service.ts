@@ -139,6 +139,10 @@ export class BrowserControlService {
     );
     return used.size === 1 ? [...used][0] : undefined;
   }
+  /** The browser showing `tabId` right now (trigger cells pin themselves to it). */
+  browserForTabId(tabId: number): string | undefined {
+    return this.inventories?.findClientForTab(tabId);
+  }
   /** Pins a chat to the browser it was typed in, unless it already has one (graft run --browser). */
   claimChat(chatId: string, clientInstanceId: string): void {
     if (!this.pins.has(chatId)) this.pins.set(chatId, clientInstanceId);

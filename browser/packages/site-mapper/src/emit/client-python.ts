@@ -75,13 +75,36 @@ function typeList(schema: JsonSchema): string[] {
   return schema.type ? [schema.type as string] : [];
 }
 
+/**
+ * A union as a runtime-evaluated expression that also imports on Python 3.9: `Union[...]`
+ * (and `Optional[...]` for the one-member-plus-None shape). PEP 604 `A | B` at module level
+ * is evaluated by the interpreter and raises TypeError before 3.10 — `from __future__ import
+ * annotations` only defers annotations, never assignments like `Foo = dict[...] | list[...]`.
+ */
+export function unionOf(parts: string[]): string {
+  const unique = [...new Set(parts)];
+  if (unique.length === 1) return unique[0] as string;
+  if (unique.length === 2 && unique.includes("None")) {
+    const other = unique.find((part) => part !== "None") as string;
+    return `Optional[${other}]`;
+  }
+  return `Union[${unique.join(", ")}]`;
+}
+
+/** `Optional[T]` for a parameter defaulting to None (already-optional types pass through). */
+export function optionalOf(type: string): string {
+  if (type === "None") return "None";
+  if (type.startsWith("Optional[")) return type;
+  return `Optional[${type}]`;
+}
+
 function namedPyType(schema: JsonSchema, depth: number): string | undefined {
   if (typeof schema.$ref === "string") return pascal(schema.$ref.split("/").pop() ?? "Unknown");
   if ("const" in schema) return `Literal[${literalOf(schema.const)}]`;
   if (Array.isArray(schema.enum) && schema.enum.length)
     return `Literal[${schema.enum.map(literalOf).join(", ")}]`;
   const union = (schema.anyOf ?? schema.oneOf) as JsonSchema[] | undefined;
-  if (union?.length) return [...new Set(union.map((item) => pyType(item, depth + 1)))].join(" | ");
+  if (union?.length) return unionOf(union.map((item) => pyType(item, depth + 1)));
   const allOf = schema.allOf as JsonSchema[] | undefined;
   if (Array.isArray(allOf) && allOf.length === 1) return pyType(allOf[0] as JsonSchema, depth + 1);
   return undefined;
@@ -93,12 +116,12 @@ function singleType(type: string, schema: JsonSchema, depth: number): string {
   if (type === "number") return "float";
   if (type === "boolean") return "bool";
   if (type === "null") return "None";
-  if (type === "array") return `list[${pyType(schema.items as JsonSchema | undefined, depth + 1)}]`;
+  if (type === "array") return `List[${pyType(schema.items as JsonSchema | undefined, depth + 1)}]`;
   if (type === "object") {
     const additional = schema.additionalProperties as JsonSchema | undefined;
     if (additional && typeof additional === "object")
-      return `dict[str, ${pyType(additional, depth + 1)}]`;
-    return "dict[str, Any]";
+      return `Dict[str, ${pyType(additional, depth + 1)}]`;
+    return "Dict[str, Any]";
   }
   return "Any";
 }
@@ -109,7 +132,7 @@ export function pyType(schema: JsonSchema | undefined, depth = 0): string {
   if (named) return named;
   const types = typeList(schema);
   if (!types.length) return "Any";
-  return [...new Set(types.map((type) => singleType(type, schema, depth)))].join(" | ");
+  return unionOf(types.map((type) => singleType(type, schema, depth)));
 }
 
 function isWrite(operation: Operation): boolean {
@@ -137,7 +160,7 @@ function typedDictFor(
   name: string,
   fields: { key: string; type: string; required: boolean }[],
 ): string[] {
-  if (!fields.length) return [`${name} = dict[str, Any]`, ""];
+  if (!fields.length) return [`${name} = Dict[str, Any]`, ""];
   const normalized = fields.map((f) => ({ ...f, raw: rawFieldKey(f.key) }));
   // A class-body annotation must be a bare identifier: `"x-super-properties": str` inside a
   // class is a SyntaxError (discord.com shipped one). Whenever ANY field is not a plain
@@ -201,9 +224,9 @@ function signature(operation: Operation, params: MethodParam[]): string[] {
     args.push(
       param.in === "path"
         ? `${arg}: ${pyType(param.schema)}`
-        : `${arg}: ${pyType(param.schema)} | None = None`,
+        : `${arg}: ${optionalOf(pyType(param.schema))} = None`,
     );
-  if (operation.requestBody) args.push(`body: ${pascal(operation.id)}Body | None = None`);
+  if (operation.requestBody) args.push(`body: Optional[${pascal(operation.id)}Body] = None`);
   return args;
 }
 
@@ -225,7 +248,7 @@ function methodBody(operation: Operation, params: MethodParam[]): string[] {
     const list = byKind(kind);
     if (!list.length) continue;
     lines.push(
-      `        ${kind === "query" ? "query" : "headers"}: dict[str, Any] = {` +
+      `        ${kind === "query" ? "query" : "headers"}: Dict[str, Any] = {` +
         list.map(({ param, arg }) => `"${param.name}": ${arg}`).join(", ") +
         "}",
     );
@@ -253,7 +276,7 @@ function methodLines(model: SiteModel, operation: Operation): string[] {
     lines.push(
       `    def paginate_${snakeName(operation.id)}(${pageArgs}) -> Iterator[${item ? pyType(item) : "Any"}]:`,
       `        """Yield every item of ${operation.method} ${operation.path}, page by page."""`,
-      `        values: dict[str, Any] = {${keys.map((key) => `"${key}": ${key}`).join(", ")}}`,
+      `        values: Dict[str, Any] = {${keys.map((key) => `"${key}": ${key}`).join(", ")}}`,
       `        yield from self._pages(${JSON.stringify(operation.id)}, lambda page: self.${snakeName(operation.id)}(**page), values)`,
       "",
     );
@@ -263,14 +286,14 @@ function methodLines(model: SiteModel, operation: Operation): string[] {
 
 const PAGING_HELPERS = [
   "def _snake(text: str) -> str:",
-  "    out: list[str] = []",
+  "    out: List[str] = []",
   "    for index, char in enumerate(text):",
   "        if char.isupper() and index and (text[index - 1].islower() or text[index - 1].isdigit()):",
   "            out.append('_')",
   "        out.append(char.lower() if char.isalnum() or char == '_' else '_')",
   "    return ''.join(out).strip('_') or 'value'",
   "",
-  "def _pointer(value: Any, path: str | None) -> Any:",
+  "def _pointer(value: Any, path: Optional[str]) -> Any:",
   "    if not path:",
   "        return None",
   "    at = value",
@@ -281,7 +304,7 @@ const PAGING_HELPERS = [
   "        at = at.get(key)",
   "    return at",
   "",
-  "def _first_array(value: Any) -> list[Any]:",
+  "def _first_array(value: Any) -> List[Any]:",
   "    if isinstance(value, list):",
   "        return value",
   "    if isinstance(value, dict):",
@@ -294,7 +317,7 @@ const PAGING_HELPERS = [
   "    tail = target.split(':')[-1].lstrip('/')",
   "    return _snake(tail.split('/')[0])",
   "",
-  "def _set_param(params: dict[str, Any], target: str, value: Any) -> dict[str, Any]:",
+  "def _set_param(params: Dict[str, Any], target: str, value: Any) -> Dict[str, Any]:",
   "    nxt = dict(params)",
   "    where, sep, name = target.partition(':')",
   "    if not sep:",
@@ -302,7 +325,7 @@ const PAGING_HELPERS = [
   "    if where == 'body' and name.startswith('/'):",
   "        body = dict(nxt.get('body') or {})",
   "        keys = name.split('/')[1:]",
-  "        at: dict[str, Any] = body",
+  "        at: Dict[str, Any] = body",
   "        for key in keys[:-1]:",
   "            child = at.get(key)",
   "            child = child if isinstance(child, dict) else {}",
@@ -328,9 +351,9 @@ const REQUEST_RUNTIME = `    def _request(
         method: str,
         path_template: str,
         *,
-        path: dict[str, Any] | None = None,
-        query: dict[str, Any] | None = None,
-        headers: dict[str, Any] | None = None,
+        path: Optional[Dict[str, Any]] = None,
+        query: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, Any]] = None,
         json_body: Any = None,
     ) -> Any:
         if operation_id in _NOT_PROVEN:
@@ -376,7 +399,7 @@ const REQUEST_RUNTIME = `    def _request(
         self,
         operation_id: str,
         fetch: Any,
-        values: dict[str, Any],
+        values: Dict[str, Any],
     ) -> Iterator[Any]:
         paging = _PAGING.get(operation_id)
         if not paging:
@@ -432,7 +455,7 @@ function pythonHeaderLines(
     "",
     "import json",
     "import os",
-    "from typing import Any, Iterator, Literal, TypedDict",
+    "from typing import Any, Dict, Iterator, List, Literal, Optional, TypedDict, Union",
     "from urllib.error import HTTPError",
     "from urllib.parse import quote, urlencode",
     "from urllib.request import Request, urlopen",
@@ -443,7 +466,7 @@ function pythonHeaderLines(
     `SITE = ${JSON.stringify(model.site)}`,
     `DEFAULT_PROXY_URL = "http://127.0.0.1:4792"`,
     `_NOT_PROVEN = frozenset(${JSON.stringify(writes)})`,
-    `_PAGING: dict[str, Any] = ${JSON.stringify(paging)}`,
+    `_PAGING: Dict[str, Any] = ${JSON.stringify(paging)}`,
     "",
   ];
 }
@@ -484,10 +507,10 @@ function pythonClassLines(model: SiteModel, className: string): string[] {
     "",
     "    def __init__(",
     "        self,",
-    "        proxy_url: str | None = None,",
-    "        token: str | None = None,",
+    "        proxy_url: Optional[str] = None,",
+    "        token: Optional[str] = None,",
     "        *,",
-    "        origin: str | None = ORIGIN,",
+    "        origin: Optional[str] = ORIGIN,",
     "        timeout: float = 30.0,",
     "    ) -> None:",
     `        self._proxy_url = (`,
@@ -607,7 +630,7 @@ export function generatePythonClient(model: SiteModel): PythonClient {
   const firstRead = model.operations.find((op) => !isWrite(op))?.id;
   out.push(
     `def create_${snakeName(className.replace(/Client$/, ""))}(`,
-    "    proxy_url: str | None = None, token: str | None = None, **kwargs: Any",
+    "    proxy_url: Optional[str] = None, token: Optional[str] = None, **kwargs: Any",
     `) -> ${className}:`,
     `    return ${className}(proxy_url, token, **kwargs)`,
     "",

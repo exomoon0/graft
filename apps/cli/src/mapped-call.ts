@@ -58,7 +58,7 @@ export async function assertReadOperation(site: string, operation: string): Prom
   const found = operations.find((op) => op.id === operation);
   if (!found)
     throw new Error(
-      `${siteHost(site)} has no operation ${operation}. See its operations: graft ops ${siteHost(site)}`,
+      `${siteHost(site)} has no operation ${operation}. See its operations: graft sites`,
     );
   if (operationEffect(found) !== "read")
     throw new Error(

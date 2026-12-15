@@ -5,8 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   ProfileManager,
+  chromeCandidates,
+  findChromeBinary,
   killChromePid,
   preferredPort,
+  shouldUseNoSandbox,
   validateProfileName,
 } from "../dist/profile-manager.js";
 import { browserHint, profileNotRunningHint, withBrowserHint } from "../dist/hints.js";
@@ -14,6 +17,88 @@ import { cellErrorMessage } from "../dist/cell-run.js";
 import { formatProfile } from "../dist/browsers.js";
 
 const INSTANCE_ID = "123e4567-e89b-42d3-a456-426614174000";
+
+test("Chrome discovery candidates cover macOS, Windows and Linux installs", () => {
+  const mac = chromeCandidates("darwin", { HOME: "/Users/tester" });
+  assert.ok(mac.includes("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+  assert.ok(mac.includes("/Applications/Chromium.app/Contents/MacOS/Chromium"));
+  assert.ok(
+    mac.includes("/Users/tester/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+  );
+  assert.ok(mac.includes("/Users/tester/Applications/Chromium.app/Contents/MacOS/Chromium"));
+
+  const win = chromeCandidates("win32", {
+    ProgramFiles: "C:\\Program Files",
+    "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    LOCALAPPDATA: "C:\\Users\\tester\\AppData\\Local",
+  });
+  assert.ok(win.includes("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"));
+  assert.ok(win.includes("C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"));
+  assert.ok(
+    win.includes("C:\\Users\\tester\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe"),
+  );
+
+  assert.deepEqual(chromeCandidates("linux", {}), [], "Linux installs resolve via PATH/cache");
+});
+
+test("findChromeBinary resolves per platform with a fake filesystem", async () => {
+  const present = new Set([
+    "/Users/tester/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "/usr/bin/chromium",
+    "/home/tester/.cache/ms-playwright/chromium-1140/chrome-linux/chrome",
+  ]);
+  const fake = {
+    exists: async (path) => present.has(path),
+    listDir: async (path) =>
+      path === "/home/tester/.cache/ms-playwright"
+        ? ["chromium-1140"]
+        : path.endsWith("chromium-1140")
+          ? ["chrome-linux"]
+          : [],
+    homeDir: "/home/tester",
+  };
+  assert.equal(
+    await findChromeBinary({ HOME: "/Users/tester", PATH: "" }, "darwin", {
+      ...fake,
+      homeDir: "/Users/tester",
+    }),
+    "/Users/tester/Applications/Chromium.app/Contents/MacOS/Chromium",
+  );
+  assert.equal(
+    await findChromeBinary({ ProgramFiles: "C:\\Program Files", PATH: "" }, "win32", fake),
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  );
+  // PATH is split on the platform separator: ";" on Windows, ":" elsewhere.
+  assert.equal(
+    await findChromeBinary({ HOME: "/home/tester", PATH: "/usr/bin:/bin" }, "linux", fake),
+    "/usr/bin/chromium",
+  );
+  const cacheOnly = {
+    ...fake,
+    exists: async (path) =>
+      path === "/home/tester/.cache/ms-playwright/chromium-1140/chrome-linux/chrome",
+  };
+  assert.equal(
+    await findChromeBinary({ HOME: "/home/tester", PATH: "/bin" }, "linux", cacheOnly),
+    "/home/tester/.cache/ms-playwright/chromium-1140/chrome-linux/chrome",
+  );
+  assert.equal(
+    await findChromeBinary({ GRAFT_CHROME_BIN: "/opt/chrome", PATH: "" }, "linux", fake),
+    "/opt/chrome",
+    "an explicit binary always wins",
+  );
+});
+
+test("--no-sandbox is Linux + headless + server-environment only", () => {
+  assert.equal(shouldUseNoSandbox("linux", true, {}, 0), true, "root headless");
+  assert.equal(shouldUseNoSandbox("linux", true, { CI: "true" }, 1000), true, "CI headless");
+  assert.equal(shouldUseNoSandbox("linux", true, { GRAFT_CHROME_NO_SANDBOX: "1" }, 1000), true);
+  assert.equal(shouldUseNoSandbox("linux", true, {}, 1000), false, "dev user keeps the sandbox");
+  assert.equal(shouldUseNoSandbox("linux", false, { CI: "true" }, 0), false, "headed never");
+  assert.equal(shouldUseNoSandbox("darwin", true, { CI: "true" }, 0), false, "never on macOS");
+  assert.equal(shouldUseNoSandbox("win32", true, { CI: "true" }, 0), false, "never on Windows");
+});
 
 function fakeChrome() {
   const alive = new Set();

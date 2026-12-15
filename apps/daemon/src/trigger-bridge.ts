@@ -27,12 +27,26 @@ export interface TriggerBridgeOptions {
   dataDirectory: string;
   /** Sends one sync frame to every connected browser (daemon -> extension). */
   broadcast: (message: Record<string, unknown>) => void;
-  /** Runs one --run hook in a browser cell owned by that trigger. */
-  runCell: (trigger: TriggerRecord, code: string) => Promise<unknown>;
+  /**
+   * Runs one --run hook in a browser cell owned by that trigger. The matched event rides
+   * along so the cell can pin itself to the browser the event came from (its tab's owner):
+   * an unpinned trigger chat meets AMBIGUOUS_BROWSER whenever more than one browser is
+   * connected, which is how a live --run silently never fired while --webhook did.
+   */
+  runCell: (trigger: TriggerRecord, code: string, event: TriggerEvent) => Promise<unknown>;
   fetchFn?: typeof fetch;
   now?: () => number;
   /** Minimum gap between two firings of one trigger on the identical subject. Default 1000ms. */
   dedupeMs?: number;
+  /** Where a failed dispatch is reported. Default: stderr via console.error. */
+  logError?: (message: string) => void;
+}
+
+/** The one-line daemon log for a dispatch that matched but did not succeed. */
+export function formatDispatchFailure(triggerId: string, outcome: DispatchOutcome): string {
+  const via = outcome.via ?? "dispatch";
+  const error = (outcome.error ?? "unknown error").replace(/\s+/g, " ").trim().slice(0, 300);
+  return `trigger ${triggerId} ${via} failed: ${error}`;
 }
 
 export interface TriggerReceiveResult {
@@ -160,14 +174,32 @@ export class TriggerBridge {
       try {
         const outcome = await dispatchTrigger(trigger, event, {
           ...(this.options.fetchFn ? { fetchFn: this.options.fetchFn } : {}),
-          runCode: (code) => this.options.runCell(trigger, code),
+          runCode: (code) => this.options.runCell(trigger, code, event),
         });
         fired.push({ triggerId: trigger.id, outcome });
+        // A matched-but-failed firing must never vanish: the extension fire-and-forgets
+        // these events, so the daemon log is the only place the failure can surface.
+        if (outcome.matched && !outcome.ok) this.logFailure(trigger.id, outcome);
+      } catch (error) {
+        this.logFailure(trigger.id, {
+          matched: true,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
       } finally {
         this.inFlight.delete(trigger.id);
       }
     }
     return { accepted: true, fired, suppressed };
+  }
+
+  private logFailure(triggerId: string, outcome: DispatchOutcome): void {
+    const message = formatDispatchFailure(triggerId, outcome);
+    try {
+      (this.options.logError ?? ((line: string) => console.error(line)))(message);
+    } catch {
+      // Logging must never break dispatch.
+    }
   }
 
   private insideWindow(triggerId: string, event: TriggerEvent): boolean {

@@ -95,6 +95,26 @@ test("the navigation allowance never covers mutations, fetch modes or foreign ho
   );
 });
 
+test("the navigation allowance requires a document destination when one is sent", () => {
+  const host = "127.0.0.1:4100";
+  const optIn = { allowCrossSiteNavigation: true };
+  const base = { host, "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" };
+  // A real top-level navigation (terminal/chat link click, programmatic open).
+  assert.equal(
+    loopbackRefusal(req({ ...base, "sec-fetch-dest": "document" }), hosts, optIn),
+    undefined,
+  );
+  // Subresource destinations dressed as navigations stay refused.
+  for (const dest of ["script", "style", "empty", "iframe", "image"])
+    assert.equal(
+      loopbackRefusal(req({ ...base, "sec-fetch-dest": dest }), hosts, optIn)?.status,
+      403,
+      dest,
+    );
+  // No destination header (older clients): the mode-only reading still applies.
+  assert.equal(loopbackRefusal(req(base), hosts, optIn), undefined);
+});
+
 test("mutating requests must be JSON; form posts are refused", () => {
   const host = "127.0.0.1:4100";
   for (const type of [
