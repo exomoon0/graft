@@ -380,6 +380,40 @@ test("hand-off first, no CDP endpoint ever started: cast frames and input keep t
   }
 });
 
+test("a legacy core.* message gets reload:true and the socket stays open", async () => {
+  const harness = await createNativeHarness();
+  const { extension, closed } = harness;
+  try {
+    const ackSeen = once(extension, "message");
+    extension.send(JSON.stringify({ kind: "core.attention.watch" }));
+    const [raw] = await ackSeen;
+    const ack = JSON.parse(raw.toString());
+    assert.equal(ack.kind, "browser.executor.heartbeat.ack");
+    assert.equal(ack.reload, true);
+    assert.equal(ack.clientInstanceId, CLIENT);
+    assert.equal(ack.browserRunId, RUN);
+    await wait(150);
+    assert.equal(closed.code, undefined, "no 1008 close for a legacy core.* message");
+    assert.equal(extension.readyState, WebSocket.OPEN, "the executor socket stays open");
+    // The normal handshake is unaffected: a heartbeat still gets its ack.
+    const beatSeen = once(extension, "message");
+    extension.send(
+      JSON.stringify({
+        kind: "browser.executor.heartbeat",
+        clientInstanceId: CLIENT,
+        browserRunId: RUN,
+      }),
+    );
+    const [beatRaw] = await beatSeen;
+    const beat = JSON.parse(beatRaw.toString());
+    assert.equal(beat.kind, "browser.executor.heartbeat.ack");
+    assert.equal(extension.readyState, WebSocket.OPEN);
+  } finally {
+    extension.close();
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
 test("an unknown executor kind still closes the socket with 1008", async () => {
   const harness = await createNativeHarness();
   const { extension, closed } = harness;

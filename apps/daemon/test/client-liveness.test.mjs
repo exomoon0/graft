@@ -55,7 +55,9 @@ test("a dead client pid aborts its in-flight cell and tidies its tab", async () 
   await sleep(30);
   assert.equal(ws.readyState, WebSocket.CLOSED, "the dead caller's socket is dropped");
   assert.equal(cell.signal.aborted, true, "the in-flight cell is aborted at once");
-  const release = browser.calls.find((call) => call.raw.release);
+  // The in-flight abandon keeps its reset release; the last-client release firing with it
+  // carries no reset (a later client of this session keeps its realm).
+  const release = browser.calls.find((call) => call.raw.release && call.raw.reset === true);
   assert.deepEqual(release.raw, { release: true, reset: true, tidy: true });
   assert.equal(release.chatId, cell.chatId);
 });

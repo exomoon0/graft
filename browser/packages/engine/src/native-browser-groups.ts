@@ -3,6 +3,8 @@ import { ownerTitle as storedOwnerTitle } from "./native-browser-owner.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { settleAgentGroups } from "./native-browser-group-placement.js";
 import { TAB_GROUP_MODE_KEY, tabMode } from "./native-browser-tab-mode.js";
+import { activeRunChats, onBrowserRunChange, waitingChats } from "./native-browser-session.js";
+import { pendingHandoffs } from "./native-browser-handoff-state.js";
 
 // Tabs an agent opens are kept together in tab groups, so the user can see, collapse or close
 // agents' work at once: by default one shared group per window for every agent ("Graft · 3"), or
@@ -93,11 +95,58 @@ export async function groupMode(): Promise<"shared" | "chat"> {
   return mode === "per-agent-group" ? "chat" : "shared";
 }
 
-/** "Graft · 3": the host's name and how many agents have tabs in the shared group. */
+/**
+ * The shared group's title for a live state, at zero tokens (no model call, no DOM):
+ * "Graft" idle, "Graft · working" for one active worker, "Graft · N active" for parallel
+ * workers, and "Graft · needs you" whenever a cell waits on the human (an approval pause or
+ * a live hand-off), which outranks the worker count.
+ */
+export function sharedGroupTitleFor(
+  base: string,
+  activeWorkers: number,
+  needsHuman: boolean,
+): string {
+  if (needsHuman) return `${base} · needs you`;
+  if (activeWorkers <= 0) return base;
+  if (activeWorkers === 1) return `${base} · working`;
+  return `${base} · ${activeWorkers} active`;
+}
+
+/** Whether any cell waits on the human right now: an approval pause or a live hand-off. */
+function needsHuman(): boolean {
+  return waitingChats().size > 0 || pendingHandoffs().length > 0;
+}
+
+/** The shared group's title from the state the extension already tracks. */
 function sharedTitle(): string {
   const base = engineConfig.tabGroupTitle(SHARED, undefined);
-  const owners = new Set(sharedMembers.values()).size;
-  return owners > 1 ? `${base} · ${owners}` : base;
+  return sharedGroupTitleFor(base, activeRunChats().size, needsHuman());
+}
+
+/** A title's state suffix (" · working", " · 3 active", " · needs you", legacy " · 3"), stripped. */
+const TITLE_SUFFIX = /\s*·\s*(?:\d+ active|working|needs you|\d+)$/;
+
+/**
+ * Repaints the shared group's title from live state. Deduped against the stored record, so an
+ * event burst costs at most one tabGroups.update per actual change; presentation only, never
+ * fails a step.
+ */
+export async function refreshSharedGroupTitles(): Promise<void> {
+  if (engineConfig.tabGroups !== true) return;
+  await restore();
+  const byWindow = groups.get(SHARED);
+  if (!byWindow?.size) return;
+  const title = groupTitle(SHARED, sharedTitle());
+  let changed = false;
+  for (const record of byWindow.values()) {
+    if (record.title === title) continue;
+    const updated = await chrome.tabGroups.update(record.groupId, { title }).catch(() => undefined);
+    if (updated) {
+      record.title = title;
+      changed = true;
+    }
+  }
+  if (changed) await save();
 }
 
 // A tab the user had open that an agent works in stays where it is while the user looks at it.
@@ -246,15 +295,15 @@ async function findGroup(
   title: string,
 ): Promise<number | undefined> {
   if (typeof chrome.tabGroups.query !== "function") return undefined;
-  // Older titles carried an owner marker; clean shared titles may carry a " · N" agent count.
+  // Older titles carried an owner marker; clean shared titles may carry a state suffix.
   const mark = marker(owner);
-  const base = title.replace(/\s*·\s*\d+$/, "");
+  const base = title.replace(TITLE_SUFFIX, "");
   const all = await chrome.tabGroups.query({ windowId }).catch(() => []);
   return all.find(
     (group) =>
       group.title?.endsWith(mark) ||
       group.title === title ||
-      (owner === SHARED && group.title?.replace(/\s*·\s*\d+$/, "") === base),
+      (owner === SHARED && group.title?.replace(TITLE_SUFFIX, "") === base),
   )?.id;
 }
 
@@ -294,6 +343,8 @@ export async function collapseAgentGroups(owner: string): Promise<void> {
   }
   await pruneEmptyGroups();
   await save();
+  // The run that just ended may have been the last worker (or the pause the user answered).
+  void refreshSharedGroupTitles();
 }
 
 /** An empty agent group is not useful to anyone: drop its record (Chrome removes the group). */
@@ -400,4 +451,9 @@ onEngineInstall(() => {
     userTabWork.delete(tabId);
     if (claimed.delete(tabId)) void save();
   });
+  // The title follows run/wait state as it changes; the slow tick covers states with no event
+  // of their own (a hand-off expiring). Deduped inside, so this is at most one update per change.
+  onBrowserRunChange(() => void refreshSharedGroupTitles());
+  const tick = setInterval(() => void refreshSharedGroupTitles(), 10_000);
+  (tick as { unref?: () => void }).unref?.();
 });

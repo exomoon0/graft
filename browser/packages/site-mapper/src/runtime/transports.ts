@@ -83,6 +83,20 @@ export function signerExpression(request: RuntimeRequest, signer: string): strin
   return `(${signer})(${JSON.stringify(arg)})`;
 }
 
+/** The cell that closes every pooled transport tab and forgets them (session end / idle). */
+export const POOL_RELEASE_CODE = `
+const __store = globalThis.__siteToApiTabs ?? {};
+for (const __tab of Object.values(__store)) {
+  try { await browser.closeTab(__tab.tabId ?? __tab.id); } catch {}
+}
+globalThis.__siteToApiTabs = {};
+const __opened = globalThis.__abilityOpened ?? [];
+globalThis.__abilityOpened = [];
+for (const __tab of __opened) {
+  try { await browser.closeTab(__tab.tabId ?? __tab.id); } catch {}
+}
+true`;
+
 function finish(raw: {
   status: number;
   headers?: Record<string, string>;
@@ -104,50 +118,102 @@ function finish(raw: {
   return response;
 }
 
-/** Keeps one tab per site page origin: the user's open tab of it when there is one, else a background
- * tab opened on first use, reused after. */
+/** How long a pooled transport tab idles before it closes itself (0: never). */
+export const TRANSPORT_IDLE_MS = 120_000;
+
+/**
+ * Keeps one pooled tab per site page origin: the user's open tab of it when there is one, else a
+ * single background tab opened on first use and reused for every later call in the session —
+ * across calls, across cells and across processes (a pooled tab a dead process left behind is
+ * adopted, and its duplicate siblings closed). Keyless calls reuse it too: waiting for the site's
+ * public client key never justifies a second tab. The pooled tab closes when the transport goes
+ * idle or `release()` runs.
+ */
 export class PageTransport implements Transport {
   readonly name = "page" as const;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly bridge: () => Promise<Bridge> = sharedBridge,
     private readonly session = "site-to-api",
+    private readonly idleMs: number = TRANSPORT_IDLE_MS,
   ) {}
+
+  /** Closes every pooled transport tab this session opened and forgets them. */
+  async releaseIdle(): Promise<void> {
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+    try {
+      await (
+        await this.bridge()
+      ).run(POOL_RELEASE_CODE, {
+        session: this.session,
+        timeoutMs: 30_000,
+      });
+    } catch {
+      // The pooled tab is adopted (and its siblings closed) on the next call; a failed
+      // release here must never fail the call that already answered.
+    }
+  }
+
+  /** (Re)arms the idle close: one pooled tab per origin, gone `idleMs` after the last call. */
+  private armIdleClose(): void {
+    if (this.idleMs <= 0) return;
+    if (this.idleTimer !== undefined) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => void this.releaseIdle(), this.idleMs);
+    this.idleTimer.unref?.();
+  }
 
   /** True when a browser is connected to call from. */
   async connected(): Promise<boolean> {
     return (await (await this.bridge()).status()).browsers > 0;
   }
 
-  /** The site's tab for `home` in a cell, then `body` run with it as `__tab`. */
+  /** The site's one pooled tab for `home` in a cell, then `body` run with it as `__tab`. */
   private cell(home: string, body: string, needs: readonly string[] = []): string {
     const origin = JSON.stringify(new URL(home).origin);
     return `
 const __store = (globalThis.__siteToApiTabs ??= {});
 ${keyedTabCode(home, needs)}
-let __tab = __keyless ? undefined : __store[${origin}];
+let __tab = __store[${origin}];
 if (__tab) { try { if ((await __tab.inspect(() => location.origin)) !== ${origin}) __tab = undefined; } catch { __tab = undefined; } if (!__tab) delete __store[${origin}]; }
-if (!__tab && !__keyless) {
-  // The user's own open tab of this origin first (the active one if several): no cold start, no new tab.
+if (!__tab) {
+  // Adopt before opening: a pooled tab an earlier process left behind (mine:true) first, then
+  // the user's own open tab of this origin (the active one if several). Either way at most one
+  // pooled tab per origin: extra pooled siblings are closed, the user's tabs never are.
   try {
     const __same = (await browser.tabs()).filter((t) => { try { return !t.heldByOther && !t.graftUi && new URL(t.url).origin === ${origin}; } catch { return false; } });
-    const __own = __same.find((t) => t.active) || __same[0];
-    if (__own) { await browser.attachTab(__own.target); __tab = __own; __store[${origin}] = __tab; }
+    const __pooled = __same.find((t) => t.mine);
+    const __own = __pooled || __same.find((t) => t.active) || __same[0];
+    if (__own) {
+      await browser.attachTab(__own.target);
+      __tab = __own;
+      __store[${origin}] = __tab;
+      for (const __extra of __same.filter((t) => t.mine && t !== __own)) {
+        try { await browser.closeTab(__extra.tabId ?? __extra.id); } catch {}
+      }
+    }
   } catch { __tab = undefined; }
 }
 if (!__tab) {
   __tab = await browser.openTab(${JSON.stringify(home)});
   (globalThis.__abilityOpened ??= []).push(__tab);
   __store[${origin}] = __tab;
-  if (__keyless) await __waitKeys();
 }
+if (__keyless && !__tab.__keyWaited) { __tab.__keyWaited = true; await __waitKeys(); }
 ${body}`;
   }
 
   /** Runs `expression` inside the site's tab for `home`, opening a background tab when needed. */
   async inPage(home: string, expression: string, timeoutMs = 120_000): Promise<unknown> {
     const code = this.cell(home, `await __tab.inspect(${JSON.stringify(expression)})`);
-    return (await this.bridge()).run(code, { session: this.session, timeoutMs });
+    try {
+      return await (await this.bridge()).run(code, { session: this.session, timeoutMs });
+    } finally {
+      this.armIdleClose();
+    }
   }
 
   /** One request sent by the engine from the site's tab; the cell never sees sign-in values. */
@@ -155,10 +221,16 @@ ${body}`;
     const body = `await __call({ pageCall: { target: __tab.target, ...${JSON.stringify(call)} } })`;
     const pageHeaders = (call.request as { pageHeaders?: string[] } | undefined)?.pageHeaders ?? [];
     const needs = pageHeaders.filter((name) => PUBLIC_CLIENT_KEY_HEADER.test(name));
-    return (await this.bridge()).run(this.cell(home, body, needs), {
-      session: this.session,
-      timeoutMs: 120_000,
-    });
+    try {
+      return await (
+        await this.bridge()
+      ).run(this.cell(home, body, needs), {
+        session: this.session,
+        timeoutMs: 120_000,
+      });
+    } finally {
+      this.armIdleClose();
+    }
   }
 
   async send(request: RuntimeRequest, context: CallContext): Promise<RuntimeResponse> {

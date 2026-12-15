@@ -1,6 +1,7 @@
 // A client's cell runs only while that client is alive. When its socket closes, or the pid it
 // sent in its hello is gone (Ctrl+C, SIGKILL, a crash), the cell is cancelled in Chrome, its
-// hand-off is released and the session's tabs are closed instead of being left behind.
+// hand-off is released and the session's tab claims are dropped — tabs stay open for a later
+// client to rebind, but never locked to the dead session.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import WebSocket from "ws";
-import { Bridge } from "../apps/bridge/dist/bridge-server.js";
+import { Bridge, sessionId } from "../apps/bridge/dist/bridge-server.js";
 
 const TOKEN = "t".repeat(43);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -76,12 +77,17 @@ function connected(options = {}) {
   return { bridge, executor, client };
 }
 
-/** Answers the cleanup cell a gone client leaves behind, so the test ends at once. */
-function answerCleanup(executor, runMessages) {
-  for (const message of runMessages) {
-    const cellId = String(message.cellId);
-    executor.emit("message", JSON.stringify({ kind: "browser.code.result", cellId, value: {} }));
-  }
+/** The gone client's session release: claims dropped, no cleanup cell, tabs left open. */
+function assertSessionReleased(executor) {
+  const [release] = received(executor, "browser.release");
+  assert.ok(release, "a browser.release reached the extension");
+  assert.equal(release.chatId, sessionId("site-to-api"));
+  assert.notEqual(release.reset, true, "a between-calls release keeps the session realm");
+  assert.equal(
+    received(executor, "browser.code.run").length,
+    1,
+    "no cleanup cell closes the session's tabs",
+  );
 }
 
 test("closing the client cancels its running cell and releases its hand-off", async (t) => {
@@ -95,7 +101,7 @@ test("closing the client cancels its running cell and releases its hand-off", as
   });
   const { bridge, executor, client } = connected();
   const pending = bridge.run(
-    { session: "s", code: "await new Promise(() => {})", timeoutMs: 60_000 },
+    { session: "site-to-api", code: "await new Promise(() => {})", timeoutMs: 60_000 },
     undefined,
     client,
   );
@@ -114,9 +120,8 @@ test("closing the client cancels its running cell and releases its hand-off", as
   const [cancel] = received(executor, "browser.code.cancel");
   assert.equal(cancel.cellId, cell.cellId, "the paused hand-off's own cell is cancelled");
   assert.equal(cancel.reset, true);
-  // The gone client's session is tidied with one cleanup cell, never left holding its tabs.
-  await waitUntil(() => received(executor, "browser.code.run").length === 2, "the cleanup cell");
-  answerCleanup(executor, received(executor, "browser.code.run").slice(1));
+  // The gone client's session claims are released at once, never left holding its tabs.
+  assertSessionReleased(executor);
   await sleep(0);
 });
 
@@ -135,7 +140,7 @@ test("a dead client pid cancels the cell even when its socket is still open", as
     liveness: { alive: () => alive, intervalMs: 5 },
   });
   const pending = bridge.run(
-    { session: "s", code: "await new Promise(() => {})", timeoutMs: 60_000 },
+    { session: "site-to-api", code: "await new Promise(() => {})", timeoutMs: 60_000 },
     undefined,
     client,
   );
@@ -147,7 +152,6 @@ test("a dead client pid cancels the cell even when its socket is still open", as
   assert.equal(client.readyState, WebSocket.CLOSED, "the dead caller's socket is dropped");
   const [cancel] = received(executor, "browser.code.cancel");
   assert.equal(cancel.cellId, cell.cellId);
-  await waitUntil(() => received(executor, "browser.code.run").length === 2, "the cleanup cell");
-  answerCleanup(executor, received(executor, "browser.code.run").slice(1));
+  assertSessionReleased(executor);
   await sleep(0);
 });

@@ -56,6 +56,7 @@ export function handleBrowserRun(
       )
       .then(parseCell);
   const chatId = sessionChatId("external", session);
+  trackChatClient(socket, browser, chatId);
   const done = track(socket, browser, chatId, controller);
   const answer: Promise<Cell> = runCell(
     chatId,
@@ -79,6 +80,33 @@ export function handleBrowserRun(
 
 type Running = { chatId: string; controller: AbortController };
 const running = new WeakMap<WebSocket, Set<Running>>();
+/** Live client sockets per session chat: released (tabs closed, claims dropped) at the last one. */
+const chatClients = new Map<string, Set<WebSocket>>();
+
+/**
+ * The pooled-transport session's claims must not outlive every client that used it.
+ * Registrations outlive cells: a worker stopped between calls has nothing in flight to
+ * abandon, so the socket's close is the only release signal there is. Scoped to that one
+ * session: a user session's jobs and live watchers outlive their cells and must keep their
+ * tabs past a client's exit (their in-flight abandon above is unchanged).
+ */
+function trackChatClient(socket: WebSocket, browser: BrowserControlService, chatId: string): void {
+  if (chatId !== sessionChatId("external", "site-to-api")) return;
+  let clients = chatClients.get(chatId);
+  if (!clients) chatClients.set(chatId, (clients = new Set()));
+  if (clients.has(socket)) return;
+  clients.add(socket);
+  socket.once("close", () => {
+    if (!chatClients.get(chatId)?.delete(socket)) return;
+    if (chatClients.get(chatId)?.size) return;
+    chatClients.delete(chatId);
+    // No reset here: the session may be rebound by a later client with its realm intact. The
+    // in-flight abandon path above keeps its reset (a dead cell's realm goes with it).
+    void browser
+      .execute(chatId, `cli-release-${randomUUID()}`, { release: true, tidy: true })
+      .catch(() => undefined);
+  });
+}
 
 /**
  * A cell runs only while its client is connected. When `graft repl` is cancelled or its socket

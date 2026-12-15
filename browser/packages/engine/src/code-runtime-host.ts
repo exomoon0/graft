@@ -41,7 +41,7 @@ import { noteIsolatedBridgeSocket } from "./native-browser-isolated-contexts.js"
 import { noteAgentText } from "./native-browser-password-lock.js";
 import { scrubError } from "./native-browser-secrets.js";
 import { releaseCall, releaseStep, sealCallResult, sealStepResult } from "./code-runtime-seal.js";
-import { browserRun, browserSessionOwner } from "./native-browser-session.js";
+import { browserRun, browserSessionOwner, noteWaitingForUser } from "./native-browser-session.js";
 import { sendToBridge as send } from "./code-runtime-socket.js";
 import { currentInventoryTabs } from "./native-inventory-client.js";
 import { notePreviewActivity } from "./native-browser-preview.js";
@@ -253,7 +253,10 @@ function writesOf(cell: Cell, used: Set<number>): string {
 }
 
 function finalize(cell: Cell, result: CellOutcome): void {
-  if (cells.delete(cell.run.cellId)) browserRun(cell.run.chatId, false);
+  if (cells.delete(cell.run.cellId)) {
+    browserRun(cell.run.chatId, false);
+    noteWaitingForUser(cell.run.chatId, false);
+  }
   // The cell is over: its cursor, glow and pill leave its tabs now. First and failure-isolated,
   // so nothing below throws the teardown away; a tab another live cell drives keeps its own.
   try {
@@ -601,6 +604,7 @@ function sendStage(cell: Cell, stage: BrowserCodeStage): void {
 // Sent at once rather than throttled: Core pauses or restarts the cell deadline on it.
 function setWaiting(cell: Cell, waiting: boolean): void {
   cell.waitingForUser = waiting;
+  noteWaitingForUser(cell.run.chatId, waiting);
   if (cell.done) return;
   send(cell.socket, {
     kind: "browser.code.progress",
