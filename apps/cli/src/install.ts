@@ -16,8 +16,9 @@ import { fileURLToPath } from "node:url";
 
 // graft install: puts an `graft` command on the PATH and links the Graft skill where agents look for
 // skills (~/.agents/skills, and ~/.claude/skills unless it already links there), so every agent on
-// this machine knows Graft exists and how to use it. A browserkit skill link is removed (Graft
-// covers the same browser), never a real folder. Safe to run again.
+// this machine knows Graft exists and how to use it. The patches-design skill (designing polished
+// local Patches pages) is linked beside it when the checkout carries it. A browserkit skill link
+// is removed (Graft covers the same browser), never a real folder. Safe to run again.
 
 const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
 const skill = resolve(dirname(cli), "..", "..", "..", "skills", "graft");
@@ -151,6 +152,20 @@ export async function linkSkill(
   return target;
 }
 
+/** Links one skill into ~/.agents/skills and ~/.claude/skills, printing each link made. */
+async function linkSkillPair(
+  shared: string,
+  source: string,
+  name: string,
+  label: string,
+): Promise<void> {
+  const agents = await linkSkill(shared, source, name);
+  // Claude Code reads ~/.claude/skills: link it to the shared copy.
+  const claude = await linkSkill(join(homedir(), ".claude", "skills"), join(shared, name), name);
+  for (const path of [agents, claude])
+    if (path) process.stdout.write(`Linked the ${label} skill at ${path}\n`);
+}
+
 /** Removes a browserkit skill junction; a real folder is left alone. */
 async function removeBrowserkitSkill(folder: string): Promise<string | undefined> {
   const target = join(folder, "browserkit");
@@ -183,11 +198,12 @@ export async function install(skillDirectory = skill): Promise<number> {
     return 0;
   }
   const shared = join(homedir(), ".agents", "skills");
-  const agents = await linkSkill(shared, skillDirectory);
-  // Claude Code reads ~/.claude/skills: link it to the shared copy.
-  const claude = await linkSkill(join(homedir(), ".claude", "skills"), join(shared, "graft"));
-  for (const path of [agents, claude])
-    if (path) process.stdout.write(`Linked the Graft skill at ${path}\n`);
+  await linkSkillPair(shared, skillDirectory, "graft", "Graft");
+  // The Patches design skill ships beside the Graft skill in a full checkout; a
+  // graft-only folder (tests, partial installs) simply has no sibling to link.
+  const patchesDirectory = resolve(dirname(skillDirectory), "patches-design");
+  if (existsSync(join(patchesDirectory, "SKILL.md")))
+    await linkSkillPair(shared, patchesDirectory, "patches-design", "Patches design");
   // browserkit's skill duplicates what Graft does; a link to it would show both. Only links go.
   for (const folder of [shared, join(homedir(), ".claude", "skills")]) {
     const removed = await removeBrowserkitSkill(folder);

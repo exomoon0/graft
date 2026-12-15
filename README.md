@@ -91,7 +91,7 @@ No Chrome flags are needed. Re-run the install command to update; your data is k
 - Custom `--user-data-dir`: copy `com.graft.native_host.json` from the default profile into `<user-data-dir>/NativeMessagingHosts/`.
 - From a clone: `node scripts/setup.mjs`. By hand: `pnpm install --ignore-scripts`, `pnpm build`, `node apps/native-host/scripts/install.mjs`, then load `apps/chrome-extension/native-dist`.
 
-Setup also installs a Graft skill in `~/.agents/skills` and `~/.claude/skills`, so agents on this machine find it from their shell (`graft tools`, `graft tool browser_code '{...}' --session s`). `graft install` sets it up again.
+Setup also installs a Graft skill in `~/.agents/skills` and `~/.claude/skills`, so agents on this machine find it from their shell (`graft tools`, `graft tool browser_code '{...}' --session s`). `graft install` sets it up again, and also links the `patches-design` skill beside it — how to design polished local Patches pages (the loopback site-call/watchers refresh, layout, empty/error states and read-only rules), with a copyable example in `examples/patches/watcher-dashboard/`.
 
 ## Measured
 
