@@ -229,7 +229,11 @@ test("hyphenated keys use functional TypedDict and the client still compiles", a
 test("ORIGIN picks the site API origin, never a cdn/static asset host", () => {
   const model = fixtureModel();
   model.site = "discord.com";
-  model.origins = ["https://cdn.discordapp.com", "https://discord.com", "https://static.example.net"];
+  model.origins = [
+    "https://cdn.discordapp.com",
+    "https://discord.com",
+    "https://static.example.net",
+  ];
   model.operations = model.operations.map((op) => ({ ...op, origin: "https://discord.com" }));
   assert.equal(pickPythonOrigin(model), "https://discord.com");
   const client = generatePythonClient(model);

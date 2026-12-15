@@ -579,7 +579,11 @@ export function pickPythonOrigin(model: SiteModel): string {
     })
     .filter((c) => !ASSET_HOST_LABELS.has(hostOf(c.origin).split(".")[0] ?? ""));
   const best = candidates.sort(
-    (a, b) => b.ops - a.ops || Number(b.exactSite) - Number(a.exactSite) || a.labels - b.labels || a.index - b.index,
+    (a, b) =>
+      b.ops - a.ops ||
+      Number(b.exactSite) - Number(a.exactSite) ||
+      a.labels - b.labels ||
+      a.index - b.index,
   )[0];
   return best?.origin ?? `https://${model.site}`;
 }
