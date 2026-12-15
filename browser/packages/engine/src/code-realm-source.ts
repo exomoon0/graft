@@ -47,6 +47,7 @@ import { browserPickApi } from "./code-api-pick.js";
 import { browserLiveViewApi } from "./code-api-live-view.js";
 import { browserDecideApi } from "./code-api-decide.js";
 import { browserWorkflowApi } from "./code-api-workflow.js";
+import { browserAtlasApi } from "./code-api-atlas.js";
 
 /** The whole runtime, evaluated into each fresh realm before its first cell. */
 export function realmRuntimeSource(evaluate: (source: string) => unknown): void {
@@ -101,6 +102,7 @@ export function realmRuntimeSource(evaluate: (source: string) => unknown): void 
       browserPosthocNetApi,
       browserCauseApi,
       browserWriteFenceApi,
+      browserAtlasApi,
     ].join("\n"),
   );
 }

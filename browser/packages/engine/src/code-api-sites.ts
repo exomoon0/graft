@@ -270,7 +270,7 @@ var __siteAbilities = {
 // site.form/site.fillForm are page.form/page.fillForm on the last tab this chat used: one
 // implementation, reached identically from browser_code, the REPL/CLI cells and MCP browser_code.
 var __siteFormPage = () => { if (!__lastTarget) throw Error('NO_TAB: open a tab before using site.form'); return browser.page(__lastTarget); };
-var __siteBase = {tools: __siteToolGroup('tool'), pageTools: __siteToolGroup('pageTool'), capabilities: __siteCapabilities, run: __siteAbilities.run, test: __siteAbilities.test, remove: __siteAbilities.remove, save: __saveAbility, list: __siteAbilities.list, notes: __siteAbilities.notes, form: (options = {}) => __siteFormPage().form(options), fillForm: (values, options = {}) => __siteFormPage().fillForm(values, options)};
+var __siteBase = {tools: __siteToolGroup('tool'), pageTools: __siteToolGroup('pageTool'), capabilities: __siteCapabilities, run: __siteAbilities.run, test: __siteAbilities.test, remove: __siteAbilities.remove, save: __saveAbility, list: __siteAbilities.list, notes: __siteAbilities.notes, diff: (op, params = {}, options = {}) => typeof __atlasSiteDiff === 'function' ? __atlasSiteDiff(op, params, options) : Promise.reject(Error('site.diff is unavailable in this runtime')), form: (options = {}) => __siteFormPage().form(options), fillForm: (values, options = {}) => __siteFormPage().fillForm(values, options)};
 // site('reddit.com') is the same API bound to one site: site('reddit.com').run(name, inputs).
 var __siteFor = (host) => ({
   run: (name, inputs = {}, options = {}) => __siteAbilities.run(name, inputs, {...options, site: host}),
@@ -278,6 +278,7 @@ var __siteFor = (host) => ({
   list: () => __siteAbilities.list(host),
   notes: (fact) => __siteAbilities.notes(host, fact),
   capabilities: () => __siteCapabilities(host),
+  diff: (op, params = {}, options = {}) => __siteBase.diff(op, params, {...options, site: host}),
   form: (options = {}) => __siteFormPage().form(options),
   fillForm: (values, options = {}) => __siteFormPage().fillForm(values, options),
 });

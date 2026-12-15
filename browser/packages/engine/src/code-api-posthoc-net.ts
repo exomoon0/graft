@@ -109,11 +109,30 @@ async function __pnGraphqlCall(base, name, variables, options = {}) {
   if (!op) throw Error('NOT_FOUND: no recorded GraphQL operation ' + JSON.stringify(String(name)) + '; page.network.graphql() lists what the tab sent');
   var recorded = await base.network.get(op.id);
   var call = gqlBuildCall(recorded, op, variables, options.replace === true);
+  var sendCall = async (c) => {
+    try { return await base.replay(op.id, c.json !== undefined ? {json: c.json} : {url: c.url}); }
+    catch (error) {
+      if (typeof browser !== 'object' || !browser.fetch) throw error;
+      return browser.fetch(c.url, {method: c.method, ...(c.json !== undefined ? {json: c.json} : {})});
+    }
+  };
   var sent;
-  try { sent = await base.replay(op.id, call.json !== undefined ? {json: call.json} : {url: call.url}); }
+  try { sent = await sendCall(call); }
   catch (error) {
-    if (typeof browser !== 'object' || !browser.fetch) throw error;
-    sent = await browser.fetch(call.url, {method: call.method, ...(call.json !== undefined ? {json: call.json} : {})});
+    // A rotated persisted hash can refuse with a thrown HTTP error: harvest the fresh mapping
+    // from the loaded chunks and retry exactly once (page.code.graphql, code-api-atlas.ts).
+    var refreshed = typeof __atlasTryRefresh === 'function' ? await __atlasTryRefresh(base, name, call, {error}) : undefined;
+    if (!refreshed) throw error;
+    sent = await sendCall(refreshed);
+  }
+  // The same refusal answered (not thrown) with a 400/404 or a persisted-query miss: one
+  // harvested refresh and one resend, never a loop. raw: true keeps the first answer as sent.
+  if (!options.raw && typeof __atlasTryRefresh === 'function' && typeof isRotatedGqlFailure === 'function') {
+    var failure = {status: sent && sent.status, body: sent && sent.json !== undefined ? sent.json : sent && sent.text};
+    if (isRotatedGqlFailure(failure)) {
+      var again = await __atlasTryRefresh(base, name, call, failure);
+      if (again) sent = await sendCall(again).catch(() => sent);
+    }
   }
   if (options.raw === true) return sent;
   var json = sent && sent.json !== undefined ? sent.json : gqlJson(sent && (sent.text || sent.body));
