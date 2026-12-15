@@ -1,12 +1,13 @@
 import { flag, has, type Args } from "browserkit/dist/args.js";
 import type { Command } from "browserkit/dist/usage.js";
 import type { DaemonHost } from "./host.js";
+import { terminalQr } from "./qr-terminal.js";
 
 // `graft handoff <tabId>`: a live, interactive view of one tab, served by the daemon at a
 // single-use link. While it is open the agent pauses on that tab; Hand Back in the viewer (or
 // stop, expiry, or closing the viewer) ends the link and resumes the agent on the same tab.
 
-export const HANDOFF_HELP = `Usage: graft handoff <tabId> [--ttl <seconds>] [--bind <addr>] [--tunnel] [--browser <id-prefix>] [--json]
+export const HANDOFF_HELP = `Usage: graft handoff <tabId> [--ttl <seconds>] [--bind <addr>] [--tunnel] [--qr] [--browser <id-prefix>] [--json]
        graft handoff list [--json]
        graft handoff stop <id>
 
@@ -30,7 +31,10 @@ against the published checksum before installing it, and reuses that verified co
 that. Security implication: anyone holding the link can drive the tab until it is spent or
 expires, from anywhere the tunnel reaches, so share it like a password and prefer loopback
 or a private bind unless you need the reach. If the download or verification fails, the
-hand-off still works on its bind address and the error says why.`;
+hand-off still works on its bind address and the error says why.
+
+--qr also prints the link as a terminal QR code (zero dependencies), for scanning the
+hand-off onto a phone instead of copying the URL.`;
 
 type Json = Record<string, unknown>;
 
@@ -68,6 +72,15 @@ async function stopHandoff(
   return answer.stopped ? 0 : 1;
 }
 
+/** Prints the link as a terminal QR code (--qr); an over-long link degrades to a note. */
+function printQr(url: string): void {
+  try {
+    process.stdout.write(terminalQr(url) + "\n");
+  } catch (error) {
+    process.stderr.write(`No QR code: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 async function startHandoff(host: DaemonHost, args: Args, json: boolean): Promise<number> {
   const [action] = args.positional;
   const tabId = Number(action);
@@ -92,6 +105,7 @@ async function startHandoff(host: DaemonHost, args: Args, json: boolean): Promis
     process.stdout.write(
       `Open this link once (it expires ${String(handle.expiresAt)}): ${String(handle.url)}\n`,
     );
+    if (has(args, "qr")) printQr(String(handle.url));
     if (handle.tunnelError)
       process.stdout.write(`No tunnel started: ${String(handle.tunnelError)}\n`);
     process.stdout.write("The agent is paused on this tab until you hand it back.\n");

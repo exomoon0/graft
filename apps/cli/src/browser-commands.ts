@@ -28,13 +28,31 @@ function quick<T>(work: Promise<T>): Promise<T | undefined> {
   });
 }
 
+/** The Patches base link from patches-connection.json, when the mount is running. */
+async function patchesUrl(): Promise<string | undefined> {
+  try {
+    const state = JSON.parse(
+      await readFile(join(dataDirectory(), "patches-connection.json"), "utf8"),
+    ) as { url?: unknown };
+    return typeof state.url === "string" && state.url ? state.url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function status(host: DaemonHost, args: Args): Promise<number> {
   const client = await host.connect();
   const browsers = await waitForBrowser(() => client.settings(undefined));
+  const patches = await patchesUrl();
   if (has(args, "json")) {
-    printJson({ running: true, browsers: browsers.length });
+    printJson({
+      running: true,
+      browsers: browsers.length,
+      ...(patches ? { patchesUrl: patches } : {}),
+    });
     return 0;
   }
+  if (patches) out(`Patches: ${patches}`);
   out(
     browsers.length
       ? `Graft is running; ${browsers.length} browser(s) connected.`

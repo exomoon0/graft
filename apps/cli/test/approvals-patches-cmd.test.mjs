@@ -1,0 +1,139 @@
+// graft approvals / graft patches: the loopback side-server CLIs. The connection file
+// and fetch are faked (and the patches slug listing injected), so no daemon, port, or
+// browser is involved — the shape of the requests and replies is what is pinned.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseArgs } from "browserkit/dist/args.js";
+import { runApprovals } from "../dist/approvals-cmd.js";
+import { runPatches } from "../dist/patches-cmd.js";
+
+const args = (argv) => parseArgs(argv);
+
+function harness(overrides = {}) {
+  const io = { stdout: "", stderr: "" };
+  const deps = {
+    stdout: (text) => (io.stdout += text),
+    stderr: (text) => (io.stderr += text),
+    ...overrides,
+  };
+  return { io, deps };
+}
+
+const approvalsConnection = {
+  url: "http://127.0.0.1:1234/approvals#token=tok123",
+  origin: "http://127.0.0.1:1234",
+  port: 1234,
+};
+
+function fakeFetch(calls, responder) {
+  return async (url, init) => {
+    calls.push({ url: String(url), init });
+    const body = responder(url, init);
+    return {
+      ok: body.status < 300,
+      status: body.status,
+      text: async () => JSON.stringify(body.json ?? {}),
+    };
+  };
+}
+
+test("approvals list reads /approvals/state with the token header; approve/deny post actions", async () => {
+  const calls = [];
+  const fetchImpl = fakeFetch(calls, (url) => {
+    if (String(url).endsWith("/approvals/state"))
+      return {
+        status: 200,
+        json: {
+          entries: [
+            {
+              id: "w1",
+              site: "github.com",
+              message: "Please sign in",
+              kindLabel: "Sign-in",
+              since: "2026-01-01T00:00:00Z",
+            },
+          ],
+        },
+      };
+    return { status: 200, json: { ok: true } };
+  });
+  const loadConnection = async () => approvalsConnection;
+
+  const list = harness({ fetchImpl, loadConnection });
+  assert.equal(await runApprovals(args([]), list.deps), 0);
+  assert.match(list.io.stdout, /w1/);
+  assert.match(list.io.stdout, /Please sign in/);
+  assert.equal(calls[0].url, "http://127.0.0.1:1234/approvals/state");
+  assert.equal(calls[0].init.headers["x-graft-approvals-token"], "tok123");
+
+  const approve = harness({ fetchImpl, loadConnection });
+  assert.equal(await runApprovals(args(["approve", "w1"]), approve.deps), 0);
+  assert.match(approve.io.stdout, /Approved w1/);
+  assert.deepEqual(JSON.parse(calls[1].init.body), { id: "w1", action: "approve" });
+
+  const deny = harness({ fetchImpl, loadConnection });
+  assert.equal(await runApprovals(args(["deny", "w1"]), deny.deps), 0);
+  assert.match(deny.io.stdout, /Denied w1/);
+  assert.deepEqual(JSON.parse(calls[2].init.body), { id: "w1", action: "cancel" });
+
+  const open = harness({ fetchImpl, loadConnection });
+  assert.equal(await runApprovals(args(["open"]), open.deps), 0);
+  assert.equal(open.io.stdout.trim(), approvalsConnection.url);
+});
+
+test("approvals: usage errors exit 2, a missing server exits 1 with guidance, HTTP errors surface", async () => {
+  const loadConnection = async () => approvalsConnection;
+  const usage = harness({
+    loadConnection,
+    fetchImpl: fakeFetch([], () => ({ status: 200, json: {} })),
+  });
+  assert.equal(await runApprovals(args(["approve"]), usage.deps), 2);
+
+  const missing = harness({ loadConnection: async () => undefined });
+  assert.equal(await runApprovals(args(["list"]), missing.deps), 1);
+  assert.match(missing.io.stderr, /not running/);
+
+  const failing = harness({
+    loadConnection,
+    fetchImpl: fakeFetch([], () => ({
+      status: 404,
+      json: { error: "NOT_WAITING: nothing is waiting with id w9" },
+    })),
+  });
+  assert.equal(await runApprovals(args(["approve", "w9"]), failing.deps), 1);
+  assert.match(failing.io.stderr, /NOT_WAITING/);
+});
+
+const patchesConnection = {
+  url: "http://127.0.0.1:4321/patches/",
+  origin: "http://127.0.0.1:4321",
+  port: 4321,
+};
+
+test("patches list/url/open print links from patches-connection.json", async () => {
+  const loadConnection = async () => patchesConnection;
+  const listSlugs = async () => ["inbox-digest", "prices"];
+
+  const list = harness({ loadConnection, listSlugs });
+  assert.equal(await runPatches(args([]), list.deps), 0);
+  assert.match(
+    list.io.stdout,
+    /inbox-digest\s+http:\/\/127\.0\.0\.1:4321\/patches\/inbox-digest\//,
+  );
+  assert.match(list.io.stdout, /prices\s+http:\/\/127\.0\.0\.1:4321\/patches\/prices\//);
+
+  const url = harness({ loadConnection, listSlugs });
+  assert.equal(await runPatches(args(["url"]), url.deps), 0);
+  assert.equal(url.io.stdout.trim(), patchesConnection.url);
+
+  const open = harness({ loadConnection, listSlugs });
+  assert.equal(await runPatches(args(["open", "prices"]), open.deps), 0);
+  assert.equal(open.io.stdout.trim(), "http://127.0.0.1:4321/patches/prices/");
+
+  const usage = harness({ loadConnection, listSlugs });
+  assert.equal(await runPatches(args(["open"]), usage.deps), 2);
+
+  const missing = harness({ loadConnection: async () => undefined, listSlugs });
+  assert.equal(await runPatches(args(["list"]), missing.deps), 1);
+  assert.match(missing.io.stderr, /not running/);
+});

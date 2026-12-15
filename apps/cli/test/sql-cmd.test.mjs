@@ -29,10 +29,24 @@ async function tempDb(t) {
 
 test("slugs and table names: <site_slug>_<op_slug>", () => {
   assert.equal(slugify("News.Site"), "news_site");
-  assert.equal(slugify("listInbox"), "listinbox");
+  assert.equal(slugify("listInbox"), "list_inbox");
   assert.equal(slugify("  --weird--name-- "), "weird_name");
-  assert.equal(tableNameFor("substack.com", "listInbox"), "substack_com_listinbox");
+  assert.equal(tableNameFor("substack.com", "listInbox"), "substack_com_list_inbox");
   assert.equal(tableNameFor("example.com", "9lives"), "example_com_s_9lives");
+  // Readable snake-case tables: camelCase operation ids split into words.
+  assert.equal(slugify("listUsersGuilds"), "list_users_guilds");
+  assert.equal(slugify("getURLPath"), "get_url_path");
+  assert.equal(tableNameFor("discord.com", "listUsersGuilds"), "discord_com_list_users_guilds");
+});
+
+test("rowsFromResult unpacks data/items envelopes by key, before size", () => {
+  assert.deepEqual(rowsFromResult({ data: [{ id: 1 }], other: [{ id: 9 }, { id: 10 }] }), [
+    { id: 1 },
+  ]);
+  assert.deepEqual(rowsFromResult({ items: [{ id: 2 }], total: 5 }), [{ id: 2 }]);
+  assert.deepEqual(rowsFromResult({ results: [{ id: 3 }] }), [{ id: 3 }]);
+  assert.deepEqual(rowsFromResult({ data: [] }), []);
+  assert.deepEqual(rowsFromResult([{ id: 4 }]), [{ id: 4 }]);
 });
 
 test("default db path honours XDG_DATA_HOME, else ~/.local/share/graft", () => {
@@ -46,7 +60,7 @@ test("projection types columns, JSON-encodes nested values, and rowsFromResult f
     { id: 1, price: 9.5, name: "lamp", meta: { tags: ["a"] }, gone: null },
     { id: 2, price: 3, name: "desk", meta: { tags: [] }, gone: true },
   ]);
-  assert.equal(projection.table, "shop_test_listitems");
+  assert.equal(projection.table, "shop_test_list_items");
   assert.equal(projection.rows, 2);
   const rows = queryRows(
     db,
@@ -73,8 +87,8 @@ test("two synced tables join on their keys", async (t) => {
   syncResult(db, "news.test", "listPosts", [{ id: 10, author_id: 2, title: "Hi" }]);
   const rows = queryRows(
     db,
-    `SELECT p.title, a.name AS author FROM news_test_listposts p
-     JOIN news_test_listauthors a ON a.id = p.author_id`,
+    `SELECT p.title, a.name AS author FROM news_test_list_posts p
+     JOIN news_test_list_authors a ON a.id = p.author_id`,
   );
   assert.deepEqual(rows, [{ title: "Hi", author: "Bo" }]);
 });
@@ -96,11 +110,11 @@ test("sync via runSql: --op selects one read, receipts on stderr, JSON summary o
   const code = await runSql(args(["sync", "shop.test", "--op", "listItems", "--db", db]), deps);
   assert.equal(code, 0);
   assert.deepEqual(called, ["listItems"]);
-  assert.match(io.stderr, /synced shop_test_listitems \(1 rows\)/);
+  assert.match(io.stderr, /synced shop_test_list_items \(1 rows\)/);
   const summary = JSON.parse(io.stdout);
   assert.equal(summary.db, db);
   assert.deepEqual(summary.tables, [
-    { table: "shop_test_listitems", rows: 1, columns: ["id", "name"] },
+    { table: "shop_test_list_items", rows: 1, columns: ["id", "name"] },
   ]);
   await stat(db);
 });
@@ -117,7 +131,7 @@ test("sync without --op syncs every read operation; a write op is refused with e
   assert.equal(await runSql(args(["sync", "s.test", "--db", db]), deps), 0);
   assert.deepEqual(
     JSON.parse(io.stdout).tables.map((entry) => entry.table),
-    ["s_test_aop", "s_test_bop"],
+    ["s_test_a_op", "s_test_b_op"],
   );
   const refused = { stdout: "", stderr: "" };
   const bad = {
@@ -143,17 +157,17 @@ test("query answers: JSON by default, table on request, [] for an empty result",
     stdout: (text) => (io.stdout += text),
     stderr: (text) => (io.stderr += text),
   };
-  assert.equal(await runSql(args([`SELECT name FROM s_test_listitems`, "--db", db]), deps), 0);
+  assert.equal(await runSql(args([`SELECT name FROM s_test_list_items`, "--db", db]), deps), 0);
   assert.deepEqual(JSON.parse(io.stdout), [{ name: "one" }]);
   io.stdout = "";
   assert.equal(
-    await runSql(args([`SELECT name FROM s_test_listitems`, "--db", db, "--table"]), deps),
+    await runSql(args([`SELECT name FROM s_test_list_items`, "--db", db, "--table"]), deps),
     0,
   );
   assert.match(io.stdout, /^name\n----\none\n$/);
   io.stdout = "";
   assert.equal(
-    await runSql(args([`SELECT name FROM s_test_listitems WHERE id = 99`, "--db", db]), deps),
+    await runSql(args([`SELECT name FROM s_test_list_items WHERE id = 99`, "--db", db]), deps),
     0,
   );
   assert.equal(io.stdout, "[]\n");
@@ -172,9 +186,9 @@ test("read-only gate: writes, WITH...DELETE and second statements never run", as
     stdout: (text) => (io.stdout += text),
     stderr: (text) => (io.stderr += text),
   };
-  assert.equal(await runSql(args(["DELETE FROM s_test_listitems", "--db", db]), deps), 2);
+  assert.equal(await runSql(args(["DELETE FROM s_test_list_items", "--db", db]), deps), 2);
   assert.equal(io.stdout, "");
-  assert.deepEqual(queryRows(db, "SELECT id FROM s_test_listitems"), [{ id: 1 }]);
+  assert.deepEqual(queryRows(db, "SELECT id FROM s_test_list_items"), [{ id: 1 }]);
 });
 
 test("a query against a missing shelf fails cleanly on stderr", async (t) => {

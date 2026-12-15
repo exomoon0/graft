@@ -13,6 +13,7 @@ import {
   opEvents,
   parseStreamArgs,
   runStream,
+  streamItemKey,
   wsListCell,
   wsResolveCell,
 } from "../dist/stream-cmd.js";
@@ -130,6 +131,49 @@ test("--op polls, emits each new item once, and stops cleanly on abort", async (
     [1, 2],
   );
   assert.ok(lines.every((line) => line.kind === "op" && line.op === "listItems"));
+});
+
+test("--dedupe emits only brand-new ids across polls, even when fields change", async () => {
+  assert.equal(streamItemKey({ id: 7, title: "a" }), "id:7");
+  assert.equal(streamItemKey({ _id: "x" }), "id:x");
+  assert.equal(streamItemKey({ title: "no id" }), JSON.stringify({ title: "no id" }));
+  assert.equal(parseStreamArgs(args(["a.com", "--op", "list", "--dedupe"])).dedupe, true);
+
+  const pages = [
+    [{ id: 1, v: "a" }],
+    [
+      { id: 1, v: "changed" },
+      { id: 2, v: "b" },
+    ],
+    [
+      { id: 1, v: "changed again" },
+      { id: 2, v: "b" },
+      { id: 3, v: "c" },
+    ],
+  ];
+  let calls = 0;
+  const { io, deps, controller } = harness({
+    assertReadOperation: async () => undefined,
+    callOperation: async () => {
+      const page = pages[Math.min(calls, pages.length - 1)];
+      calls++;
+      if (calls >= 3) controller.abort();
+      return page;
+    },
+  });
+  assert.equal(await runStream(args(["shop.test", "--op", "listItems", "--dedupe"]), deps), 0);
+  const lines = io.stdout
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    lines.map((l) => [l.data.id, l.data.v]),
+    [
+      [1, "a"],
+      [2, "b"],
+      [3, "c"],
+    ],
+  );
 });
 
 test("--op refuses a write operation before any stdout", async () => {

@@ -228,6 +228,7 @@ export {
 } from "./emit/client-standalone.js";
 export {
   generatePythonClient,
+  pickPythonOrigin,
   pyType,
   snakeName,
   type PythonClient,

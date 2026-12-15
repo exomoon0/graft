@@ -172,9 +172,13 @@ test("a mapped site is callable over direct transport, and its operations are li
   const listed = JSON.parse(ops.stdout).operations.find((item) => item.id === operation.id);
   assert.ok(Array.isArray(listed.capabilities), JSON.stringify(listed));
 
+  // The loopback test site is ephemeral clutter: hidden by default, shown with --all.
   const sites = await graft(home, ["sites", "--json"]);
   assert.equal(sites.code, 0, sites.stderr);
-  assert.equal(JSON.parse(sites.stdout)[0].site, "127.0.0.1");
+  assert.deepEqual(JSON.parse(sites.stdout), []);
+  const allSites = await graft(home, ["sites", "--json", "--all"]);
+  assert.equal(allSites.code, 0, allSites.stderr);
+  assert.equal(JSON.parse(allSites.stdout)[0].site, "127.0.0.1");
 
   // A path input nothing produces cannot be filled in: exit code 2, not a generic failure.
   const detail = model.operations.find((item) => item.path.includes("{"));

@@ -6,6 +6,7 @@ import {
   callMappedOperation,
   siteHost,
 } from "./mapped-call.js";
+import { installEpipeGuard } from "./epipe-guard.js";
 
 // `graft stream`: one clean JSON line per event (NDJSON) on stdout, everything else on stderr.
 // --ws follows a tab's WebSocket frames (the engine's Network.webSocketFrameReceived tap behind
@@ -27,6 +28,8 @@ go to stderr, so the output pipes straight into jq, a file, or another program:
   --since <iso>        --ws: only frames at or after this ISO time (buffered frames included).
                        --op: drop items whose own timestamp precedes it
   --params '<json>'    inputs for the operation, as one JSON object (--param k=v also works)
+  --dedupe             --op: emit only brand-new items, tracked by id across polls (an item
+                       whose id was already emitted is dropped even if its other fields changed)
   --browser <name>     which connected Chrome profile to use (see graft browsers)
 
 Each line is {"ts": <iso>, "site": ..., "kind": "ws"|"op", ...}. For --op an array answer
@@ -41,6 +44,8 @@ export interface StreamOptions {
   sinceMs?: number;
   params: Record<string, unknown>;
   browser?: string;
+  /** --op --dedupe: track seen items by id across polls, not by whole-item content. */
+  dedupe?: boolean;
   help: boolean;
 }
 
@@ -215,6 +220,7 @@ export function parseStreamArgs(args: Args): StreamOptions {
   if (sinceMs !== undefined) options.sinceMs = sinceMs;
   const browser = flag(args, "browser");
   if (browser) options.browser = browser;
+  if (has(args, "dedupe")) options.dedupe = true;
   return options;
 }
 
@@ -354,6 +360,25 @@ async function streamWs(
   }
 }
 
+const ID_FIELDS = ["id", "_id", "uuid", "guid"];
+
+/**
+ * The --dedupe identity of one polled item: its `id` (or `_id`/`uuid`/`guid`) when it
+ * carries a scalar one, else its whole JSON content. Same id with changed fields is the
+ * same item for dedupe purposes — only brand-new ids are emitted.
+ */
+export function streamItemKey(item: unknown): string {
+  if (item && typeof item === "object" && !Array.isArray(item)) {
+    const record = item as Record<string, unknown>;
+    for (const field of ID_FIELDS) {
+      const value = record[field];
+      if (typeof value === "string" && value) return `id:${value}`;
+      if (typeof value === "number" && Number.isFinite(value)) return `id:${value}`;
+    }
+  }
+  return JSON.stringify(item) ?? "null";
+}
+
 /** Writes a polled answer's not-yet-seen, in-window items as NDJSON lines. */
 function emitOpItems(
   result: unknown,
@@ -366,7 +391,7 @@ function emitOpItems(
   for (const item of opEvents(result)) {
     const at = itemTimeMs(item);
     if (options.sinceMs !== undefined && at !== undefined && at < options.sinceMs) continue;
-    const key = JSON.stringify(item) ?? "null";
+    const key = options.dedupe ? streamItemKey(item) : (JSON.stringify(item) ?? "null");
     if (seen.has(key)) continue;
     seen.add(key);
     deps.stdout(formatOpEvent(options.site, operation, item, now()));
@@ -447,11 +472,18 @@ export function streamCommand(host: DaemonHost): Command {
     group: "Use a site",
     summary: "stream a site's WebSocket frames or a read operation as NDJSON lines",
     help: STREAM_HELP,
-    run: (args) =>
-      runStream(args, {
-        runCell: (code, options) => host.runInBrowser(code, options),
-        stdout: (text) => process.stdout.write(text),
-        stderr: (text) => process.stderr.write(text),
-      }),
+    run: async (args) => {
+      // `graft stream ... | head -n 3` ends the pipe early: exit 0, never a stack trace.
+      const dispose = installEpipeGuard();
+      try {
+        return await runStream(args, {
+          runCell: (code, options) => host.runInBrowser(code, options),
+          stdout: (text) => process.stdout.write(text),
+          stderr: (text) => process.stderr.write(text),
+        });
+      } finally {
+        dispose();
+      }
+    },
   };
 }

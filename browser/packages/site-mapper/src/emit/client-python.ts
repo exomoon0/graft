@@ -118,14 +118,37 @@ function isWrite(operation: Operation): boolean {
   );
 }
 
+/** The field's literal JSON key, unwrapping the quoted form `schemaFields` may leave behind. */
+function rawFieldKey(key: string): string {
+  if (!key.startsWith('"')) return key;
+  try {
+    const parsed: unknown = JSON.parse(key);
+    return typeof parsed === "string" ? parsed : key;
+  } catch {
+    return key;
+  }
+}
+
+function isPyIdentifier(key: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !PY_KEYWORDS.has(key);
+}
+
 function typedDictFor(
   name: string,
   fields: { key: string; type: string; required: boolean }[],
 ): string[] {
   if (!fields.length) return [`${name} = dict[str, Any]`, ""];
+  const normalized = fields.map((f) => ({ ...f, raw: rawFieldKey(f.key) }));
+  // A class-body annotation must be a bare identifier: `"x-super-properties": str` inside a
+  // class is a SyntaxError (discord.com shipped one). Whenever ANY field is not a plain
+  // identifier, use the functional TypedDict form, which takes literal string keys.
+  if (normalized.some((f) => !isPyIdentifier(f.raw))) {
+    const entries = normalized.map((f) => `    ${JSON.stringify(f.raw)}: ${f.type},`);
+    return [`${name} = TypedDict(${JSON.stringify(name)}, {`, ...entries, "}, total=False)", ""];
+  }
   return [
     `class ${name}(TypedDict, total=False):`,
-    ...fields.map((f) => `    ${f.key}: ${f.type}`),
+    ...normalized.map((f) => `    ${f.raw}: ${f.type}`),
     "",
   ];
 }
@@ -493,9 +516,77 @@ function pythonClassLines(model: SiteModel, className: string): string[] {
   ];
 }
 
+/** First host labels that serve assets, never the site API: a client must not target them. */
+const ASSET_HOST_LABELS = new Set([
+  "cdn",
+  "static",
+  "assets",
+  "asset",
+  "media",
+  "img",
+  "images",
+  "files",
+  "content",
+]);
+
+function originOf(value: string): string {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return value.replace(/\/+$/, "");
+  }
+}
+
+function hostOf(origin: string): string {
+  try {
+    return new URL(origin).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+interface OriginScore {
+  origin: string;
+  ops: number;
+  exactSite: boolean;
+  labels: number;
+  index: number;
+}
+
+/**
+ * The site's primary API origin for the Python client: the origin its API operations ran
+ * against, preferring the site apex, and NEVER a `cdn.*`/`static.*` (or other asset) host —
+ * `model.origins[0]` used to pick `cdn.discordapp.com` for discord.com. When only asset
+ * origins were recorded, fall back to the site itself rather than an asset host.
+ */
+export function pickPythonOrigin(model: SiteModel): string {
+  const site = model.site.toLowerCase().replace(/^www\./, "");
+  const opCounts = new Map<string, number>();
+  for (const op of model.operations) {
+    const origin = originOf(op.origin);
+    opCounts.set(origin, (opCounts.get(origin) ?? 0) + 1);
+  }
+  const candidates = [...new Set(model.origins.map(originOf))]
+    .map((origin, index): OriginScore => {
+      const host = hostOf(origin).replace(/^www\./, "");
+      return {
+        origin,
+        ops: opCounts.get(origin) ?? 0,
+        exactSite: host === site,
+        labels: host ? host.split(".").length : Number.MAX_SAFE_INTEGER,
+        index,
+      };
+    })
+    .filter((c) => !ASSET_HOST_LABELS.has(hostOf(c.origin).split(".")[0] ?? ""));
+  const best = candidates.sort(
+    (a, b) => b.ops - a.ops || Number(b.exactSite) - Number(a.exactSite) || a.labels - b.labels || a.index - b.index,
+  )[0];
+  return best?.origin ?? `https://${model.site}`;
+}
+
 export function generatePythonClient(model: SiteModel): PythonClient {
   const className = `${pascal(model.site.replace(/\./g, " "))}Client`;
-  const origin = model.origins[0] ?? `https://${model.site}`;
+  const origin = pickPythonOrigin(model);
   const writes = model.operations
     .filter((op) => isWrite(op) && !provenWrite(op))
     .map((op) => op.id);

@@ -32,6 +32,9 @@ import { sqlCommand } from "./sql-cmd.js";
 import { authProxyCommand } from "./auth-proxy-cmd.js";
 import { traceCommand } from "./trace-cmd.js";
 import { triggerCommand } from "./trigger-cmd.js";
+import { approvalsCommand } from "./approvals-cmd.js";
+import { patchesCommand } from "./patches-cmd.js";
+import { sitesCliCommand } from "./sites-cmd.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -237,6 +240,8 @@ export function graftCommands(host: DaemonHost): Command[] {
   overrides.set("attention", attentionCommand(host));
   for (const command of mcpCommands(BROWSERKIT_COMMANDS.find((item) => item.name === "map")))
     overrides.set(command.name, command);
+  // Graft's `sites` hides zero-operation and ephemeral loopback/LAN clutter (see sites-cmd).
+  overrides.set("sites", sitesCliCommand());
   overrides.set("cdp", {
     name: "cdp",
     group: "Browser",
@@ -290,6 +295,8 @@ restart.`,
     blackCommand(),
     traceCommand(),
     triggerCommand(),
+    approvalsCommand(),
+    patchesCommand(),
   ];
   // A command Graft defines itself replaces browserkit's; help lists each name once.
   const taken = new Set(own.map((command) => command.name));
@@ -325,6 +332,11 @@ export const CORE: ReadonlySet<string> = new Set([
   "sql",
   "trigger",
   "trace",
+  "handoff",
+  "approvals",
+  "patches",
+  "browsers",
+  "settings",
 ]);
 
 const SCOPED = new Set(["boosts", "map", "cookies"]);

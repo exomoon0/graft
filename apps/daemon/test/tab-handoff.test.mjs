@@ -572,6 +572,7 @@ test("spawnEphemeralTunnel spawns tunnel --url and parses the printed public URL
     "http://127.0.0.1:9999/handoff/t",
     "cloudflared",
     fakeSpawn,
+    { lookup: async () => "203.0.113.7" },
   );
   assert.equal(tunnel.publicUrl, "https://abc-def.trycloudflare.com");
   assert.deepEqual(calls, [
