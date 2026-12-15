@@ -34,6 +34,7 @@ import { authProxyCommand } from "./auth-proxy-cmd.js";
 import { traceCommand } from "./trace-cmd.js";
 import { triggerCommand } from "./trigger-cmd.js";
 import { approvalsCommand } from "./approvals-cmd.js";
+import { sandboxCommand } from "./sandbox-cmd.js";
 import { patchesCommand } from "./patches-cmd.js";
 import { sitesCliCommand } from "./sites-cmd.js";
 
@@ -299,6 +300,7 @@ restart.`,
     triggerCommand(),
     approvalsCommand(),
     patchesCommand(),
+    sandboxCommand(),
   ];
   // A command Graft defines itself replaces browserkit's; help lists each name once.
   const taken = new Set(own.map((command) => command.name));
@@ -337,6 +339,7 @@ export const CORE: ReadonlySet<string> = new Set([
   "handoff",
   "approvals",
   "patches",
+  "sandbox",
   "browsers",
   "settings",
 ]);

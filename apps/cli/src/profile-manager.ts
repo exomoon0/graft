@@ -33,6 +33,10 @@ export interface LaunchOptions {
   headless?: boolean;
   port?: number | undefined;
   waitMs?: number;
+  /** Page opened instead of about:blank (http/https or about:blank only). */
+  startUrl?: string;
+  /** Load the Graft extension (default true; the sandbox profile passes false). */
+  loadExtension?: boolean;
 }
 
 export interface StopResult {
@@ -217,6 +221,27 @@ export class ProfileManager {
     return { name: checked, wasRunning: true, stopped: !this.deps.isAlive(pid) };
   }
 
+  /**
+   * Stops (when running) and deletes a managed profile: its folder and its state entry go,
+   * so nothing of it remains. The folder deleted is the profile's own recorded user-data dir;
+   * a name that was never created is an error, exactly like stop.
+   */
+  async remove(name: string): Promise<StopResult & { removed: boolean }> {
+    const checked = validateProfileName(name);
+    const state = await this.readState();
+    const entry = state.profiles[checked];
+    if (!entry) throw new Error(profileNotRunningHint(checked));
+    const dir = entry.userDataDir;
+    let result: StopResult = { name: checked, wasRunning: false, stopped: false };
+    const pid = entry.pid ?? (await this.readPidFile(entry));
+    if (pid !== undefined && this.deps.isAlive(pid)) result = await this.stop(checked);
+    await rm(dir, { recursive: true, force: true });
+    const fresh = await this.readState();
+    delete fresh.profiles[checked];
+    await this.writeState(fresh);
+    return { ...result, removed: true };
+  }
+
   /** Every managed profile with its live status; a dead pid is a stopped profile, not an error. */
   async list(): Promise<ProfileEntry[]> {
     const state = await this.readState();
@@ -259,6 +284,21 @@ export class ProfileManager {
     );
   }
 
+  /** The page a launch opens: an http(s) URL or about:blank, never a local file. */
+  private startPage(options: LaunchOptions): string {
+    const url = options.startUrl?.trim();
+    if (!url || url === "about:blank") return "about:blank";
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error(`--url is not a URL: ${url}`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+      throw new Error(`--url must be http(s): ${url}`);
+    return parsed.href;
+  }
+
   private async chromeArgs(entry: ManagedProfile, options: LaunchOptions): Promise<string[]> {
     const args = [
       `--user-data-dir=${entry.userDataDir}`,
@@ -266,15 +306,17 @@ export class ProfileManager {
       "--no-first-run",
       "--no-default-browser-check",
     ];
-    const extension = await this.deps.extensionDir().catch(() => undefined);
-    if (extension)
-      args.push(`--load-extension=${extension}`, `--disable-extensions-except=${extension}`);
+    if (options.loadExtension !== false) {
+      const extension = await this.deps.extensionDir().catch(() => undefined);
+      if (extension)
+        args.push(`--load-extension=${extension}`, `--disable-extensions-except=${extension}`);
+    }
     if (options.headless) args.push("--headless=new");
     // Rule: --no-sandbox is added ONLY on Linux, ONLY headless, and ONLY in a server
     // environment (root, CI, or GRAFT_CHROME_NO_SANDBOX set) where Chrome's sandbox
     // cannot run. Never on macOS/Windows, never headed.
     if (shouldUseNoSandbox(process.platform, Boolean(options.headless))) args.push("--no-sandbox");
-    args.push("about:blank");
+    args.push(this.startPage(options));
     return args;
   }
 

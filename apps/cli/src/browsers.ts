@@ -3,6 +3,7 @@ import { out, printJson } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { dataDirectory } from "./client.js";
 import { ProfileManager, validateProfileName, type ProfileEntry } from "./profile-manager.js";
+import { runSandbox } from "./sandbox-cmd.js";
 import type { DaemonHost } from "./host.js";
 
 // Each Chrome profile running Graft is one browser. Naming one ("eval") lets
@@ -77,8 +78,38 @@ async function managedOne(action: string, target: string | undefined, args: Args
 
 const MANAGED_ACTIONS = new Set(["list", "create", "launch", "open", "stop"]);
 
+/** `graft browsers sandbox [url]` / `... sandbox stop <name>`: the sandbox runner, locally managed. */
+async function sandboxAction(
+  args: Args,
+  target: string | undefined,
+  name: string | undefined,
+): Promise<number> {
+  const controller = new AbortController();
+  const stop = (): void => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    return await runSandbox(
+      {
+        flags: args.flags,
+        positional: target === "stop" ? ["stop", name ?? ""] : target ? [target] : [],
+      },
+      {
+        stdout: (text) => process.stdout.write(text),
+        stderr: (text) => process.stderr.write(text),
+        manager: manager(),
+        signal: controller.signal,
+      },
+    );
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
+}
+
 async function browsers(host: DaemonHost, args: Args): Promise<number> {
   const [action, target, name] = args.positional;
+  if (action === "sandbox") return sandboxAction(args, target, name);
   if (action === "list") return managedList(args);
   if (action && MANAGED_ACTIONS.has(action)) return managedOne(action, target, args);
   if (action && action !== "name")
@@ -117,6 +148,8 @@ export function browsersCommands(host: DaemonHost): Command[] {
        graft browsers create <name>
        graft browsers launch|open <name> [--headless] [--port <n>] [--json]
        graft browsers stop <name>
+       graft browsers sandbox [url] [--headless] [--port <n>] [--ttl <seconds>]
+       graft browsers sandbox stop <name>
        graft browsers name <id|name> <new name>
 
 Lists each connected Chrome profile running Graft: its id, its name, and the sites open in it.
@@ -129,7 +162,11 @@ Different accounts on one site: graft browsers create <name>, graft browsers lau
 then --browser <name>. Launching a running profile reuses it; stop ends only that profile.
 Chrome is found per platform (macOS app bundles, Windows Program Files, Linux PATH and the
 Playwright cache; GRAFT_CHROME_BIN overrides). --no-sandbox is added only on Linux, only
-headless, and only in a server environment (root, CI, or GRAFT_CHROME_NO_SANDBOX).`,
+headless, and only in a server environment (root, CI, or GRAFT_CHROME_NO_SANDBOX).
+
+sandbox opens a throwaway profile for untrusted pages (its own empty folder, no extension
+loaded, your daily Chrome untouched) and destroys it on Ctrl+C, window close, or --ttl;
+see graft sandbox --help.`,
       run: (args) => browsers(host, args),
     },
   ];
