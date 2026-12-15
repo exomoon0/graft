@@ -36,6 +36,7 @@ import { CODE_SURFACE_NAMES, LEGACY_SURFACE_NAMES } from "./mcp-code-mode.js";
 import { codeSurfaceCall } from "./mcp-code-tools.js";
 import { FIXED_SURFACES, memoryCall } from "./mcp-memory.js";
 import { mappedReadCall, mappedReadTools, type MappedReadDeps } from "./mcp-mapped.js";
+import type { ConnectedBrowser } from "./browser-selection.js";
 import { assertReadOperation, callMappedOperation } from "./mapped-call.js";
 import { resolveTrustedPrincipal } from "@graft/location";
 import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
@@ -228,6 +229,19 @@ function mappedDeps(): MappedReadDeps {
   return {
     dataDir: mappedDataDir,
     trustedPrincipal: () => resolveTrustedPrincipal(mappedDataDir),
+    // Explicit browser, operator-configured only (GRAFT_BROWSER): mapped calls re-resolve it
+    // per call and refuse a disconnected/unknown/ambiguous browser instead of falling back.
+    browser: process.env.GRAFT_BROWSER || undefined,
+    connectedBrowsers: async () => {
+      const client = await GraftClient.connect();
+      try {
+        const reply = await client.browsers();
+        if (reply.error) throw new Error(String(reply.error));
+        return (reply.browsers as ConnectedBrowser[] | undefined) ?? [];
+      } finally {
+        client.close();
+      }
+    },
     runOperation: (site, operation, params) => callMappedOperation(site, operation, params),
     effectOf: async (site, operation) => {
       await assertReadOperation(site, operation);

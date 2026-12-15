@@ -1,11 +1,13 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 // An ordinary local HTTP response cache: GET replies kept in one small JSON file under the
 // data directory, served fresh within their TTL, revalidated with ETag/304 once stale, and
 // dropped for a whole origin when a write to that origin succeeds. Conservative by design:
-// only 200s without Set-Cookie (or no-store/private) are stored, the file is bounded in both
-// entries and bytes, and callers opt in — nothing is cached unless they ask.
+// only 200s without Set-Cookie (or no-store/private, or identity Vary) are stored, the file
+// is bounded in both entries and bytes, callers opt in — nothing is cached unless they ask —
+// and account-bearing callers scope every key by browser identity (see cacheKeyFor).
 
 export interface HttpCacheEntryInput {
   key: string;
@@ -31,8 +33,17 @@ export interface HttpResponseCache {
   invalidateOrigin(origin: string): Promise<number>;
 }
 
-export function cacheKeyFor(method: string, url: string): string {
-  return `${method.toUpperCase()} ${url}`;
+/**
+ * The cache key for one request. `scope` is the account/browser identity the reply was
+ * fetched as: two accounts on the same endpoint never share an entry, and a reconnected
+ * account (new identity, same name) starts cold. Without a scope this is the legacy
+ * unscoped key, which account-bearing callers must not use.
+ */
+export function cacheKeyFor(method: string, url: string, scope?: string): string {
+  const base = `${method.toUpperCase()} ${url}`;
+  if (!scope) return base;
+  const scopeHash = createHash("sha256").update(scope).digest("hex").slice(0, 32);
+  return `${scopeHash} ${base}`;
 }
 
 /** The origin (scheme://host:port) cache invalidation works by, or "" for an unparsable URL. */
@@ -55,7 +66,11 @@ export function etagOf(headers: Record<string, string | string[]> | undefined): 
   return headerValue(headers, "etag").trim();
 }
 
-/** Only plain 200 replies that carry no per-user state (Set-Cookie, no-store/private) cache. */
+/**
+ * Only plain 200 replies that carry no per-user state cache: no Set-Cookie, no
+ * no-store/private, and no Vary on * or on request identity headers (Authorization,
+ * Cookie) — a reply that varies by caller identity is never shared.
+ */
 export function cacheableResponse(
   status: number,
   headers: Record<string, string | string[]> | undefined,
@@ -63,7 +78,12 @@ export function cacheableResponse(
   if (status !== 200) return false;
   if (headerValue(headers, "set-cookie")) return false;
   const control = headerValue(headers, "cache-control").toLowerCase();
-  return !control.includes("no-store") && !control.includes("private");
+  if (control.includes("no-store") || control.includes("private")) return false;
+  const vary = headerValue(headers, "vary")
+    .toLowerCase()
+    .split(",")
+    .map((part) => part.trim());
+  return !vary.includes("*") && !vary.includes("authorization") && !vary.includes("cookie");
 }
 
 /** TTL from Cache-Control max-age when present, else the caller's default; no-store is 0. */

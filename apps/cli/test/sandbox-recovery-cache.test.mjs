@@ -391,6 +391,11 @@ test("auth proxy cache: miss -> hit -> ETag 304 revalidates -> write invalidates
     authorize: async (token) => token === "good",
     port: 0,
     cache,
+    // Cache entries are scoped by browser identity; this stub resolves one fixed account.
+    browserIdentity: async () => ({
+      identity: "cache-test-browser",
+      clientInstanceId: "cache-test-browser",
+    }),
   });
   t.after(() => server.close());
   const get = () =>

@@ -9,6 +9,7 @@ import {
   type ParamBound,
   type ParamBounds,
 } from "@graft/location";
+import { resolveExplicitBrowser, type ConnectedBrowser } from "./browser-selection.js";
 
 // `graft mcp --mapped-read` (alias `--tools mapped`): the restricted mapped-read surface.
 // It lists and runs ONLY the mapped read operations granted to the server's trusted
@@ -43,6 +44,14 @@ export interface MappedReadDeps {
   dataDir?: string | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   now?: (() => number) | undefined;
+  /**
+   * Operator-configured explicit browser for mapped calls (never a tool argument: a caller
+   * naming a browser does not get to choose the account). With `connectedBrowsers` set,
+   * every call re-resolves it and refuses — without running anything — when the browser is
+   * disconnected, unknown or ambiguous (no silent fallback to another Chrome).
+   */
+  browser?: string | undefined;
+  connectedBrowsers?: (() => Promise<readonly ConnectedBrowser[]>) | undefined;
 }
 
 function slug(value: string): string {
@@ -206,6 +215,21 @@ async function runGranted(
   }
 }
 
+/** The explicit-browser refusal for one call, or undefined when the browser resolves. */
+async function browserGateProblem(deps: MappedReadDeps): Promise<string | undefined> {
+  if (!deps.connectedBrowsers) return undefined;
+  try {
+    resolveExplicitBrowser({
+      requested: deps.browser,
+      connected: await deps.connectedBrowsers(),
+      context: "the mapped-read surface",
+    });
+    return undefined;
+  } catch (error) {
+    return `BROWSER_UNAVAILABLE: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 /**
  * Runs one tool call on the restricted surface. Anything that is not a currently granted
  * mapped read operation for the trusted principal — every arbitrary browser tool included —
@@ -248,5 +272,7 @@ export async function mappedReadCall(
     return errorResult(
       `PERMISSION_NEEDED: ${check.operation} on ${check.site} for principal "${check.trustedPrincipal}" is not granted (${check.code}: ${check.reason}). Grant it with: ${check.hint}`,
     );
+  const browserProblem = await browserGateProblem(deps);
+  if (browserProblem) return errorResult(browserProblem);
   return runGranted(grant, check.params, deps);
 }
