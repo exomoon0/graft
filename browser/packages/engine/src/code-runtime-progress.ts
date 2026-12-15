@@ -7,7 +7,11 @@ import type { Cell } from "./code-runtime-host.js";
 export function retrySafetyFields(steps: Record<string, unknown>[], hasError: boolean) {
   const completed = completedActionsOf(steps);
   return hasError || completed.length
-    ? { actions_completed: completed.length > 0, completedActions: completed }
+    ? {
+        actions_completed: completed.length > 0,
+        completedActions: completed,
+        completedSteps: completed.length,
+      }
     : {};
 }
 

@@ -79,6 +79,25 @@ async function __withMiss(resolved, run) {
     throw error;
   }
 }
+// One short retry when the page replaced the node (or its context) under us: refresh the
+// observation and act again once. Anything else fails now, exactly as before.
+var __STALE_LIKE = /STALE_(NODE|REF)|DETACHED|could not find node|not attached|Execution context was destroyed/i;
+function __staleLike(error) { return __STALE_LIKE.test(String(error && error.message || error)); }
+async function __retryStale(target, run) {
+  try { return await run(); }
+  catch (error) {
+    if (!__staleLike(error)) throw error;
+    await __sleep(50);
+    await __targetNodes(target).catch(() => []);
+    return run();
+  }
+}
+// page.try(fn, fallback): an optional cookie/promo popup must never crash a multi-step cell.
+// fallback is a value, or a function of the error.
+async function __pageTry(fn, fallback) {
+  try { return await fn(); }
+  catch (error) { return typeof fallback === 'function' ? await fallback(error) : fallback; }
+}
 function __clickResolved(target, resolved, options) {
   if (resolved.locator) return resolved.locator.click(options);
   return __withMiss(resolved, () => __step(Object.assign({op:'click',target,element:__wire(resolved.element),observe:false}, __pointerFields(options))));
@@ -95,13 +114,15 @@ function __targetActions(target, base) {
   var resolveFor = (element) => __resolveTarget(target, element);
   var locatorOf = (resolved) => resolved.locator || __locator(target, resolved.element);
   return {
-    click: async (element, options) => __clickResolved(target, await resolveFor(element), options),
-    fill: async (element, value, options) => __fillResolved(target, await resolveFor(element), value, options),
-    type: async (element, value, options) => __fillResolved(target, await resolveFor(element), value, options),
-    dblclick: async (element, options) => {
-      var resolved = await resolveFor(element);
+    click: async (element, options) => __retryStale(target, async () => __clickResolved(target, await __resolveTarget(target, element), options)),
+    fill: async (element, value, options) => __retryStale(target, async () => __fillResolved(target, await __resolveTarget(target, element), value, options)),
+    type: async (element, value, options) => __retryStale(target, async () => __fillResolved(target, await __resolveTarget(target, element), value, options)),
+    dblclick: async (element, options) => __retryStale(target, async () => {
+      var resolved = await __resolveTarget(target, element);
       return resolved.locator ? resolved.locator.dblclick(options) : __clickResolved(target, resolved, {...options, clickCount: 2});
-    },
+    }),
+    // Optional steps (a cookie banner, a promo): page.try(() => ..., fallback) never throws.
+    try: (fn, fallback) => __pageTry(fn, fallback),
     check: async (element) => {
       var resolved = await resolveFor(element);
       if (resolved.locator) return resolved.locator.check();

@@ -2,6 +2,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type GraftClient, dataDirectory } from "./client.js";
 import { withBrowserHint } from "./hints.js";
+import { appendTrace } from "./trace-log.js";
 
 // Running one browser cell through the daemon and keeping it in the CLI journal. Light on purpose:
 // `graft repl` loads only this and the client (see repl-fast.ts).
@@ -54,6 +55,13 @@ export function cellErrorMessage(result: BrowserCell): string {
 }
 
 async function record(session: string, result: BrowserCell, durationMs: number): Promise<void> {
+  // One allowlisted trace line per finished cell (graft trace). Never the code or its value.
+  void appendTrace(session, {
+    op: "browser_code",
+    durationMs,
+    ok: !result.error,
+    actionsCompleted: (result as { actions_completed?: unknown }).actions_completed,
+  }).catch(() => undefined);
   const preview =
     result.error ?? result.detail ?? stringify(result.value) ?? result.output?.slice(0, 200) ?? "";
   const line = JSON.stringify({
