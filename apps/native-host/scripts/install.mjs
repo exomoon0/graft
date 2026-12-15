@@ -68,7 +68,10 @@ if (service) say(`Service: ${servicePath()}`);
 
 function checkBuild() {
   if (!existsSync(hostEntry) || !existsSync(daemonEntry))
-    throw new Error("Build Graft first with pnpm build.");
+    throw new Error(
+      "Graft is not built in this folder. From a clone run `pnpm build` first; from the " +
+        "prebuilt npm package reinstall with `npm install -g @graft/cli@latest`.",
+    );
   if (existsSync(extensionManifest)) {
     const manifest = JSON.parse(readFileSync(extensionManifest, "utf8"));
     if (manifest.key !== EXTENSION_KEY)

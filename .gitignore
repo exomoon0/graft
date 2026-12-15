@@ -3,6 +3,8 @@ node_modules/
 *.tsbuildinfo
 apps/chrome-extension/native-dist/
 apps/chrome-extension/dev-dist/
+dist-npm/
+graft-cli-*.tgz
 .slice0-audit/
 coverage/
 

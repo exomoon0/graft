@@ -23,8 +23,11 @@ function Need($command, $package) {
 
 Need git 'Git.Git'
 Need node 'OpenJS.NodeJS.LTS'
-$major = [int]((node --version).TrimStart('v').Split('.')[0])
-if ($major -lt 22) { throw "Graft needs Node.js 22 or newer (found $(node --version))." }
+# The minimum is 22.19.0 (the workspace engines floor), not merely major 22.
+$parts = (node --version).TrimStart('v').Split('.')
+$major = [int]$parts[0]
+$minor = if ($parts.Length -gt 1) { [int]$parts[1] } else { 0 }
+if ($major -lt 22 -or ($major -eq 22 -and $minor -lt 19)) { throw "Graft needs Node.js 22.19.0 or newer (found $(node --version))." }
 if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
   Write-Host 'Installing pnpm...'
   npm install --global pnpm@11.4.0 --silent | Out-Null
