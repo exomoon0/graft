@@ -5,8 +5,20 @@ import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises
 import { constants } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import WebSocket from "ws";
+import {
+  defaultFetchJson,
+  gracefulCloseChrome,
+  readInstanceIdFromChrome,
+} from "./profile-chrome-io.js";
 import { profileNotRunningHint } from "./hints.js";
+import {
+  assertProxyRoutingMatches,
+  persistedProxyRouting,
+  requestedProxyRouting,
+  withProxyRouting,
+} from "./profile-proxy.js";
+
+export { gracefulCloseChrome, readInstanceIdFromChrome };
 import {
   ProfileLocks,
   assertManagedProfileDir,
@@ -33,6 +45,9 @@ export interface ManagedProfile {
   ownerToken?: string | undefined;
   /** The pid's start time at launch, when the platform could provide it (pid-reuse guard). */
   pidStartedAt?: number | undefined;
+  /** Stored proxy routing for this profile; mutually exclusive, see profile-proxy.ts. */
+  proxyServer?: string | undefined;
+  proxyPacUrl?: string | undefined;
 }
 
 export type ProfileStatus = "running" | "stopped";
@@ -51,6 +66,10 @@ export interface LaunchOptions {
   startUrl?: string;
   /** Load the Graft extension (default true; the sandbox profile passes false). */
   loadExtension?: boolean;
+  /** Fixed proxy for this launch; persisted on the profile, replacing any stored routing. */
+  proxyServer?: string | undefined;
+  /** PAC URL for this launch; persisted on the profile, replacing any stored routing. */
+  proxyPacUrl?: string | undefined;
 }
 
 export interface StopResult {
@@ -85,7 +104,6 @@ const STATE_FILE = "profiles.json";
 const NAMES_FILE = "browser-names.json";
 const PID_FILE = "graft-chrome.pid";
 const OWNER_FILE = "graft-owner.token";
-const INSTANCE_KEY = "graft-client-instance-id";
 const PORT_BASE = 21_000;
 const PORT_SPAN = 6_000;
 const STOP_GRACE_MS = 3_000;
@@ -204,23 +222,29 @@ export class ProfileManager {
   }
 
   private async launchLocked(checked: string, options: LaunchOptions): Promise<ProfileEntry> {
+    const requested = requestedProxyRouting(options);
     const listed = (await this.readState()).profiles[checked];
     let entry: ManagedProfile = listed ?? (await this.createLocked(checked));
     await assertManagedProfileDir(this.deps.dataDir, checked, entry.userDataDir);
     entry = { ...entry, managed: true };
     if (entry.pid !== undefined && this.deps.isAlive(entry.pid)) {
       await this.verifyOwnership(entry, entry.pid);
+      assertProxyRoutingMatches(checked, requested, persistedProxyRouting(entry));
       // Headless reuse is quiet: never focus a headless profile's window.
       if (!options.headless) await this.focus(entry).catch(() => undefined);
       return { ...this.withStatus(entry), reused: true };
     }
+    const routing = requested ?? persistedProxyRouting(entry);
     const port = await this.allocatePort(entry, options.port);
     const chrome = await this.deps.findChrome();
     if (!chrome)
       throw new Error(
         "No Chrome found. Set GRAFT_CHROME_BIN=<path to Chrome> (or CHROME_PATH), then retry.",
       );
-    entry = { ...entry, port, pid: undefined, launchedAt: this.deps.now() };
+    entry = withProxyRouting(
+      { ...entry, port, pid: undefined, launchedAt: this.deps.now() },
+      routing,
+    );
     entry = await this.spawnProfileChrome(checked, entry, chrome, options);
     return this.finishLaunch(checked, entry, options);
   }
@@ -415,6 +439,7 @@ export class ProfileManager {
     checked: string,
     options: LaunchOptions,
   ): Promise<ProfileEntry> {
+    const requested = requestedProxyRouting(options);
     const listed = (await this.readState()).profiles[checked];
     if (listed && !this.isOurs(listed))
       throw new Error(
@@ -425,6 +450,7 @@ export class ProfileManager {
     if (listed?.pid !== undefined && this.deps.isAlive(listed.pid)) {
       await assertManagedProfileDir(this.deps.dataDir, checked, listed.userDataDir);
       await this.verifyOwnership(listed, listed.pid);
+      assertProxyRoutingMatches(checked, requested, persistedProxyRouting(listed));
       if (await this.isReady(listed)) return { ...this.withStatus(listed), reused: true };
       // Alive but unresponsive: stop only this managed pid, then relaunch below.
       const stopped = await this.stopLocked(checked, STOP_GRACE_MS);
@@ -526,6 +552,9 @@ export class ProfileManager {
     // environment (root, CI, or GRAFT_CHROME_NO_SANDBOX set) where Chrome's sandbox
     // cannot run. Never on macOS/Windows, never headed.
     if (shouldUseNoSandbox(process.platform, Boolean(options.headless))) args.push("--no-sandbox");
+    const routing = requestedProxyRouting(options) ?? persistedProxyRouting(entry);
+    if (routing.proxyServer) args.push(`--proxy-server=${routing.proxyServer}`);
+    else if (routing.proxyPacUrl) args.push(`--proxy-pac-url=${routing.proxyPacUrl}`);
     args.push(this.startPage(options));
     return args;
   }
@@ -672,12 +701,6 @@ async function probeTcpPort(port: number): Promise<boolean> {
   });
 }
 
-async function defaultFetchJson(url: string, init?: { method?: string }): Promise<unknown> {
-  const reply = await fetch(url, init);
-  if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
-  return reply.json();
-}
-
 /**
  * Whether a launch gets `--no-sandbox`. The whole rule: Linux only, headless only, and
  * only where Chrome's sandbox cannot run — root (uid 0), CI, or an explicit
@@ -714,82 +737,4 @@ export async function defaultExtensionDir(): Promise<string | undefined> {
   } catch {
     return undefined;
   }
-}
-
-/**
- * Asks Chrome to close itself (Browser.close over CDP): the clean shutdown a user gets from
- * quitting, flushing storage and cookies. False when the endpoint does not answer.
- */
-export async function gracefulCloseChrome(port: number): Promise<boolean> {
-  const version = (await defaultFetchJson(`http://127.0.0.1:${port}/json/version`)) as
-    { webSocketDebuggerUrl?: string } | undefined;
-  if (!version?.webSocketDebuggerUrl) return false;
-  return new Promise((done) => {
-    const socket = new WebSocket(version.webSocketDebuggerUrl as string);
-    const timer = setTimeout(() => {
-      socket.terminate();
-      done(false);
-    }, 3_000);
-    socket.once("open", () => {
-      socket.send(JSON.stringify({ id: 1, method: "Browser.close" }), () => {
-        clearTimeout(timer);
-        socket.close();
-        done(true);
-      });
-    });
-    socket.once("error", () => {
-      clearTimeout(timer);
-      done(false);
-    });
-  });
-}
-
-/**
- * Reads the extension's persisted clientInstanceId over the debugging port's service-worker
- * target, so the launched profile can be named for --browser. Best-effort: bounded and silent.
- */
-export async function readInstanceIdFromChrome(port: number): Promise<string | undefined> {
-  const targets = (await defaultFetchJson(`http://127.0.0.1:${port}/json/list`)) as
-    { type?: string; url?: string; webSocketDebuggerUrl?: string }[] | undefined;
-  const worker = targets?.find(
-    (item) =>
-      item.webSocketDebuggerUrl &&
-      (item.type === "service_worker" || item.url?.endsWith("/service-worker.js")),
-  );
-  if (!worker?.webSocketDebuggerUrl) return undefined;
-  return new Promise((done) => {
-    const socket = new WebSocket(worker.webSocketDebuggerUrl as string);
-    const timer = setTimeout(() => {
-      socket.terminate();
-      done(undefined);
-    }, 5_000);
-    socket.once("open", () => {
-      socket.send(
-        JSON.stringify({
-          id: 1,
-          method: "Runtime.evaluate",
-          params: {
-            expression: `chrome.storage.local.get('${INSTANCE_KEY}').then(s => s['${INSTANCE_KEY}'] || '')`,
-            awaitPromise: true,
-            returnByValue: true,
-          },
-        }),
-      );
-    });
-    socket.once("message", (raw) => {
-      clearTimeout(timer);
-      socket.close();
-      try {
-        const reply = JSON.parse(String(raw)) as { result?: { result?: { value?: unknown } } };
-        const value = reply.result?.result?.value;
-        done(typeof value === "string" && value ? value : undefined);
-      } catch {
-        done(undefined);
-      }
-    });
-    socket.once("error", () => {
-      clearTimeout(timer);
-      done(undefined);
-    });
-  });
 }

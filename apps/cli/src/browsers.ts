@@ -3,6 +3,12 @@ import { out, printJson } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { dataDirectory } from "./client.js";
 import { ProfileManager, validateProfileName, type ProfileEntry } from "./profile-manager.js";
+import {
+  ProfileUsageError,
+  validateProxyPacUrl,
+  validateProxyServer,
+  type ProxyRouting,
+} from "./profile-proxy.js";
 import { runSandbox } from "./sandbox-cmd.js";
 import type { DaemonHost } from "./host.js";
 
@@ -31,6 +37,29 @@ export function formatProfile(entry: ProfileEntry): string {
 
 function manager(): ProfileManager {
   return new ProfileManager({ dataDir: dataDirectory() });
+}
+
+/**
+ * The proxy routing flags of a launch/ensure command: --proxy-server <scheme://host:port> or
+ * --proxy-pac-url <url>, never both. Neither flag means "reuse stored routing"; a bare flag
+ * without a value, both flags, or an invalid value is a usage error (exit 2).
+ */
+export function proxyRoutingFromArgs(args: Args): ProxyRouting {
+  const server = args.flags["proxy-server"];
+  const pac = args.flags["proxy-pac-url"];
+  if (server !== undefined && pac !== undefined)
+    throw new ProfileUsageError(
+      "--proxy-server and --proxy-pac-url cannot be used together; pass only one proxy routing flag.",
+    );
+  if (server === true)
+    throw new ProfileUsageError(
+      "--proxy-server needs a value: --proxy-server <scheme://host:port> (scheme http, https, socks4 or socks5, with a port).",
+    );
+  if (pac === true)
+    throw new ProfileUsageError("--proxy-pac-url needs a value: --proxy-pac-url <http(s) URL>.");
+  if (typeof server === "string") return { proxyServer: validateProxyServer(server) };
+  if (typeof pac === "string") return { proxyPacUrl: validateProxyPacUrl(pac) };
+  return {};
 }
 
 async function managedList(args: Args): Promise<number> {
@@ -66,7 +95,11 @@ async function managedOne(action: string, target: string | undefined, args: Args
   }
   if (action === "ensure") return ensureManaged(args, name, profiles);
   const port = args.flags.port !== undefined ? Number(args.flags.port) : undefined;
-  const entry = await profiles.launch(name, { headless: has(args, "headless"), port });
+  const entry = await profiles.launch(name, {
+    headless: has(args, "headless"),
+    port,
+    ...proxyRoutingFromArgs(args),
+  });
   out(
     has(args, "json")
       ? JSON.stringify(entry)
@@ -80,7 +113,11 @@ async function managedOne(action: string, target: string | undefined, args: Args
 /** `graft browsers ensure <name>`: quiet reuse or relaunch of a managed profile. */
 async function ensureManaged(args: Args, name: string, profiles: ProfileManager): Promise<number> {
   const port = args.flags.port !== undefined ? Number(args.flags.port) : undefined;
-  const entry = await profiles.ensureRunning(name, { headless: has(args, "headless"), port });
+  const entry = await profiles.ensureRunning(name, {
+    headless: has(args, "headless"),
+    port,
+    ...proxyRoutingFromArgs(args),
+  });
   const how = entry.restarted ? " (restarted)" : entry.reused ? " (reused)" : "";
   out(
     has(args, "json")
@@ -160,8 +197,8 @@ export function browsersCommands(host: DaemonHost): Command[] {
       help: `Usage: graft browsers [--json]
        graft browsers list [--json]
        graft browsers create <name>
-       graft browsers launch|open <name> [--headless] [--port <n>] [--json]
-       graft browsers ensure <name> [--headless] [--port <n>] [--json]
+       graft browsers launch|open <name> [--headless] [--port <n>] [--proxy-server <scheme://host:port> | --proxy-pac-url <url>] [--json]
+       graft browsers ensure <name> [--headless] [--port <n>] [--proxy-server <scheme://host:port> | --proxy-pac-url <url>] [--json]
        graft browsers stop <name>
        graft browsers sandbox [url] [--headless] [--port <n>] [--ttl <seconds>]
        graft browsers sandbox stop <name>
@@ -177,6 +214,13 @@ Different accounts on one site: graft browsers create <name>, graft browsers lau
 then --browser <name>. Launching a running profile reuses it; stop ends only that profile.
 ensure quietly reuses a running, answering profile (never focusing it) or relaunches a stopped
 or crashed managed one; user-owned profiles are never stopped by it.
+Proxy routing is per managed profile: pass --proxy-server <scheme://host:port> (scheme http,
+https, socks4 or socks5, with a port) or --proxy-pac-url <url> (http/https PAC URL), never
+both. The chosen routing is stored on the profile: later launches that omit the flags reuse
+the stored routing, and passing a flag for a stopped profile replaces it (the other kind is
+cleared). A running profile is reused only when the requested routing matches its stored
+routing; to change routing, stop the profile first. Profiles launched without either flag
+keep no proxy routing.
 Chrome is found per platform (macOS app bundles, Windows Program Files, Linux PATH and the
 Playwright cache; GRAFT_CHROME_BIN overrides). --no-sandbox is added only on Linux, only
 headless, and only in a server environment (root, CI, or GRAFT_CHROME_NO_SANDBOX).
