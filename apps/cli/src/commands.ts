@@ -27,6 +27,8 @@ import { recordCommand } from "./record-cmd.js";
 import { pdfCommand } from "./pdf-cmd.js";
 import { otpCommand } from "./otp-cmd.js";
 import { blackCommand } from "./black.js";
+import { streamCommand } from "./stream-cmd.js";
+import { sqlCommand } from "./sql-cmd.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -277,6 +279,8 @@ restart.`,
     liveCommand(host),
     tabHandoffCommand(host),
     eventsCommand(),
+    streamCommand(host),
+    sqlCommand(),
     pdfCommand(),
     otpCommand(host),
     blackCommand(),
@@ -310,6 +314,8 @@ export const CORE: ReadonlySet<string> = new Set([
   "automation",
   "mcp",
   "black",
+  "stream",
+  "sql",
 ]);
 
 const SCOPED = new Set(["boosts", "map", "cookies"]);

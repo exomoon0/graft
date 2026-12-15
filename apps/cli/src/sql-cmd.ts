@@ -1,0 +1,148 @@
+import { flag, has, type Args } from "browserkit/dist/args.js";
+import type { Command } from "browserkit/dist/usage.js";
+import {
+  assertReadOperation,
+  callMappedOperation,
+  listReadOperations,
+  siteHost,
+} from "./mapped-call.js";
+import {
+  defaultDbPath,
+  formatRows,
+  queryRows,
+  syncResult,
+  type Projection,
+} from "./sql-store.js";
+
+// `graft sql`: a local SQLite shelf over mapped sites. `sql sync <site> [--op <op>]` calls the
+// site's read operations and projects each answer into `<site_slug>_<op_slug>`; `sql "<query>"`
+// runs one read-only query over that shelf. Results go to stdout (JSON by default, so jq,
+// sqlite3, duckdb and pandas interoperate); receipts and errors go to stderr only.
+
+export const SQL_HELP = `Usage: graft sql "<query>" [--db <path>] [--json | --table]
+       graft sql sync <site> [--op <operation>] [--db <path>] [--params '<json>']
+
+Sync a mapped site's read operations into clean SQLite tables, then ask the shelf questions
+with ordinary SQL that any tool can read:
+
+  graft sql sync substack.com --op listInbox
+  graft sql "SELECT title, published_at FROM substack_com_list_inbox ORDER BY published_at DESC LIMIT 10"
+  graft sql "SELECT * FROM substack_com_list_inbox" --table | head
+  duckdb -c "SELECT count(*) FROM 'substack_com_list_inbox'" ~/.local/share/graft/web.sqlite
+
+  --db <path>        the SQLite file (default ~/.local/share/graft/web.sqlite)
+  --op <operation>   sync only this read operation (default: every read operation of the site)
+  --params '<json>'  inputs for the operation being called, as one JSON object
+  --json             print the query answer as a JSON array (the default)
+  --table            print the query answer as an aligned text table
+
+Queries are read-only: SELECT, WITH ... SELECT and EXPLAIN only, one statement at a time.
+Syncing never writes to the site; it only calls read operations and writes the local file.`;
+
+export interface SqlDeps {
+  stdout(text: string): void;
+  stderr(text: string): void;
+  listReadOperations?(site: string): Promise<string[]>;
+  assertReadOperation?(site: string, operation: string): Promise<void>;
+  callOperation?(
+    site: string,
+    operation: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown>;
+  query?(dbPath: string, query: string): unknown[];
+  syncOne?(dbPath: string, site: string, operation: string, result: unknown): Projection;
+  defaultDbPath?(): string;
+}
+
+const message = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+function paramsOf(args: Args): Record<string, unknown> {
+  const raw = flag(args, "param") ?? flag(args, "params");
+  if (!raw) return {};
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error("--params must be a JSON object");
+  return parsed as Record<string, unknown>;
+}
+
+function dbPathOf(args: Args, deps: SqlDeps): string {
+  return flag(args, "db") ?? deps.defaultDbPath?.() ?? defaultDbPath();
+}
+
+async function syncSite(args: Args, deps: SqlDeps): Promise<number> {
+  const site = args.positional[1] ?? "";
+  if (!site) throw new Error("Usage: graft sql sync <site> [--op <operation>] [--db <path>]");
+  const host = siteHost(site);
+  const dbPath = dbPathOf(args, deps);
+  const only = flag(args, "op");
+  const listReads = deps.listReadOperations ?? listReadOperations;
+  const assertRead = deps.assertReadOperation ?? assertReadOperation;
+  const call = deps.callOperation ?? callMappedOperation;
+  const syncOne = deps.syncOne ?? syncResult;
+  const operations = only ? [only] : await listReads(host);
+  if (only) await assertRead(host, only);
+  if (!operations.length)
+    throw new Error(`${host} has no read operations to sync (see graft ops ${host})`);
+  const params = paramsOf(args);
+  const synced: Projection[] = [];
+  for (const operation of operations) {
+    const result = await call(host, operation, params);
+    const projection = syncOne(dbPath, host, operation, result);
+    synced.push(projection);
+    deps.stderr(`synced ${projection.table} (${projection.rows} rows) -> ${dbPath}\n`);
+  }
+  deps.stdout(
+    `${JSON.stringify(
+      {
+        db: dbPath,
+        site: host,
+        tables: synced.map((entry) => ({
+          table: entry.table,
+          rows: entry.rows,
+          columns: entry.columns,
+        })),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return 0;
+}
+
+function runQuery(args: Args, deps: SqlDeps): number {
+  const query = args.positional.join(" ").trim();
+  if (!query) throw new Error(`graft sql needs a query, e.g. graft sql "SELECT * FROM ..."`);
+  const rows = (deps.query ?? queryRows)(dbPathOf(args, deps), query) as Record<string, unknown>[];
+  const format = has(args, "table") ? "table" : "json";
+  deps.stdout(formatRows(rows, format));
+  return 0;
+}
+
+/** The command; exit 2 for usage, 1 for a failed query or sync, 0 when the answer printed. */
+export async function runSql(args: Args, deps: SqlDeps): Promise<number> {
+  try {
+    if (args.positional[0] === "sync") return await syncSite(args, deps);
+    return runQuery(args, deps);
+  } catch (error) {
+    const text = message(error);
+    deps.stderr(`graft sql: ${text}\n`);
+    return /^(Usage:|--params|graft sql (needs|is read-only)|.*\bnot a read operation\b)/.test(text)
+      ? 2
+      : 1;
+  }
+}
+
+export function sqlCommand(): Command {
+  return {
+    name: "sql",
+    group: "Use a site",
+    summary: "sync mapped sites into local SQLite and query them with SQL",
+    help: SQL_HELP,
+    run: (args) =>
+      runSql(args, {
+        stdout: (text) => process.stdout.write(text),
+        stderr: (text) => process.stderr.write(text),
+      }),
+  };
+}
