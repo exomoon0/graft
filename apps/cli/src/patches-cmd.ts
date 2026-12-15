@@ -19,7 +19,14 @@ url      print the Patches base link (append a slug for one page)
 open     print one page's link
 
 Pages are plain HTML/JS an agent composed under the patches directory; the daemon
-serves them on loopback only. The same base link shows in graft status.`;
+serves them on loopback only. The same base link shows in graft status.
+
+Patches is the family name for lasting page upgrades, with two kinds: a Boost
+(graft boosts) is a single-site change inside Chrome, managed from browser code
+(browser.boosts); a Patch page (this command) is a local page for cross-site
+dashboards and feeds. The patches-design skill designs Patch pages, and
+examples/patches/watcher-dashboard/ (in a checkout, and in the npm package) is the
+copyable example.`;
 
 export interface PatchesDeps {
   stdout(text: string): void;

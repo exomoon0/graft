@@ -133,6 +133,7 @@ export class BridgeClient implements Bridge {
       code,
       session: options.session ?? "site-to-api",
       ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.browser ? { browser: options.browser } : {}),
     })) as CellResult;
     if (reply.error) {
       if (/BROWSER_OFFLINE|no browser/i.test(reply.error))

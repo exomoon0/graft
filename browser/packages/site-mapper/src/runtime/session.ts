@@ -1,5 +1,17 @@
+import { createHash } from "node:crypto";
+
 // A session exported from the user's browser (only when they ask for it): cookies for the
 // site's origins plus web storage, so calls can run from Node without a browser.
+
+/**
+ * The bridge page-session name for one browser identity: pooled tabs and variables live per
+ * bridge session, so two Chrome profiles never share a page session (or its tabs).
+ */
+export function pageSessionFor(browserIdentity?: string): string {
+  if (!browserIdentity) return "site-to-api";
+  const hash = createHash("sha256").update(browserIdentity).digest("hex").slice(0, 12);
+  return `site-to-api-${hash}`;
+}
 
 export interface SessionCookie {
   name: string;
@@ -17,6 +29,12 @@ export interface SessionCookie {
 export interface SessionFile {
   site: string;
   savedAt: string;
+  /**
+   * The stable identity (client instance id) of the browser profile this session was exported
+   * from. Scoped sessions refuse to load under any other identity, so one Chrome profile's
+   * sign-in can never be replayed as another profile's.
+   */
+  browserIdentity?: string;
   userAgent?: string;
   language?: string;
   cookies: SessionCookie[];

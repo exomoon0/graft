@@ -18,7 +18,7 @@ import { RateLimiter, retryDelay, shouldRetryRead, sleep } from "./limits.js";
 import { isDnsFailure, isFetchFailure, isNetworkRefusal, isOk } from "./outcome.js";
 import { buildRequest, type Params, type RuntimeRequest, type RuntimeResponse } from "./request.js";
 import { fillMissingInputs } from "./resolve-missing.js";
-import type { SessionFile } from "./session.js";
+import { pageSessionFor, type SessionFile } from "./session.js";
 import { stopsRetry } from "./net-guard.js";
 import { DirectTransport, PageTransport, type CallContext, type Transport } from "./transports.js";
 import { chooseTransport, rememberedTransport } from "./transport-choice.js";
@@ -78,6 +78,9 @@ export interface SiteMapperOptions {
   actions?: Record<string, SiteAction>;
   /** The signed-in account, for the per-(site, account) breaker and budget. Default "default". */
   account?: string;
+  browser?: string; // selector (name/id/prefix): cells run in that profile only
+  browserIdentity?: string; // scopes the exported session + page session to one profile
+  verifyBrowser?: () => Promise<void>; // re-checked pre-execution; throw to refuse
   /** A one-call override the user asked for: unpause, volume cap, pace, 429 slowdown. */
   restrictions?: RestrictionOverrides;
 }
@@ -103,7 +106,14 @@ export class SiteClient {
       options.rateLimit?.perSecond ?? 5,
       options.rateLimit?.concurrency ?? 4,
     );
-    this.page = options.transports?.page ?? new PageTransport(options.bridge);
+    this.page =
+      options.transports?.page ??
+      new PageTransport(
+        options.bridge,
+        pageSessionFor(options.browserIdentity),
+        undefined,
+        options.browser ?? options.browserIdentity,
+      );
     this.direct = options.transports?.direct ?? new DirectTransport(options.session);
   }
 
@@ -188,6 +198,8 @@ export class SiteClient {
     this.refreshedAt = Date.now();
     const renewed = await refresh().catch(() => undefined);
     if (!renewed) return false;
+    if (this.options.browserIdentity && renewed.browserIdentity !== this.options.browserIdentity)
+      throw new Error(`Session for ${this.site} is from another browser profile; refusing it.`);
     this.options.session = renewed;
     (this.direct as Partial<DirectTransport>).useSession?.(renewed);
     return true;
@@ -500,6 +512,7 @@ export class SiteClient {
       await this.metaAuth(operation, chosen),
     );
     const context = this.context(operation);
+    await this.options.verifyBrowser?.(); // refuse if the scoped browser disconnected post-auth
     const first = await this.sendWithFallback(chosen, request, context, readOnly);
     const outcome = await this.settle(
       operation,
@@ -686,6 +699,7 @@ export class SiteClient {
   ): Promise<unknown> {
     const page = this.pageEndpoint(id);
     if (!page) throw new Error(`${this.site} has no page endpoint ${id}`);
+    await this.options.verifyBrowser?.();
     return fetchPageData(
       {
         site: this.site,

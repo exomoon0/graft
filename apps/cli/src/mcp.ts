@@ -224,6 +224,17 @@ export interface McpServerOptions {
 
 let mappedDataDir: string | undefined;
 
+async function listConnectedBrowsers(): Promise<ConnectedBrowser[]> {
+  const client = await GraftClient.connect();
+  try {
+    const reply = await client.browsers();
+    if (reply.error) throw new Error(String(reply.error));
+    return (reply.browsers as ConnectedBrowser[] | undefined) ?? [];
+  } finally {
+    client.close();
+  }
+}
+
 /** How the restricted mapped-read surface runs a granted operation (reads re-verified). */
 function mappedDeps(): MappedReadDeps {
   return {
@@ -231,18 +242,15 @@ function mappedDeps(): MappedReadDeps {
     trustedPrincipal: () => resolveTrustedPrincipal(mappedDataDir),
     // Explicit browser, operator-configured only (GRAFT_BROWSER): mapped calls re-resolve it
     // per call and refuse a disconnected/unknown/ambiguous browser instead of falling back.
+    // The gate's resolved identity flows into the mapped call, scoping its session to that
+    // one profile and re-verifying it again before execution.
     browser: process.env.GRAFT_BROWSER || undefined,
-    connectedBrowsers: async () => {
-      const client = await GraftClient.connect();
-      try {
-        const reply = await client.browsers();
-        if (reply.error) throw new Error(String(reply.error));
-        return (reply.browsers as ConnectedBrowser[] | undefined) ?? [];
-      } finally {
-        client.close();
-      }
-    },
-    runOperation: (site, operation, params) => callMappedOperation(site, operation, params),
+    connectedBrowsers: listConnectedBrowsers,
+    runOperation: (site, operation, params, browser) =>
+      callMappedOperation(site, operation, params, {
+        ...(browser ? { resolvedBrowser: browser } : {}),
+        connectedBrowsers: listConnectedBrowsers,
+      }),
     effectOf: async (site, operation) => {
       await assertReadOperation(site, operation);
       return "read";

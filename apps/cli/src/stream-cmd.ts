@@ -4,8 +4,11 @@ import type { DaemonHost } from "./host.js";
 import {
   assertReadOperation as assertMappedReadOperation,
   callMappedOperation,
+  resolveMappedBrowser,
   siteHost,
+  type MappedCallOptions,
 } from "./mapped-call.js";
+import type { ConnectedBrowser, ResolvedBrowser } from "./browser-selection.js";
 import { installEpipeGuard } from "./epipe-guard.js";
 
 // `graft stream`: one clean JSON line per event (NDJSON) on stdout, everything else on stderr.
@@ -30,7 +33,8 @@ go to stderr, so the output pipes straight into jq, a file, or another program:
   --params '<json>'    inputs for the operation, as one JSON object (--param k=v also works)
   --dedupe             --op: emit only brand-new items, tracked by id across polls (an item
                        whose id was already emitted is dropped even if its other fields changed)
-  --browser <name>     which connected Chrome profile to use (see graft browsers)
+  --browser <name>     which connected Chrome profile to use (see graft browsers); polls run
+                       scoped to that profile's identity, and its disconnect stops the stream
 
 Each line is {"ts": <iso>, "site": ..., "kind": "ws"|"op", ...}. For --op an array answer
 streams item by item and an item is emitted once, when its content first appears. Ctrl+C ends
@@ -69,7 +73,11 @@ export interface StreamDeps {
     site: string,
     operation: string,
     params: Record<string, unknown>,
+    options?: MappedCallOptions,
   ): Promise<unknown>;
+  /** `--browser` pin (or the resolved identity source): --op polls run scoped to one profile. */
+  browser?: string | undefined;
+  connectedBrowsers?: (() => Promise<readonly ConnectedBrowser[]>) | undefined;
   assertReadOperation?(site: string, operation: string): Promise<void>;
   runCell?(
     code: string,
@@ -410,6 +418,72 @@ function emitOpItems(
   }
 }
 
+/**
+ * The browser identity one poll runs in. With `current`, the identity is re-established
+ * against the connected Chromes (a disconnect mid-stream refuses); without it, the named
+ * browser (options pin over deps pin) is resolved for the first poll.
+ */
+function streamBrowserOf(
+  options: StreamOptions,
+  deps: StreamDeps,
+  current?: ResolvedBrowser | undefined,
+): Promise<ResolvedBrowser | undefined> {
+  if (current)
+    return resolveMappedBrowser({
+      resolvedBrowser: current,
+      connectedBrowsers: deps.connectedBrowsers,
+      context: "graft stream --op",
+    });
+  const requested = options.browser ?? deps.browser;
+  return resolveMappedBrowser({
+    ...(requested ? { browser: requested } : {}),
+    connectedBrowsers: deps.connectedBrowsers,
+    context: "graft stream --op",
+  });
+}
+
+function pollOptionsOf(deps: StreamDeps, resolved: ResolvedBrowser | undefined): MappedCallOptions {
+  return {
+    ...(resolved ? { resolvedBrowser: resolved } : {}),
+    connectedBrowsers: deps.connectedBrowsers,
+  };
+}
+
+type PollCall = (
+  site: string,
+  operation: string,
+  params: Record<string, unknown>,
+  options?: MappedCallOptions,
+) => Promise<unknown>;
+
+/** One poll: emit new items, or count the failure; false when the stream should stop. */
+async function pollOnce(
+  call: PollCall,
+  options: StreamOptions,
+  deps: StreamDeps,
+  seen: Set<string>,
+  signal: AbortSignal,
+  resolved: ResolvedBrowser | undefined,
+  failures: { count: number },
+): Promise<boolean> {
+  const operation = options.operation as string;
+  try {
+    const result = await untilStopped(
+      call(options.site, operation, options.params, pollOptionsOf(deps, resolved)),
+      signal,
+    );
+    if (result === undefined && signal.aborted) return false;
+    failures.count = 0;
+    emitOpItems(result, options, operation, seen, deps);
+    return true;
+  } catch (error) {
+    if (signal.aborted) return false;
+    if (++failures.count > 3) throw error;
+    deps.stderr(`graft stream: ${message(error)} (retrying)\n`);
+    return true;
+  }
+}
+
 async function streamOp(
   options: StreamOptions,
   deps: StreamDeps,
@@ -420,18 +494,14 @@ async function streamOp(
   const call = deps.callOperation ?? callMappedOperation;
   const intervalMs = options.intervalMs ?? 5_000;
   const seen = new Set<string>();
-  let failures = 0;
+  const failures = { count: 0 };
+  // The explicit browser's identity scopes every poll and is re-established per poll: a
+  // profile that disconnects mid-stream stops the stream instead of polling another Chrome.
+  let resolved: ResolvedBrowser | undefined = await streamBrowserOf(options, deps);
   while (!signal.aborted) {
-    try {
-      const result = await untilStopped(call(options.site, operation, options.params), signal);
-      if (result === undefined && signal.aborted) break;
-      failures = 0;
-      emitOpItems(result, options, operation, seen, deps);
-    } catch (error) {
-      if (signal.aborted) break;
-      if (++failures > 3) throw error;
-      deps.stderr(`graft stream: ${message(error)} (retrying)\n`);
-    }
+    if (resolved && deps.connectedBrowsers)
+      resolved = await streamBrowserOf(options, deps, resolved);
+    if (!(await pollOnce(call, options, deps, seen, signal, resolved, failures))) break;
     await (deps.sleep ?? sleep)(intervalMs, signal);
   }
   return 0;
@@ -490,6 +560,12 @@ export function streamCommand(host: DaemonHost): Command {
       try {
         return await runStream(args, {
           runCell: (code, options) => host.runInBrowser(code, options),
+          ...(host.browser ? { browser: host.browser } : {}),
+          connectedBrowsers: async () => {
+            const reply = await host.browsers();
+            if (reply.error) throw new Error(String(reply.error));
+            return (reply.browsers as ConnectedBrowser[] | undefined) ?? [];
+          },
           stdout: (text) => process.stdout.write(text),
           stderr: (text) => process.stderr.write(text),
         });
