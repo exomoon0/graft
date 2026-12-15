@@ -32,7 +32,11 @@ import {
   type BrowserToolRunner,
 } from "./site-browser.js";
 import { cellWorkspaceCall } from "./workspace-call.js";
-import { browserCodeTraceFields } from "@graft/protocol";
+import {
+  browserCodeActionsOf,
+  browserCodeTraceFields,
+  type BrowserCodeActionTrace,
+} from "@graft/protocol";
 
 // The browser tools for agents outside Graft, through the Graft MCP server and `graft tool`:
 // browser_code, browser_tabs, browser_context, crawl and site_mapper, run in the user's Chrome
@@ -55,6 +59,8 @@ export interface ExternalToolResult {
   tabId?: number;
   url?: string;
   actions_completed?: boolean;
+  /** Allowlisted per-action recorder metadata (never typed values or secrets). */
+  actions?: BrowserCodeActionTrace[];
 }
 
 export interface ExternalToolsDeps {
@@ -276,6 +282,7 @@ function cellResult(output: string): ExternalToolResult {
   stripScreenshots(parsed, images);
   const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
   const trace = browserCodeTraceFields(parsed);
+  const actions = browserCodeActionsOf(parsed);
   return {
     content: [
       { type: "text", text: JSON.stringify(parsed) },
@@ -286,6 +293,7 @@ function cellResult(output: string): ExternalToolResult {
     ...(trace.tabId !== undefined ? { tabId: trace.tabId } : {}),
     ...(trace.url ? { url: trace.url } : {}),
     ...(trace.actionsCompleted !== undefined ? { actions_completed: trace.actionsCompleted } : {}),
+    ...(actions.length ? { actions } : {}),
   };
 }
 

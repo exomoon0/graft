@@ -6,6 +6,21 @@ import { dataDirectory } from "./client.js";
 // data dir (Linux: ~/.local/share/graft/traces). Allowlisted fields only — never arguments,
 // code or secrets; URLs keep origin + path (query/fragment dropped); 7-day pruning.
 
+/** One completed step's recorder metadata, as `graft record stop` logs it (metadata only). */
+export interface TraceActionMeta {
+  op: string;
+  tabId?: number;
+  tStart: number;
+  tEnd?: number;
+  box?: { x: number; y: number; width: number; height: number };
+  point?: { x: number; y: number };
+  scroll?: { direction: string; amount: number; before: number; after: number };
+  url?: string;
+  label?: string;
+  role?: string;
+  name?: string;
+}
+
 export interface TraceRecord {
   ts: string;
   session: string;
@@ -15,6 +30,8 @@ export interface TraceRecord {
   ok: boolean;
   actionsCompleted: boolean | null;
   url: string | null;
+  /** Per-action metadata for `graft record` (absent when the daemon carried none). */
+  actions?: TraceActionMeta[];
 }
 
 export interface TraceInput {
@@ -24,6 +41,99 @@ export interface TraceInput {
   tabId?: unknown;
   actionsCompleted?: unknown;
   url?: unknown;
+  actions?: unknown;
+}
+
+const SENSITIVE_TEXT =
+  /password|passcode|one[- ]?time|\botp\b|verification code|security code|secret|token|cookie|auth|credential|api[- ]?key|private[- ]?key|cvv/i;
+
+function safeMetaText(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const text = raw.replace(/\s+/g, " ").trim().slice(0, 120);
+  if (!text || SENSITIVE_TEXT.test(text)) return undefined;
+  if (/eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(text)) return undefined;
+  if (/\b(?:bearer|basic)\s+[\w~+/.=-]{8,}/i.test(text)) return undefined;
+  if (/(?:password|passwd|secret|token|api[-_]?key)\s*[:=]/i.test(text)) return undefined;
+  return text;
+}
+
+function finiteNum(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
+}
+
+function recordOf(raw: unknown): Record<string, unknown> | undefined {
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : undefined;
+}
+
+function actionBox(a: Record<string, unknown>): TraceActionMeta["box"] {
+  const box = recordOf(a.box);
+  const x = box ? finiteNum(box.x) : undefined;
+  const y = box ? finiteNum(box.y) : undefined;
+  const width = box ? finiteNum(box.width) : undefined;
+  const height = box ? finiteNum(box.height) : undefined;
+  return x !== undefined && y !== undefined && width !== undefined && height !== undefined
+    ? { x, y, width, height }
+    : undefined;
+}
+
+function actionPoint(a: Record<string, unknown>): TraceActionMeta["point"] {
+  const point = recordOf(a.point);
+  const x = point ? finiteNum(point.x) : undefined;
+  const y = point ? finiteNum(point.y) : undefined;
+  return x !== undefined && y !== undefined ? { x, y } : undefined;
+}
+
+function actionScroll(a: Record<string, unknown>): TraceActionMeta["scroll"] {
+  const scroll = recordOf(a.scroll);
+  const direction = scroll && typeof scroll.direction === "string" ? scroll.direction : undefined;
+  const amount = scroll ? finiteNum(scroll.amount) : undefined;
+  const before = scroll ? finiteNum(scroll.before) : undefined;
+  const after = scroll ? finiteNum(scroll.after) : undefined;
+  return direction && amount !== undefined && before !== undefined && after !== undefined
+    ? { direction: direction.slice(0, 10), amount, before, after }
+    : undefined;
+}
+
+/**
+ * Allowlisted action metadata only: unknown fields (typed text, keys sequences, cookies,
+ * headers, evidence) never reach the trace file, and sensitive-shaped labels drop whole.
+ */
+function toTraceAction(a: Record<string, unknown>, op: string, tStart: number): TraceActionMeta {
+  const meta: TraceActionMeta = { op, tStart };
+  const tabId = intOrNull(a.tabId);
+  if (tabId !== null) meta.tabId = tabId;
+  const tEnd = finiteNum(a.tEnd);
+  if (tEnd !== undefined) meta.tEnd = tEnd;
+  const box = actionBox(a);
+  if (box) meta.box = box;
+  const point = actionPoint(a);
+  if (point) meta.point = point;
+  const scroll = actionScroll(a);
+  if (scroll) meta.scroll = scroll;
+  const url = sanitizeTraceUrl(a.url) ?? undefined;
+  if (url) meta.url = url;
+  const label = safeMetaText(a.label);
+  if (label) meta.label = label;
+  const role = safeMetaText(a.role);
+  if (role) meta.role = role;
+  const name = safeMetaText(a.name);
+  if (name) meta.name = name;
+  return meta;
+}
+
+export function sanitizeTraceActions(raw: unknown): TraceActionMeta[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: TraceActionMeta[] = [];
+  for (const item of raw.slice(0, 256)) {
+    const a = recordOf(item);
+    const op = a && typeof a.op === "string" && a.op ? a.op.slice(0, 40) : undefined;
+    const tStart = a ? finiteNum(a.tStart) : undefined;
+    if (!a || !op || tStart === undefined) continue;
+    out.push(toTraceAction(a, op, tStart));
+  }
+  return out.length ? out : undefined;
 }
 
 export const TRACE_KEEP_DAYS = 7;
@@ -71,6 +181,7 @@ export function buildTraceRecord(
   now: Date = new Date(),
 ): TraceRecord {
   const duration = Number(input.durationMs);
+  const actions = sanitizeTraceActions(input.actions);
   return {
     ts: now.toISOString(),
     session: sanitizeSession(session),
@@ -80,6 +191,7 @@ export function buildTraceRecord(
     ok: input.ok === true,
     actionsCompleted: boolOrNull(input.actionsCompleted),
     url: sanitizeTraceUrl(input.url),
+    ...(actions ? { actions } : {}),
   };
 }
 
@@ -111,6 +223,7 @@ export function traceFieldsOfResult(result: unknown): {
   tabId?: unknown;
   url?: unknown;
   actionsCompleted?: unknown;
+  actions?: unknown;
 } {
   if (!result || typeof result !== "object") return {};
   const record = result as Record<string, unknown>;
@@ -120,6 +233,7 @@ export function traceFieldsOfResult(result: unknown): {
     ...(tabId !== undefined ? { tabId } : {}),
     ...(typeof record.url === "string" ? { url: record.url } : {}),
     ...(actionsCompleted !== undefined ? { actionsCompleted } : {}),
+    ...(Array.isArray(record.actions) ? { actions: record.actions } : {}),
   };
 }
 
@@ -165,6 +279,7 @@ export function parseTraceText(text: string): TraceRecord[] {
     try {
       const value = JSON.parse(line) as Partial<TraceRecord>;
       if (typeof value?.ts !== "string" || typeof value.op !== "string") continue;
+      const actions = sanitizeTraceActions(value.actions);
       records.push({
         ts: value.ts,
         session: sanitizeSession(value.session),
@@ -174,6 +289,7 @@ export function parseTraceText(text: string): TraceRecord[] {
         ok: value.ok === true,
         actionsCompleted: boolOrNull(value.actionsCompleted),
         url: sanitizeTraceUrl(value.url),
+        ...(actions ? { actions } : {}),
       });
     } catch {
       // A partial write at the tail is skipped, like the event log's.
@@ -191,6 +307,40 @@ export async function readTrace(
   const text = await readFile(traceFilePath(session, dataDir), "utf8").catch(() => "");
   const count = Math.max(1, Math.min(500, Math.floor(last) || 20));
   return parseTraceText(text).slice(-count);
+}
+
+/**
+ * Every record of one session whose line time falls in [fromMs, toMs] (the whole file
+ * is read; lines are pruned at 7 days and the file is append-only tool-call lines).
+ * Used by `graft record stop`, whose clip clock is `fromMs`.
+ */
+export async function readTraceWindow(
+  session: string,
+  fromMs: number,
+  toMs: number,
+  dataDir: string = dataDirectory(),
+): Promise<TraceRecord[]> {
+  const text = await readFile(traceFilePath(session, dataDir), "utf8").catch(() => "");
+  return parseTraceText(text).filter((record) => {
+    const at = Date.parse(record.ts);
+    return Number.isFinite(at) && at >= fromMs && at <= toMs;
+  });
+}
+
+/** Window records across every session except `exclude` (the recorder's own cell session). */
+export async function readTraceWindowAllSessions(
+  fromMs: number,
+  toMs: number,
+  exclude?: string,
+  dataDir: string = dataDirectory(),
+): Promise<TraceRecord[]> {
+  const sessions = await listTraceSessions(dataDir);
+  const perSession = await Promise.all(
+    sessions
+      .filter((session) => session !== sanitizeSession(exclude ?? ""))
+      .map((session) => readTraceWindow(session, fromMs, toMs, dataDir)),
+  );
+  return perSession.flat().sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
 }
 
 /** Every session that has a trace file, sorted. */

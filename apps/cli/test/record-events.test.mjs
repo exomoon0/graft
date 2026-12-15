@@ -89,7 +89,9 @@ test("eventsFromTrace puts each action on the clip clock with page and window po
   assert.equal(events[1].t, 800);
   assert.deepEqual(events[1].page, { x: 50, y: 65 });
   assert.deepEqual(events[1].window, { x: 150, y: 200 }); // offset + page * scale
-  assert.equal(events[2].text, "lamp");
+  // A fill's typed value is never logged: metadata only (no label/name on this action).
+  assert.equal(events[2].text, undefined);
+  assert.equal(events[2].tMs, events[2].t);
   assert.equal(events[3].text, "Enter");
   assert.equal(events[5].tabId, 5);
   assert.ok(events.every((e, i) => i === 0 || e.t >= events[i - 1].t));
