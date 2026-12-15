@@ -607,6 +607,7 @@ function __extendPage(target, base) {
       wheel: (_dx, dy) => base.scroll(dy >= 0 ? 'down' : 'up', Math.abs(dy) || 600),
     }),
   }))))))))))))));
+  if (typeof __extendPageOpsSolver === 'function') extended = __extendPageOpsSolver(target, extended);
   return typeof __extendPageAtlas === 'function' ? __extendPageAtlas(target, extended) : extended;
 }
 `;

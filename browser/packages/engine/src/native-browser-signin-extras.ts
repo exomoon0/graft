@@ -4,6 +4,7 @@ import { rememberSecrets } from "./native-browser-secrets.js";
 import { waitForInboxCode } from "./native-browser-inbox-code.js";
 import { markVaultFill } from "./native-browser-password-lock.js";
 import { probeVaultForm, rememberVaultCandidate } from "./native-browser-vault.js";
+import { regeneratePassword, type PasswordPolicy } from "./native-browser-password-policy.js";
 
 // Sign-up and email-check helpers that keep secrets inside the engine:
 // - bu.newPassword(): a strong random password made here, typed into the sign-up form's password
@@ -58,13 +59,34 @@ export interface NewPasswordResult {
   reason?: "NO_PASSWORD_FIELD";
 }
 
-export async function newPasswordOnPage(tabId: number): Promise<NewPasswordResult> {
+export interface NewPasswordOptions {
+  /** Deterministic policy fallback (see native-browser-password-policy.ts) instead of a random one. */
+  policy?: PasswordPolicy;
+  seed?: string;
+  level?: number;
+}
+
+export async function newPasswordOnPage(
+  tabId: number,
+  ask?: Ask,
+  options: NewPasswordOptions = {},
+): Promise<NewPasswordResult> {
   const tab = await chrome.tabs.get(tabId);
   const site = siteOf(tab.url ?? "");
   if (!site) throw new Error("INVALID_TARGET: a sign-up needs an http(s) page");
   const count = Number(await evaluateForm(tabId, MARK_NEW).catch(() => 0)) || 0;
   if (!count) return { filled: 0, site, reason: "NO_PASSWORD_FIELD" };
-  const password = generatePassword();
+  // Pin the signup domain before any external SSO/IdP hop: vault answers stay on this site.
+  if (ask)
+    await ask({ credential: "pin-signup-domain", url: tab.url ?? "" }).catch(() => undefined);
+  const password =
+    options.policy || options.seed !== undefined
+      ? regeneratePassword(
+          options.policy ?? {},
+          options.seed ?? "graft-password",
+          options.level ?? 0,
+        )
+      : generatePassword();
   rememberSecrets([password]);
   markVaultFill(tabId);
   let filled = 0;

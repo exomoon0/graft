@@ -179,7 +179,11 @@ function hostsOf(values: readonly unknown[]): string[] {
   return hosts;
 }
 
-/** Strict origin rule: a saved host matches itself and its subdomains, nothing else. */
+/**
+ * Registrable-domain rule (see match.ts): a saved host matches pages sharing its eTLD+1 —
+ * itself and its subdomains included, a different registrable domain (evil.co.uk for
+ * toolkit.co.uk) never.
+ */
 function matchesOrigin(savedHosts: readonly string[], pageHost: string): boolean {
   return savedHosts.some((host) => sameSite(host, pageHost));
 }

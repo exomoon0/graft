@@ -683,7 +683,7 @@ var bu = Object.freeze({
   newPassword: async (options = {}) => {
     var target = options.target || __lastTarget;
     if (!target) throw Error('Use bu.use(attachedTarget) or browser.page(target) first');
-    var result = await __call({newPassword: {target}});
+    var result = await __call({newPassword: {target, ...(options.policy ? {policy: options.policy} : {}), ...(options.seed !== undefined ? {seed: String(options.seed)} : {}), ...(options.level !== undefined ? {level: Number(options.level)} : {})}});
     __states.delete(__key(target));
     return result;
   },
