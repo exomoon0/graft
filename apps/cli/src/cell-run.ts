@@ -2,7 +2,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type GraftClient, dataDirectory } from "./client.js";
 import { withBrowserHint } from "./hints.js";
-import { appendTrace } from "./trace-log.js";
+import { appendTrace, traceFieldsOfResult } from "./trace-log.js";
 
 // Running one browser cell through the daemon and keeping it in the CLI journal. Light on purpose:
 // `graft repl` loads only this and the client (see repl-fast.ts).
@@ -12,6 +12,10 @@ export interface BrowserCell {
   output?: string;
   error?: string;
   detail?: string;
+  /** Daemon-derived trace fields off the cell envelope (never from the cell's value). */
+  tabId?: number;
+  url?: string;
+  actions_completed?: boolean;
 }
 
 export interface CellOptions {
@@ -55,12 +59,16 @@ export function cellErrorMessage(result: BrowserCell): string {
 }
 
 async function record(session: string, result: BrowserCell, durationMs: number): Promise<void> {
-  // One allowlisted trace line per finished cell (graft trace). Never the code or its value.
+  // One allowlisted trace line per finished cell (graft trace). Never the code or its value:
+  // tabId/url/actionsCompleted come from the daemon's envelope derivation (traceFieldsOfResult).
+  const trace = traceFieldsOfResult(result);
   void appendTrace(session, {
     op: "browser_code",
     durationMs,
     ok: !result.error,
-    actionsCompleted: (result as { actions_completed?: unknown }).actions_completed,
+    tabId: trace.tabId,
+    url: trace.url,
+    actionsCompleted: trace.actionsCompleted,
   }).catch(() => undefined);
   const preview =
     result.error ?? result.detail ?? stringify(result.value) ?? result.output?.slice(0, 200) ?? "";

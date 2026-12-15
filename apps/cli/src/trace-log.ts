@@ -83,6 +83,46 @@ export function buildTraceRecord(
   };
 }
 
+/**
+ * The allowlisted trace fields of a finished browser_code result, from the fields the daemon
+ * derives off the cell envelope (tabId, origin+path url, actions_completed) plus the envelope's
+ * own opened/tabStats fallbacks. The cell's return value is never read: a user value that merely
+ * looks like {tabId, url} must not become trace provenance.
+ */
+function tabIdOfResult(record: Record<string, unknown>): unknown {
+  if (record.tabId !== undefined) return record.tabId;
+  if (Array.isArray(record.opened))
+    for (let i = record.opened.length - 1; i >= 0; i--) {
+      const opened = record.opened[i] as { tabId?: unknown } | null;
+      if (opened && typeof opened === "object" && opened.tabId !== undefined) return opened.tabId;
+    }
+  const mine = (record.tabStats as { mine?: unknown } | undefined)?.mine;
+  return Array.isArray(mine) && mine.length ? mine[mine.length - 1] : undefined;
+}
+
+function actionsOfResult(record: Record<string, unknown>): unknown {
+  if (record.actions_completed !== undefined) return record.actions_completed;
+  if (record.actionsCompleted !== undefined) return record.actionsCompleted;
+  if (Array.isArray(record.completedActions)) return record.completedActions.length > 0;
+  return typeof record.completedSteps === "number" ? record.completedSteps > 0 : undefined;
+}
+
+export function traceFieldsOfResult(result: unknown): {
+  tabId?: unknown;
+  url?: unknown;
+  actionsCompleted?: unknown;
+} {
+  if (!result || typeof result !== "object") return {};
+  const record = result as Record<string, unknown>;
+  const tabId = tabIdOfResult(record);
+  const actionsCompleted = actionsOfResult(record);
+  return {
+    ...(tabId !== undefined ? { tabId } : {}),
+    ...(typeof record.url === "string" ? { url: record.url } : {}),
+    ...(actionsCompleted !== undefined ? { actionsCompleted } : {}),
+  };
+}
+
 /** Append one line for a finished tool call; prunes first when the file has grown large. */
 export async function appendTrace(
   session: string,

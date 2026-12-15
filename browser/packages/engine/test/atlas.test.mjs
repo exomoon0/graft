@@ -12,6 +12,8 @@ const {
   ATLAS_MAX_BYTES,
   atlasDiffOf,
   atlasOf,
+  atlasScriptResourcesOf,
+  atlasViewportOf,
   gqlRefreshCall,
   harvestGraphqlOf,
   harvestOneOf,
@@ -305,6 +307,151 @@ test("sandbox page.atlas() and page.diff() over a fake page, names only", async 
     changed: [],
   });
   assert.equal(typeof page.code.graphql, "function");
+});
+
+test("atlasViewportOf bounds, dedupes and keys viewport items; atlasOf never carries them", () => {
+  const items = atlasViewportOf([
+    { tag: "H2", text: "  Hello\n   world  " },
+    { key: "article:Hello world", text: "Hello world" },
+    { tag: "h2", text: "Hello world" },
+    { text: "" },
+    "Bare string item",
+    ...Array.from({ length: 60 }, (_, i) => ({ text: `Item ${i}` })),
+  ]);
+  assert.ok(items.length <= 40, "capped at ATLAS_MAX_VIEWPORT");
+  assert.equal(items[0].text, "Hello world");
+  assert.equal(items[0].key, "h2:Hello world");
+  assert.deepEqual(atlasViewportOf(null), []);
+  assert.deepEqual(atlasViewportOf({ items: [{ text: "one" }] }), [{ key: "one", text: "one" }]);
+  // Viewport material is diff-baseline only: the budgeted atlas builder ignores it entirely.
+  const atlas = atlasOf({ url: "https://x.test/app", viewport: items });
+  assert.equal("viewport" in atlas, false);
+  assert.ok(Buffer.byteLength(JSON.stringify(atlas)) <= ATLAS_MAX_BYTES);
+});
+
+test("atlasScriptResourcesOf flattens cross-origin scripts from a CDP resource tree, bounded", () => {
+  const tree = {
+    frameTree: {
+      frame: { id: "F1", url: "https://x.com/home" },
+      resources: [
+        { url: "https://abs.twimg.com/chunk-main.js", type: "Script" },
+        { url: "https://x.com/style.css", type: "Stylesheet" },
+        { url: "https://static.licdn.com/track.js?v=2", type: "Script" },
+      ],
+      childFrames: [
+        {
+          frame: { id: "F2", url: "https://x.com/embed" },
+          resources: [
+            { url: "https://abs.twimg.com/chunk-main.js", type: "Script" },
+            { url: "https://cdn.example.test/lazy.mjs", type: "Other" },
+            { url: "https://cdn.example.test/data.json", type: "Other" },
+          ],
+        },
+      ],
+    },
+  };
+  assert.deepEqual(atlasScriptResourcesOf(tree), [
+    { frameId: "F1", url: "https://abs.twimg.com/chunk-main.js" },
+    { frameId: "F1", url: "https://static.licdn.com/track.js?v=2" },
+    { frameId: "F2", url: "https://cdn.example.test/lazy.mjs" },
+  ]);
+  assert.equal(atlasScriptResourcesOf(tree, 2).length, 2);
+  assert.deepEqual(atlasScriptResourcesOf(null), []);
+  assert.deepEqual(atlasScriptResourcesOf(undefined), []);
+});
+
+test("sandbox page.diff() reports viewport main-content changes after scrolling", async () => {
+  const { context } = sandbox([browserAtlasApi]);
+  const state = {
+    viewport: [
+      { key: "article:Tweet from Ada", tag: "article", text: "Tweet from Ada about compilers" },
+      { key: "h2:Hello world", tag: "h2", text: "Hello world" },
+    ],
+  };
+  const { base } = fakeBase({
+    inspect: async (fn) =>
+      fn && fn.name === "__atlasViewportScan"
+        ? { items: state.viewport }
+        : { fiber: false, next: false, apolloGlobal: false },
+  });
+  const page = context.__extendPageAtlas({ tabId: 9 }, base);
+  const atlas = await page.atlas();
+  assert.equal("viewport" in atlas, false, "viewport items never enter the budgeted atlas");
+  assert.ok(Buffer.byteLength(JSON.stringify(atlas)) <= ATLAS_MAX_BYTES);
+  assert.deepEqual(plain(await page.diff()), { added: [], removed: [], changed: [] });
+  // Scrolled 1,200px: Ada's tweet left the viewport, Grace's entered. Header controls unchanged.
+  state.viewport = [
+    { key: "h2:Hello world", tag: "h2", text: "Hello world" },
+    { key: "article:Tweet from Grace", tag: "article", text: "Tweet from Grace about navies" },
+  ];
+  const delta = await page.diff();
+  assert.deepEqual(plain(delta.added), [
+    {
+      path: "viewport[article:Tweet from Grace]",
+      value: { key: "article:Tweet from Grace", text: "Tweet from Grace about navies" },
+    },
+  ]);
+  assert.deepEqual(plain(delta.removed), [
+    {
+      path: "viewport[article:Tweet from Ada]",
+      value: { key: "article:Tweet from Ada", text: "Tweet from Ada about compilers" },
+    },
+  ]);
+  assert.deepEqual(plain(delta.changed), []);
+});
+
+test("sandbox page.code.graphql() harvests cross-origin chunks via CDP resources", async () => {
+  const { context } = sandbox([browserAtlasApi]);
+  const cdpCalls = [];
+  const { base } = fakeBase({
+    // The live bug: network recording has no Script rows for cross-origin webpack bundles.
+    network: {
+      list: async () => [],
+      body: async () => null,
+      graphql: async () => [],
+    },
+    cdp: async (method, params) => {
+      cdpCalls.push({ method, params });
+      if (method === "Page.getResourceTree")
+        return {
+          frameTree: {
+            frame: { id: "F1", url: "https://x.com/home" },
+            resources: [
+              { url: "https://abs.twimg.com/chunk-main.js", type: "Script" },
+              { url: "https://static.licdn.com/track.js", type: "Script" },
+              { url: "https://x.com/app.css", type: "Stylesheet" },
+            ],
+          },
+        };
+      if (method === "Page.getResourceContent")
+        return params.url.includes("twimg")
+          ? { content: chunkFixture, base64Encoded: false }
+          : {
+              content: "const t={operationName:'Untracked',queryId:'nope'};",
+              base64Encoded: false,
+            };
+      return {};
+    },
+  });
+  const page = context.__extendPageAtlas({ tabId: 9 }, base);
+  const result = await page.code.graphql();
+  assert.equal(result.sources, 2, "both cross-origin scripts were read via CDP");
+  const byOp = new Map(plain(result.harvested).map((entry) => [entry.op, entry]));
+  assert.equal(byOp.get("GetViewer")?.hash, NEW_HASH);
+  assert.deepEqual(byOp.get("GetFeed"), { op: "GetFeed", queryId: "qk7F9x2LmZ4p" });
+  assert.ok(
+    cdpCalls.some(
+      (call) =>
+        call.method === "Page.getResourceContent" &&
+        call.params.frameId === "F1" &&
+        call.params.url === "https://abs.twimg.com/chunk-main.js",
+    ),
+    "content read with the frame id from the resource tree",
+  );
+  assert.ok(
+    !cdpCalls.some((call) => String(call.params?.url ?? "").includes("app.css")),
+    "non-script resources are never read",
+  );
 });
 
 test("page.graphql.call retries once with a harvested hash, never on a wall", async () => {

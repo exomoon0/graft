@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { CoreBrowserRunRequestSchema, CoreBrowserRunResultSchema } from "@graft/protocol";
+import {
+  CoreBrowserRunRequestSchema,
+  CoreBrowserRunResultSchema,
+  browserCodeTraceFields,
+} from "@graft/protocol";
 import { join } from "node:path";
 import { createGraftHostHandler } from "./host-requests.js";
 import { sessionChatId, siteMapperRequest } from "./site-browser.js";
@@ -21,6 +25,9 @@ interface Cell {
   output?: string;
   error?: string;
   detail?: string;
+  tabId?: number;
+  url?: string;
+  actions_completed?: boolean;
 }
 
 export function handleBrowserRun(
@@ -192,12 +199,20 @@ function mcpCall(request: unknown, bridge: McpBridge | undefined): Promise<unkno
 
 function parseCell(output: string): Cell {
   try {
-    const cell = JSON.parse(output) as Cell;
+    const parsed = JSON.parse(output) as Cell;
+    // Trace fields come from the envelope (opened/steps/actions_completed), never the value:
+    // the CLI's `graft trace` line can only ever hold tabId, origin+path and the boolean.
+    const trace = browserCodeTraceFields(parsed);
     return {
-      ...(cell.value !== undefined ? { value: cell.value } : {}),
-      ...(cell.output ? { output: cell.output.slice(0, MAX_OUTPUT) } : {}),
-      ...(cell.error ? { error: cell.error.slice(0, 20_000) } : {}),
-      ...(cell.detail ? { detail: cell.detail.slice(0, 20_000) } : {}),
+      ...(parsed.value !== undefined ? { value: parsed.value } : {}),
+      ...(parsed.output ? { output: parsed.output.slice(0, MAX_OUTPUT) } : {}),
+      ...(parsed.error ? { error: parsed.error.slice(0, 20_000) } : {}),
+      ...(parsed.detail ? { detail: parsed.detail.slice(0, 20_000) } : {}),
+      ...(trace.tabId !== undefined ? { tabId: trace.tabId } : {}),
+      ...(trace.url ? { url: trace.url } : {}),
+      ...(trace.actionsCompleted !== undefined
+        ? { actions_completed: trace.actionsCompleted }
+        : {}),
     };
   } catch {
     return { error: "The browser returned an unreadable answer." };

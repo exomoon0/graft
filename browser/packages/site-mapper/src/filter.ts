@@ -170,6 +170,22 @@ const TELEMETRY_FIELDS =
 const TELEMETRY_PATHS =
   /(?:^|\/)(?:envelope|collect|telemetry|rum|ingest|track|batch|capture|decide|beacon)(?:\/|$|\?)/i;
 
+/**
+ * A single-segment random-hash beacon path: `/create` + a mixed-case alphanumeric suffix a human
+ * endpoint is never named (LinkedIn's `createMjlkwOFyb0Pg`, `createTapiZovBqPqym2Gi`). The sole
+ * segment, a `create` prefix, 10-32 suffix chars carrying upper, lower AND a digit: `createOrder`
+ * (no digit) and `createItem42` (too short) are real endpoints and never match.
+ */
+const RANDOM_CREATE_SEGMENT = /^create([A-Za-z0-9]{10,32})$/;
+
+export function isRandomCreateBeaconPath(pathname: string): boolean {
+  const segments = pathname.split("/").filter(Boolean);
+  if (segments.length !== 1) return false;
+  const suffix = RANDOM_CREATE_SEGMENT.exec(segments[0] ?? "")?.[1];
+  if (!suffix) return false;
+  return /[a-z]/.test(suffix) && /[A-Z]/.test(suffix) && /[0-9]/.test(suffix);
+}
+
 const STATIC_FILE =
   /\.(js|mjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|m4a|m4s|mpd|m3u8|ogg|pdf|zip|wasm)(\?|$)/i;
 
@@ -414,6 +430,16 @@ function answersNothing(exchange: Exchange): boolean {
  * an /events path answers with data and is kept; a fire-and-forget write is not an operation
  * anyone can call for its result.
  */
+function ackTelemetry(body: string, onNoisePath: boolean, url: URL): boolean {
+  return onNoisePath || EVENT_BODY.test(body) || TELEMETRY_PATHS.test(url.pathname);
+}
+
+function isRandomBeacon(exchange: Exchange, url: URL): boolean {
+  if (exchange.method === "GET" || exchange.method === "HEAD") return false;
+  if (!isRandomCreateBeaconPath(url.pathname)) return false;
+  return answersNothing(exchange) || EVENT_BODY.test(exchange.requestBody ?? "");
+}
+
 export function isTelemetry(exchange: Exchange, url: URL): boolean {
   if (sentByBeacon(exchange) || collectorHost(url)) return true;
   const writes = exchange.method !== "GET" && exchange.method !== "HEAD";
@@ -421,8 +447,9 @@ export function isTelemetry(exchange: Exchange, url: URL): boolean {
   const body = exchange.requestBody ?? "";
   // An SDK's own fields never appear in a site's real write, whatever path it posts to.
   if (writes && TELEMETRY_FIELDS.test(body)) return true;
-  if (writes && answersNothing(exchange))
-    return onNoisePath || EVENT_BODY.test(body) || TELEMETRY_PATHS.test(url.pathname);
+  // A random-hash beacon (see isRandomCreateBeaconPath): fire-and-forget, or an event-shaped body.
+  if (isRandomBeacon(exchange, url)) return true;
+  if (writes && answersNothing(exchange)) return ackTelemetry(body, onNoisePath, url);
   return onNoisePath && !isUsefulResponse(exchange);
 }
 

@@ -13,6 +13,7 @@ import {
   readTrace,
   sanitizeSession,
   sanitizeTraceUrl,
+  traceFieldsOfResult,
   traceFilePath,
   tracesDirectory,
 } from "../dist/trace-log.js";
@@ -81,6 +82,56 @@ test("secrets never reach the line: URL query dropped, extra fields ignored", as
   assert.equal("secret" in record, false);
   assert.equal(sanitizeTraceUrl("not a url?token=abc"), "not a url");
   assert.equal(sanitizeTraceUrl(undefined), null);
+});
+
+test("traceFieldsOfResult reads the daemon-derived fields, never the cell value", () => {
+  // The daemon's core.browser.result shape: fields at top level, value carrying lookalikes.
+  assert.deepEqual(
+    traceFieldsOfResult({
+      tabId: 42,
+      url: "https://x.test/home?token=SUPERSECRET",
+      actions_completed: true,
+      value: { tabId: 999, url: "https://evil.test/steal", code: "fill SUPERSECRET" },
+    }),
+    { tabId: 42, url: "https://x.test/home?token=SUPERSECRET", actionsCompleted: true },
+  );
+  // Envelope fallbacks for a raw browser.code.result.
+  assert.deepEqual(
+    traceFieldsOfResult({
+      opened: [{ tabId: 7 }, { tabId: 8 }],
+      tabStats: { mine: [8, 9] },
+      completedActions: [{ op: "click" }],
+    }),
+    { tabId: 8, actionsCompleted: true },
+  );
+  assert.deepEqual(traceFieldsOfResult({ tabStats: { mine: [3] }, completedSteps: 0 }), {
+    tabId: 3,
+    actionsCompleted: false,
+  });
+  assert.deepEqual(traceFieldsOfResult(null), {});
+  assert.deepEqual(traceFieldsOfResult({ value: { tabId: 5 } }), {});
+});
+
+test("a browser_code trace line carries tabId, origin+path and actionsCompleted only", async () => {
+  const dataDir = await tempDataDir();
+  const fields = traceFieldsOfResult({
+    tabId: 42,
+    url: "https://x.test/home?token=SUPERSECRET#frag",
+    actions_completed: false,
+    value: { code: "SUPERSECRET" },
+  });
+  await appendTrace(
+    "cells",
+    { op: "browser_code", durationMs: 77, ok: true, ...fields },
+    { dataDir },
+  );
+  const text = await readFile(traceFilePath("cells", dataDir), "utf8");
+  assert.equal(text.includes("SUPERSECRET"), false);
+  const rows = await readTrace("cells", 20, dataDir);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].tabId, 42);
+  assert.equal(rows[0].url, "https://x.test/home");
+  assert.equal(rows[0].actionsCompleted, false);
 });
 
 test("pruning keeps the last 7 days and drops torn lines", () => {

@@ -204,6 +204,10 @@ export const CoreBrowserRunResultSchema = z
     output: z.string().max(200000).optional(),
     error: z.string().max(20000).optional(),
     detail: z.string().max(20000).optional(),
+    /** Allowlisted `graft trace` fields derived from the cell envelope (never its value/code). */
+    tabId: z.number().int().nonnegative().optional(),
+    url: z.string().max(2048).optional(),
+    actions_completed: z.boolean().optional(),
   })
   .strict();
 export type CoreBrowserRunRequest = z.infer<typeof CoreBrowserRunRequestSchema>;

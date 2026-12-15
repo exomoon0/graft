@@ -332,7 +332,15 @@ async function buildFullInventory(session: InventorySession) {
     kind: "browser.inventory.full",
     ...inventoryIdentity(session),
     generation: session.generation,
-    capabilities: ["site-scripts", "browser-actions-v2", "browser-runtime-v4", "browser-code-v1"],
+    // "trigger-sync-v1" negotiates the daemon's graft.trigger.sync frame (daemon gates the push
+    // on this string plus the reported build; unknown frames must never reach an older build).
+    capabilities: [
+      "site-scripts",
+      "browser-actions-v2",
+      "browser-runtime-v4",
+      "browser-code-v1",
+      "trigger-sync-v1",
+    ],
     windows,
     tabs: inventoryTabs,
   });

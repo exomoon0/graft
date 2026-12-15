@@ -19,7 +19,13 @@ import { handleCompanionMessage } from "./companion-requests.js";
 import { handleAgentSettingsReply } from "./agent-settings.js";
 import { handleFilmReply } from "./film-relay.js";
 import { handleBlockedSitesReply } from "./core-blocked-sites.js";
-import { installedExtensionBuild, noteReportedExtensionBuild } from "./extension-build.js";
+import {
+  installedExtensionBuild,
+  noteExecutorIdentity,
+  noteReportedExtensionBuild,
+  noteTriggerSyncCapability,
+  TRIGGER_SYNC_CAPABILITY,
+} from "./extension-build.js";
 
 export function attachNativeExecutor(
   socket: WebSocket,
@@ -198,6 +204,13 @@ function applyFullInventory(
     state.inventoryReady = true;
     // A duplicate from this socket is the browser we already have. A duplicate from an older
     // socket must not replace the live one. A newer snapshot always connects.
+    // Note what this socket can take BEFORE any connect hook pushes a new-kind frame to it:
+    // the gated trigger sync must never reach an extension built before that frame existed.
+    noteExecutorIdentity(socket, inventory.clientInstanceId, inventory.browserRunId);
+    noteTriggerSyncCapability(
+      socket,
+      inventory.capabilities?.includes(TRIGGER_SYNC_CAPABILITY) ?? false,
+    );
     const current = browserControl.executorSocket(executor.clientInstanceId);
     if (shouldConnect(action, current, socket))
       browserControl.connectExecutor(

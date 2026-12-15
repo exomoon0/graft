@@ -1,9 +1,12 @@
 // page.atlas(), page.diff(), site.diff() and page.code.graphql() in the sandbox. The atlas is
 // assembled from reads the page already has (glance controls, the network recording, store
 // summaries, token NAMES) through the pure builder in native-browser-atlas.ts; no new page
-// walk and no secret values: header values and store data never enter it. The bundle harvester
-// reads only JS the page already loaded (HTTP-cache chunk bodies, plus Debugger scriptParsed
-// sources when available) and returns operationName -> queryId/hash pairs. Mapped
+// walk and no secret values: header values and store data never enter it. page.diff() also
+// snapshots visible viewport main content (headings/articles/feed rows) beside the atlas
+// baseline — never inside atlas() itself, whose byte budget is unchanged. The bundle harvester
+// reads only JS the page already loaded (CDP Page.getResourceTree/Content for cross-origin
+// chunks, Debugger scriptParsed sources, HTTP-cache/network chunk bodies) and returns
+// operationName -> queryId/hash pairs. Mapped
 // siteMapper.call healing (bundle heal, host-side) is unchanged; page.graphql.call gains the
 // same one-shot refresh from this harvest (see code-api-posthoc-net.ts).
 import {
@@ -16,6 +19,7 @@ import {
   ATLAS_MAX_HARVEST,
   ATLAS_MAX_TEXT_CHARS,
   ATLAS_MAX_TEXTS,
+  ATLAS_MAX_VIEWPORT,
   ATLAS_OP_NAME,
   ATLAS_PAIR_FIRST,
   ATLAS_PAIR_SECOND,
@@ -37,9 +41,11 @@ import {
   atlasOf,
   atlasRefreshJson,
   atlasRefreshUrl,
+  atlasScriptResourcesOf,
   atlasSlice,
   atlasStoresOf,
   atlasUrl,
+  atlasViewportOf,
   atlasValidId,
   atlasValidOp,
   gqlRefreshCall,
@@ -71,6 +77,8 @@ const embedded = [
   atlasRefreshJson,
   atlasRefreshUrl,
   gqlRefreshCall,
+  atlasViewportOf,
+  atlasScriptResourcesOf,
 ];
 
 export const browserAtlasApi = `
@@ -79,6 +87,7 @@ var ATLAS_MAX_TEXT_CHARS = ${ATLAS_MAX_TEXT_CHARS};
 var ATLAS_MAX_TEXTS = ${ATLAS_MAX_TEXTS};
 var ATLAS_MAX_HARVEST = ${ATLAS_MAX_HARVEST};
 var ATLAS_MAX_DIFF = ${ATLAS_MAX_DIFF};
+var ATLAS_MAX_VIEWPORT = ${ATLAS_MAX_VIEWPORT};
 var OBJECT_KEYS = ${OBJECT_KEYS};
 var ATLAS_CAPS_LADDER = ${JSON.stringify(ATLAS_CAPS_LADDER)};
 var ATLAS_OP_NAME = ${String(ATLAS_OP_NAME)};
@@ -203,14 +212,49 @@ async function __atlasCollect(base, target) {
     headers: headers,
   });
 }
+// Page side: the visible main-content items (headings, articles, feed rows) intersecting the
+// viewport. Serialized by base.inspect like __atlasFlagsCollect; text only, bounded by the
+// in-page cap and again by atlasViewportOf. This rides page.diff()'s baseline ONLY — atlas()
+// never returns it, so the atlas byte budget is untouched, but scrolling a feed now diffs.
+function __atlasViewportScan() {
+  var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+  var nodes = document.querySelectorAll('main h1, main h2, main h3, main h4, h1, h2, article, [role="article"], [role="feed"] > *, main li');
+  var items = [], seen = {};
+  for (var node of nodes) {
+    var rect = node.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+    if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) continue;
+    var text = String(node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 160);
+    if (!text) continue;
+    var tag = String(node.tagName || '').toLowerCase();
+    var key = tag + ':' + text.slice(0, 80);
+    if (seen[key]) continue;
+    seen[key] = true;
+    items.push({key: key, tag: tag, text: text});
+    if (items.length >= 40) break;
+  }
+  return {items: items};
+}
+async function __atlasViewportCollect(base) {
+  if (!base || typeof base.inspect !== 'function') return [];
+  var raw = await __atlasTry(base.inspect(__atlasViewportScan), null);
+  return atlasViewportOf(raw);
+}
+// The diff snapshot: the budgeted atlas plus (when the page has visible main content) the
+// viewport items. atlas() returns only the atlas part; diff() compares whole snapshots.
+async function __atlasSnapshot(base, target, atlas) {
+  var collected = atlas || await __atlasCollect(base, target);
+  var viewport = await __atlasViewportCollect(base);
+  return viewport.length ? Object.assign({}, collected, {viewport: viewport}) : collected;
+}
 async function __atlasPage(target, base) {
   var atlas = await __atlasCollect(base, target);
-  __atlasBaseline.set(__atlasKey(target), JSON.parse(JSON.stringify(atlas)));
+  __atlasBaseline.set(__atlasKey(target), JSON.parse(JSON.stringify(await __atlasSnapshot(base, target, atlas))));
   return atlas;
 }
 async function __atlasDiffPage(target, base) {
   var key = __atlasKey(target);
-  var now = await __atlasCollect(base, target);
+  var now = await __atlasSnapshot(base, target);
   var before = __atlasBaseline.get(key);
   __atlasBaseline.set(key, JSON.parse(JSON.stringify(now)));
   return atlasDiffOf(before, now);
@@ -260,10 +304,39 @@ async function __atlasDebuggerTexts(base, target) {
   } catch { return []; }
   finally { if (stream) await __atlasTry(stream.stop(), null); }
 }
+// Cross-origin loaded chunks via CDP: Page.getResourceTree lists every resource the page
+// already loaded (webpack bundles on abs.twimg.com, static.licdn.com, ...) with no CORS read,
+// and Page.getResourceContent returns the body. Bounded count/bytes like the other sources;
+// nothing is fetched, executed or sent anywhere — texts are scanned in the sandbox only.
+async function __atlasResourceTexts(base, target) {
+  if (typeof base.cdp !== 'function' || !target) return [];
+  var tree = await __atlasTry(base.cdp('Page.getResourceTree', {}), null);
+  var resources = atlasScriptResourcesOf(tree);
+  var texts = [], total = 0;
+  for (var resource of resources) {
+    if (total > 6000000) break;
+    var got = await __atlasTry(base.cdp('Page.getResourceContent', {frameId: resource.frameId, url: resource.url}), null);
+    if (!got || got.base64Encoded || typeof got.content !== 'string') continue;
+    var text = got.content.slice(0, ATLAS_MAX_TEXT_CHARS);
+    if (!text) continue;
+    texts.push([resource.url, text]);
+    total += text.length;
+  }
+  return texts;
+}
 async function __atlasHarvest(base, target, options = {}) {
-  var texts = [];
-  if (options.debugger !== false) texts.push(...await __atlasDebuggerTexts(base, target));
-  texts.push(...await __atlasChunkTexts(base));
+  var texts = [], seen = new Set();
+  var addAll = function (batch) {
+    for (var pair of batch || []) {
+      var url = String(pair && pair[0] || '');
+      if (url && seen.has(url)) continue;
+      if (url) seen.add(url);
+      texts.push(pair);
+    }
+  };
+  if (options.debugger !== false) addAll(await __atlasDebuggerTexts(base, target));
+  if (options.resources !== false) addAll(await __atlasResourceTexts(base, target));
+  addAll(await __atlasChunkTexts(base));
   return {harvested: harvestGraphqlOf(texts, options.max), sources: texts.length};
 }
 // One-shot refresh for a GraphQL replay refusal (used by page.graphql.call): harvest while the

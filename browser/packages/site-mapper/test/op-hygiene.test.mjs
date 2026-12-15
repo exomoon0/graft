@@ -38,6 +38,43 @@ test("telemetry endpoints already captured are not offered as callable operation
   );
   // A real envelope-shaped write with no SDK evidence stays: a mail app's own envelopes.
   assert.equal(isTelemetryOperation({ id: "createEnvelope", path: "/api/envelopes" }), false);
+  // LinkedIn's single-segment random-hash beacons, already captured as operations, are not
+  // offered either — while a human create endpoint on the same shape stays.
+  assert.equal(
+    isTelemetryOperation({
+      id: "createMjlkwOFyb0Pg",
+      method: "POST",
+      path: "/createMjlkwOFyb0Pg",
+      role: "action",
+    }),
+    true,
+  );
+  assert.equal(
+    isTelemetryOperation({
+      id: "createTapiZovBqPqym2Gi",
+      method: "POST",
+      path: "/createTapiZovBqPqym2Gi",
+      role: "action",
+    }),
+    true,
+  );
+  assert.equal(
+    isTelemetryOperation({
+      id: "createOrder",
+      method: "POST",
+      path: "/createOrder",
+      role: "action",
+    }),
+    false,
+  );
+  const offeredBeacons = offeredOperations([
+    { id: "createMjlkwOFyb0Pg", method: "POST", path: "/createMjlkwOFyb0Pg", role: "action" },
+    { id: "createOrder", method: "POST", path: "/createOrder", role: "action" },
+  ]);
+  assert.deepEqual(
+    offeredBeacons.map((item) => item.id),
+    ["createOrder"],
+  );
 });
 
 test("token plumbing and account changes are not offered as reads", () => {

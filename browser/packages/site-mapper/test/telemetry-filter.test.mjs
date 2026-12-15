@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { filterExchanges } from "../dist/index.js";
+import { isRandomCreateBeaconPath, isTelemetry } from "../dist/filter.js";
 import { groupExchanges } from "../dist/infer/operations.js";
 
 let counter = 0;
@@ -172,6 +173,73 @@ test("a real endpoint that answers data on /track or /rum is not mistaken for te
       url: "https://shop.test/api/track",
       requestBody: JSON.stringify({ title: "Untitled", album: "Live" }),
       responseBody: JSON.stringify({ id: 43, title: "Untitled", album: "Live" }),
+    }),
+    1,
+  );
+});
+
+test("LinkedIn-style single-segment random-hash POST beacons are telemetry", () => {
+  for (const segment of ["createMjlkwOFyb0Pg", "createTapiZovBqPqym2Gi"]) {
+    assert.equal(isRandomCreateBeaconPath(`/${segment}`), true, segment);
+    // Fire-and-forget answers (204 / bare ack / empty) on the beacon path: dropped.
+    assert.equal(
+      kept({ url: `https://www.linkedin.com/${segment}`, status: 204, responseBody: "" }),
+      0,
+      `${segment} 204 is telemetry`,
+    );
+    assert.equal(
+      kept({ url: `https://www.linkedin.com/${segment}`, responseBody: "{}" }),
+      0,
+      `${segment} ack is telemetry`,
+    );
+    const url = new URL(`https://www.linkedin.com/${segment}`);
+    assert.equal(
+      isTelemetry(
+        exchange({ url: url.href, responseBody: "", requestBody: '{"events":[{"event":"view"}]}' }),
+        url,
+      ),
+      true,
+      `${segment} event body is telemetry`,
+    );
+  }
+  // The pattern alone is not enough at capture time: a beacon-shaped path that ANSWERS with
+  // real data and carries a real body is kept like any other endpoint.
+  assert.equal(
+    kept({
+      url: "https://www.linkedin.com/createMjlkwOFyb0Pg",
+      requestBody: JSON.stringify({ title: "Kept if this is real" }),
+      responseBody: JSON.stringify({ id: 5, title: "A real created thing", status: "created" }),
+    }),
+    1,
+  );
+});
+
+test("human create endpoints and multi-segment paths are never random-hash beacons", () => {
+  for (const path of [
+    "/createOrder",
+    "/createItem42",
+    "/create",
+    "/api/createMjlkwOFyb0Pg",
+    "/createMjlkwOFyb0Pg/extra",
+    "/createmjlkw0fyb0pg",
+    "/createMJLK1234567890",
+  ]) {
+    assert.equal(isRandomCreateBeaconPath(path), false, path);
+  }
+  assert.equal(
+    kept({
+      url: "https://shop.test/api/orders",
+      requestBody: JSON.stringify({ items: [1], total: 42 }),
+      responseBody: JSON.stringify({ id: 9, status: "created", total: 42 }),
+    }),
+    1,
+  );
+  // A real single-segment create that returns its resource.
+  assert.equal(
+    kept({
+      url: "https://shop.test/createItem42",
+      requestBody: JSON.stringify({ name: "Widget" }),
+      responseBody: JSON.stringify({ id: 3, name: "Widget", price: 12 }),
     }),
     1,
   );
