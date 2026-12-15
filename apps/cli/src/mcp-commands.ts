@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { flag, has, list, type Args } from "browserkit/dist/args.js";
@@ -154,6 +155,34 @@ function compileNextLine(site: string, firstRead: string | undefined): string {
     : `catalog_search {"query":"${site}"} (then run it from browser_code as site.run(name, inputs))`;
 }
 
+/** `python3 -m py_compile` over the written file, when python3 is on PATH (or --verify demands it). */
+export function verifyPythonFile(file: string, required: boolean): void {
+  const result = spawnSync("python3", ["-m", "py_compile", file], { encoding: "utf8" });
+  if ((result.error as { code?: string } | undefined)?.code === "ENOENT") {
+    if (required)
+      throw new Error("--verify needs python3 on PATH to check the generated Python client");
+    return;
+  }
+  if (result.status !== 0)
+    throw new Error(
+      `generated Python does not compile (${file}):\n${result.stderr || result.stdout || "py_compile failed"}`,
+    );
+}
+
+async function writePythonCompileChecked(
+  model: NonNullable<CompileModel>,
+  site: string,
+  dir: string,
+  base: string,
+  verify: boolean,
+): Promise<number> {
+  const code = await writePythonCompile(model, site, dir, base);
+  // Automatic whenever python3 is on PATH (invalid Python never ships silently); --verify
+  // additionally fails when python3 is missing instead of skipping the check.
+  verifyPythonFile(join(dir, `${base}.py`), verify);
+  return code;
+}
+
 /** The site's model, learning it first when it is not mapped yet. */
 async function loadCompileModel(
   args: Args,
@@ -205,7 +234,7 @@ async function compileCommand(args: Args, map: Command | undefined): Promise<num
   const dir = resolve(flag(args, "out") ?? join("src", "gen"));
   const base = site.replace(/[^\w.-]/g, "_");
   await mkdir(dir, { recursive: true });
-  if (lang === "py") return writePythonCompile(model, site, dir, base);
+  if (lang === "py") return writePythonCompileChecked(model, site, dir, base, has(args, "verify"));
   const client = generateStandaloneClient(model);
   await writeFile(join(dir, `${base}.ts`), client.source);
   await writeFile(join(dir, `${base}.d.ts`), client.declarations);
@@ -267,7 +296,7 @@ Bearer). Clients from graft compile call http://127.0.0.1:4791 by default: graft
       name: "compile",
       group: "Browser",
       summary: "turn a site into a zero-dependency typed client in your repo",
-      help: `Usage: graft compile <url|site> [--lang ts|py] [--out src/gen] [--rebuild] [--until-idle <s>]
+      help: `Usage: graft compile <url|site> [--lang ts|py] [--out src/gen] [--rebuild] [--verify] [--until-idle <s>]
 
 Learns the site when it is not mapped yet (you use the page while Graft records), builds it
 with no model, and writes <site>.ts and <site>.d.ts: typed methods, async iterators for
@@ -275,7 +304,9 @@ paginated operations, and NOT_PROVEN for writes the page has not proven. The cli
 graft rest (--port 4791, or GRAFT_REST_URL) with GRAFT_TOKEN. Prints one runnable next line.
 --lang py instead writes <site>.py: a zero-dependency Python 3 client (stdlib urllib, TypedDict
 params/responses) that calls graft auth-proxy (GRAFT_AUTH_PROXY_URL, GRAFT_TOKEN) through your
-signed-in Chrome; no secret is embedded in the generated file.`,
+signed-in Chrome; no secret is embedded in the generated file. The written file is checked with
+\`python3 -m py_compile\` whenever python3 is on PATH, so invalid Python never ships; --verify makes
+a missing python3 an error instead of a skipped check.`,
       run: (args) => compileCommand(args, map),
     },
   ];

@@ -16,10 +16,13 @@ export function defaultDbPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(base, "graft", DEFAULT_DB_NAME);
 }
 
-/** A lowercase snake-case slug for a site or operation name ("News.Site" -> "news_site"). */
+/** A lowercase snake-case slug for a site or operation name ("News.Site" -> "news_site",
+ * "listUsersGuilds" -> "list_users_guilds": camelCase splits before lowercasing). */
 export function slugify(value: string): string {
   const slug = value
     .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
@@ -44,11 +47,24 @@ export function openDb(path: string, readOnly = false): DatabaseSync {
 
 type Row = Record<string, unknown>;
 
-/** The rows inside a mapped answer: the array itself, or the largest object array inside it. */
+/** Envelope keys whose array value is the rows of an answer, in priority order. */
+const ENVELOPE_KEYS = ["data", "items", "results", "records", "rows"];
+
+/**
+ * The rows inside a mapped answer: the array itself; else a `{data: [...]}` /
+ * `{items: [...]}` (or results/records/rows) envelope's array — chosen by key name, not
+ * by size, so a small `data` array beats a larger incidental one; else the largest
+ * object array inside it.
+ */
 export function rowsFromResult(result: unknown): Row[] {
   if (Array.isArray(result)) return result.map(asRow);
   if (result && typeof result === "object") {
-    const arrays = Object.values(result as Row).filter((value): value is unknown[] =>
+    const record = result as Row;
+    for (const key of ENVELOPE_KEYS) {
+      const value = record[key];
+      if (Array.isArray(value)) return value.map(asRow);
+    }
+    const arrays = Object.values(record).filter((value): value is unknown[] =>
       Array.isArray(value),
     );
     const largest = arrays.sort((a, b) => b.length - a.length)[0];

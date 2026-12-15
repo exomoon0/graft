@@ -11,6 +11,7 @@ import { access, mkdir, readFile, rename, writeFile, chmod } from "node:fs/promi
 import { gunzipSync } from "node:zlib";
 import { constants } from "node:fs";
 import { delimiter, join } from "node:path";
+import { lookup as dnsLookup } from "node:dns";
 
 export const TUNNEL_BINARY_NAME = "cloudflared";
 const RELEASES_LATEST_URL = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest";
@@ -269,6 +270,63 @@ function headerText(header: Uint8Array, start: number, length: number): string {
 
 type SpawnFn = (command: string, args: string[]) => ChildProcess;
 
+/** Bounded DNS-propagation wait after the tunnel prints its host (see waitForTunnelDns). */
+export const TUNNEL_DNS_TIMEOUT_MS = 8_000;
+export const TUNNEL_DNS_INTERVAL_MS = 250;
+
+export interface TunnelDnsDeps {
+  /** Resolves one hostname; rejecting (e.g. ENOTFOUND) means "not propagated yet". */
+  lookup?: (hostname: string) => Promise<unknown>;
+  timeoutMs?: number;
+  intervalMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+function defaultLookup(hostname: string): Promise<unknown> {
+  return new Promise((resolve, reject) =>
+    dnsLookup(hostname, (error, address) => (error ? reject(error) : resolve(address))),
+  );
+}
+
+const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Polls DNS until `hostname` resolves, bounded by `timeoutMs` (default 8s). A fresh
+ * trycloudflare host is printed before Cloudflare DNS propagates it, and handing the URL
+ * out immediately makes macOS cache the negative answer (`ERR_NAME_NOT_RESOLVED`) for
+ * minutes. Returns true when DNS answered, false on timeout (the caller still hands out
+ * the URL: other machines resolve it fine, only this one's cache was the problem).
+ */
+export async function waitForTunnelDns(
+  hostname: string,
+  deps: TunnelDnsDeps = {},
+): Promise<boolean> {
+  const lookup = deps.lookup ?? defaultLookup;
+  const sleep = deps.sleep ?? realSleep;
+  const now = deps.now ?? Date.now;
+  const timeoutMs = deps.timeoutMs ?? TUNNEL_DNS_TIMEOUT_MS;
+  const intervalMs = Math.min(Math.max(deps.intervalMs ?? TUNNEL_DNS_INTERVAL_MS, 1), 1_000);
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    try {
+      await lookup(hostname);
+      return true;
+    } catch {
+      if (now() >= deadline) return false;
+      await sleep(Math.min(intervalMs, Math.max(deadline - now(), 0)));
+    }
+  }
+}
+
+function tunnelHostname(publicUrl: string): string {
+  try {
+    return new URL(publicUrl).hostname;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * The quick-tunnel host in `cloudflared` stderr, or undefined. The banner prints other
  * `https://` URLs first (the Cloudflare terms and account pages), so a first-URL match
@@ -287,6 +345,7 @@ export function spawnEphemeralTunnel(
   url: string,
   command: string = TUNNEL_BINARY_NAME,
   spawnFn: SpawnFn = spawn,
+  dnsDeps: TunnelDnsDeps = {},
 ): Promise<{ publicUrl: string; stop(): void }> {
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
@@ -322,9 +381,15 @@ export function spawnEphemeralTunnel(
       output += chunk.toString();
       const publicUrl = extractTunnelUrl(output);
       if (!publicUrl) return;
+      const clean = publicUrl.replace(/\/$/, "");
+      // Do not hand the URL out until its DNS resolves (bounded): an immediate open on
+      // this machine caches ENOTFOUND for minutes. The tunnel-start timer stays armed
+      // above only until the URL prints; the DNS wait has its own 8s bound.
       settled = true;
       clearTimeout(timer);
-      resolve({ publicUrl: publicUrl.replace(/\/$/, ""), stop: () => child.kill?.() });
+      void waitForTunnelDns(tunnelHostname(clean), dnsDeps).then(() => {
+        resolve({ publicUrl: clean, stop: () => child.kill?.() });
+      });
     });
   });
 }

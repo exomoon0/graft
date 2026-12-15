@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { generatePythonClient, pyType, snakeName } from "../dist/index.js";
+import { generatePythonClient, pickPythonOrigin, pyType, snakeName } from "../dist/index.js";
 
 function operation(overrides) {
   return {
@@ -193,6 +193,56 @@ async function runWiringProbe(t, source) {
   const result = JSON.parse(probe.stdout);
   return result;
 }
+
+test("hyphenated keys use functional TypedDict and the client still compiles", async (t) => {
+  const python = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  if (python.error?.code === "ENOENT") {
+    t.skip("python3 not available");
+    return;
+  }
+  const model = fixtureModel();
+  model.components.Widget = {
+    type: "object",
+    properties: {
+      "x-super-properties": { type: "string" },
+      "display-name": { type: "string" },
+      plain: { type: "integer" },
+    },
+  };
+  const client = generatePythonClient(model);
+  // Any non-identifier field forces the functional form for that TypedDict...
+  assert.match(client.source, /Widget = TypedDict\("Widget", \{/);
+  assert.match(client.source, /"x-super-properties": str,/);
+  assert.match(client.source, /"display-name": str,/);
+  // ...while all-identifier TypedDicts keep the readable class syntax.
+  assert.match(client.source, /class Product\(TypedDict/);
+  assert.ok(!/^class Widget/m.test(client.source));
+  // And it must actually be valid Python (this is what discord.com.py broke).
+  const dir = await mkdtemp(join(tmpdir(), "graft-py-hyphen-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "widget.py");
+  await writeFile(file, client.source);
+  const compile = spawnSync("python3", ["-m", "py_compile", file], { encoding: "utf8" });
+  assert.equal(compile.status, 0, compile.stderr);
+});
+
+test("ORIGIN picks the site API origin, never a cdn/static asset host", () => {
+  const model = fixtureModel();
+  model.site = "discord.com";
+  model.origins = [
+    "https://cdn.discordapp.com",
+    "https://discord.com",
+    "https://static.example.net",
+  ];
+  model.operations = model.operations.map((op) => ({ ...op, origin: "https://discord.com" }));
+  assert.equal(pickPythonOrigin(model), "https://discord.com");
+  const client = generatePythonClient(model);
+  assert.match(client.source, /^ORIGIN = "https:\/\/discord\.com"$/m);
+  assert.ok(!/^ORIGIN = "https:\/\/cdn\./m.test(client.source));
+  // Only asset origins recorded: fall back to the site apex, never the asset host.
+  model.origins = ["https://cdn.discordapp.com"];
+  assert.equal(pickPythonOrigin(model), "https://discord.com");
+});
 
 test("the python SDK is stdlib-only, typed, secret-free and proves its wiring", async (t) => {
   const python = spawnSync("python3", ["--version"], { encoding: "utf8" });

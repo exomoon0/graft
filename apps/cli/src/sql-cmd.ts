@@ -7,6 +7,7 @@ import {
   siteHost,
 } from "./mapped-call.js";
 import type { Projection } from "./sql-store.js";
+import { installEpipeGuard } from "./epipe-guard.js";
 
 // sql-store (and with it node:sqlite, which warns as experimental on some Node versions) loads
 // lazily, only when `graft sql` actually runs: importing this command must stay silent, or
@@ -146,10 +147,17 @@ export function sqlCommand(): Command {
     group: "Use a site",
     summary: "sync mapped sites into local SQLite and query them with SQL",
     help: SQL_HELP,
-    run: (args) =>
-      runSql(args, {
-        stdout: (text) => process.stdout.write(text),
-        stderr: (text) => process.stderr.write(text),
-      }),
+    run: async (args) => {
+      // `graft sql "..." --table | head` closes the pipe early: exit 0, never a stack trace.
+      const dispose = installEpipeGuard();
+      try {
+        return await runSql(args, {
+          stdout: (text) => process.stdout.write(text),
+          stderr: (text) => process.stderr.write(text),
+        });
+      } finally {
+        dispose();
+      }
+    },
   };
 }
