@@ -2,6 +2,65 @@
 // model says which operations exist and what each does, and only reads are ever called here.
 // Loaded lazily (the site-to-api module costs most of a second); the daemon host must already
 // be installed (cli-main does that) so calls reach the user's Chrome through the daemon bridge.
+//
+// Browser identity: an explicit --browser (or an already-resolved browser from the MCP
+// mapped-read gate) flows end to end — it scopes the site client's exported session and page
+// session, and is re-verified after the client is built and before every execution. When a
+// browser selector is given but its identity cannot be established (no connected-browser
+// list, unknown, ambiguous, or disconnected), the call refuses instead of running in some
+// other connected Chrome.
+
+import {
+  assertBrowserStillConnected,
+  resolveExplicitBrowser,
+  type ConnectedBrowser,
+  type ResolvedBrowser,
+} from "./browser-selection.js";
+
+export type { ConnectedBrowser, ResolvedBrowser } from "./browser-selection.js";
+
+export interface MappedCallOptions {
+  /** Explicit --browser selector (profile name, client id or id prefix). */
+  browser?: string | undefined;
+  /** An already-resolved browser identity (e.g. from the mapped-read gate). */
+  resolvedBrowser?: ResolvedBrowser | undefined;
+  /** Lists the currently connected browsers, for establishing/re-verifying the identity. */
+  connectedBrowsers?: (() => Promise<readonly ConnectedBrowser[]>) | undefined;
+  context?: string | undefined;
+}
+
+/**
+ * Establishes the browser identity for one mapped call, or undefined when the caller named no
+ * browser (legacy single-browser behaviour). A named browser with no way to list the connected
+ * ones cannot be established, so it refuses rather than guessing a profile.
+ */
+export async function resolveMappedBrowser(
+  options: MappedCallOptions = {},
+): Promise<ResolvedBrowser | undefined> {
+  const context = options.context ?? "the mapped call";
+  if (options.resolvedBrowser) {
+    if (options.connectedBrowsers)
+      return assertBrowserStillConnected(
+        options.resolvedBrowser,
+        await options.connectedBrowsers(),
+        context,
+      );
+    return options.resolvedBrowser;
+  }
+  if (!options.browser) return undefined;
+  if (!options.connectedBrowsers)
+    throw new Error(
+      `--browser ${options.browser} was given for ${context}, but the connected browsers cannot ` +
+        `be listed, so its identity cannot be established; refusing to run in an unscoped ` +
+        `profile. See graft browsers.`,
+    );
+  return resolveExplicitBrowser({
+    requested: options.browser,
+    connected: await options.connectedBrowsers(),
+    requireExplicit: true,
+    context,
+  });
+}
 
 export interface MappedOperation {
   id: string;
@@ -71,9 +130,34 @@ export async function callMappedOperation(
   site: string,
   operation: string,
   params: Record<string, unknown> = {},
+  options: MappedCallOptions = {},
 ): Promise<unknown> {
+  const resolved = await resolveMappedBrowser(options);
   const { siteMapper } = await loadApi();
-  const api: SiteApi = await siteMapper(siteHost(site));
+  const api: SiteApi = await siteMapper(
+    siteHost(site),
+    resolved
+      ? {
+          browser: resolved.name ?? resolved.identity,
+          browserIdentity: resolved.identity,
+          account: resolved.identity,
+          ...(options.connectedBrowsers
+            ? {
+                verifyBrowser: async () => {
+                  await resolveMappedBrowser({
+                    resolvedBrowser: resolved,
+                    connectedBrowsers: options.connectedBrowsers,
+                    context: options.context,
+                  });
+                },
+              }
+            : {}),
+        }
+      : {},
+  );
+  // The client is built (its scoped session loaded); re-verify the identity before executing,
+  // so a disconnect between authorization and execution refuses instead of running elsewhere.
+  await resolveMappedBrowser({ ...options, resolvedBrowser: resolved });
   if (api.pageEndpoint(operation))
     return api.fetchPage(operation, params as Record<string, string>);
   return api.call(operation, params);

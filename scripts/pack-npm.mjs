@@ -19,7 +19,8 @@
 // drift. Everything `graft setup` needs is inside: the built extension folder, the native
 // host (Node files on macOS/Linux; C# sources plus build.mjs so Windows setup can compile
 // the one exe there, or a prebuilt exe when this runs on Windows), the Windows setup
-// scripts, the graft skill, and scripts/setup.mjs itself.
+// scripts, the graft and patches-design skills with the watcher-dashboard example, and
+// scripts/setup.mjs itself.
 import { cp, chmod, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -53,6 +54,8 @@ export const REQUIRED_ARTIFACTS = [
   "browser/apps/bridge/dist/agent-table.js",
   "browser/apps/bridge/dist/connect-agents.js",
   "skills/graft/SKILL.md",
+  "skills/patches-design/SKILL.md",
+  "examples/patches/watcher-dashboard/index.html",
   "LICENSE",
   "README.md",
 ];
@@ -105,7 +108,16 @@ export function packageManifest(version, dependencies) {
     license: "MIT",
     type: "module",
     bin: { graft: "./apps/cli/dist/cli.js" },
-    files: ["apps", "browser", "packages", "scripts", "skills", "README.md", "LICENSE"],
+    files: [
+      "apps",
+      "browser",
+      "examples/patches/watcher-dashboard",
+      "packages",
+      "scripts",
+      "skills",
+      "README.md",
+      "LICENSE",
+    ],
     engines: { node: `>=${nodeVersionLabel()}` },
     repository: { type: "git", url: "git+https://github.com/gillasg/graft.git" },
     publishConfig: { access: "public" },
@@ -132,6 +144,8 @@ const COPIES = [
   "scripts/inspect-daemon-activity.mjs",
   "scripts/import-virtualized-data.mjs",
   "skills/graft",
+  "skills/patches-design",
+  "examples/patches/watcher-dashboard",
   "README.md",
   "LICENSE",
 ];
@@ -202,21 +216,19 @@ async function stagedSize(folder) {
   return { files, bytes };
 }
 
-async function main() {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+/** Stages the package into `out` (dist-npm/ for the CLI, a temp dir for the tarball test). */
+export async function stagePackage(root, out, versionOverride) {
   const missing = missingArtifacts(root);
   if (missing.length) {
-    process.stderr.write(
-      `Cannot stage @graft/cli; run \`pnpm build\` first. Missing:\n${missing.map((m) => `  ${m}`).join("\n")}\n`,
+    throw new Error(
+      `Cannot stage @graft/cli; run \`pnpm build\` first. Missing:\n${missing.map((m) => `  ${m}`).join("\n")}`,
     );
-    process.exit(1);
   }
   const cliManifest = JSON.parse(await readFile(join(root, "apps", "cli", "package.json"), "utf8"));
   const daemonManifest = JSON.parse(
     await readFile(join(root, "apps", "daemon", "package.json"), "utf8"),
   );
-  const version = process.env.NPM_VERSION || cliManifest.version;
-  const out = join(root, "dist-npm");
+  const version = versionOverride || process.env.NPM_VERSION || cliManifest.version;
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   await stageBundles(root, out);
@@ -242,8 +254,15 @@ async function main() {
   if (existsSync(join(out, "node_modules")))
     throw new Error("Staging must not contain node_modules");
   const size = await stagedSize(out);
+  return { version, ...size };
+}
+
+async function main() {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const out = join(root, "dist-npm");
+  const { version, files, bytes } = await stagePackage(root, out);
   process.stdout.write(
-    `Staged @graft/cli ${version} in ${out} (${size.files} files, ${(size.bytes / 1e6).toFixed(1)} MB, no node_modules)\n` +
+    `Staged @graft/cli ${version} in ${out} (${files} files, ${(bytes / 1e6).toFixed(1)} MB, no node_modules)\n` +
       `Next: npm pack ./dist-npm && npm install -g ./graft-cli-${version}.tgz\n` +
       `Smoke-test it first: pnpm smoke:npm\n`,
   );

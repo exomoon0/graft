@@ -100,6 +100,10 @@ A boost is a JSON object:
     "js": "/* runs on every visit */" }
 
 saving with an existing id replaces that boost. Boost scripts need "Allow User Scripts" turned
-on for the extension; its css, zaps, actions and network rules apply without it.`,
+on for the extension; its css, zaps, actions and network rules apply without it.
+
+Patches is the family name for lasting page upgrades: a Boost (this command) is a
+single-site change inside Chrome; a Patch page (graft patches) is a local page the
+daemon serves for cross-site dashboards and feeds.`,
   run: boosts,
 };

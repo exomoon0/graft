@@ -93,3 +93,29 @@ export function resolveExplicitBrowser(input: {
     name: found.name,
   };
 }
+
+/**
+ * Re-checks a previously resolved browser against the currently connected ones, by its stable
+ * client instance id. A browser that disconnected (or was replaced by a new instance under the
+ * same name) between an authorization step and execution fails here instead of silently
+ * running in another Chrome. Returns the still-connected browser's fresh resolution.
+ */
+export function assertBrowserStillConnected(
+  resolved: ResolvedBrowser,
+  connected: readonly ConnectedBrowser[],
+  context = "this operation",
+): ResolvedBrowser {
+  const found = connected.find((browser) => browser.clientInstanceId === resolved.clientInstanceId);
+  if (!found)
+    throw new ExplicitBrowserError(
+      `Browser ${label({ clientInstanceId: resolved.clientInstanceId, name: resolved.name })} ` +
+        `for ${context} is disconnected or changed ` +
+        `(connected: ${connected.length ? connected.map(label).join(", ") : "none"}). ` +
+        `Refusing to run in another Chrome; reconnect that profile, then retry. See graft browsers.`,
+    );
+  return {
+    identity: browserIdentityOf(found),
+    clientInstanceId: found.clientInstanceId,
+    name: found.name ?? resolved.name,
+  };
+}

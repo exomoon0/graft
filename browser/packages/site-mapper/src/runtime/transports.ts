@@ -129,6 +129,8 @@ export const TRANSPORT_IDLE_MS = 120_000;
  * public client key never justifies a second tab. The pooled tab closes when the transport goes
  * idle or `release()` runs.
  */
+export { pageSessionFor } from "./session.js";
+
 export class PageTransport implements Transport {
   readonly name = "page" as const;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -137,7 +139,22 @@ export class PageTransport implements Transport {
     private readonly bridge: () => Promise<Bridge> = sharedBridge,
     private readonly session = "site-to-api",
     private readonly idleMs: number = TRANSPORT_IDLE_MS,
+    /** Explicit connected-browser selector (name/id) every cell runs in; never another profile. */
+    private readonly browser?: string,
   ) {}
+
+  /** The bridge run options every cell this transport sends carries. */
+  private runOptions(timeoutMs?: number): {
+    session: string;
+    timeoutMs?: number;
+    browser?: string;
+  } {
+    return {
+      session: this.session,
+      ...(timeoutMs ? { timeoutMs } : {}),
+      ...(this.browser ? { browser: this.browser } : {}),
+    };
+  }
 
   /** Closes every pooled transport tab this session opened and forgets them. */
   async releaseIdle(): Promise<void> {
@@ -146,12 +163,7 @@ export class PageTransport implements Transport {
       this.idleTimer = undefined;
     }
     try {
-      await (
-        await this.bridge()
-      ).run(POOL_RELEASE_CODE, {
-        session: this.session,
-        timeoutMs: 30_000,
-      });
+      await (await this.bridge()).run(POOL_RELEASE_CODE, this.runOptions(30_000));
     } catch {
       // The pooled tab is adopted (and its siblings closed) on the next call; a failed
       // release here must never fail the call that already answered.
@@ -210,7 +222,7 @@ ${body}`;
   async inPage(home: string, expression: string, timeoutMs = 120_000): Promise<unknown> {
     const code = this.cell(home, `await __tab.inspect(${JSON.stringify(expression)})`);
     try {
-      return await (await this.bridge()).run(code, { session: this.session, timeoutMs });
+      return await (await this.bridge()).run(code, this.runOptions(timeoutMs));
     } finally {
       this.armIdleClose();
     }
@@ -224,10 +236,7 @@ ${body}`;
     try {
       return await (
         await this.bridge()
-      ).run(this.cell(home, body, needs), {
-        session: this.session,
-        timeoutMs: 120_000,
-      });
+      ).run(this.cell(home, body, needs), this.runOptions(120_000));
     } finally {
       this.armIdleClose();
     }

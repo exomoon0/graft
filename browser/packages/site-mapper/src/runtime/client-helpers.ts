@@ -28,7 +28,18 @@ export async function initialSession(
   options: SiteMapperOptions,
 ): Promise<SessionFile | undefined> {
   if (options.session === false) return undefined;
-  return options.session ?? (await readSession(model.site));
+  const identity = options.browserIdentity;
+  if (options.session) {
+    if (identity && options.session.browserIdentity !== identity)
+      throw new Error(
+        `The exported session for ${model.site} belongs to a different browser profile than the ` +
+          `one this call is scoped to; refusing to replay it as that profile's sign-in.`,
+      );
+    return options.session;
+  }
+  // With a browser identity, only that profile's own exported session loads (never the legacy
+  // unscoped session.json, which may belong to another signed-in Chrome).
+  return readSession(model.site, identity);
 }
 
 /** A session the user exported is renewed from their browser when it expires or is refused. */
@@ -38,6 +49,13 @@ export function sessionRefresher(
 ): (() => Promise<SessionFile | undefined>) | undefined {
   if (options.refreshSession === false) return undefined;
   return (
-    options.refreshSession ?? (async () => (await exportSession(model, options.bridge)).session)
+    options.refreshSession ??
+    (async () =>
+      (
+        await exportSession(model, options.bridge, {
+          browser: options.browser,
+          browserIdentity: options.browserIdentity,
+        })
+      ).session)
   );
 }

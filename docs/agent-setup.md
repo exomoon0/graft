@@ -39,6 +39,19 @@ The client may need a restart to see the new tools.
 
 Call `browser_tabs`. It lists the open Chrome tabs and changes nothing. If it fails, run `graft doctor` and follow the one fix it names.
 
+Then prove a real first success in one `browser_code` cell: read the first lines of a page the person already has open, changing nothing:
+
+```js
+const tabs = await browser.tabs();
+const tab = tabs.find((t) => !t.graftUi) ?? tabs[0];
+if (!tab) return "no open tabs";
+const page = await browser.page(tab);
+const { text } = await page.read();
+return { title: tab.title, url: tab.url, text: text.slice(0, 500) };
+```
+
+Success looks like an object with that page's title and URL plus a short text excerpt from the page itself. Show the person those lines: it proves Graft can read their real, signed-in Chrome, not just list tabs. If the cell errors, run `graft doctor`, follow the one fix it names, and retry the cell once.
+
 ## 4. Suggest three tasks
 
 Offer the person three concrete things to try, for example:

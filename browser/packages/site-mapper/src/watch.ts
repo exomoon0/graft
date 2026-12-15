@@ -114,7 +114,12 @@ export async function watch(
   const name = siteName(site);
   const { key, items: itemsPath, name: watchName, ...apiOptions } = options;
   const id = watchName ?? `${safe(operation)}-${digest(params).slice(0, 8)}`;
-  const file = join(siteDir(name), "watches", `${safe(id)}.json`);
+  // Seen-state is per browser identity: two profiles watching the same operation never share
+  // what counts as new.
+  const scope = apiOptions.browserIdentity
+    ? `-${digest(apiOptions.browserIdentity).slice(0, 12)}`
+    : "";
+  const file = join(siteDir(name), "watches", `${safe(id)}${scope}.json`);
   const previous = await readFile(file, "utf8")
     .then((text) => JSON.parse(text) as Seen)
     .catch(() => undefined);
