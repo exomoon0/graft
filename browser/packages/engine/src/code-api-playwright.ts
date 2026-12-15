@@ -519,7 +519,7 @@ function __extendPage(target, base) {
   // Agents sometimes reach for page.playwright.X: it is the page itself.
   base.playwright = base;
   var actions = __targetActions(target, base);
-  return __extendPageCause(target, __extendPagePosthocNet(target, __extendPageDemoClaws(target, __extendPageL2(target, __extendPageWhy(target, __extendPageStorageClaws(target, __extendPageRound3(target, __extendPageClaws(target, __extendPageAct(target, __extendPageSurface(target, __extendPageControls(target, __extendPageEvents(target, __extendPageData(target, Object.assign(base, {
+  var extended = __extendPageCause(target, __extendPagePosthocNet(target, __extendPageDemoClaws(target, __extendPageL2(target, __extendPageWhy(target, __extendPageStorageClaws(target, __extendPageRound3(target, __extendPageClaws(target, __extendPageAct(target, __extendPageSurface(target, __extendPageControls(target, __extendPageEvents(target, __extendPageData(target, Object.assign(base, {
     // Playwright accepts a RegExp for names and text. The engine's own targeting matches strings,
     // so a regex locator resolves in the page and acts on its first match.
     getByRole: (role, options = {}) => options.name instanceof RegExp
@@ -604,6 +604,7 @@ function __extendPage(target, base) {
       up: (options = {}) => { var at = __mouseAt.get(__key(target)) || {x: 0, y: 0}; return base.cdp('Input.dispatchMouseEvent', {type: 'mouseReleased', x: at.x, y: at.y, button: options.button || 'left', clickCount: 1}); },
       wheel: (_dx, dy) => base.scroll(dy >= 0 ? 'down' : 'up', Math.abs(dy) || 600),
     }),
-  }))))))))))))))
+  }))))))))))))));
+  return typeof __extendPageAtlas === 'function' ? __extendPageAtlas(target, extended) : extended;
 }
 `;
