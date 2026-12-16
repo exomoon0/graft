@@ -35,7 +35,6 @@ import {
   describeBackend,
   describeRef,
   isCurrentRef,
-  recoverStale,
   sameSemanticNode,
 } from "./native-browser-ref-resolve.js";
 export { withBrowserDebugger as withDebugger } from "./native-browser-session.js";
@@ -88,14 +87,11 @@ export async function resolveElement(
         throw new Error("STALE_REF");
       })) as { nodes?: AxNode[] };
       const live = tree.nodes?.find((node) => node.backendDOMNodeId === prior.backendNodeId);
-      if (!sameSemanticNode(live, prior)) {
-        const scoped = { ...debuggee, sessionId: prior.sessionId } as chrome.debugger.Debuggee;
-        return recoverStale(scoped, element, prior);
-      }
+      if (!sameSemanticNode(live, prior)) throw pageChangedError(element.ref);
       return prior;
     }
     const live = nodes.find((node) => node.backendDOMNodeId === prior.backendNodeId);
-    if (!sameSemanticNode(live, prior)) return recoverStale(debuggee, element, prior);
+    if (!sameSemanticNode(live, prior)) throw pageChangedError(element.ref);
     return prior;
   }
   if (element.kind === "point") throw new Error("STALE_REF");

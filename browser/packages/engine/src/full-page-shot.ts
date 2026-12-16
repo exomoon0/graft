@@ -158,7 +158,7 @@ async function __stitchFullPage(page, options) {
       }
     }
     if (images.length < 2) return null;
-    var data = await __composeSlices(images, chosen, offsets, probe.viewportWidth, format);
+    var data = await __composeSlices(images, chosen, offsets, probe.viewportWidth, format, options.fullSize === true);
     return __savedShot({ data: data, mimeType: 'image/' + (format === 'jpeg' ? 'jpeg' : 'png') }, options);
   } finally {
     await page.evaluate(function (arg) {
@@ -168,7 +168,7 @@ async function __stitchFullPage(page, options) {
     await clear();
   }
 }
-function __composeSlices(images, chosen, offsets, viewportWidth, format) {
+function __composeSlices(images, chosen, offsets, viewportWidth, format, fullSize) {
   return new Promise(function (resolve, reject) {
     var pending = images.length;
     var imgs = new Array(images.length);
@@ -183,7 +183,7 @@ function __composeSlices(images, chosen, offsets, viewportWidth, format) {
       var first = imgs[0];
       var scale = viewportWidth > 0 ? first.width / viewportWidth : 1;
       var cssHeight = offsets[offsets.length - 1] + chosen.clientHeight;
-      var MAX = 16384;
+      var MAX = fullSize === true ? 16384 : 1200;
       if (chosen.width * scale > MAX) scale = MAX / chosen.width;
       if (cssHeight * scale > MAX) scale = MAX / cssHeight;
       var canvas = document.createElement('canvas');

@@ -254,7 +254,7 @@ export async function withBrowserDebugger<T>(
   tabId = followReplacement(tabId);
   // Restricted pages (chrome://, another extension's page, Web Store, file:) cannot be
   // debugged: refuse at once instead of retrying a Chrome access refusal for seconds.
-  const before = await chrome.tabs.get(tabId).catch(() => undefined);
+  const before = await chrome.tabs.get?.(tabId).catch(() => undefined);
   if (before?.url && restrictedPage(before.url)) throw restrictedPageError(before.url);
   let evicted = 0;
   for (let attempt = 0; ; attempt++) {
@@ -271,7 +271,7 @@ export async function withBrowserDebugger<T>(
         continue;
       }
       if (/Cannot access a chrome|different extension/i.test(text)) {
-        const live = await chrome.tabs.get(tabId).catch(() => undefined);
+        const live = await chrome.tabs.get?.(tabId).catch(() => undefined);
         if (live?.url && restrictedPage(live.url)) throw restrictedPageError(live.url);
       }
       if (attempt >= 4 || !NOT_READY.test(text)) throw error;

@@ -76,7 +76,7 @@ export const BrowserStepSchema = z.discriminatedUnion("op", [
       /** A ref from the last observation: snapshot only that element's subtree (or that frame). */
       root: z
         .string()
-        .regex(/^(?:f[0-9]{1,2}:)?e[0-9]{1,4}$/)
+        .regex(/^(?:f[0-9]{1,2}:)?e[0-9]{1,9}$/)
         .optional(),
       all: z.boolean().optional(),
       summary: z.boolean().optional(),
@@ -103,6 +103,8 @@ export const BrowserStepSchema = z.discriminatedUnion("op", [
         .optional(),
       /** Screenshot image format (defaults to jpeg). */
       format: z.enum(["jpeg", "png"]).optional(),
+      /** Keep the full-resolution image; screenshots otherwise scale to 1200 px on their long side. */
+      fullSize: z.boolean().optional(),
     })
     .strict(),
   z
@@ -121,6 +123,10 @@ export const BrowserStepSchema = z.discriminatedUnion("op", [
       target: BrowserTargetKeySchema,
       element: SemanticTargetSchema,
       value: z.string().max(20000),
+      /** Decode \n, \t, \r and \\ escapes in value before typing. */
+      escapes: z.boolean().optional(),
+      /** Read the field's live value back and fail loudly when it differs (default true). */
+      verify: z.boolean().optional(),
       observe: z.boolean().optional(),
       /** Skips the covered-field check; visible, enabled and editable are still required. */
       force: z.boolean().optional(),
@@ -218,7 +224,7 @@ export type BrowserExecutorRequest = z.infer<typeof BrowserExecutorRequestSchema
 
 export const BrowserSemanticNodeSchema = z
   .object({
-    ref: z.string().regex(/^(?:f[0-9]{1,2}:)?e[0-9]{1,4}$/),
+    ref: z.string().regex(/^(?:f[0-9]{1,2}:)?e[0-9]{1,9}$/),
     role: z.string().max(80),
     name: z.string().max(512),
     value: z.string().max(512).optional(),

@@ -78,7 +78,7 @@
       "step": "stale-ref",
       "kind": "err",
       "result": {
-        "error": "STALE_REF: id absent from the latest state; observe again"
+        "error": "STALE_REF: id \"e999\" is from an older page state and is absent from the latest read; call bu.state() again"
       }
     }
   ]

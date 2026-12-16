@@ -396,7 +396,7 @@ export async function fillTextNode(
   debuggee: chrome.debugger.Debuggee,
   id: number,
   value: string,
-  options: { pace?: boolean } = {},
+  options: { pace?: boolean; verify?: boolean } = {},
 ): Promise<{ readback: string; via: FillVia }> {
   const group = "graft-fill-" + crypto.randomUUID();
   try {
@@ -451,6 +451,10 @@ export async function fillTextNode(
       const after = await retained(debuggee, field, value);
       if (after !== undefined)
         return { readback: after, via: replace === pasteText ? "paste" : "insertText" };
+    }
+    if (options.verify === false) {
+      const actual = await readFieldValue(debuggee, field).catch(() => undefined);
+      return { readback: actual ?? "", via: keys ? "keys" : "insertText" };
     }
     throw new InputNotAppliedError(
       "The focused input did not retain the requested value: nothing was applied. Inspect the field before retrying.",

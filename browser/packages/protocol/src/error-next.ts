@@ -88,6 +88,9 @@ export const ERROR_NEXT: Record<ErrorCode, NextFn | null> = {
   ELEMENT_MOVING: readState,
   ELEMENT_OBSCURED: readState,
   TARGET_READONLY: readState,
+  // The page itself (chrome://, an error document or another extension's frame) refuses input;
+  // the same step would fail again, so list tabs and open the real site instead.
+  RESTRICTED_PAGE: tabs,
   TARGET_LOST: readState,
   NOT_EDITABLE: readState,
   INPUT_FAILED: readState,

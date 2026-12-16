@@ -59,8 +59,21 @@ export async function describeRef(
   if (documentEpoch !== undefined && prior.documentEpoch !== documentEpoch)
     throw pageChangedError(element.ref);
   const where = prior.sessionId ? { ...debuggee, sessionId: prior.sessionId } : debuggee;
-  if (!(await nodeExists(where, prior.backendNodeId)))
-    return recoverStale(where, element, prior).catch(() => undefined);
+  // A ref names one DOM node. Once that node is gone the id is stale even when another node
+  // with the same role and name took its place: never recover onto it, fail with the id.
+  if (!(await nodeExists(where, prior.backendNodeId))) {
+    if (prior.sessionId) {
+      // A frame's DOM id is local to its session; confirm the semantic node in that frame's own
+      // accessibility tree before declaring the ref stale, never on a same-named replacement.
+      const tree = (await send(where, "Accessibility.getFullAXTree", undefined, {
+        label: "resolveElement",
+      })) as { nodes?: AxNode[] };
+      const live = tree.nodes?.find((node) => node.backendDOMNodeId === prior.backendNodeId);
+      if (!sameSemanticNode(live, prior)) throw pageChangedError(element.ref);
+      return prior;
+    }
+    throw pageChangedError(element.ref);
+  }
   return prior;
 }
 
@@ -78,8 +91,8 @@ export function isCurrentRef(
 }
 
 /**
- * The node is gone from where it was read. Before calling the ref stale, walk the DOM once for
- * the element with the same role, name and position (a remount moved it) and use that node.
+ * Legacy helper kept for diagnostics: a ref whose node is gone is stale now (describeRef fails
+ * with the ref name), so this recovery is no longer part of ref resolution.
  */
 export async function recoverStale(
   debuggee: chrome.debugger.Debuggee,
