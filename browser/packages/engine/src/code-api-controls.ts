@@ -7,6 +7,7 @@
 // sign-in walls, also noted in bu.state). Page-side functions are self-contained: they run
 // through page.inspect or a frame's evaluate, so they cannot call anything outside themselves.
 import { affirmativeIndex, classifyGate } from "./gates.js";
+import { optionPickSource } from "./option-match.js";
 
 export const browserControlsApi = `
 // Gate classification is the same pure function the unit tests cover; it is injected here so the
@@ -208,23 +209,6 @@ function __pageControls(arg) {
     return {count: 1, control: {...describe(el), tag: el.tagName.toLowerCase(), text: cut(ownText(el), 2000)}, controlSelector: '[data-v-a41c7e24="' + token + '"]'};
   };
   var find = () => findOne(arg.find, 'data-v-a41c7e20', arg.token, true);
-  var select = () => {
-    var el = tagged('data-v-a41c7e22');
-    if (!el) throw new Error('STALE_REF: the control is gone');
-    if (el.tagName !== 'SELECT') return {custom: true};
-    var options = [...el.options], picked = [];
-    for (var want of [].concat(arg.values)) {
-      var option = options.find((o) => matches(o.label || o.text, want, true) || o.value === String(want)) ||
-        options.find((o) => matches(o.label || o.text, want, false));
-      if (!option) throw new Error('NO_OPTION: ' + JSON.stringify(want) + ' is not one of ' + options.slice(0, 20).map(optionText).join(' | '));
-      picked.push(option);
-    }
-    if (!el.multiple) el.value = picked[0].value;
-    else for (var o of options) o.selected = picked.includes(o);
-    el.dispatchEvent(new Event('input', {bubbles: true}));
-    el.dispatchEvent(new Event('change', {bubbles: true}));
-    return {selected: picked.map(optionText)};
-  };
   // aria-controls wins, even before the popup exists. A missing id stays empty so a stray
   // role=option elsewhere on the page is not a candidate. No owner: the listbox, or the document.
   var optionRoot = (el) => {
@@ -236,8 +220,6 @@ function __pageControls(arg) {
     return document;
   };
   var visibleOptions = (root) => root ? [...root.querySelectorAll('[role=option]')].filter(shown) : [];
-  var optionName = (o) => labelOf(o) || cut(ownText(o), 60);
-  var optionValue = (o) => o.getAttribute('data-value') || o.getAttribute('value') || '';
   var popup = () => {
     var el = tagged('data-v-a41c7e22');
     if (!el) throw new Error('STALE_REF: the control is gone');
@@ -245,23 +227,6 @@ function __pageControls(arg) {
     var root = optionRoot(el);
     var editable = (/^(INPUT|TEXTAREA)$/.test(el.tagName) && !el.readOnly) || el.isContentEditable;
     return {open: roleOf(el) === 'listbox' || visibleOptions(root).length > 0, editable, value: editable ? (el.value != null ? el.value : ownText(el)) : undefined};
-  };
-  // Already-selected multi options are reported, not tagged: clicking one would toggle it off.
-  var pick = () => {
-    var el = tagged('data-v-a41c7e22');
-    if (!el) throw new Error('STALE_REF: the control is gone');
-    var root = optionRoot(el), options = visibleOptions(root);
-    if (!options.length) return {waiting: true};
-    var want = String(arg.want);
-    var hit = options.find((o) => matches(optionName(o), want, true) || optionValue(o) === want) ||
-      options.find((o) => matches(optionName(o), want, false) || (optionValue(o) && matches(optionValue(o), want, false)));
-    var listed = options.slice(0, 20).map((o) => optionName(o) || optionValue(o));
-    if (!hit) return {waiting: false, options: listed};
-    var multi = (root && root.getAttribute && root.getAttribute('aria-multiselectable') === 'true') || el.getAttribute('aria-multiselectable') === 'true';
-    var name = optionName(hit) || optionValue(hit);
-    if (multi && hit.getAttribute('aria-selected') === 'true') return {already: true, name};
-    hit.setAttribute('data-v-a41c7e23', arg.tag);
-    return {name, selector: '[data-v-a41c7e23="' + arg.tag + '"]'};
   };
   if (arg.mode === 'find') return find();
   if (arg.mode === 'control') { var controlEl = deep(arg.css)[0]; return controlEl ? describe(controlEl) : null; }
@@ -281,11 +246,70 @@ function __pageControls(arg) {
       return {...result, token, selector: '[data-v-a41c7e21="' + token + '"]'};
     });
   }
-  if (arg.mode === 'select') return select();
   if (arg.mode === 'popup') return popup();
-  if (arg.mode === 'pick') return pick();
   if (arg.mode === 'cleanup') { for (var elCleanup of deep('[data-v-a41c7e20],[data-v-a41c7e22],[data-v-a41c7e21],[data-v-a41c7e23],[data-v-a41c7e24]')) { elCleanup.removeAttribute('data-v-a41c7e20'); elCleanup.removeAttribute('data-v-a41c7e22'); elCleanup.removeAttribute('data-v-a41c7e21'); elCleanup.removeAttribute('data-v-a41c7e23'); elCleanup.removeAttribute('data-v-a41c7e24'); } return true; }
   return list();
+}
+// Picking an option in a native select or a custom combobox/listbox (a write): the strict option
+// matcher runs in the page, and a loose or ambiguous match returns option_unclear with candidates.
+function __pageOptionPick(arg) {
+${optionPickSource()}
+  var clean = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
+  var cut = (s, n) => { s = clean(s); return s.length > n ? s.slice(0, n - 1) + '\\u2026' : s; };
+  var deep = (selector) => {
+    var roots = [document], out = [];
+    while (roots.length) {
+      var root = roots.shift();
+      out.push(...[...root.querySelectorAll(selector)].filter((el) => !el.closest || !el.closest('[data-v-7f3a2c1e]')));
+      for (var el of root.querySelectorAll('*')) if (el.shadowRoot && (!el.closest || !el.closest('[data-v-7f3a2c1e]'))) roots.push(el.shadowRoot);
+    }
+    return out;
+  };
+  var byId = (el, id) => { var root = el.getRootNode(); return (root.getElementById && root.getElementById(id)) || document.getElementById(id); };
+  var shown = (node) => { var r = node.getBoundingClientRect(); if (!r.width || !r.height) return false; var st = getComputedStyle(node); return st.visibility !== 'hidden' && st.display !== 'none'; };
+  var el = deep('[data-v-a41c7e22="' + arg.token + '"]')[0];
+  if (!el) throw Error('STALE_REF: the control is gone');
+  var optionText = (o) => cut(o.label || o.text || '', 60);
+  var optionValue = (o) => o.getAttribute('data-value') || o.getAttribute('value') || '';
+  var optionName = (o) => {
+    var ids = o.getAttribute('aria-labelledby');
+    if (ids) { var named = clean(ids.split(' ').map((id) => { var n = byId(o, id); return n ? (n.innerText || n.textContent || '') : ''; }).join(' ')); if (named) return cut(named, 120); }
+    return cut(o.getAttribute('aria-label') || o.innerText || o.textContent || '', 120);
+  };
+  if (arg.mode === 'select') {
+    if (el.tagName !== 'SELECT') return {custom: true};
+    var options = [...el.options], picked = [];
+    var entries = options.map((o) => ({option: o, label: o.label || o.text || '', value: o.value}));
+    for (var want of [].concat(arg.values)) {
+      var choice = pickOption(entries, want, {mode: 'write'});
+      if (choice.status === 'option_unclear')
+        return {unclear: true, code: 'option_unclear', wanted: String(want), options: choice.options.map((entry) => optionText(entry.option))};
+      if (choice.status !== 'ok' || !choice.option) throw Error('NO_OPTION: ' + JSON.stringify(want) + ' is not one of ' + options.slice(0, 20).map(optionText).join(' | '));
+      picked.push(choice.option.option);
+    }
+    if (!el.multiple) el.value = picked[0].value;
+    else for (var o of options) o.selected = picked.includes(o);
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    return {selected: picked.map(optionText)};
+  }
+  var controls = el.getAttribute('aria-controls'), owns = el.getAttribute('aria-owns');
+  var root = controls ? byId(el, controls.split(' ')[0]) : owns ? byId(el, owns.split(' ')[0]) : ((el.getAttribute('role') || '').split(' ')[0] === 'listbox' || (el.querySelector && el.querySelector('[role=option]'))) ? el : document;
+  var options = root ? [...root.querySelectorAll('[role=option]')].filter(shown) : [];
+  if (!options.length) return {waiting: true};
+  var wanted = String(arg.want);
+  var entries2 = options.map((o) => ({option: o, label: optionName(o), value: optionValue(o)}));
+  var picked2 = pickOption(entries2, wanted, {mode: 'write'});
+  var listed = options.slice(0, 20).map((o) => optionName(o) || optionValue(o));
+  if (picked2.status === 'option_unclear')
+    return {waiting: false, unclear: true, code: 'option_unclear', wanted: wanted, options: picked2.options.map((entry) => optionName(entry.option) || optionValue(entry.option))};
+  if (picked2.status !== 'ok' || !picked2.option) return {waiting: false, options: listed};
+  var hit = picked2.option.option;
+  var multi = (root && root.getAttribute && root.getAttribute('aria-multiselectable') === 'true') || el.getAttribute('aria-multiselectable') === 'true';
+  var name = optionName(hit) || optionValue(hit);
+  if (multi && hit.getAttribute('aria-selected') === 'true') return {already: true, name};
+  hit.setAttribute('data-v-a41c7e23', arg.tag);
+  return {name, selector: '[data-v-a41c7e23="' + arg.tag + '"]'};
 }
 // Frames worth reading: real pages, not ad or tracking frames, at most eight.
 var __QUIET_FRAMES = /doubleclick|googlesyndication|googletagmanager|adservice|amazon-adsystem|criteo|facebook\\.com\\/tr|about:blank/i;
@@ -389,21 +413,27 @@ function __optionWant(item) {
   return item;
 }
 // Polls the open list. A miss names the options that were actually visible.
+function __unclearOption(unclear) {
+  return Error('OPTION_UNCLEAR: option_unclear: ' + JSON.stringify(String(unclear.wanted)) + ' has candidates (' +
+    (unclear.options || []).join(' | ') + '); refusing to guess on a write. Pass the exact option label or value.');
+}
 async function __pickOption(scope, token, value, waitMs = 4000) {
   var deadline = Date.now() + waitMs, last;
   do {
-    last = await scope(__pageControls, {mode: 'pick', token, want: String(value), tag: 'o' + (++__tagSeq)});
+    last = await scope(__pageOptionPick, {mode: 'pick', token, want: String(value), tag: 'o' + (++__tagSeq)});
     if (!last.waiting) break;
     await __sleep(100);
   } while (Date.now() < deadline);
   if (!last || last.waiting) throw Error('NO_OPTION: ' + JSON.stringify(String(value)) + ' is not one of (no options appeared)');
+  if (last.unclear) throw __unclearOption(last);
   if (!last.selector && !last.already) throw Error('NO_OPTION: ' + JSON.stringify(String(value)) + ' is not one of ' + (last.options || []).join(' | '));
   return last;
 }
 async function __batchSelect(target, op, found) {
   var scope = found.frame ? (fn, arg) => found.frame.evaluate(fn, arg) : (fn, arg) => browser.page(target).inspect(fn, arg);
   var values = [].concat(op.value).map(__optionWant);
-  var result = await scope(__pageControls, {mode: 'select', token: found.token, values});
+  var result = await scope(__pageOptionPick, {mode: 'select', token: found.token, values});
+  if (result.unclear) throw __unclearOption(result);
   if (!result.custom) {
     // Set in the page directly, so mark the tab changed for the log; a value-only change does
     // not need the cell's final observation.

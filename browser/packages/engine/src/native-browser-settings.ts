@@ -12,6 +12,7 @@ import {
 import { AUTOFILL_KEY } from "./native-browser-autofill.js";
 import { SWEEPER_KEY } from "./native-browser-sweeper.js";
 import { BACKGROUND_MODE_KEY } from "./native-browser-focus.js";
+import { PARK_IDLE_MINUTES_KEY } from "./native-browser-park.js";
 
 // browser.settings(): read or change how agents look and run in this browser, when the user asks
 // ("always use split view", "close idle tabs after half an hour"). Presentation and run settings
@@ -81,6 +82,13 @@ registerSetting("idleTabMinutes", {
   values: [15, 30, 60, 0, 10],
   read: stored(IDLE_TAB_MINUTES_KEY, 15),
   write: store(IDLE_TAB_MINUTES_KEY),
+});
+registerSetting("parkIdleMinutes", {
+  about:
+    "Park (discard from memory, keeping the tab) owned background tabs nobody touched for this many minutes; the next interaction wakes them in the background (0: never)",
+  values: [0, 5, 10, 15, 30],
+  read: stored(PARK_IDLE_MINUTES_KEY, 0),
+  write: store(PARK_IDLE_MINUTES_KEY),
 });
 registerSetting("humanLikeInput", {
   about:

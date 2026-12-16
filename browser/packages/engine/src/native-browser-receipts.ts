@@ -11,6 +11,7 @@ import {
   rebaseReceipt,
   noteRequestEnd,
   noteRequestStart,
+  noteRequestStreaming,
   chooseReceipt,
   overlapText,
   settledRequests,
@@ -18,6 +19,7 @@ import {
   type TrackedRequest,
 } from "./evidence/receipt.js";
 import { onEngineInstall } from "./native-engine-install.js";
+import { isStreamingResponse } from "./streaming-response.js";
 
 // One receipt per action: the dialog, download, navigation and document/fetch/XHR calls that
 // action could have caused. A click with nothing in flight still closes at once.
@@ -256,7 +258,13 @@ function onRequest(live: LiveReceipt, params: Record<string, unknown>): void {
 }
 
 function onResponse(live: LiveReceipt, params: Record<string, unknown>): void {
-  const status = Number((params.response as { status?: number } | undefined)?.status ?? 0);
+  const response = params.response as { status?: number } | undefined;
+  const status = Number(response?.status ?? 0);
+  if (isStreamingResponse(response))
+    return noteRequestStreaming(live.open, {
+      id: String(params.requestId ?? ""),
+      at: eventTime(params),
+    });
   noteRequestEnd(live.open, { id: String(params.requestId ?? ""), at: eventTime(params), status });
 }
 
