@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync } from "node:fs";
-import { constants as osConstants } from "node:os";
-import { delimiter, dirname, extname, resolve } from "node:path";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { constants as osConstants, homedir } from "node:os";
+import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { graftAppRoot, graftDataDirectory } from "@graft/location";
 import type { Command } from "browserkit/dist/usage.js";
 
 // `graft black <args...>`: a thin pass-through to the private graft-black command line. Nothing
@@ -27,13 +28,19 @@ or reimplemented here; graft-black parses its own arguments.
 How graft-black is found, in order:
   1. $GRAFT_BLACK_BIN: a .js file run under node, or any executable run directly. If it is set
      but missing, graft fails instead of falling back.
-  2. A sibling checkout: ../graft-black/dist/cli.js beside this graft checkout, built.
-  3. A graft-black executable on $PATH.
+  2. Graft's per-user host-config.json: an optional blackBin field holding an absolute path to
+     graft-black's dist/cli.js file or to an executable.
+  3. A sibling checkout: ../graft-black/dist/cli.js beside this graft checkout, built.
+  4. The standard install path: $XDG_DATA_HOME/graft-black/dist/cli.js, falling back to
+     ~/.local/share/graft-black/dist/cli.js when XDG_DATA_HOME is unset.
+  5. A graft-black executable on $PATH.
 
-If none is found, graft prints the paths it searched and exits 127. To install: clone graft-black
-beside graft and build it, put graft-black on PATH, or set GRAFT_BLACK_BIN.`;
+If none is found, graft prints every path it searched, in order, and exits 127. To install:
+clone graft-black beside graft and build it, install it under the standard data path, put
+graft-black on PATH, or set GRAFT_BLACK_BIN; you can also point the optional blackBin field in
+host-config.json at its dist/cli.js or executable.`;
 
-export type BlackSource = "env" | "sibling" | "path";
+export type BlackSource = "env" | "config" | "sibling" | "xdg" | "path";
 
 export interface BlackResolution {
   /** Absolute path of the cli.js file (viaNode) or of the executable to spawn. */
@@ -49,12 +56,24 @@ export interface BlackOptions {
   env?: Record<string, string | undefined>;
   /** Directory holding the built CLI (dist/), used to anchor the sibling checkout. */
   cliDir?: string;
-  /** Base for a relative GRAFT_BLACK_BIN; defaults to the working directory. */
+  /** Base for a relative GRAFT_BLACK_BIN or blackBin; defaults to the working directory. */
   cwd?: string;
+  /** Override for the per-user host-config.json path. */
+  hostConfigPath?: string;
+  /** Home directory used for the host-config and XDG fallback paths. */
+  home?: string;
+  /** Override for the resolved absolute path of the running Graft CLI entry. */
+  cliEntry?: string;
+  /** Override for the resolved Graft data directory passed to graft-black. */
+  dataDir?: string;
 }
 
 function envOf(options: BlackOptions): Record<string, string | undefined> {
   return options.env ?? process.env;
+}
+
+function homeOf(options: BlackOptions, env: Record<string, string | undefined>): string {
+  return options.home ?? env.HOME ?? env.USERPROFILE ?? homedir();
 }
 
 function isExecutable(file: string): boolean {
@@ -72,6 +91,43 @@ function siblingCli(cliDir: string): string {
   return resolve(graftRoot, "..", "graft-black", "dist", "cli.js");
 }
 
+function graftRoot(options: BlackOptions, env: Record<string, string | undefined>): string {
+  const configured = env.GRAFT_HOME?.trim();
+  if (configured) return resolve(options.cwd ?? process.cwd(), configured);
+  return resolve(graftAppRoot({ env: env as NodeJS.ProcessEnv, home: homeOf(options, env) }));
+}
+
+function hostConfigPath(options: BlackOptions, env: Record<string, string | undefined>): string {
+  if (options.hostConfigPath) return resolve(options.cwd ?? process.cwd(), options.hostConfigPath);
+  const configured = env.GRAFT_HOST_CONFIG?.trim();
+  if (configured) return resolve(options.cwd ?? process.cwd(), configured);
+  return join(graftRoot(options, env), "host-config.json");
+}
+
+function configuredBlackBin(
+  options: BlackOptions,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(hostConfigPath(options, env), "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const value = (parsed as Record<string, unknown>).blackBin;
+    if (typeof value !== "string" || !value.trim()) return undefined;
+    return value.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+function standardInstallCli(
+  options: BlackOptions,
+  env: Record<string, string | undefined>,
+): string {
+  const configured = env.XDG_DATA_HOME?.trim();
+  const dataHome = configured || join(homeOf(options, env), ".local", "share");
+  return resolve(dataHome, "graft-black", "dist", "cli.js");
+}
+
 function pathCandidates(env: Record<string, string | undefined>): string[] {
   const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
   const extensions =
@@ -85,12 +141,43 @@ function pathCandidates(env: Record<string, string | undefined>): string[] {
   return dirs.flatMap((dir) => names.map((name) => resolve(dir, name)));
 }
 
+interface BlackCandidate {
+  file: string;
+  viaNode: boolean;
+  source: BlackSource;
+}
+
+function blackCandidates(
+  options: BlackOptions,
+  env: Record<string, string | undefined>,
+): BlackCandidate[] {
+  const candidates: BlackCandidate[] = [];
+  const cwd = options.cwd ?? process.cwd();
+  const configured = configuredBlackBin(options, env);
+  if (configured) {
+    const file = resolve(cwd, configured);
+    candidates.push({ file, viaNode: extname(file).toLowerCase() === ".js", source: "config" });
+  }
+  candidates.push({
+    file: siblingCli(options.cliDir ?? DIST_DIR),
+    viaNode: true,
+    source: "sibling",
+  });
+  candidates.push({ file: standardInstallCli(options, env), viaNode: true, source: "xdg" });
+  for (const file of pathCandidates(env)) candidates.push({ file, viaNode: false, source: "path" });
+  return candidates;
+}
+
+function candidateExists(candidate: BlackCandidate): boolean {
+  return candidate.viaNode ? existsSync(candidate.file) : isExecutable(candidate.file);
+}
+
 /** Every path `resolveGraftBlack` would try, in order (an env override stands alone). */
 export function blackSearchPaths(options: BlackOptions = {}): string[] {
   const env = envOf(options);
   const override = env[GRAFT_BLACK_BIN]?.trim();
   if (override) return [resolve(options.cwd ?? process.cwd(), override)];
-  return [siblingCli(options.cliDir ?? DIST_DIR), ...pathCandidates(env)];
+  return blackCandidates(options, env).map((candidate) => candidate.file);
 }
 
 /** Finds graft-black by the order in BLACK_HELP, or undefined with the searched paths known. */
@@ -101,17 +188,16 @@ export function resolveGraftBlack(options: BlackOptions = {}): BlackResolution |
   if (override) {
     const file = resolve(options.cwd ?? process.cwd(), override);
     searched.push(file);
-    const viaNode = extname(file).toLowerCase() === ".js";
-    if (viaNode ? existsSync(file) : isExecutable(file))
-      return { file, viaNode, source: "env", searched };
-    return undefined;
+    const candidate: BlackCandidate = {
+      file,
+      viaNode: extname(file).toLowerCase() === ".js",
+      source: "env",
+    };
+    return candidateExists(candidate) ? { ...candidate, searched } : undefined;
   }
-  const sibling = siblingCli(options.cliDir ?? DIST_DIR);
-  searched.push(sibling);
-  if (existsSync(sibling)) return { file: sibling, viaNode: true, source: "sibling", searched };
-  for (const file of pathCandidates(env)) {
-    searched.push(file);
-    if (isExecutable(file)) return { file, viaNode: false, source: "path", searched };
+  for (const candidate of blackCandidates(options, env)) {
+    searched.push(candidate.file);
+    if (candidateExists(candidate)) return { ...candidate, searched };
   }
   return undefined;
 }
@@ -123,8 +209,9 @@ export function blackNotFoundMessage(options: BlackOptions = {}): string {
   return (
     `graft black: graft-black was not found. Searched, in order:\n${lines}\n` +
     "Install it by cloning graft-black beside this graft checkout and building it, " +
-    "putting a graft-black executable on PATH, or setting GRAFT_BLACK_BIN to its cli.js " +
-    "or executable.\n"
+    "installing it under $XDG_DATA_HOME/graft-black or ~/.local/share/graft-black, " +
+    "putting a graft-black executable on PATH, setting GRAFT_BLACK_BIN to its cli.js " +
+    "or executable, or setting host-config.json blackBin to its absolute cli.js or executable path.\n"
   );
 }
 
@@ -147,12 +234,38 @@ function forwardSignals(child: ChildProcess): () => void {
   };
 }
 
-function spawnBlack(resolved: BlackResolution, args: readonly string[]): Promise<number> {
+export function blackChildEnvironment(
+  options: BlackOptions = {},
+): Record<string, string | undefined> {
+  const env = envOf(options);
+  const child: Record<string, string | undefined> = { ...env };
+  if (!child.GRAFT_BIN) {
+    const entry = options.cliEntry
+      ? resolve(options.cliEntry)
+      : process.argv[1]
+        ? resolve(process.argv[1])
+        : resolve(DIST_DIR, "cli.js");
+    child.GRAFT_BIN = entry;
+  }
+  if (!child.GRAFT_DATA_DIR) {
+    child.GRAFT_DATA_DIR = options.dataDir
+      ? resolve(options.dataDir)
+      : graftDataDirectory({ env: env as NodeJS.ProcessEnv, home: homeOf(options, env) });
+  }
+  return child;
+}
+
+function spawnBlack(
+  resolved: BlackResolution,
+  args: readonly string[],
+  options: BlackOptions,
+): Promise<number> {
   return new Promise<number>((resolvePromise) => {
     let spawnError: (Error & { code?: string }) | undefined;
+    const env = blackChildEnvironment(options);
     const child = resolved.viaNode
-      ? spawn(process.execPath, [resolved.file, ...args], { stdio: "inherit" })
-      : spawn(resolved.file, [...args], { stdio: "inherit" });
+      ? spawn(process.execPath, [resolved.file, ...args], { stdio: "inherit", env })
+      : spawn(resolved.file, [...args], { stdio: "inherit", env });
     const stopForwarding = forwardSignals(child);
     child.once("error", (error) => {
       spawnError = error as Error & { code?: string };
@@ -182,7 +295,7 @@ export async function runBlack(
     return BLACK_NOT_FOUND_EXIT;
   }
   const forwarded = args[0] === "--" ? args.slice(1) : args;
-  return spawnBlack(resolved, forwarded);
+  return spawnBlack(resolved, forwarded, options);
 }
 
 export function blackCommand(): Command {

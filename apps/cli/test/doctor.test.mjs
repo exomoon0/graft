@@ -53,6 +53,7 @@ function facts(overrides = {}) {
     chromeCommandLines: [`chrome.exe ${flags}`],
     loginTask: true,
     dirs: [{ name: "Graft", path: "C:\\Graft\\data", writable: true }],
+    black: null,
     ...overrides,
   };
 }
@@ -61,15 +62,45 @@ test("doctor is all ok when the ping, flags, task and folders agree (no model to
   const checks = doctorChecks(facts());
   assert.deepEqual(
     checks.map((check) => check.status),
-    ["ok", "ok", "ok", "ok", "ok", "ok"],
+    ["ok", "ok", "ok", "ok", "ok", "ok", "absent"],
   );
   assert.match(formatDoctor(checks, false), /daemon +ok +The daemon answered/);
   assert.match(checks.find((check) => check.name === "supervisor").detail, /is running\./);
   assert.equal(formatDoctor(checks, false).includes("Fix:"), false);
   const json = JSON.parse(formatDoctor(checks, true));
   assert.equal(json.ok, true);
-  assert.equal(json.checks.length, 6);
+  assert.equal(json.checks.length, 7);
   assert.ok(json.checks.every((check) => check.fix));
+  assert.match(formatDoctor(checks, false), /black\s+absent not installed \(optional\)/);
+});
+
+test("the optional black doctor line reports found path and source without failing doctor", () => {
+  const found = doctorChecks(
+    facts({
+      black: {
+        file: "/opt/graft-black/dist/cli.js",
+        viaNode: true,
+        source: "config",
+        searched: ["/opt/graft-black/dist/cli.js"],
+      },
+    }),
+  );
+  const black = found.find((check) => check.name === "black");
+  assert.equal(black?.status, "ok");
+  assert.equal(black?.detail, "/opt/graft-black/dist/cli.js (config)");
+  assert.match(
+    formatDoctor(found, false),
+    /black\s+ok\s+\/opt\/graft-black\/dist\/cli\.js \(config\)/,
+  );
+  const parsed = JSON.parse(formatDoctor(found, true));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.checks.find((check) => check.name === "black")?.status, "ok");
+  const missing = doctorChecks(facts({ black: null }));
+  const absent = missing.find((check) => check.name === "black");
+  assert.equal(absent?.status, "absent");
+  assert.equal(absent?.detail, "not installed (optional)");
+  const missingJson = JSON.parse(formatDoctor(missing, true));
+  assert.equal(missingJson.ok, true);
 });
 
 test("each failed check names the one fix", () => {
@@ -222,7 +253,7 @@ test("runDoctor exits 1 and prints json when the daemon is down", async () => {
     assert.equal(code, 1);
     const parsed = JSON.parse(written);
     assert.equal(parsed.ok, false);
-    assert.equal(parsed.checks.length, 6);
+    assert.equal(parsed.checks.length, 7);
   } finally {
     process.stdout.write = write;
   }

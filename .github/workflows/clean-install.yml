@@ -290,7 +290,11 @@ jobs:
             if (start < 0) { console.error("doctor printed no JSON"); process.exit(1); }
             const report = JSON.parse(text.slice(start));
             const checks = report.checks ?? [];
-            const bad = checks.filter((c) => c.status !== "ok" && c.name !== "model");
+            const bad = checks.filter((c) =>
+              c.status !== "ok" &&
+              c.name !== "model" &&
+              !(c.name === "black" && c.status === "absent"),
+            );
             const names = checks.map((c) => `${c.name}=${c.status}`).join(", ");
             console.log("doctor checks: " + names);
             if (!checks.some((c) => c.name === "extension" && c.status === "ok")) {
