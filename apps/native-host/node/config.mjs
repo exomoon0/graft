@@ -11,6 +11,7 @@ const KNOWN_KEYS = new Set([
   "current",
   "previous",
   "channel",
+  "blackBin",
 ]);
 const EXTENSION_ID = /^[a-p]{32}$/;
 
@@ -68,6 +69,7 @@ export function readConfig(path, options = {}) {
     ...optional(values, "current"),
     ...optional(values, "previous"),
     ...optional(values, "channel"),
+    ...optional(values, "blackBin"),
   };
   validate(config, options);
   return config;
