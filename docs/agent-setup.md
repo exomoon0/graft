@@ -13,7 +13,7 @@ You are helping a person connect Graft to the agent they use. Graft drives their
 
 Run `graft doctor` (Node.js 22.19.0 or newer is required). If `graft` is not found, ask to install it:
 
-- Prebuilt npm package: `npm install -g @graft/cli`, then `graft setup`
+- Prebuilt npm package: `npm install -g @exomoon/graft`, then `graft setup`
 - macOS / Linux one-liner: `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh | sh`
 - Windows (PowerShell) one-liner: `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 | iex`
 - From a clone: `node scripts/setup.mjs`

@@ -4,7 +4,7 @@ node_modules/
 apps/chrome-extension/native-dist/
 apps/chrome-extension/dev-dist/
 dist-npm/
-graft-cli-*.tgz
+exomoon-graft-*.tgz
 .slice0-audit/
 coverage/
 

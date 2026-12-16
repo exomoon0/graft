@@ -379,7 +379,7 @@ test("a prebuilt npm install (no .git) is told the npm update, not git", () => {
     const lines = [];
     const result = rebuildCheckout(root, { write: (line) => lines.push(line) });
     assert.deepEqual(result, { code: 1, crossed: false });
-    assert.match(lines.join("\n"), /npm install -g @graft\/cli@latest/);
+    assert.match(lines.join("\n"), /npm install -g @exomoon\/graft@latest/);
     assert.match(lines.join("\n"), /graft setup --again/);
   } finally {
     rmSync(root, { recursive: true, force: true });

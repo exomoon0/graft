@@ -1,4 +1,4 @@
-// The staged @graft/cli manifest must be installable outside the workspace: publishable
+// The staged @exomoon/graft manifest must be installable outside the workspace: publishable
 // name and bin, real (never workspace:) dependencies, and the repo-mirrored layout the
 // bundled CLI and daemon resolve their files against.
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ const workspace = (relative) =>
 
 test("the staged manifest is a publishable npm package, not a workspace member", () => {
   const manifest = packageManifest("0.1.0", { ws: "8.22.0" });
-  assert.equal(manifest.name, "@graft/cli");
+  assert.equal(manifest.name, "@exomoon/graft");
   assert.equal(manifest.private, undefined);
   assert.equal(manifest.publishConfig.access, "public");
   assert.deepEqual(manifest.bin, { graft: "./apps/cli/dist/cli.js" });

@@ -1,4 +1,4 @@
-// Clean-install smoke for the prebuilt @graft/cli tarball. This is the maintainer check
+// Clean-install smoke for the prebuilt @exomoon/graft tarball. This is the maintainer check
 // behind `pnpm smoke:npm`: stage the package, `npm pack` it, install the tarball into a
 // throwaway global prefix with a temporary HOME, then prove the installed command answers
 // and the installed setup script registers the native host and extension into the temp
