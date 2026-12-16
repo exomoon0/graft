@@ -10,6 +10,7 @@
 // list, unknown, ambiguous, or disconnected), the call refuses instead of running in some
 // other connected Chrome.
 
+import type { Bridge } from "@browserkit/tools/site-to-api";
 import {
   assertBrowserStillConnected,
   resolveExplicitBrowser,
@@ -26,6 +27,8 @@ export interface MappedCallOptions {
   resolvedBrowser?: ResolvedBrowser | undefined;
   /** Lists the currently connected browsers, for establishing/re-verifying the identity. */
   connectedBrowsers?: (() => Promise<readonly ConnectedBrowser[]>) | undefined;
+  /** Explicit browser bridge (the SDK's own daemon connection); default: the shared bridge. */
+  bridge?: (() => Promise<Bridge>) | undefined;
   context?: string | undefined;
 }
 
@@ -134,10 +137,12 @@ export async function callMappedOperation(
 ): Promise<unknown> {
   const resolved = await resolveMappedBrowser(options);
   const { siteMapper } = await loadApi();
+  const shared = options.bridge ? { bridge: options.bridge } : {};
   const api: SiteApi = await siteMapper(
     siteHost(site),
     resolved
       ? {
+          ...shared,
           browser: resolved.name ?? resolved.identity,
           browserIdentity: resolved.identity,
           account: resolved.identity,
@@ -153,7 +158,7 @@ export async function callMappedOperation(
               }
             : {}),
         }
-      : {},
+      : shared,
   );
   // The client is built (its scoped session loaded); re-verify the identity before executing,
   // so a disconnect between authorization and execution refuses instead of running elsewhere.

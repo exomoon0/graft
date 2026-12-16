@@ -40,6 +40,8 @@ export const EXTERNALS = [
 
 export const REQUIRED_ARTIFACTS = [
   "apps/cli/dist/cli.js",
+  "apps/cli/dist/sdk.js",
+  "apps/cli/dist/sdk.d.ts",
   "apps/cli/dist/help.json",
   "apps/cli/package.json",
   "apps/daemon/dist/main.js",
@@ -69,6 +71,7 @@ export function bundlePlan() {
   const beside = (folder) => workers.map(([entry, name]) => [entry, join(folder, name)]);
   return [
     ["apps/cli/dist/cli.js", "apps/cli/dist/cli.js"],
+    ["apps/cli/dist/sdk.js", "apps/cli/dist/sdk.js"],
     ["apps/daemon/dist/main.js", "apps/daemon/dist/main.js"],
     ...beside("apps/cli/dist"),
     ...beside("apps/daemon/dist"),
@@ -107,6 +110,14 @@ export function packageManifest(version, dependencies) {
       "native host and browser extension; no clone or build needed.",
     license: "MIT",
     type: "module",
+    main: "./apps/cli/dist/sdk.js",
+    types: "./apps/cli/dist/sdk.d.ts",
+    exports: {
+      ".": {
+        types: "./apps/cli/dist/sdk.d.ts",
+        import: "./apps/cli/dist/sdk.js",
+      },
+    },
     bin: { graft: "./apps/cli/dist/cli.js" },
     files: [
       "apps",
@@ -249,6 +260,12 @@ export async function stagePackage(root, out, versionOverride) {
     {
       force: true,
     },
+  );
+  // The SDK bundle keeps its TypeScript declarations beside it for `import ... from "@exomoon/graft"`.
+  await cp(
+    join(root, "apps", "cli", "dist", "sdk.d.ts"),
+    join(out, "apps", "cli", "dist", "sdk.d.ts"),
+    { force: true },
   );
   await chmod(join(out, "apps", "cli", "dist", "cli.js"), 0o755).catch(() => undefined);
   if (existsSync(join(out, "node_modules")))
