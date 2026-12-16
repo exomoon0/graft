@@ -13,8 +13,6 @@ import { send } from "./cdp/send.js";
 
 const ARM = `function (key, button) {
   var el = this, view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-  var root = (el.getRootNode && el.getRootNode()) || el.ownerDocument || document;
-  var listen = root && root.addEventListener ? root : view;
   var rec = { seen: false };
   var on = function (e) {
     if (e.button !== button) return;
@@ -24,18 +22,13 @@ const ARM = `function (key, button) {
     var owned = e.target && typeof e.target.contains === "function" && (e.target.contains(el) || el.contains(e.target));
     if (path.indexOf(el) >= 0 || owned) rec.seen = true;
   };
-  listen.addEventListener("mousedown", on, true);
+  view.addEventListener("mousedown", on, true);
   Object.defineProperty(el, key, {
     configurable: true,
-    value: { rec: rec, off: function () { listen.removeEventListener("mousedown", on, true); } },
+    value: { rec: rec, off: function () { view.removeEventListener("mousedown", on, true); } },
   });
   return new Promise(function (done) {
     var fallback = setTimeout(function () { done(true); }, 250);
-    if (document.visibilityState !== "visible") {
-      clearTimeout(fallback);
-      done(true);
-      return;
-    }
     view.requestAnimationFrame(function () { clearTimeout(fallback); done(true); });
   });
 }`;
