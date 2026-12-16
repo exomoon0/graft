@@ -192,9 +192,26 @@ function __collectRows(spec) {
 // Chrome's screenshot clip is in page coordinates, not viewport ones: a box read with
 // getBoundingClientRect needs the scroll offset added, or a scrolled page crops the wrong area.
 // Nothing is scrolled, so the user's view stays where it was.
-function __pageClip(box, at, pad) {
+function __pageClip(box, at, pad, fullSize) {
   var sx = Number(at && at.scrollX) || 0, sy = Number(at && at.scrollY) || 0;
-  return {x: Math.max(0, box.x + sx - pad), y: Math.max(0, box.y + sy - pad), width: box.width + pad * 2, height: box.height + pad * 2, scale: 1};
+  var width = box.width + pad * 2, height = box.height + pad * 2;
+  var scale = fullSize === true ? 1 : Math.min(1, 1200 / Math.max(1, Math.max(width, height)));
+  return {x: Math.max(0, box.x + sx - pad), y: Math.max(0, box.y + sy - pad), width: width, height: height, scale: scale};
+}
+// Vision screenshots stay under 1200 px on their longest side unless {fullSize: true}. The CSS
+// viewport is unchanged, so clickAt coordinates still map through the same viewport.
+async function __captureFitted(page, params, options, fullPage) {
+  if (options && options.fullSize === true) return page.cdp('Page.captureScreenshot', params);
+  var metrics = await page.cdp('Page.getLayoutMetrics', {}).catch(function () { return null; });
+  if (!metrics) return page.cdp('Page.captureScreenshot', params);
+  var view = fullPage ? (metrics.cssContentSize || metrics.contentSize) : (metrics.cssVisualViewport || metrics.visualViewport);
+  var width = Number(view && view.width) || 0, height = Number(view && view.height) || 0;
+  var longest = Math.max(width, height);
+  if (!(longest > 1200)) return page.cdp('Page.captureScreenshot', params);
+  var scale = 1200 / longest;
+  var clip = fullPage ? {x: 0, y: 0, width: width, height: height, scale: scale}
+    : {x: Number(view.pageX) || 0, y: Number(view.pageY) || 0, width: width, height: height, scale: scale};
+  return page.cdp('Page.captureScreenshot', Object.assign({}, params, {clip: clip}));
 }
 function __iconBoxes(max, selector) {
   var textOf = (node) => (node.innerText ?? node.textContent ?? '').trim();
@@ -295,7 +312,7 @@ async function __captureSequence(options) {
   for (var index = 0; index < count; index++) {
     await __sequenceStep(options, wheel);
     if (waitMs) await sleep(waitMs);
-    var shot = await page.screenshot({ path: __shotName(options.path || options.name, index) });
+    var shot = await page.screenshot({ path: __shotName(options.path || options.name, index), ...(options.fullSize === true ? {fullSize: true} : {}) });
     var file = shot && (shot.saved || shot.path);
     if (file) saved.push(String(file));
     var data = (shot && shot.dataBase64) || '';
@@ -324,7 +341,7 @@ async function __autoAfter(target, step) {
   try {
     if (__auto.settleMs) { try { await browser.page(target).settle({quietMs: __auto.settleMs, timeoutMs: 10000}); } catch {} }
     if (!__auto.screenshots) return;
-    var shot = await __step({op:'observe', target, kind:'screenshot'});
+    var shot = await __step({op:'observe', target, kind:'screenshot', ...(__auto.full ? {fullSize: true} : {})});
     var data = shot && (shot.data || shot);
     if (!data || !data.dataBase64) return;
     var stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -454,7 +471,7 @@ function __extendPageSurface(target, base) {
     // Waits until the page is quiet: no loading, no pending requests, quiet for quietMs.
     settle: async (options = {}) => (await __step({op:'settle', target, quietMs: Math.min(Math.max(options.quietMs || 500, 50), 10000), timeoutMs: Math.min(Math.max(options.timeoutMs || 10000, 100), 60000)})).data,    // Screenshot with full-page, annotation, and save choices.
     screenshot: async (options = {}) => {
-      if (options.labels) return __labeledScreenshot(target);
+      if (options.labels) return __labeledScreenshot(target, options);
       if (options.fullPage === true && !options.annotate) {
         var stitched = await __stitchFullPage(page, options);
         if (stitched) return stitched;
@@ -467,8 +484,8 @@ function __extendPageSurface(target, base) {
       var shot;
       try {
         shot = options.fullPage || options.annotate || options.path || options.name
-          ? {data: (await page.cdp('Page.captureScreenshot', params)).data, mimeType: 'image/' + params.format}
-          : await __step({op:'observe', target, kind:'screenshot', ...(fmt ? {format: fmt} : {})}).then((result) => { var shot = (result && result.data) || result || {}; return {data: shot.dataBase64, mimeType: shot.mimeType}; });
+          ? {data: (await __captureFitted(page, params, options, options.fullPage === true)).data, mimeType: 'image/' + params.format}
+          : await __step({op:'observe', target, kind:'screenshot', ...(fmt ? {format: fmt} : {}), ...(options.fullSize === true ? {fullSize: true} : {})}).then((result) => { var shot = (result && result.data) || result || {}; return {data: shot.dataBase64, mimeType: shot.mimeType}; });
       } finally {
         if (options.annotate) await __step({op:'evaluate', target, expression: '(' + __removeAnnotateShim.toString() + ')()'}).catch(() => undefined);
       }
@@ -639,7 +656,7 @@ function __extendPageSurface(target, base) {
       var box = (await __step({op:'evaluate', target, expression: '(' + find.toString() + ')(' + JSON.stringify(options.selector || '') + ')'})).data.value;
       if (!box) return {found: false};
       var pad = Math.max(0, Math.min(64, options.padding ?? 8));
-      var clip = __pageClip(box, box, pad);
+      var clip = __pageClip(box, box, pad, options.fullSize === true);
       var shot = await page.cdp('Page.captureScreenshot', {format: 'png', clip});
       var name = options.path || 'widgets/widget-' + Date.now() + '.png';
       await artifact(name, __bytesFromBase64(shot.data));
@@ -651,7 +668,7 @@ function __extendPageSurface(target, base) {
       var saved = [];
       for (var box of boxes) {
         if (box.box.width < 8 || box.box.height < 8) continue;
-        var shot = await page.cdp('Page.captureScreenshot', { format: 'png', clip: __pageClip(box.box, box, 0) });
+        var shot = await page.cdp('Page.captureScreenshot', { format: 'png', clip: __pageClip(box.box, box, 0, options.fullSize === true) });
         var name = (options.folder || 'icons') + '/' + String(box.label || ('icon-' + box.index)).replace(/[^\\w.-]+/g, '-') + '.png';
         await artifact(name, __bytesFromBase64(shot.data));
         saved.push({ label: box.label, name, box: box.box });

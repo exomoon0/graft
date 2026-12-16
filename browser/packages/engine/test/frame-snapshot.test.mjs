@@ -32,10 +32,10 @@ test("a frame's nodes follow its iframe, with prefixed refs routed to that sessi
   const result = createSemanticNodes(nodes);
   assert.deepEqual(
     result.nodes.map((node) => node.ref),
-    ["e0", "e1", "f1:e0"],
+    ["e0", "e1", "f1:e2"],
   );
   assert.equal(result.nodes[2].frame, "f1");
-  const inner = result.refs.get("f1:e0");
+  const inner = result.refs.get("f1:e2");
   assert.equal(inner?.backendNodeId, 40);
   assert.equal(inner?.sessionId, "session-2");
   assert.equal(inner?.frameId, "frame-2");

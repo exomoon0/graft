@@ -64,6 +64,10 @@ export const ERRORS = {
     "model",
     "the field is read-only: click it once if the page allows edits, or pick another field",
   ],
+  RESTRICTED_PAGE: [
+    "model",
+    "this tab is a restricted page or frame (chrome://, an error page or another extension's frame): navigate to the site or ask the user to act there",
+  ],
   TARGET_LOST: ["page", "the element or page changed under the step: read bu.state() again"],
   NOT_EDITABLE: ["model", "the element does not take typing: target its input"],
   INPUT_FAILED: ["ours", "typing did not land: click the field, then type again"],

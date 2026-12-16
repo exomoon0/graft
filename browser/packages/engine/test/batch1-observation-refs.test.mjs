@@ -1,6 +1,6 @@
-// Refs are keyed by signature (role, name, position), so a control React remounted in place keeps
-// the id the agent already holds. Scoped reads keep their own maps, and a read's snapshot stays
-// valid for that target until the page navigates.
+// Refs come from a monotonic per-tab counter, so an id printed by an older read can never be
+// recycled onto a different element after a re-render. Scoped reads keep their own maps, and a
+// read's snapshot stays valid for that target until the page navigates.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -33,27 +33,30 @@ const page = [
   axNode(3, "link", "Help"),
 ];
 
-test("a remounted control inherits its exact ref", () => {
+test("a remounted control gets new refs and an old id is never recycled onto it", () => {
   const first = createSemanticNodes(page);
   assert.deepEqual(
     first.nodes.map((node) => node.ref),
     ["e0", "e1", "e2"],
   );
-  // React replaced Save's node (backend id 1 → 21) and kept its words and position.
+  // The page replaced Save's node (backend id 1 → 21) and kept its words and position.
   const remounted = [axNode(21, "button", "Save changes"), page[1], page[2]];
   const second = createSemanticNodes(
     remounted,
     {},
     { signatures: first.signatures, refs: first.refs },
   );
-  assert.equal(second.nodes[0].ref, "e0");
-  assert.equal(second.refs.get("e0").backendNodeId, 21);
-  assert.equal(second.refs.get("e0").signature, "button::Save changes::0");
-  assert.equal(second.replaced.get("e0").previousBackendNodeId, 1);
-  assert.equal(second.replaced.has("e1"), false);
+  assert.deepEqual(
+    second.nodes.map((node) => node.ref),
+    ["e3", "e4", "e5"],
+  );
+  assert.equal(second.refs.has("e0"), false);
+  assert.equal(second.refs.get("e3").backendNodeId, 21);
+  assert.equal(second.replaced.size, 0);
+  assert.equal(second.allocateRef(), "e6");
 });
 
-test("a name that changes takes its positional ref, and its signature changes with it", () => {
+test("a changed name takes the next fresh ref and never an old id", () => {
   const first = createSemanticNodes([axNode(1, "button", "Save")]);
   const second = createSemanticNodes(
     [axNode(1, "button", "Save draft")],
@@ -63,9 +66,10 @@ test("a name that changes takes its positional ref, and its signature changes wi
       refs: first.refs,
     },
   );
-  assert.equal(second.nodes[0].ref, "e0");
+  assert.equal(second.nodes[0].ref, "e1");
+  assert.equal(second.refs.has("e0"), false);
   assert.equal(second.signatures.has("button::Save::0"), false);
-  assert.equal(second.signatures.get("button::Save draft::0"), "e0");
+  assert.equal(second.signatures.get("button::Save draft::0"), "e1");
 });
 
 test("scoped reads and replaced refs are kept beside the full tree's", () => {

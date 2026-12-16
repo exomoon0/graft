@@ -1,12 +1,12 @@
 // The accessibility tree kept as the agent's numbered view: which nodes matter, the order they
-// print in, and the refs they carry. Refs are keyed on a signature so a remounted control keeps
-// the id the agent already holds (see ref-signatures).
+// print in, and the refs they carry. Every read takes fresh ids from the tab's monotonic
+// allocator (see ref-counter), so an id never moves to a different element after a remount.
 import type { BrowserSemanticNode } from "@browserkit/protocol";
 import { booleanProperty, textValue } from "../native-browser-common.js";
 import type { AxNode, AxRef } from "../native-browser-common.js";
 import { unusableMainIds } from "./usable-main.js";
 import { nestedLabels } from "./nested-label.js";
-import { recycleRefs, type RefReplacement } from "./ref-signatures.js";
+import { refSignature, type RefReplacement } from "./ref-signatures.js";
 import { matchesQuery } from "./render-model.js";
 
 const interactiveRoles = new Set([
@@ -180,8 +180,11 @@ export function createSemanticNodes(
   nodes: AxNode[],
   options: Options = {},
   prior?: {
+    /** Unused by the monotonic allocator; kept for callers that used to recycle refs. */
     signatures?: ReadonlyMap<string, string> | undefined;
     refs?: ReadonlyMap<string, AxRef> | undefined;
+    /** The tab's monotonic allocator: each call returns a never-reused ref for this read. */
+    allocateRef?: (prefix?: string) => string;
   },
 ): {
   refs: Map<string, AxRef>;
@@ -189,6 +192,7 @@ export function createSemanticNodes(
   truncated: boolean;
   signatures: Map<string, string>;
   replaced: Map<string, RefReplacement>;
+  allocateRef: (prefix?: string) => string;
 } {
   const rootFrame = nodes[0]?.frameId;
   const depths = depthsOf(nodes);
@@ -211,15 +215,24 @@ export function createSemanticNodes(
   );
   const nested = nestedLabels(nodes);
   const labels = new Map<string, string>();
-  const counters = new Map<string, number>();
   const refs = new Map<string, AxRef>();
   const compact: BrowserSemanticNode[] = [];
+  let localNext = 0;
+  if (!prior?.allocateRef && prior?.refs?.size) {
+    // Stateless callers keep monotonic ids too: continue above the highest ref handed in.
+    for (const ref of prior.refs.keys()) {
+      const match = /(\d+)$/.exec(ref);
+      if (match) localNext = Math.max(localNext, Number(match[1]) + 1);
+    }
+  }
+  const allocateRef = prior?.allocateRef ?? ((prefix = "") => `${prefix}e${localNext++}`);
   const entries: {
     backendNodeId: number;
     role: string;
     signatureRole: string;
     name: string;
-    fallbackRef: string;
+    ref: string;
+    signature: string;
     label?: string;
     frameId?: string;
     sessionId?: string;
@@ -228,6 +241,7 @@ export function createSemanticNodes(
     node: AxNode;
   }[] = [];
   const limit = options.compact ? 80 : 512;
+  const signatureCounts = new Map<string, number>();
   for (const node of ordered) {
     const backendNodeId = node.backendDOMNodeId;
     if (backendNodeId === undefined) continue;
@@ -239,15 +253,19 @@ export function createSemanticNodes(
         ? (labels.get(node.frameId) ?? `f${labels.size + 1}`)
         : undefined;
     if (label && !labels.has(node.frameId as string)) labels.set(node.frameId as string, label);
-    const count = counters.get(label ?? "") ?? 0;
-    counters.set(label ?? "", count + 1);
+    const signatureRole = label ? `${label}:${role}` : role;
+    const signatureKey = `${signatureRole.toLowerCase()}::${name.slice(0, 100)}`;
+    const nth = signatureCounts.get(signatureKey) ?? 0;
+    signatureCounts.set(signatureKey, nth + 1);
+    const signature = refSignature(signatureRole, name, nth);
+    const ref = allocateRef(label ? `${label}:` : "");
     entries.push({
       backendNodeId,
       role,
-      // A frame's own counter starts at e0, so the frame's label is part of the signature.
-      signatureRole: label ? `${label}:${role}` : role,
+      signatureRole,
       name,
-      fallbackRef: `${label ? label + ":" : ""}e${count}`,
+      ref,
+      signature,
       ...(label ? { label } : {}),
       ...(node.frameId ? { frameId: node.frameId } : {}),
       ...(node.sessionId ? { sessionId: node.sessionId } : {}),
@@ -256,32 +274,16 @@ export function createSemanticNodes(
       node,
     });
   }
-  const recycled = recycleRefs(
-    entries.map(({ backendNodeId, signatureRole, name, fallbackRef }) => ({
-      backendNodeId,
-      role: signatureRole,
-      name,
-      fallbackRef,
-    })),
-    {
-      signatures: prior?.signatures,
-      refs: new Map(
-        [...(prior?.refs ?? [])].map(([ref, ax]) => [
-          ref,
-          { ref, backendNodeId: ax.backendNodeId },
-        ]),
-      ),
-    },
-  );
-  for (const [index, entry] of entries.entries()) {
-    const assignment = recycled.assignments[index];
-    const ref = assignment?.ref ?? entry.fallbackRef;
-    const { node } = entry;
+  const signatures = new Map<string, string>();
+  const replaced = new Map<string, RefReplacement>();
+  for (const entry of entries) {
+    const { node, ref } = entry;
+    signatures.set(entry.signature, ref);
     refs.set(ref, {
       backendNodeId: entry.backendNodeId,
       role: textValue(node.role?.value).slice(0, 80),
       name: entry.name,
-      ...(assignment ? { signature: assignment.signature } : {}),
+      signature: entry.signature,
       ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
       ...(entry.frameId ? { frameId: entry.frameId } : {}),
     });
@@ -319,8 +321,9 @@ export function createSemanticNodes(
     refs,
     nodes: listed,
     truncated: candidates.length > listed.length,
-    signatures: recycled.signatures,
-    replaced: recycled.replacements,
+    signatures,
+    replaced,
+    allocateRef,
   };
 
   function depthOfNode(node: AxNode): number {

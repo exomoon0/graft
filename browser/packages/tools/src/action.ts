@@ -10,6 +10,8 @@ export interface BrowserActionInput {
   tab?: number;
   session?: string;
   timeoutMs?: number;
+  /** For type: decode \n, \t, \r and \\ in text before typing. */
+  escapes?: boolean;
 }
 
 /** The browser_code cell for one action; throws for an action that needs a missing field. */
@@ -28,7 +30,7 @@ export function browserActionCode(input: BrowserActionInput): string {
       return `${choose}await page.locator(${JSON.stringify(selector)}).first().click();`;
     case "type":
       if (!selector) throw new Error("type needs selector");
-      return `${choose}await page.locator(${JSON.stringify(selector)}).first().fill(${JSON.stringify(text)});`;
+      return `${choose}await page.locator(${JSON.stringify(selector)}).first().fill(${JSON.stringify(text)}${input.escapes === true ? ", {escapes: true}" : ""});`;
     case "press":
       if (!text) throw new Error("press needs text (a key name)");
       return `${choose}await page.keyboard.press(${JSON.stringify(text)});`;
@@ -97,6 +99,11 @@ export const browserActionSchema = {
     tab: { type: "integer", description: "Optional tab id from browser_tabs." },
     session: { type: "string", description: "Optional REPL session name." },
     timeoutMs: { type: "integer", minimum: 1000, maximum: 600000 },
+    escapes: {
+      type: "boolean",
+      description:
+        "For type: decode \\n, \\t, \\r and \\\\ in text before typing (newlines and tabs).",
+    },
   },
   required: ["action"],
   additionalProperties: false,

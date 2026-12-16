@@ -21,7 +21,11 @@ export interface CaptureTree {
 }
 
 export function attachClickables(
-  semantic: { refs: Map<string, AxRef>; nodes: BrowserSemanticNode[] },
+  semantic: {
+    refs: Map<string, AxRef>;
+    nodes: BrowserSemanticNode[];
+    allocateRef?: (prefix?: string) => string;
+  },
   hits: readonly ResolvedClickable[],
   query?: string,
 ): void {
@@ -30,7 +34,7 @@ export function attachClickables(
   for (const hit of hits) {
     if (semantic.nodes.length >= 220 || used.has(hit.backendNodeId)) continue;
     if (query && !matchesQuery(`clickable ${hit.text}`, query)) continue;
-    const ref = `e${next}`;
+    const ref = semantic.allocateRef ? semantic.allocateRef() : `e${next}`;
     next += 1;
     const name = hit.text.slice(0, 80);
     const role =

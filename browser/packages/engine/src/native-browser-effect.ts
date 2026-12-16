@@ -3,6 +3,7 @@
 // confirmed needs readable evidence (a value read back, a navigation, a DOM change), a step that
 // ran without evidence is unverifiable, and a bounded unchanged state is a suspected no-op rather
 // than a failure. Cua Driver's ActionResult.effect, adapted to what Graft can see in one step.
+import { typedText } from "./input-honesty.js";
 import {
   effectNext,
   INPUT_MAY_HAVE_LANDED_NOTE,
@@ -178,7 +179,7 @@ function quote(value: string): string {
 
 /** The text a fill or paste should have left in the field, for its readback. */
 export function expectedValue(step: BrowserStep): string | undefined {
-  if (step.op === "fill") return step.value;
+  if (step.op === "fill") return typedText(step.value, step.escapes === true);
   if (step.op === "paste") return step.text;
   return undefined;
 }

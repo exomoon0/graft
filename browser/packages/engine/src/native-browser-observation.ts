@@ -45,9 +45,11 @@ import { isScopedRead, readScopeKey, shouldDiffOnReread } from "./observe/read-s
 import { ownHosts } from "./observe/own-markers.js";
 import {
   forgetSnapshots,
+  registerLookupSnapshot,
   registerSnapshot,
   unregisterSnapshot,
 } from "./native-browser-snapshot-registry.js";
+import { allocateTabRef } from "./observe/ref-counter.js";
 
 export async function visiblePageText(debuggee: chrome.debugger.Debuggee): Promise<string> {
   const scan = await readPageScan(debuggee).catch(() => emptyScan());
@@ -58,10 +60,10 @@ const SCREENSHOT_MAX_AGE_MS = 60_000;
 const refs = new Map<string, Map<string, AxRef>>();
 /** Refs from a scoped read (a selector, interactive only): kept apart from the full tree's. */
 const scopedRefs = new Map<string, Map<string, AxRef>>();
-/** Ref → the node that took its place after a remount, per read. */
+/** Retained empty hook: monotonic refs no longer transfer an id onto a replacement node. */
 const replacedRefs = new Map<string, Map<string, RefReplacement>>();
 const latestSnapshots = new Map<string, string>();
-/** signature → ref per target and scope, so the next read of that scope reuses the ids. */
+/** Diagnostic signatures per target and scope (the monotonic allocator owns ref reuse rules). */
 const signatures = new SignatureIndex();
 /** The scopes of each target that have been read since its document loaded. */
 const readScopes = new Map<string, Set<string>>();
@@ -86,9 +88,13 @@ function rootScope(
 ): AxNode[] {
   const snapshotId = latestSnapshots.get(snapshotKey(chatId, target));
   const prior = snapshotId ? snapshotRefs(snapshotId)?.get(ref) : undefined;
-  if (!prior) throw new Error("STALE_REF");
+  if (!prior)
+    throw new Error(`STALE_REF: ${ref} is from an older page state; call bu.state() again`);
   const root = nodes.find((node) => node.backendDOMNodeId === prior.backendNodeId);
-  if (!root) throw new Error("STALE_REF");
+  if (!root)
+    throw new Error(
+      `STALE_REF: ${ref} no longer names an element on the page; call bu.state() again`,
+    );
   if (root.frameOwner) return nodes.filter((node) => node.frameId === root.frameOwner);
   const ids = new Set<string | undefined>([root.nodeId]);
   const pending = [root.nodeId];
@@ -218,12 +224,12 @@ async function semanticResult(
   const lookup = step?.lookup === true;
   const autoDiff = !lookup && shouldDiffOnReread(step, seen);
   const priorSnapshotId = latestSnapshots.get(key);
-  const priorRefs = priorSnapshotId ? snapshotRefs(priorSnapshotId) : undefined;
   const visible = filterVisibleTextNodes(scoped, captured.text);
-  const semantic = createSemanticNodes(visible, options, {
-    signatures: signatures.get(scopeIndexKey),
-    refs: priorRefs,
-  });
+  // Every read takes fresh ids from the tab's monotonic counter: an id from an older read can
+  // never come back on a different element after a re-render.
+  const tabKey = targetIdentity(target);
+  const allocateRef = (prefix?: string) => allocateTabRef(tabKey, prefix);
+  const semantic = createSemanticNodes(visible, options, { allocateRef });
   const previous = {
     full: refs.get(priorSnapshotId ?? ""),
     scopeSignatures: signatures.get(scopeIndexKey),
@@ -242,20 +248,26 @@ async function semanticResult(
       !lookup && (Boolean(step?.pin) || Boolean(step?.delta) || autoDiff),
     );
     for (const ref of semantic.refs.values()) ref.documentEpoch = current.documentEpoch;
-    // A scoped read stays apart: it never retires the full tree's refs, and only becomes the
-    // target's latest read when nothing else has been read yet.
-    if (scopedRead) {
-      scopedRefs.set(snapshotId, semantic.refs);
-      if (!priorSnapshotId) latestSnapshots.set(key, snapshotId);
+    if (lookup) {
+      // An internal lookup resolves a locator but never becomes the agent's page state: its own
+      // bounded validity set cannot evict the reads and refs the agent is still holding.
+      registerLookupSnapshot(key, snapshotId, semantic.refs);
     } else {
-      refs.set(snapshotId, semantic.refs);
-      latestSnapshots.set(key, snapshotId);
+      // A scoped read stays apart: it never retires the full tree's refs, and only becomes the
+      // target's latest read when nothing else has been read yet.
+      if (scopedRead) {
+        scopedRefs.set(snapshotId, semantic.refs);
+        if (!priorSnapshotId) latestSnapshots.set(key, snapshotId);
+      } else {
+        refs.set(snapshotId, semantic.refs);
+        latestSnapshots.set(key, snapshotId);
+      }
+      if (semantic.replaced.size) replacedRefs.set(snapshotId, semantic.replaced);
+      signatures.set(scopeIndexKey, semantic.signatures);
+      readScopes.set(key, new Set([...seen, scopeKey]));
+      registerSnapshot(key, snapshotId, semantic.refs);
+      trimOldRefs(snapshotId);
     }
-    if (semantic.replaced.size) replacedRefs.set(snapshotId, semantic.replaced);
-    signatures.set(scopeIndexKey, semantic.signatures);
-    if (!lookup) readScopes.set(key, new Set([...seen, scopeKey]));
-    registerSnapshot(key, snapshotId, semantic.refs);
-    trimOldRefs(snapshotId);
     // An explicit {diff: true} is the terse id summary. An automatic reread diffs through the
     // delta view instead: the changed lines themselves, marked, are what the agent can act on.
     const diff = step?.diff
@@ -287,7 +299,7 @@ async function semanticResult(
     });
   } catch (error) {
     // Nothing half-registered: the refs an agent held before this attempt still resolve.
-    rollbackRead({ key, scopeIndexKey, snapshotId, priorSnapshotId, previous });
+    rollbackRead({ key, scopeIndexKey, snapshotId, priorSnapshotId, previous, lookup });
     throw error;
   }
 }
@@ -297,6 +309,7 @@ function rollbackRead(input: {
   scopeIndexKey: string;
   snapshotId: string;
   priorSnapshotId: string | undefined;
+  lookup: boolean;
   previous: {
     full: Map<string, AxRef> | undefined;
     scopeSignatures: Map<string, string> | undefined;
@@ -307,6 +320,7 @@ function rollbackRead(input: {
   scopedRefs.delete(input.snapshotId);
   replacedRefs.delete(input.snapshotId);
   unregisterSnapshot(input.key, input.snapshotId);
+  if (input.lookup) return;
   if (input.priorSnapshotId) {
     if (input.previous.full) refs.set(input.priorSnapshotId, input.previous.full);
     latestSnapshots.set(input.key, input.priorSnapshotId);
@@ -486,7 +500,8 @@ export async function captureScreenshot(
   const format = request.step.op === "observe" ? (request.step.format ?? "jpeg") : "jpeg";
   const result = await withDebugger(target.tabId, async (debuggee) => {
     await revalidateTarget(request, target.tabId);
-    const capture = await captureViewport(debuggee, format);
+    const fullSize = request.step.op === "observe" && request.step.fullSize === true;
+    const capture = await captureViewport(debuggee, format, { fullSize });
     await revalidateTarget(request, target.tabId);
     const screenshotId = crypto.randomUUID();
     const capturedAt = Date.now();

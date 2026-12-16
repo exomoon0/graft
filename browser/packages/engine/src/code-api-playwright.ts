@@ -5,6 +5,32 @@ import { collectSimilarControls } from "./attribute-hint.js";
 // a Playwright user expects instead of failing and costing a model turn. Reads run in the page;
 // actions reuse the engine's own click/fill/press so they keep its waiting and verification.
 export const browserPlaywrightApi = `
+// Explicit boolean checkbox state: null when the control has no known boolean checked state.
+function __locatorCheckState(found) {
+  if (!found || !found.length) throw new Error('TARGET_NOT_FOUND: no element matches');
+  var el = found[0], aria = el.getAttribute ? el.getAttribute('aria-checked') : null;
+  if (el.tagName === 'INPUT' && typeof el.checked === 'boolean') return el.checked;
+  if (aria === 'true') return true;
+  if (aria === 'false') return false;
+  return null;
+}
+function __decodeTypeEscapes(value) {
+  var s = String(value == null ? '' : value), out = '', bs = String.fromCharCode(92);
+  for (var i = 0; i < s.length; i++) {
+    var ch = s.charAt(i);
+    if (ch !== bs || i === s.length - 1) { out += ch; continue; }
+    var next = s.charAt(i + 1);
+    if (next === 'n') { out += String.fromCharCode(10); i++; }
+    else if (next === 't') { out += String.fromCharCode(9); i++; }
+    else if (next === 'r') { out += String.fromCharCode(13); i++; }
+    else if (next === bs) { out += bs; i++; }
+    else out += ch;
+  }
+  return out;
+}
+function __normTypedValue(value) {
+  return String(value == null ? '' : value).split(String.fromCharCode(13)).join('');
+}
 // A string that can also be called, so page.url and page.url() both work.
 function __callableString(read, call) {
   var fn = call || (() => read());
@@ -411,13 +437,46 @@ function __extendLocator(target, element, base, index) {
     } : {
       dblclick: (options) => __clickIndexed(target, element, 0, Object.assign({}, options, {clickCount: 2})),
     }),
-    // Key by key, like Playwright: for fields that react to keystrokes (autocomplete, search
-    // as you type, code boxes). fill() stays the fast way to set a value.
-    type: async (value) => { await self().click(); return browser.page(target).keyboard(String(value)); },
-    pressSequentially: async (value) => { await self().click(); return browser.page(target).keyboard(String(value)); },
+    // type() is the verified fill path, with {escapes: true} for newline/tab escapes and
+    // {verify: false} to skip the read-back check. pressSequentially() sends real keystrokes for
+    // autocomplete and verifies the field's value afterwards by default.
+    type: (value, options) => self().fill(value, options),
+    pressSequentially: async (value, options = {}) => {
+      var text = options.escapes === true ? __decodeTypeEscapes(String(value)) : String(value);
+      await self().click();
+      var verify = options.verify !== false;
+      var before = verify ? await self().inputValue().catch(function () { return undefined; }) : undefined;
+      var result = await browser.page(target).keyboard(text);
+      if (verify && before !== undefined) {
+        var after = await self().inputValue().catch(function () { return undefined; });
+        var expected = String(before) + text;
+        var norm = __normTypedValue;
+        if (after === undefined) throw Error('INPUT_FAILED: pressSequentially could not read the field back; inspect it with bu.state() before retrying');
+        if (norm(after) !== norm(expected)) throw Error('INPUT_NOT_APPLIED: pressSequentially read back ' + JSON.stringify(String(after).slice(0, 120)) + ' instead of ' + JSON.stringify(expected.slice(0, 120)) + '; some keystrokes were dropped or reformatted. Inspect the field before retrying, or pass {verify: false}');
+      }
+      return result;
+    },
     selectOption: (value) => __locatorSelect(target, element, index, value),
-    check: async () => { if (!(await self().isChecked())) await self().click(); },
-    uncheck: async () => { if (await self().isChecked()) await self().click(); },
+    check: async () => {
+      var state = await read(__locatorCheckState);
+      if (state === null) throw Error('INVALID_TARGET: check() needs a checkbox, radio or switch with a boolean checked state (native checked or aria-checked true/false); use click() for other controls');
+      if (state === true) return {checked: true, unchanged: true};
+      var result = await self().click();
+      var after = await read(__locatorCheckState);
+      if (after === null) throw Error('INVALID_TARGET: the control lost its boolean checked state after the click');
+      if (after !== true) throw Error('INPUT_NOT_APPLIED: the control is still unchecked after check() clicked it; the click did not toggle it. Inspect it with bu.state() before retrying');
+      return Object.assign({}, result && typeof result === 'object' && !Array.isArray(result) ? result : {}, {checked: true});
+    },
+    uncheck: async () => {
+      var state = await read(__locatorCheckState);
+      if (state === null) throw Error('INVALID_TARGET: uncheck() needs a checkbox, radio or switch with a boolean checked state (native checked or aria-checked true/false); use click() for other controls');
+      if (state === false) return {checked: false, unchanged: true};
+      var result = await self().click();
+      var after = await read(__locatorCheckState);
+      if (after === null) throw Error('INVALID_TARGET: the control lost its boolean checked state after the click');
+      if (after !== false) throw Error('INPUT_NOT_APPLIED: the control is still checked after uncheck() clicked it; the click did not toggle it. Inspect it with bu.state() before retrying');
+      return Object.assign({}, result && typeof result === 'object' && !Array.isArray(result) ? result : {}, {checked: false});
+    },
     // Page-side reads only see what is inside the op, so the not-found check is inline.
     hover: async () => { var b = await read((found) => { if (!found.length) throw new Error('TARGET_NOT_FOUND: no element matches'); found[0].scrollIntoView({block: 'center', inline: 'center'}); var r = found[0].getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; }); await browser.page(target).hover(b.x, b.y); return b; },
     boundingBox: () => read((found) => { if (!found.length) return null; var r = found[0].getBoundingClientRect(); return {x: r.left, y: r.top, width: r.width, height: r.height}; }),
@@ -510,10 +569,32 @@ function __pressAlone(target, element) {
 function __extendPage(target, base) {
   var css = (selector) => base.locator(selector);
   var keys = base.keyboard;
-  var keyboard = Object.assign((combo) => keys(combo), {
-    press: (combo) => keys(combo),
-    type: (text) => keys(String(text)),
-    insertText: (text) => keys(String(text)),
+  var activeFieldValue = () => browser.page(target).inspect(function () {
+    var el = document.activeElement;
+    for (var i = 0; i < 20 && el && el.shadowRoot && el.shadowRoot.activeElement; i++) el = el.shadowRoot.activeElement;
+    if (!el) return null;
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return typeof el.value === 'string' ? el.value : null;
+    if (el.isContentEditable) return String(el.innerText == null ? '' : el.innerText);
+    return null;
+  }).catch(function () { return null; });
+  var typed = async (text, options = {}) => {
+    var value = options.escapes === true ? __decodeTypeEscapes(String(text)) : String(text);
+    var verify = options.verify !== false;
+    var before = verify ? await activeFieldValue() : null;
+    var result = await keys(value);
+    if (verify && before !== null) {
+      var after = await activeFieldValue();
+      var norm = __normTypedValue;
+      if (after === null) throw Error('INPUT_FAILED: keyboard.type could not read the focused field back; inspect it with bu.state() before retrying');
+      if (before === '' && norm(after) !== norm(value)) throw Error('INPUT_NOT_APPLIED: keyboard.type read back ' + JSON.stringify(String(after).slice(0, 120)) + ' instead of ' + JSON.stringify(value.slice(0, 120)) + '; some keystrokes were dropped. Inspect the field before retrying, or pass {verify: false}');
+      if (before !== '' && after === before) throw Error('INPUT_FAILED: keyboard.type changed nothing in the focused field; some keystrokes were dropped. Click the field again or inspect it with bu.state(), or pass {verify: false}');
+    }
+    return result;
+  };
+  var keyboard = Object.assign((combo, options) => options && (options.escapes === true || options.verify === false) ? typed(combo, options) : keys(combo), {
+    press: (combo, options) => options && (options.escapes === true || options.verify === false) ? typed(combo, options) : keys(combo),
+    type: (text, options) => typed(text, options || {}),
+    insertText: (text, options) => typed(text, options || {}),
   });
   var byRole = base.getByRole, byText = base.getByText;
   // Agents sometimes reach for page.playwright.X: it is the page itself.

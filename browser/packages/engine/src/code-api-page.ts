@@ -401,8 +401,10 @@ async function __step(step, readOnly = false) {
   }
   var observation = result.kind === 'semantic' ? result : result.observation;
   if (observation) {
-    __states.set(__key(step.target), observation);
-    __dirty.delete(__key(step.target));
+    // A lookup read resolves a locator on the engine's behalf; it never replaces the agent's
+    // numbered state (and its refs), so the ids the agent holds stay current.
+    if (!step.lookup) __states.set(__key(step.target), observation);
+    if (!step.lookup) __dirty.delete(__key(step.target));
   }
   if (action) {
     var moved = before && result.url && before.split('#')[0] !== result.url.split('#')[0] && ['click','hold','fill','press'].includes(step.op);
@@ -427,9 +429,9 @@ function __element(target, element) {
   var looksLikeId = typeof element === 'number' || /^(\\d+|e\\d+|f\\d+:e\\d+|[a-z]\\d+)$/i.test(element);
   if (!looksLikeId) return __parseSelector(element).spec;
   var state = __states.get(__key(target));
-  if (!state) throw Error('STALE_REF: observe this page with bu.state() before using an id');
+  if (!state) throw Error('STALE_REF: id ' + JSON.stringify(String(element)) + ' was used before this page was read; call bu.state() first');
   var node = state.nodes.find(n => n.backendNodeId === element || n.ref === element || (typeof element === "string" && n.backendNodeId === Number(element)));
-  if (!node) throw Error('STALE_REF: id absent from the latest state; observe again');
+  if (!node) throw Error('STALE_REF: id ' + JSON.stringify(String(element)) + ' is from an older page state and is absent from the latest read; call bu.state() again');
   return node.backendNodeId && !node.frame ? {kind:'backend',backendNodeId:node.backendNodeId,documentEpoch:state.documentEpoch,
       ...(node.role ? {role:String(node.role)} : {}), ...(node.name != null ? {name:String(node.name)} : {})}
     : {kind:'ref',snapshotId:state.snapshotId,ref:node.ref};
@@ -616,7 +618,7 @@ var bu = Object.freeze({
   type: async (id, text, options = {}) => {
     var target = __lastTarget;
     var element = __element(target, id);
-    var result = await browser.page(target).fill(element, text);
+    var result = await browser.page(target).fill(element, text, options);
     // Enter submits the search the way a person does. A field the page swapped out while typing
     // (an autocomplete re-render) still has focus, so the key goes to the focused element.
     if (options.enter) {
@@ -711,7 +713,7 @@ var bu = Object.freeze({
   }),
 });
 // Draws each interactive bu id on the page, captures, then removes the overlay.
-async function __labeledScreenshot(target) {
+async function __labeledScreenshot(target, options = {}) {
   if (!__states.get(__key(target))) await browser.page(target).snapshot({});
   var state = __states.get(__key(target));
   var skip = ['heading','statictext','paragraph','generic','none'];
@@ -725,7 +727,7 @@ async function __labeledScreenshot(target) {
   }
   var draw = '(()=>{var KEY=Symbol.for("graft.own.labels");var old=globalThis[KEY];if(old)old.remove();var h=document.createElement("div");h.setAttribute("aria-hidden","true");h.style.cssText="position:fixed;inset:0;z-index:2147483646;pointer-events:none";for(var [id,x,y] of '+JSON.stringify(labels)+'){var b=document.createElement("b");b.textContent=id;b.style.cssText="position:fixed;left:"+Math.max(0,x)+"px;top:"+Math.max(0,y-14)+"px;font:600 11px/14px system-ui;padding:0 3px;background:#4f46e5;color:#fff;border-radius:3px;box-shadow:0 0 0 1px #fff";h.append(b)}document.documentElement.append(h);globalThis[KEY]=h})()';
   await __call({op:'evaluate',target,expression:draw,world:'isolated'});
-  try { return await __step({op:'observe', target, kind:'screenshot'}); }
+  try { return await __step({op:'observe', target, kind:'screenshot', ...(options.fullSize === true ? {fullSize: true} : {})}); }
   finally { await __call({op:'evaluate',target,expression:'(()=>{var KEY=Symbol.for("graft.own.labels");var h=globalThis[KEY];if(h)h.remove();globalThis[KEY]=null})()',world:'isolated'}).catch(()=>{}); }
 }
 var __probeCache = new Map();

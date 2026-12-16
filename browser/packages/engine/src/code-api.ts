@@ -73,7 +73,7 @@ function __locator(target, element, index) {
     element,
     click: (options) => __viaState(target, element, (el) => __step(Object.assign({op:'click',target,element:__wire(el),observe:false}, __pointerFields(options)))),
     hold: (options) => __step(Object.assign({op:'hold',target,element:__wire(element),observe:false}, __holdFields(options))),
-    fill: async (value, options) => { var ms = __stepTimeout(options); return __fillDone(target, element, index, options, await __viaState(target, element, (el) => __step({op:'fill',target,element:__wire(el),value:String(value),observe:false,...(options && options.human === true ? {human:true} : {}),...(options && options.pace === 'human' ? {humanPace:true} : {}),...(options && options.force === true ? {force:true} : {}),...(ms !== undefined ? {timeoutMs: ms} : {})}))); },
+    fill: async (value, options) => { var ms = __stepTimeout(options); return __fillDone(target, element, index, options, await __viaState(target, element, (el) => __step({op:'fill',target,element:__wire(el),value:String(value),observe:false,...(options && options.human === true ? {human:true} : {}),...(options && options.pace === 'human' ? {humanPace:true} : {}),...(options && options.force === true ? {force:true} : {}),...(options && options.escapes === true ? {escapes:true} : {}),...(options && options.verify === false ? {verify:false} : {}),...(ms !== undefined ? {timeoutMs: ms} : {})}))); },
     press: (key, options) => __press(target, element, key, options, __pressKeys.includes(String(key)) && index === undefined && !(element.filters || element.regex) ? undefined : loc),
     getByRole: (role, options = {}) => {
       if (element.kind !== 'query' || element.by !== 'css') throw Error('Scope with page.locator(css).getByRole(...)');
@@ -603,7 +603,7 @@ var browser = Object.freeze({
     getByLabel: (value, options = {}) => __locator(target,__withOptions({kind:'query',by:'label',value:String(value)}, options)),
     getByPlaceholder: (value, options = {}) => __locator(target,__withOptions({kind:'query',by:'placeholder',value:String(value)}, options)),
     press: (element, key, options = {}) => key === undefined ? __pressAlone(target, element) : __press(target, __element(target, element), key, options, __locatorFor(target, element) || undefined),
-    screenshot: (options = {}) => options.labels ? __labeledScreenshot(target) : __step({op:'observe', target, kind:'screenshot', ...(options.format === 'png' || options.format === 'jpeg' ? {format: options.format} : {})}),
+    screenshot: (options = {}) => options.labels ? __labeledScreenshot(target, options) : __step({op:'observe', target, kind:'screenshot', ...(options.format === 'png' || options.format === 'jpeg' ? {format: options.format} : {}), ...(options.fullSize === true ? {fullSize: true} : {})}),
     diffScreenshot: (baseline, options = {}) => __diffScreenshot(target, baseline, options),
     recordDemonstration: (options = {}) => __recordDemonstration(target, options),
     // One resolver for ids, frame and tab refs, exact visible names and CSS (code-api-target.ts).

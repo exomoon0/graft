@@ -22,12 +22,30 @@ function __normName(value) { return String(value ?? '').replace(/\\s+/g, ' ').tr
 function __nodeRef(node) { return node.frame || !node.backendNodeId ? node.ref : node.backendNodeId; }
 function __nodeLine(node) { return '[' + __nodeRef(node) + '] ' + node.role + ' ' + JSON.stringify(__normName(node.name)); }
 // The page's controls as the engine sees them now (frames and closed shadow roots included).
-// lookup: this is the engine resolving a locator, not the agent's read of the page, so it leaves
-// the agent's full-read baseline alone.
-async function __targetNodes(target) {
+// lookup: an internal read for the engine resolving a locator, never the agent's page state: it
+// does not overwrite __states, retire the agent's refs or print anything.
+async function __targetSnapshot(target) {
+  try {
+    if (browser && typeof browser.page === 'function') {
+      var state = await browser.page(target).snapshot({lookup: true});
+      if (state && Array.isArray(state.nodes)) return state;
+    }
+  } catch (error) { /* fall through to the state read */ }
+  // Minimal hosts that expose only bu.state: lookup still populates the state for resolution.
   await bu.state({target, lookup: true}).catch(() => '');
-  var state = __states.get(__key(target));
-  return state && Array.isArray(state.nodes) ? state.nodes : [];
+  var fallback = __states.get(__key(target));
+  return fallback && Array.isArray(fallback.nodes) ? fallback : null;
+}
+async function __targetNodes(target) {
+  var state = await __targetSnapshot(target);
+  return state ? state.nodes : [];
+}
+// The engine target for one node of a read: a backend id at the top level, a ref inside a frame.
+function __nodeElement(node, state) {
+  if (!node) return null;
+  if (node.backendNodeId && !node.frame) return {kind:'backend', backendNodeId: node.backendNodeId, documentEpoch: state.documentEpoch || 0,
+    ...(node.role ? {role:String(node.role).slice(0, 80)} : {}), ...(node.name != null ? {name:String(node.name).slice(0, 160)} : {})};
+  return {kind:'ref', snapshotId: state.snapshotId, ref: node.ref};
 }
 // Exact name matches, controls first: a button named like the heading above it wins.
 function __nameMatches(nodes, name, role) {
@@ -64,12 +82,14 @@ async function __resolveTarget(target, element) {
     var loc = __locatorFor(target, value);
     return loc ? {locator: loc} : {element: __element(target, value)};
   }
-  var nodes = await __targetNodes(target);
+  var snap = await __targetSnapshot(target);
+  var nodes = snap ? snap.nodes : [];
   var hits = __nameMatches(nodes, value);
   if (hits.length > 1) throw __ambiguous(value, hits);
-  if (hits.length === 1) return {element: __element(target, __nodeRef(hits[0])), node: hits[0]};
+  if (hits.length === 1) return {element: __nodeElement(hits[0], snap), node: hits[0]};
   // No control has that name: it may still be a CSS selector (a bare word, a class chain).
-  return {element: __element(target, value), miss: __missHint(nodes, value)};
+  var fallback = __element(target, value);
+  return {element: fallback, ...(snap ? {miss: __missHint(nodes, value)} : {})};
 }
 async function __withMiss(resolved, run) {
   try { return await run(); }
@@ -106,7 +126,51 @@ function __fillResolved(target, resolved, value, options) {
   if (resolved.locator) return resolved.locator.fill(value, options);
   var ms = __stepTimeout(options);
   return __withMiss(resolved, () => __step({op:'fill',target,element:__wire(resolved.element),value:String(value),observe:false,
-    ...(options && options.human === true ? {human:true} : {}),...(options && options.pace === 'human' ? {humanPace:true} : {}),...(options && options.force === true ? {force:true} : {}),...(ms !== undefined ? {timeoutMs: ms} : {})}));
+    ...(options && options.human === true ? {human:true} : {}),...(options && options.pace === 'human' ? {humanPace:true} : {}),...(options && options.force === true ? {force:true} : {}),
+    ...(options && options.escapes === true ? {escapes:true} : {}),...(options && options.verify === false ? {verify:false} : {}),...(ms !== undefined ? {timeoutMs: ms} : {})}));
+}
+// The current node behind a resolved target (or a fresh lookup read when the agent's state does
+// not have it anymore), plus a way to find the same control in a later read after a click.
+function __findNode(nodes, element, resolvedNode) {
+  if (!Array.isArray(nodes)) return null;
+  if (resolvedNode) {
+    var sameResolved = nodes.find((n) => n.backendNodeId === resolvedNode.backendNodeId && __normName(n.name) === __normName(resolvedNode.name) && String(n.role) === String(resolvedNode.role));
+    if (sameResolved) return sameResolved;
+  }
+  var e = element && typeof element === 'object' ? element : null;
+  if (e && e.kind === 'backend') return nodes.find((n) => n.backendNodeId === e.backendNodeId) || null;
+  if (e && e.kind === 'ref') return nodes.find((n) => n.ref === e.ref) || null;
+  var raw = String(element == null ? '' : element).trim();
+  return nodes.find((n) => String(n.ref) === raw || String(n.backendNodeId) === raw) || null;
+}
+function __sameNodeAfter(nodes, node) {
+  if (!Array.isArray(nodes) || !node) return null;
+  var byBackend = nodes.find((n) => n.backendNodeId === node.backendNodeId && (n.frame || '') === (node.frame || ''));
+  if (byBackend) return byBackend;
+  var sameName = nodes.filter((n) => String(n.role) === String(node.role) && __normName(n.name) === __normName(node.name));
+  return sameName.length === 1 ? sameName[0] : null;
+}
+function __checkLabel(node) { return (node && (node.role || 'control')) + (node && node.name ? ' ' + JSON.stringify(__normName(node.name)) : ''); }
+async function __targetCheck(target, element, want) {
+  var resolved = await __resolveTarget(target, element);
+  if (resolved.locator) return want ? resolved.locator.check() : resolved.locator.uncheck();
+  var state = __states.get(__key(target));
+  var node = resolved.node || __findNode(state && state.nodes, element, null);
+  if (!node) {
+    if (resolved.miss) throw Error('TARGET_NOT_FOUND: nothing matches ' + JSON.stringify(String(element)) + resolved.miss);
+    throw Error('STALE_REF: ' + JSON.stringify(String(typeof element === 'object' && element && element.ref ? element.ref : element)) + ' is absent from the latest state; call bu.state() again');
+  }
+  if (!node || typeof node.checked !== 'boolean')
+    throw Error('INVALID_TARGET: ' + (want ? 'check()' : 'uncheck()') + ' needs a checkbox, radio or switch with a boolean checked state; ' + __checkLabel(node) + ' has none, so nothing was clicked; use click() or fill() for other controls');
+  if (node.checked === want) return {checked: want, unchanged: true};
+  var result = await __clickResolved(target, resolved);
+  var afterSnap = await __targetSnapshot(target);
+  var after = __sameNodeAfter(afterSnap && afterSnap.nodes, node) || __findNode(afterSnap && afterSnap.nodes, resolved.element, node);
+  if (!after || typeof after.checked !== 'boolean')
+    throw Error('STALE_REF: ' + JSON.stringify(__checkLabel(node)) + ' could not be read back after the click; inspect it with bu.state() before retrying');
+  if (after.checked !== want)
+    throw Error('INPUT_NOT_APPLIED: ' + JSON.stringify(__checkLabel(node)) + ' is still ' + (after.checked ? 'checked' : 'unchecked') + ' after ' + (want ? 'check()' : 'uncheck()') + ' clicked it; the click did not toggle it. Inspect it with bu.state() before retrying');
+  return Object.assign({}, result && typeof result === 'object' && !Array.isArray(result) ? result : {}, {checked: want});
 }
 // page.click / page.fill / page.type / page.hover / page.check through the one resolver.
 function __targetActions(target, base) {
@@ -123,18 +187,8 @@ function __targetActions(target, base) {
     }),
     // Optional steps (a cookie banner, a promo): page.try(() => ..., fallback) never throws.
     try: (fn, fallback) => __pageTry(fn, fallback),
-    check: async (element) => {
-      var resolved = await resolveFor(element);
-      if (resolved.locator) return resolved.locator.check();
-      var node = resolved.node || (await __targetNodes(target)).find((n) => String(__nodeRef(n)) === String(element));
-      if (!node || node.checked !== true) return __clickResolved(target, resolved);
-    },
-    uncheck: async (element) => {
-      var resolved = await resolveFor(element);
-      if (resolved.locator) return resolved.locator.uncheck();
-      var node = resolved.node || (await __targetNodes(target)).find((n) => String(__nodeRef(n)) === String(element));
-      if (node && node.checked === true) return __clickResolved(target, resolved);
-    },
+    check: (element) => __targetCheck(target, element, true),
+    uncheck: (element) => __targetCheck(target, element, false),
     hover: async (a, b) => {
       if (typeof a !== 'string') return hoverAt(a, b);
       var resolved = await resolveFor(a);
@@ -156,10 +210,11 @@ async function __stateFallback(target, element, error) {
   var role = element.kind === 'locator' ? String(element.role || '').toLowerCase() : '';
   var name = element.kind === 'locator' ? element.name : element.kind === 'query' && element.by === 'label' ? element.value : null;
   if (name == null || name === '') return null;
-  var nodes = await __targetNodes(target);
+  var snap = await __targetSnapshot(target);
+  var nodes = snap ? snap.nodes : [];
   var hits = __nameMatches(nodes, name, role || undefined);
   if (hits.length > 1) throw __ambiguous(name, hits);
-  return hits.length === 1 ? __element(target, __nodeRef(hits[0])) : null;
+  return hits.length === 1 ? __nodeElement(hits[0], snap) : null;
 }
 async function __viaState(target, element, run) {
   try { return await run(element); }

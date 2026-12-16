@@ -6,7 +6,6 @@ import {
   holdMissingTarget,
   normalizePreparationError,
   refuseForeignLoginForm,
-  relocateRef,
   retryablePreparation,
   type Point,
 } from "./native-browser-input-ready.js";
@@ -78,6 +77,8 @@ import {
   silentClickNote,
 } from "./native-browser-effect.js";
 import { childHandlerPoint } from "./native-browser-child-click.js";
+import { readbackMatches, readbackMismatchError, typedText } from "./input-honesty.js";
+import { assertActionableFrame, assertActionablePage } from "./observe/restricted-page.js";
 import {
   activateNode,
   coveringElement,
@@ -141,8 +142,8 @@ export async function fillNode(
   debuggee: chrome.debugger.Debuggee,
   id: number,
   value: string,
-  options: { vault?: boolean; pace?: boolean } = {},
-): Promise<{ readback?: string; via: FillVia }> {
+  options: { vault?: boolean; pace?: boolean; verify?: boolean } = {},
+): Promise<{ readback?: string; via: FillVia; select?: boolean }> {
   // A control's focus handler runs only while its document is the focused one, and a combobox
   // can move focus into a replacement input there. Graft fills tabs the user is not looking at,
   // so emulate focus for the fill or the value lands in an input we never measured.
@@ -175,15 +176,28 @@ export async function fillNode(
       },
     );
     if (native === "done") {
+      const readback = await readFieldValue(debuggee, id).catch(() => undefined);
+      const select = await onNode<boolean>(debuggee, id, function (this: HTMLElement) {
+        return this.tagName === "SELECT";
+      }).catch(() => false);
+      if (options.verify !== false && !select && !readbackMatches(value, readback))
+        throw readbackMismatchError(value, readback);
       if (options.vault !== false) await noteVaultFill(debuggee, id).catch(() => undefined);
-      return { via: "native-setter" };
+      return {
+        via: "native-setter",
+        ...(readback !== undefined ? { readback } : {}),
+        ...(select ? { select: true } : {}),
+      };
     }
     if (native === "INPUT_NOT_APPLIED")
       throw new InputNotAppliedError(
         "The control did not accept the value (its previous value was restored): nothing was applied. Inspect the field before retrying.",
       );
     if (native !== "text") throw new Error(native);
-    const typed = await fillTextNode(debuggee, id, value, { pace: options.pace === true });
+    const typed = await fillTextNode(debuggee, id, value, {
+      pace: options.pace === true,
+      ...(options.verify === false ? { verify: false } : {}),
+    });
     if (options.vault !== false) await noteVaultFill(debuggee, id).catch(() => undefined);
     return typed;
   });
@@ -283,6 +297,7 @@ export async function prepareElement(
       );
       // A frame's node acts through its own session: DOM ids and Input coordinates are local to it.
       const frame = node.sessionId ? { ...debuggee, sessionId: node.sessionId } : debuggee;
+      if (node.sessionId) await assertActionableFrame(debuggee, node.frameId);
       const point = await actionablePoint(frame, node.backendNodeId, editable, force, deadline);
       // Input events go to the root session in main-viewport coordinates, however deep the frame.
       const top = node.frameId
@@ -296,13 +311,7 @@ export async function prepareElement(
     } catch (caught) {
       const error = normalizePreparationError(caught);
       if (await holdMissingTarget(debuggee, error, missing)) continue;
-      // A fill whose ref went stale (a framework remounted the field) resolves again through
-      // the ref's recorded role and name, until the step's deadline.
-      const relocated = editable ? relocateRef(target, error) : undefined;
-      if (relocated && Date.now() + 200 < deadline) {
-        target = relocated;
-        continue;
-      }
+      // A stale ref stays failed: never relocate it onto whatever same-named node replaced it.
       // A cover that stays is answered fast with what covers it; an animating or transient one
       // gets two more tries before the step gives up on it.
       if (
@@ -399,6 +408,10 @@ export async function performAction(
   let dialogs: AnsweredDialog[] = [];
   try {
     const scroll = await withDebugger(tabId, async (debuggee) => {
+      // A restricted tab (Chrome's own page, a failed-load error page, another extension's page)
+      // refuses input before any pointer or key leaves the engine.
+      const beforeTab = await chrome.tabs.get(tabId).catch(() => undefined);
+      assertActionablePage(beforeTab?.url, chrome.runtime?.id);
       const filled = request.step.op === "fill";
       // A fill's own read-back is its verification; preparing it checks the target again just
       // before the input. Settling a page for a value that was set synchronously only adds wait.
@@ -631,9 +644,10 @@ async function dispatchAction(
     if (pointer === "activate") await onNode(frame, node.backendNodeId, activateNode);
     return { nodeId: node.backendNodeId, frame, ...(measured ? { box: measured } : {}) };
   } else if (request.step.op === "fill") {
-    const value = await liveFillValue(request.step.target.tabId, request.step.value, element);
+    const decoded = typedText(request.step.value, request.step.escapes === true);
+    const value = await liveFillValue(request.step.target.tabId, decoded, element);
     let field = { node, frame };
-    let typed: { readback?: string; via: FillVia } | undefined;
+    let typed: { readback?: string; via: FillVia; select?: boolean } | undefined;
     for (;;) {
       try {
         // A dialog froze the page mid-fill; once it is answered the value is read back once.
@@ -642,6 +656,7 @@ async function dispatchAction(
           fillNode(field.frame, field.node.backendNodeId, value, {
             vault: vaultField(field.node.name),
             pace: request.step.humanPace === true,
+            ...(request.step.verify === false ? { verify: false } : {}),
           }),
           undefined,
         );
@@ -654,9 +669,12 @@ async function dispatchAction(
         field = { node: again.node, frame: again.frame };
       }
     }
-    // The text path read the value back; only the native select path needs a separate label read.
+    // Always read the field's live value back after filling: a dropped or reformatted value
+    // fails loudly instead of reporting success (opt out with {verify: false}).
     const readback =
       typed?.readback ?? (await readFieldValue(field.frame, field.node.backendNodeId));
+    if (request.step.verify !== false && !typed?.select && !readbackMatches(decoded, readback))
+      throw readbackMismatchError(decoded, readback);
     return {
       ...(readback !== undefined ? { readback } : {}),
       ...(typed ? { via: typed.via } : {}),
