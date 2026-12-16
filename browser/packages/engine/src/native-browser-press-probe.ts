@@ -19,7 +19,10 @@ const ARM = `function (key, button) {
   var on = function (e) {
     if (e.button !== button) return;
     var path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
-    if (path.indexOf(el) >= 0) rec.seen = true;
+    // A control with pointer-events:none (a checkbox behind a styled label or overlay) receives
+    // the click through its ancestor, so the mousedown arrives on an ancestor that contains el.
+    var owned = e.target && typeof e.target.contains === "function" && (e.target.contains(el) || el.contains(e.target));
+    if (path.indexOf(el) >= 0 || owned) rec.seen = true;
   };
   listen.addEventListener("mousedown", on, true);
   Object.defineProperty(el, key, {
