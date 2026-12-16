@@ -1,0 +1,251 @@
+// Programmatic Node/TypeScript entry point for @exomoon/graft. It talks to the running Graft
+// daemon over the same local Core WebSocket as the CLI; it never spawns a child process or
+// launches a browser of its own. Browser code runs in the user's connected Chrome through the
+// daemon, and mapped site calls reuse the compiled Site -> API runtime directly in-process.
+import { GraftClient as DaemonClient } from "./client.js";
+import { cellErrorMessage } from "./cell-run.js";
+
+export interface ConnectOptions {
+  /** Default connected Chrome profile to use for eval and mapped calls (name from graft browsers). */
+  browser?: string | undefined;
+  /** Daemon Core WebSocket URL (`ws://` or `wss://`). Default: core-connection.json. */
+  daemonUrl?: string | undefined;
+  /** Daemon token. Default: the token in core-connection.json. */
+  token?: string | undefined;
+}
+
+export interface GraftStatus {
+  running: boolean;
+  browsers: number;
+}
+
+export interface BrowserSummary {
+  clientInstanceId: string;
+  name?: string;
+  tabs: number;
+  sites: string[];
+}
+
+export interface SiteSummary {
+  site: string;
+  operations: number;
+  updated: string;
+  abilities: string[];
+}
+
+export interface EvalOptions {
+  /** Connected Chrome profile to run this cell in. Default: connect's browser. */
+  browser?: string | undefined;
+  /** Cell timeout in milliseconds (the daemon's default is 60 s). */
+  timeoutMs?: number | undefined;
+}
+
+export interface CallOptions {
+  /** Connected Chrome profile to call in. Default: connect's browser. */
+  browser?: string | undefined;
+}
+
+export interface SitesOptions {
+  /** Include zero-operation and loopback/LAN entries, like graft sites --all. */
+  all?: boolean | undefined;
+}
+
+interface DaemonConnection {
+  browsers(): Promise<Record<string, unknown>>;
+  browserRun(
+    body: {
+      code: string;
+      session: string;
+      timeoutMs?: number;
+      browser?: string;
+    },
+    timeoutMs?: number,
+  ): Promise<Record<string, unknown>>;
+  close(): void;
+}
+
+interface CellFailure {
+  error?: string;
+  detail?: string;
+  output?: string;
+}
+
+interface BridgeConnection {
+  run(
+    code: string,
+    options?: { session?: string; timeoutMs?: number; browser?: string },
+  ): Promise<unknown>;
+  status(): Promise<{ browsers: number }>;
+  close(): void;
+}
+
+export class GraftClient {
+  private closed = false;
+
+  private constructor(
+    private readonly daemon: DaemonConnection,
+    private readonly defaultBrowser: string | undefined,
+  ) {}
+
+  /** Opens one connection to the running Graft daemon. */
+  static async connect(options: ConnectOptions = {}): Promise<GraftClient> {
+    const daemon = await DaemonClient.connect({
+      ...(options.daemonUrl !== undefined ? { endpoint: options.daemonUrl } : {}),
+      ...(options.token !== undefined ? { token: options.token } : {}),
+    });
+    return new GraftClient(daemon, options.browser);
+  }
+
+  /** Whether this client's connection was closed. */
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  /** Graft daemon status: running, with the number of connected Chrome profiles. */
+  async status(): Promise<GraftStatus> {
+    const browsers = await this.browsers();
+    return { running: true, browsers: browsers.length };
+  }
+
+  /** Connected Chrome profiles reported by the daemon. */
+  async browsers(): Promise<BrowserSummary[]> {
+    this.assertOpen();
+    const reply = await this.daemon.browsers();
+    if (typeof reply.error === "string") throw new Error(reply.error);
+    return browserList(reply.browsers);
+  }
+
+  /** Mapped sites from the local Site -> API registry (filtered like graft sites). */
+  async sites(options: SitesOptions = {}): Promise<SiteSummary[]> {
+    this.assertOpen();
+    const [{ listSites }, { visibleSites }] = await Promise.all([
+      import("@browserkit/tools/site-to-api"),
+      import("./sites-cmd.js"),
+    ]);
+    const listed = visibleSites(await listSites(), options.all === true);
+    return listed.map((entry) => ({
+      site: entry.site,
+      operations: entry.operations,
+      updated: entry.updated,
+      abilities: entry.abilities,
+    }));
+  }
+
+  /**
+   * Runs browser code in the user's Chrome through the daemon and resolves to the cell's value.
+   * Variables and tabs persist across calls in the SDK session. A failed cell rejects with its
+   * Graft error message (and attaches `code`, `detail` and `output`).
+   */
+  async eval<T = unknown>(code: string, options: EvalOptions = {}): Promise<T> {
+    const value = await this.runCell(code, {
+      session: "sdk",
+      ...(options.browser !== undefined ? { browser: options.browser } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
+    return value as T;
+  }
+
+  /**
+   * Calls one mapped Site -> API operation in-process, using the same runtime and browser
+   * scoping as `graft call`. Params are the operation's named inputs.
+   */
+  async call<T = unknown>(
+    site: string,
+    operation: string,
+    params: Record<string, unknown> = {},
+    options: CallOptions = {},
+  ): Promise<T> {
+    this.assertOpen();
+    const browser = options.browser ?? this.defaultBrowser;
+    const { callMappedOperation } = await import("./mapped-call.js");
+    const result = await callMappedOperation(site, operation, params, {
+      ...(browser ? { browser } : {}),
+      connectedBrowsers: () => this.browsers(),
+      bridge: async () => this.bridge(),
+      context: "GraftClient.call",
+    });
+    return result as T;
+  }
+
+  /** Closes the daemon connection. Calling it again is harmless. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.daemon.close();
+  }
+
+  private assertOpen(): void {
+    if (this.closed)
+      throw new Error("This Graft client is closed. Call connect() to open a new connection.");
+  }
+
+  private async runCell(
+    code: string,
+    options: {
+      session: string;
+      browser?: string;
+      timeoutMs?: number;
+    },
+  ): Promise<unknown> {
+    this.assertOpen();
+    const browser = options.browser ?? this.defaultBrowser;
+    const result = await this.daemon.browserRun({
+      code,
+      session: options.session,
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(browser ? { browser } : {}),
+    });
+    if (typeof result.error === "string" && result.error) throw cellError(result);
+    return result.value;
+  }
+
+  private bridge(): BridgeConnection {
+    return {
+      run: (code, options = {}) =>
+        this.runCell(code, {
+          session: options.session ?? "sdk",
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          ...(options.browser !== undefined ? { browser: options.browser } : {}),
+        }),
+      status: async () => ({ browsers: (await this.browsers()).length }),
+      close: () => undefined,
+    };
+  }
+}
+
+/** Opens one connection to a running Graft daemon. */
+export async function connect(options: ConnectOptions = {}): Promise<GraftClient> {
+  return GraftClient.connect(options);
+}
+
+function browserList(value: unknown): BrowserSummary[] {
+  if (!Array.isArray(value)) return [];
+  const browsers: BrowserSummary[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.clientInstanceId !== "string") continue;
+    browsers.push({
+      clientInstanceId: row.clientInstanceId,
+      ...(typeof row.name === "string" ? { name: row.name } : {}),
+      tabs: typeof row.tabs === "number" ? row.tabs : 0,
+      sites: Array.isArray(row.sites)
+        ? row.sites.filter((site): site is string => typeof site === "string")
+        : [],
+    });
+  }
+  return browsers;
+}
+
+function cellError(result: Record<string, unknown>): Error {
+  const cell = result as CellFailure;
+  const error = new Error(cellErrorMessage(cell)) as Error & {
+    code?: string;
+    detail?: string;
+    output?: string;
+  };
+  if (cell.error) error.code = cell.error;
+  if (cell.detail !== undefined) error.detail = cell.detail;
+  if (cell.output !== undefined) error.output = cell.output;
+  return error;
+}
