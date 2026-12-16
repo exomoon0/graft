@@ -1,3 +1,4 @@
+import type { BlackResolution } from "./black.js";
 import {
   SUPPORTED_PROTOCOL_VERSION,
   chromeFlagPurpose,
@@ -48,6 +49,7 @@ export type CheckName =
   | "flags"
   | "supervisor"
   | "data"
+  | "black"
   // `graft doctor --stealth` reports these three, one line each, with the exact fix.
   | "webrtc"
   | "geo"
@@ -55,7 +57,7 @@ export type CheckName =
 
 export interface Check {
   name: CheckName;
-  status: "ok" | "fail";
+  status: "ok" | "fail" | "absent";
   detail: string;
   fix: string;
   /** Printed under an ok line too: optional advice worth acting on. */
@@ -103,6 +105,8 @@ export interface DoctorFacts {
   platform?: NodeJS.Platform;
   /** Set when the daemon is down and the supervisor remembered why the last start failed. */
   startError?: string;
+  /** Optional graft-black resolution reported as an informational line. */
+  black?: BlackResolution | null;
 }
 
 export function doctorChecks(facts: DoctorFacts): Check[] {
@@ -115,6 +119,7 @@ export function doctorChecks(facts: DoctorFacts): Check[] {
       ? line("supervisor", "ok", `${SUPERVISOR_NAME} is running.`, TASK_FIX)
       : line("supervisor", "fail", `${SUPERVISOR_NAME} is not running.`, TASK_FIX),
     dataCheck(facts.dirs),
+    blackCheck(facts.black),
   ];
 }
 
@@ -125,7 +130,7 @@ export function formatDoctor(
   formatFixes?: (fixes: readonly DoctorFixActionLike[]) => string,
 ): string {
   if (json) {
-    const ok = checks.every((check) => check.status === "ok");
+    const ok = checks.every((check) => check.status !== "fail");
     return JSON.stringify({ ok, checks, ...(fixes ? { fixes } : {}) }, null, 2) + "\n";
   }
   const lines = checks.map(formatLine).join("");
@@ -222,13 +227,26 @@ function dataCheck(dirs: DataDir[]): Check {
   return line("data", "fail", `${listed} is not writable.`, `Make this folder writable: ${paths}.`);
 }
 
+function blackCheck(resolution: BlackResolution | null | undefined): Check {
+  const fix =
+    "Optional: install graft-black, set GRAFT_BLACK_BIN, or set blackBin in host-config.json.";
+  if (resolution) return line("black", "ok", `${resolution.file} (${resolution.source})`, fix);
+  return line("black", "absent", "not installed (optional)", fix);
+}
+
 function formatLine(check: Check): string {
-  const head = `${check.name.padEnd(12)}${check.status.padEnd(6)}${check.detail}\n`;
+  const gap = check.status === "absent" ? " " : "";
+  const head = `${check.name.padEnd(12)}${check.status.padEnd(6)}${gap}${check.detail}\n`;
   if (check.status === "fail") return `${head}            Fix: ${check.fix}\n`;
   return check.note ? `${head}            ${check.note}\n` : head;
 }
 
-function line(name: CheckName, status: "ok" | "fail", detail: string, fix: string): Check {
+function line(
+  name: CheckName,
+  status: "ok" | "fail" | "absent",
+  detail: string,
+  fix: string,
+): Check {
   return { name, status, detail, fix };
 }
 

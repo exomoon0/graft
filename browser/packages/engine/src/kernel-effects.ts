@@ -249,6 +249,13 @@ export const EFFECTS = [
     errors: ["INVALID_TARGET"],
   },
   {
+    name: "tab.park",
+    call: "browser.parkTab(tab?), browser.parkIdleTabs()",
+    does: "parks (discards from memory, keeping the tab) one owned idle background tab; the next interaction revives it in the background; active, pinned, audible, protected or borrowed tabs are refused with a reason",
+    needs: [],
+    errors: ["INVALID_TARGET", "INVALID_INPUT"],
+  },
+  {
     name: "tab.front",
     call: "page.bringToFront({bringToFront?})",
     does: "shows a tab: opens its folded agent group, makes it active and focuses its window (in background mode a normal run's request is held back with heldInBackground: true instead of stealing focus, unless the caller passes {bringToFront: true} for a sign-in or password-manager step; the result names the previous visibilityState when readable)",

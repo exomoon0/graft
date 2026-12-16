@@ -73,6 +73,40 @@ export function drivablePage(value: string): boolean {
   return safePage(value) || graftUiPage(value);
 }
 
+const RESTRICTED_SCHEME =
+  /^(?:chrome|chrome-extension|edge|chrome-search|chrome-untrusted|devtools|view-source|file):/i;
+
+/** A browser-internal, other-extension or local-file page the agent must never drive. */
+export function restrictedPage(value: string): boolean {
+  if (!value || drivablePage(value) || value === "about:blank") return false;
+  if (graftUiPage(value)) return false;
+  if (RESTRICTED_SCHEME.test(value)) return true;
+  try {
+    const parsed = new URL(value);
+    if (RESTRICTED_SCHEME.test(parsed.protocol)) return true;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "chromewebstore.google.com" ||
+      (host === "chrome.google.com" && /^\/webstore(?:\/|$)/i.test(parsed.pathname))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Throws PROTECTED_UI when `value` is a browser-internal, foreign-extension or local page. */
+export function assertNotRestricted(value: string | undefined): void {
+  if (value && !drivablePage(value) && restrictedPage(value)) throw restrictedPageError(value);
+}
+
+export function restrictedPageDetail(value: string): string {
+  return `restricted page (${value.slice(0, 200)}): Chrome's own pages, other extensions' pages and browser-internal surfaces cannot be read or driven by the agent; ask the user to make that change themselves`;
+}
+
+export function restrictedPageError(value: string): BrowserActionError {
+  return new BrowserActionError("PROTECTED_UI", restrictedPageDetail(value));
+}
+
 /**
  * Refuses a URL the agent may not open. Chrome's own pages and other extensions' pages are
  * PROTECTED_UI, so the agent asks the user rather than retrying; anything else is INVALID_TARGET.
@@ -81,10 +115,7 @@ export function assertOpenable(url: string): void {
   // Exactly about:blank may be opened (a blank tab to fill later); every other about: and file:
   // URL stays refused.
   if (url === "about:blank" || drivablePage(url)) return;
-  if (/^(chrome|chrome-extension):/i.test(url))
-    throw new Error(
-      "PROTECTED_UI: Chrome's own pages and other extensions' pages are not open to the agent; open a web page or one of Graft's own pages (home, chat)",
-    );
+  if (restrictedPage(url)) throw new Error(`PROTECTED_UI: ${restrictedPageDetail(url)}`);
   if (/^file:/i.test(url)) throw new Error(FILE_URL_REFUSAL);
   throw new Error("INVALID_TARGET");
 }

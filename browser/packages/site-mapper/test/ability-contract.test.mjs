@@ -739,3 +739,50 @@ test("a refused write drops its in-flight key so the same key can be sent again"
     assert.equal(calls, 2);
   });
 });
+
+test("a non-spending filter or option click refused stays not-applied, never possible_commit", async () => {
+  await withHome(async () => {
+    await saveAbility(
+      ability({
+        name: "filtered",
+        kind: "write",
+        inputs: {},
+        ways: [
+          {
+            kind: "steps",
+            commit: 2,
+            steps: [
+              { kind: "click", target: { role: "button", name: "Filters" }, settings: true },
+              { kind: "click", target: { role: "option", name: "In stock" }, settings: true },
+              { kind: "click", target: { role: "button", name: "Buy" } },
+            ],
+          },
+        ],
+      }),
+      { check: false },
+    );
+    const failure = await runAbility(
+      "example.com",
+      "filtered",
+      {},
+      {
+        key: "filter-key",
+        host: {
+          controls: async () => [
+            { role: "button", name: "Filters" },
+            { role: "option", name: "In stock" },
+            { role: "button", name: "Buy" },
+          ],
+          act: async () => {
+            throw new Error("request timed out");
+          },
+        },
+      },
+    )
+      .then(() => undefined)
+      .catch((error) => error);
+    assert.equal(failure.outcome.write_status, "not_applied");
+    assert.equal(failure.outcome.possible_commit, false);
+    assert.equal(failure.outcome.retry, "same_key");
+  });
+});

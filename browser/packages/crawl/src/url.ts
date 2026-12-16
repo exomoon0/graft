@@ -1,3 +1,4 @@
+import { compileTester, regexBudget, PATTERN_LIMIT } from "@graft/location";
 import type { CrawlOptions } from "./types.js";
 
 // URL normalisation for deduplication, and the rules that decide which URLs a crawl follows.
@@ -26,8 +27,10 @@ export function normalizeUrl(input: string, ignoreQuery: boolean | string[] = fa
   return url.href;
 }
 
-/** `/blog/**` style globs, or `re:` regexes. */
+/** `/blog/**` style globs, or `re:` regexes. Patterns are bounded at 500 characters. */
 export function patternToRegex(pattern: string): RegExp {
+  if (typeof pattern !== "string" || pattern.length > PATTERN_LIMIT)
+    throw new Error(`crawl pattern is over ${PATTERN_LIMIT} characters`);
   if (pattern.startsWith("re:")) return new RegExp(pattern.slice(3), "i");
   let out = "";
   for (let i = 0; i < pattern.length; i++) {
@@ -42,6 +45,42 @@ export function patternToRegex(pattern: string): RegExp {
   return new RegExp(`^${out}$`, "i");
 }
 
+type PatternMatcher = (text: string) => boolean;
+
+/** Bounded pattern matcher: over-long, invalid or slow patterns never match or stall. */
+function compilePatternMatcher(pattern: string): PatternMatcher {
+  if (typeof pattern !== "string" || pattern.length > PATTERN_LIMIT) return () => false;
+  const source = pattern.startsWith("re:") ? pattern.slice(3) : null;
+  if (source !== null) {
+    try {
+      const test = compileTester(source, {
+        flags: "i",
+        label: "crawl pattern",
+        inputLimit: 64 * 1024,
+        budget: regexBudget(250),
+      });
+      let dead = false;
+      return (text) => {
+        if (dead) return false;
+        try {
+          return test(text);
+        } catch {
+          dead = true;
+          return false;
+        }
+      };
+    } catch {
+      return () => false;
+    }
+  }
+  try {
+    const regex = patternToRegex(pattern);
+    return (text) => regex.test(text);
+  } catch {
+    return () => false;
+  }
+}
+
 /** The registrable-ish domain: the last two labels (three for common two-part suffixes). */
 export function baseDomain(hostname: string): string {
   const parts = hostname.split(".");
@@ -53,8 +92,8 @@ export function baseDomain(hostname: string): string {
 }
 
 export class Scope {
-  private readonly includes: RegExp[];
-  private readonly excludes: RegExp[];
+  private readonly includes: PatternMatcher[];
+  private readonly excludes: PatternMatcher[];
   private readonly hosts: Set<string>;
   private readonly prefixes: string[];
 
@@ -65,8 +104,8 @@ export class Scope {
       "include" | "exclude" | "matchFullUrl" | "subdomains" | "external" | "ignoreQuery" | "scope"
     >,
   ) {
-    this.includes = (options.include ?? []).map(patternToRegex);
-    this.excludes = (options.exclude ?? []).map(patternToRegex);
+    this.includes = (options.include ?? []).map(compilePatternMatcher);
+    this.excludes = (options.exclude ?? []).map(compilePatternMatcher);
     this.hosts = new Set(start.map((url) => new URL(url).host));
     // Include patterns, other sites and `scope: "site"` all choose their own reach.
     const wide =
@@ -106,7 +145,7 @@ export class Scope {
     const target = this.options.matchFullUrl ? url.href : url.pathname + url.search;
     const path = this.options.matchFullUrl ? url.href : url.pathname;
     // A pattern written as a whole URL (https://site/docs/**) is matched against the whole URL.
-    const matches = (re: RegExp) => re.test(target) || re.test(path) || re.test(url.href);
+    const matches = (test: PatternMatcher) => test(target) || test(path) || test(url.href);
     if (this.includes.length && !this.includes.some(matches)) return "not included";
     if (this.excludes.some(matches)) return "excluded";
     return undefined;

@@ -29,6 +29,7 @@ import {
 } from "@browserkit/engine/native-executor-lifecycle";
 import { withConnectionTimeout } from "./connection-timeout.js";
 import { installBrowserPopupGuard } from "@browserkit/engine/native-browser-popup";
+import { controlledTabIds, stopTabControl } from "@browserkit/engine/native-browser-stop";
 import {
   BrowserExecutorHeartbeatReplySchema,
   AuthHelloSchema,
@@ -169,24 +170,65 @@ function handleRuntimeMessage(
   sender: chrome.runtime.MessageSender,
   sendResponse: (response?: unknown) => void,
 ): boolean | void {
-  const request = candidate as { kind?: unknown } | null;
-  if (request?.kind !== "graft.popup.status" || sender.id !== chrome.runtime.id) return;
+  const request = candidate as { kind?: unknown; tabId?: unknown } | null;
+  if (sender.id !== chrome.runtime.id) return;
+  if (request?.kind === "graft.popup.stop") {
+    if (
+      typeof request.tabId !== "number" ||
+      !Number.isSafeInteger(request.tabId) ||
+      request.tabId < 0
+    ) {
+      sendResponse({ ok: false, error: "INVALID_TARGET" });
+      return true;
+    }
+    const tabId = request.tabId;
+    void stopTabControl(tabId).then(
+      (result) => sendResponse({ ok: true, ...result }),
+      (error: unknown) =>
+        sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+    );
+    return true;
+  }
+  if (request?.kind !== "graft.popup.status") return;
   void popupStatus().then(sendResponse, () =>
-    sendResponse({ connected: false, tabs: 0, approvalsUrl: null }),
+    sendResponse({ connected: false, tabs: 0, approvalsUrl: null, controlled: [] }),
   );
   return true;
+}
+
+interface ControlledTabInfo {
+  tabId: number;
+  title: string;
+  url: string;
+}
+
+async function controlledTabs(): Promise<ControlledTabInfo[]> {
+  const ids = await controlledTabIds().catch(() => [] as number[]);
+  const rows: ControlledTabInfo[] = [];
+  for (const tabId of ids) {
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (tab?.id === undefined) continue;
+    rows.push({
+      tabId: tab.id,
+      title: (tab.title ?? "").slice(0, 120),
+      url: (tab.url ?? "").slice(0, 200),
+    });
+  }
+  return rows;
 }
 
 async function popupStatus(): Promise<{
   connected: boolean;
   tabs: number;
   approvalsUrl: string | null;
+  controlled: ControlledTabInfo[];
 }> {
   const tabs = (await chrome.tabs.query({}).catch(() => [])).length;
+  const controlled = await controlledTabs();
   const connection = await ensureExecutor().catch(() => undefined);
   if (!connection || connection.socket.readyState !== WebSocket.OPEN)
-    return { connected: false, tabs, approvalsUrl: null };
-  return { connected: true, tabs, approvalsUrl: await askApprovalsUrl(connection) };
+    return { connected: false, tabs, approvalsUrl: null, controlled };
+  return { connected: true, tabs, approvalsUrl: await askApprovalsUrl(connection), controlled };
 }
 
 const approvalsWaiters = new Map<string, (url: string | null) => void>();

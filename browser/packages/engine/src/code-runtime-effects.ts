@@ -23,6 +23,7 @@ import { parsePageCall, preparePageCall, runPageCall } from "./native-browser-pa
 import { vaultFor } from "./native-browser-seal.js";
 import { loadSessionHeaders, sessionHeadersFor } from "./native-browser-session-headers.js";
 import { resetChatTabs, reapChatPopups } from "./native-browser-tab-cleanup.js";
+import { parkIdleCall, parkTabCall } from "./code-tab-park.js";
 import { disableQuietTab, enableQuietTab } from "./native-browser-quiet.js";
 import { networkCall } from "./native-browser-network.js";
 import { takeClosedTabs } from "./native-browser-network-closed.js";
@@ -479,6 +480,14 @@ function browserEffects(host: EffectHost): Effect<Cell>[] {
       name: "tab.close",
       match: named("tabs", "close"),
       run: (cell, value) => closeTabCall(cell.run.chatId, value),
+    },
+    {
+      name: "tab.park",
+      match: named("tabs", "park", "parkIdle"),
+      run: (cell, value) =>
+        value.tabs === "parkIdle"
+          ? parkIdleCall((value.options ?? {}) as object)
+          : parkTabCall(cell.run.chatId, value),
     },
     {
       name: "tab.front",

@@ -1,6 +1,7 @@
 // The browser_code runtime source, in the order a realm evaluates it. Every part is JavaScript
 // kept in a template string; code-realm.ts evaluates the joined list once per realm.
 import { browserCodeApi } from "./code-api.js";
+import { browserParkApi } from "./code-api-park.js";
 import { browserFastApi } from "./code-api-page.js";
 import { browserCapabilityApi, browserDocumentApi } from "./code-api-hooks.js";
 import { browserPlaywrightApi } from "./code-api-playwright.js";
@@ -60,6 +61,7 @@ export function realmRuntimeSource(evaluate: (source: string) => unknown): void 
       browserMediaApi,
       browserTimingApi,
       browserCodeApi,
+      browserParkApi,
       browserSitesApi,
       browserLiveViewApi,
       browserDecideApi,

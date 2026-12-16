@@ -24,6 +24,51 @@ export function dataDirectory(): string {
   return graftDataDirectory();
 }
 
+/** Optional overrides for connecting to a daemon other than the one named in core-connection.json. */
+export interface CoreConnectionOptions {
+  /** Daemon Core WebSocket endpoint (`ws://` or `wss://`). Default: core-connection.json. */
+  endpoint?: string | undefined;
+  /** Daemon token. Default: the token in core-connection.json. */
+  token?: string | undefined;
+}
+
+function textValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+async function readConnectionFile(): Promise<Record<string, unknown> | undefined> {
+  try {
+    return JSON.parse(
+      await readFile(join(dataDirectory(), "core-connection.json"), "utf8"),
+    ) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveConnection(options: CoreConnectionOptions): Promise<{
+  endpoint: string;
+  token: string;
+}> {
+  const file = !options.endpoint || !options.token ? await readConnectionFile() : undefined;
+  if (!file && !options.endpoint) throw new Error(notRunningMessage(await readStartFailure()));
+  const endpoint = options.endpoint ?? textValue(file?.endpoint);
+  const token = options.token ?? textValue(file?.token);
+  if (!endpoint)
+    throw new Error(
+      "Graft connection failed: no daemon URL was given and core-connection.json has none.",
+    );
+  if (!token)
+    throw new Error(
+      "Graft connection failed: no daemon token was given and core-connection.json has none.",
+    );
+  if (!/^wss?:\/\//i.test(endpoint))
+    throw new Error(
+      `Graft connection failed: daemonUrl must be a ws:// or wss:// URL, got ${endpoint}.`,
+    );
+  return { endpoint, token };
+}
+
 /**
  * A daemon that was just updated closes an old client with `UPDATE_REQUIRED:<version>`. Say what
  * the gap is and the exact step to reconnect, instead of leaving the user at a bare close code.
@@ -49,6 +94,8 @@ export class GraftClient {
   /** Requests that fail at once when the daemon's socket drops, instead of waiting out a timer. */
   private readonly failers = new Map<string, (error: Error) => void>();
 
+  private closed = false;
+
   private constructor(private readonly socket: WebSocket) {
     socket.on("message", (raw) => {
       this.pinger?.noteActivity();
@@ -65,14 +112,8 @@ export class GraftClient {
     socket.on("error", () => undefined);
   }
 
-  static async connect(): Promise<GraftClient> {
-    const file = join(dataDirectory(), "core-connection.json");
-    let state: { endpoint: string; token: string };
-    try {
-      state = JSON.parse(await readFile(file, "utf8")) as { endpoint: string; token: string };
-    } catch {
-      throw new Error(notRunningMessage(await readStartFailure()));
-    }
+  static async connect(options: CoreConnectionOptions = {}): Promise<GraftClient> {
+    const state = await resolveConnection(options);
     const socket = new WebSocket(state.endpoint);
     await new Promise<void>((resolve, reject) => {
       // A stale endpoint whose port accepts but never upgrades must not hang the command.
@@ -356,6 +397,8 @@ export class GraftClient {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.pinger?.stop();
     // The CLI is exiting: drop the socket now instead of waiting for a close handshake that can
     // keep the process (and a command substitution's stdout pipe) alive for minutes on macOS.

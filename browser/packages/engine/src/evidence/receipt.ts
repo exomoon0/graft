@@ -116,6 +116,20 @@ export function noteRequestEnd(
   if (removed || input.status !== undefined || input.error) touch(receipt, input.at);
 }
 
+/**
+ * A streaming response (SSE and other long-lived connections) is ignored completely: it leaves
+ * the pending set and the receipt so confirm waits never hang or count it as a write.
+ */
+export function noteRequestStreaming(
+  receipt: OpenReceipt,
+  input: { id: string; at: number },
+): void {
+  if (!receipt.requests.has(input.id)) return;
+  const removed = receipt.pending.delete(requestKey(input.id));
+  receipt.requests.delete(input.id);
+  if (removed) touch(receipt, input.at);
+}
+
 const DOWNLOAD_REISSUE = "download-reissue";
 
 /** The download's name is the evidence, so it does not stay pending after it is known. */

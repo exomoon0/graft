@@ -27,12 +27,13 @@ export function recordReplacement(removed: number, added: number): void {
 
 /** Loads a discarded tab back in the background (never activating it), bounded. */
 export async function reviveDiscardedTab(tabId: number, timeoutMs = 8000): Promise<void> {
-  const tab = await readTab(tabId);
+  const id = followReplacement(tabId);
+  const tab = await readTab(id);
   if (!tab?.discarded) return;
-  await chrome.tabs.reload(tabId);
+  await chrome.tabs.reload(id);
   const until = Date.now() + timeoutMs;
   for (;;) {
-    const current = await readTab(followReplacement(tabId));
+    const current = await readTab(followReplacement(id));
     if (!current || (!current.discarded && current.status === "complete")) return;
     if (Date.now() >= until) return;
     await new Promise((resolve) => setTimeout(resolve, 150));

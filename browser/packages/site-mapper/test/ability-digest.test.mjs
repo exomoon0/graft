@@ -177,3 +177,57 @@ test("testAbility records its result, and a failure shows as untested", async ()
     assert.equal(untestedWays(await readAbility("example.com", "search")).length, 1);
   });
 });
+
+test("a comment or whitespace edit keeps the live-test pass cached; a real code edit reruns it", async () => {
+  await withHome(async () => {
+    let calls = 0;
+    const host = {
+      script: async () => {
+        calls += 1;
+        return { title: "tea" };
+      },
+    };
+    const pageWay = (code) => ({ kind: "script", runtime: "page", code });
+    await saveAbility(ability({ ways: [pageWay("void inputs.q; return { title: 'tea' };")] }), {
+      host,
+    });
+    assert.equal(calls, 1);
+    await saveAbility(
+      ability({
+        ways: [
+          pageWay("/* same behaviour */\nvoid inputs.q; return  { title: 'tea' };   // trailing"),
+        ],
+      }),
+      { host },
+    );
+    assert.equal(calls, 1, "comments and whitespace do not invalidate the cached pass");
+    await saveAbility(ability({ ways: [pageWay("void inputs.q; return { title: 'coffee' };")] }), {
+      host,
+    });
+    assert.equal(calls, 2, "a semantic edit runs the live test again");
+
+    await saveAbility(ability({ ways: [pageWay("void inputs.q; return { title: 'mint' };")] }), {
+      check: false,
+    });
+    const first = await testAbility("example.com", "search", { host });
+    assert.equal(first.ok, true);
+    assert.equal(calls, 3);
+    const cached = await testAbility("example.com", "search", { host });
+    assert.equal(cached.skipped, true);
+    assert.equal(calls, 3, "an unchanged passing live test is not spent again");
+    await saveAbility(
+      ability({ ways: [pageWay("/* note */ void inputs.q; return { title: 'mint' };")] }),
+      { check: false },
+    );
+    assert.equal((await testAbility("example.com", "search", { host })).skipped, true);
+    assert.equal(calls, 3, "comment-only edits still hit the code-digest pass cache");
+    await saveAbility(ability({ ways: [pageWay("void inputs.q; return { title: 'chai' };")] }), {
+      check: false,
+    });
+    const rerun = await testAbility("example.com", "search", { host });
+    assert.equal(rerun.skipped, undefined);
+    assert.equal(calls, 4);
+    await testAbility("example.com", "search", { host, force: true });
+    assert.equal(calls, 5, "force runs a cached pass again");
+  });
+});

@@ -7,7 +7,7 @@ import { mkdir, readdir, readFile, rename } from "node:fs/promises";
 import { withResultAsserts, type AbilityAssert } from "./ability-assert.js";
 import { defaultHost } from "./ability-attempt.js";
 import { checkAbilityInputs } from "./ability-inputs.js";
-import { testedAbility, withTested, type AbilityTested } from "./ability-digest.js";
+import { testedAbility, untestedWays, withTested, type AbilityTested } from "./ability-digest.js";
 import { abilityDirectory, abilitySlug } from "./ability-files.js";
 import { syncSiteOps } from "./site-ops-sync.js";
 import { takeHealReceipt, type HealReceipt } from "./ability-heal.js";
@@ -728,12 +728,16 @@ async function runExtras(
 export async function testAbility(
   site: string,
   name: string,
-  options: { host?: AbilityHost } = {},
+  options: { host?: AbilityHost; force?: boolean } = {},
 ): Promise<AbilityTestReport> {
   const ability = await readAbility(site, name);
   if (!ability) throw new Error(`ABILITY_UNKNOWN: ${siteName(site)} has no ability ${name}`);
   if (ability.kind === "write")
     throw new Error(`ABILITY_TEST_WRITE: ${name} writes; its cases would change the site`);
+  // A passing live test is cached against the way's normalized code digest: comments and
+  // whitespace do not change it, so an unchanged ability spends no live call.
+  if (ability.tests?.length && !options.force && untestedWays(ability).length === 0)
+    return { ok: true, cases: [], constant: false, skipped: true, ways: [] };
   const ways = new Set<string>();
   const report = await testAbilityCases(ability, async (inputs) => {
     const runOptions = {
@@ -753,7 +757,6 @@ export async function testAbility(
   }
   return report;
 }
-
 /** A built-in ability runs the code written for these inputs. */
 export function withBuiltinWay(
   ability: Ability | undefined,
@@ -780,7 +783,6 @@ async function recordAbilityRun(
   };
   await saveAbility(next, { check: false });
 }
-
 function validAbilityName(name: string): string {
   if (!NAME.test(name.trim())) throw new Error(`INVALID_ABILITY_NAME: ${name}`);
   return name.trim();

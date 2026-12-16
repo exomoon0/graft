@@ -124,6 +124,18 @@ export function getGlobal(id: string): StoredEntry | undefined {
   return entries.find((entry) => entry.id === id);
 }
 
+/** A stored entry with known secret header/token values echoed in its bodies redacted. */
+export function redactStoredEntry(entry: StoredEntry): StoredEntry {
+  const secrets = secretHeaderValues(entry.requestHeaders, entry.responseHeaders);
+  return {
+    ...entry,
+    ...(entry.body !== undefined ? { body: redactHarBody(entry.body, false, secrets) ?? "" } : {}),
+    ...(entry.requestBody !== undefined
+      ? { requestBody: redactHarBody(entry.requestBody, false, secrets) ?? "" }
+      : {}),
+  };
+}
+
 export function bodyGlobal(id: string): {
   id: string;
   body?: string;
@@ -140,7 +152,7 @@ export function bodyGlobal(id: string): {
     };
   return {
     id,
-    body: entry.body,
+    body: redactStoredEntry(entry).body ?? "",
     ...(entry.bodyTruncated ? { truncated: true } : {}),
   };
 }
@@ -156,7 +168,16 @@ export function curlGlobal(id: string, secrets = false): string | undefined {
     if (!secrets && SECRET_HEADER.test(name)) continue;
     lines.push(`  -H '${name}: ${String(value).replace(/'/g, "'\\''")}'`);
   }
-  if (entry.requestBody) lines.push(`  --data-raw '${entry.requestBody.replace(/'/g, "'\\''")}'`);
+  if (entry.requestBody) {
+    const body = secrets
+      ? entry.requestBody
+      : (redactHarBody(
+          entry.requestBody,
+          false,
+          secretHeaderValues(entry.requestHeaders, entry.responseHeaders),
+        ) ?? "");
+    lines.push(`  --data-raw '${body.replace(/'/g, "'\\''")}'`);
+  }
   return lines.join(" \\\n");
 }
 

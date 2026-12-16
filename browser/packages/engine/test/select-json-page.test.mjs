@@ -100,3 +100,66 @@ test("bad JSON comes back as a named error, never a throw", () => {
   const answer = run({}, fakeDocument("{not json"), { source: "script#__NEXT_DATA__", select: {} });
   assert.match(answer.error, /PAGE_DATA:/);
 });
+
+test("a list of paths works inside the page too", () => {
+  const run = pageSlice();
+  const answer = run({}, fakeDocument(nextData), {
+    source: "script#__NEXT_DATA__",
+    select: ["props.pageProps.product.name", "props.pageProps.product.price"],
+  });
+  assert.deepEqual(answer.values["props.pageProps.product.name"], ["Kettle"]);
+  assert.deepEqual(answer.values["props.pageProps.product.price"], [45]);
+});
+
+test("auto source slices every embedded JSON script, skipping ones that are not JSON", () => {
+  const docs = {
+    querySelectorAll: (selector) =>
+      selector.includes("__NEXT_DATA__")
+        ? [
+            { textContent: JSON.stringify({ a: { id: 1 } }) },
+            { textContent: "{bad json" },
+            { textContent: JSON.stringify({ a: { id: 2 } }) },
+          ]
+        : [],
+  };
+  const run = pageSlice();
+  const answer = run({}, docs, { source: "auto", select: { ids: "a.id" } });
+  assert.deepEqual(answer.values.ids, [1, 2]);
+});
+
+test("auto source falls back to known window state in the page world", () => {
+  const run = pageSlice();
+  const answer = run(
+    { __INITIAL_STATE__: { cart: { items: [{ sku: "a" }, { sku: "b" }] } } },
+    { querySelectorAll: () => [] },
+    { source: "auto", select: { rows: { path: "cart.items.*", fields: { sku: "sku" } } } },
+  );
+  assert.deepEqual(answer.values.rows, [{ sku: "a" }, { sku: "b" }]);
+});
+
+test("a window source alias and indexed script selection read only what was asked", () => {
+  const run = pageSlice();
+  const fromWindow = run(
+    { __STATE__: { huge: "x".repeat(10000), keep: 7 } },
+    { querySelectorAll: () => [] },
+    { source: { window: "__STATE__" }, select: { keep: "keep" }, maxBytes: 200 },
+  );
+  assert.deepEqual(fromWindow.values.keep, [7]);
+  assert.ok(fromWindow.bytes < 100, `only the selected value crossed (${fromWindow.bytes} bytes)`);
+  const docs = {
+    querySelectorAll: () => [
+      { textContent: '{"name":"first"}' },
+      { textContent: '{"name":"second"}' },
+    ],
+  };
+  const indexed = run({}, docs, {
+    source: { selector: 'script[type="application/ld+json"]', index: 1 },
+    select: { name: "name" },
+  });
+  assert.deepEqual(indexed.values.name, ["second"]);
+  const all = run({}, docs, {
+    source: { selector: 'script[type="application/ld+json"]', all: true },
+    select: { name: "name" },
+  });
+  assert.deepEqual(all.values.name, ["first", "second"]);
+});

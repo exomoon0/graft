@@ -69,6 +69,23 @@ Install Graft first (below), then add its MCP server with one line:
 
 Or tell your agent: _"Set up Graft by following `docs/agent-setup.md`."_
 
+### Use as a library
+
+The same package is a typed Node/TypeScript library that talks straight to the running daemon, with no subprocess:
+
+```sh
+npm install @exomoon/graft
+```
+
+```js
+import { connect } from "@exomoon/graft";
+
+const graft = await connect({ browser: "eval" }); // omit browser for the only connected profile
+const urls = await graft.eval("return (await browser.tabs()).map((tab) => tab.url)");
+const items = await graft.call("shop.example", "searchProducts", { q: "lamp" });
+graft.close();
+```
+
 Failed browser calls say whether a change may have reached the site (`writeStatus`) and what to do next (`retryRule`). Step results list the writes a step sent (`stateChangingRequests`), and `enteringCommit(name)` stops a retry from sending the same order twice.
 
 ## Install

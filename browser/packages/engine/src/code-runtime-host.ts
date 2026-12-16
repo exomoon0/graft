@@ -165,6 +165,31 @@ export function cancelCellForTab(tabId: number): boolean {
   return cancelForTab(cells.values(), jobs.values(), tabId, interruptCell, cancelJobs);
 }
 
+/** Tabs live cells or running jobs are acting on (for the toolbar Stop list). */
+export function activeCellTabIds(): number[] {
+  const ids = new Set<number>();
+  for (const cell of cells.values()) {
+    if (cell.done) continue;
+    for (const target of cell.run.targets) ids.add(target.tabId);
+    for (const target of cell.opened.values()) ids.add(target.tabId);
+    for (const step of cell.steps) {
+      const target = (step.action as { target?: { tabId?: unknown } } | undefined)?.target;
+      if (typeof target?.tabId === "number") ids.add(target.tabId);
+    }
+  }
+  for (const job of jobs.values()) {
+    if (job.status !== "running") continue;
+    for (const target of job.run.targets) ids.add(target.tabId);
+    for (const target of job.opened.values()) ids.add(target.tabId);
+  }
+  return [...ids];
+}
+
+/** Drop a started hand-off by tab (toolbar Stop) so its wait returns cancelled. */
+export function dropStartedHandoff(tabId: number): void {
+  startedHandoffs.delete(tabId);
+}
+
 /** A dropped link reconnected: running cells and jobs answer on the new socket. */
 export function rebindBrowserCodeSocket(socket: WebSocket): void {
   bindRealmSocket(socket);

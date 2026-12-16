@@ -5,6 +5,7 @@ import { readdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { listAbilities, type Ability, type AbilityHost } from "./abilities.js";
 import { unusedInputs, testAbilityCases } from "./ability-contract.js";
+import { untestedWays } from "./ability-digest.js";
 import { siteDir } from "./registry.js";
 import { readSavedCaptures, testSavedCaptures } from "./ability-saved-test.js";
 
@@ -86,6 +87,10 @@ async function dryCheck(ability: Ability): Promise<AbilityTestRow> {
 }
 
 async function liveCheck(ability: Ability, host: AbilityHost): Promise<AbilityTestRow> {
+  // A passing live test is cached against the way's normalized code digest, so comments and
+  // whitespace do not spend another live call while a semantic edit does.
+  if (ability.tests?.length && untestedWays(ability).length === 0)
+    return { site: ability.site, name: ability.name, ok: true, skipped: true };
   const report = await testAbilityCases(ability, async (inputs) => {
     const { runAbility } = await import("./abilities.js");
     return (await runAbility(ability.site, ability.name, inputs, { host })).result;

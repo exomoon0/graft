@@ -8,6 +8,11 @@
   <body>
     <main>
       <p id="status" role="status">Checking…</p>
+      <section id="controlled" hidden aria-labelledby="controlled-title">
+        <h2 id="controlled-title">Under agent control</h2>
+        <ul id="controlled-list"></ul>
+      </section>
+      <p id="notice" role="status" hidden></p>
       <button id="approvals" type="button" disabled>Open /approvals</button>
     </main>
     <script src="popup.js"></script>

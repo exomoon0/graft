@@ -49,7 +49,8 @@ internal static class HostConfigurationProbe
             var pointed = new JavaScriptSerializer().Serialize(new Dictionary<string, object> {
                 { "extensionId", new string('a', 32) }, { "nodeExecutable", executable },
                 { "daemonEntrypoint", build }, { "dataDirectory", data },
-                { "current", "0.1.0-abc1234" }, { "previous", "0.1.0-def5678" }
+                { "current", "0.1.0-abc1234" }, { "previous", "0.1.0-def5678" },
+                { "blackBin", "/opt/graft-black/dist/cli.js" }
             });
             File.WriteAllText(path, pointed);
             var rolled = HostConfiguration.Load(path);
@@ -57,6 +58,8 @@ internal static class HostConfigurationProbe
                 throw new Exception("Build directory was not resolved to main.js");
             if (rolled.Current != "0.1.0-abc1234" || rolled.Previous != "0.1.0-def5678")
                 throw new Exception("Release fields were dropped");
+            if (rolled.BlackBin != "/opt/graft-black/dist/cli.js")
+                throw new Exception("Optional blackBin field was dropped");
             File.Delete(nested);
             try { HostConfiguration.Load(path); throw new Exception("Build directory without main.js accepted"); }
             catch (FileNotFoundException) { }

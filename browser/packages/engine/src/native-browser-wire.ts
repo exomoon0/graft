@@ -67,6 +67,7 @@ export function isSignInUrl(url: string): boolean {
 }
 
 export function globToRegExp(glob: string): RegExp {
+  if (typeof glob !== "string" || glob.length > 500) return /$^/;
   const body = glob
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replace(/\*/g, ".*")
@@ -106,6 +107,7 @@ const validHeader = (edit: unknown): edit is HeaderEdit =>
 /** Keeps the well-formed, safe parts of a rule; undefined when nothing usable is left. */
 export function sanitizeWireRule(raw: unknown): WireRule | undefined {
   if (!isRecord(raw) || typeof raw.match !== "string" || !raw.match.trim()) return undefined;
+  if (raw.match.trim().length > 500) return undefined;
   const base = {
     match: raw.match.trim(),
     ...(typeof raw.method === "string" ? { method: raw.method.toUpperCase() } : {}),

@@ -9,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   BLACK_NOT_FOUND_EXIT,
+  blackChildEnvironment,
   blackNotFoundMessage,
   blackSearchPaths,
   resolveGraftBlack,
@@ -20,6 +21,10 @@ const realSibling = resolve(cliDir, "..", "..", "..", "..", "graft-black", "dist
 
 const FAKE = `#!/usr/bin/env node
 const args = process.argv.slice(2);
+if (args[0] === "__env__") {
+  process.stdout.write(JSON.stringify({GRAFT_BIN: process.env.GRAFT_BIN, GRAFT_DATA_DIR: process.env.GRAFT_DATA_DIR}) + "\\n");
+  process.exit(0);
+}
 if (args[0] === "__signal__") process.kill(process.pid, "SIGTERM");
 if (args[0] === "--wait-signal") {
   process.on("SIGTERM", () => { process.stdout.write("child-got-SIGTERM\\n", () => process.exit(42)); });
@@ -109,12 +114,132 @@ test("resolution: sibling checkout beats PATH, and searched paths stay in order"
   await mkdir(binDir);
   await writeFile(join(binDir, "graft-black"), FAKE, { mode: 0o755 });
   const sep = process.platform === "win32" ? ";" : ":";
-  const env = { PATH: [binDir, join(home, "empty")].join(sep) };
+  const env = {
+    PATH: [binDir, join(home, "empty")].join(sep),
+    GRAFT_HOST_CONFIG: join(home, "no-host-config.json"),
+    HOME: home,
+    XDG_DATA_HOME: join(home, "xdg"),
+  };
   assert.deepEqual(resolveGraftBlack({ env, cliDir: dist }), {
     file: sibling,
     viaNode: true,
     source: "sibling",
     searched: [sibling],
+  });
+});
+
+test("resolution: host-config blackBin wins over sibling, XDG and PATH", async (t) => {
+  const home = await temp(t);
+  const dist = join(home, "graft", "apps", "cli", "dist");
+  const configured = await writeFake(home, "custom-black-cli.js");
+  const hostConfig = join(home, "host-config.json");
+  await writeFile(hostConfig, JSON.stringify({ blackBin: configured }));
+  const sibling = join(home, "graft-black", "dist", "cli.js");
+  await mkdir(dirname(sibling), { recursive: true });
+  await writeFile(sibling, FAKE);
+  const xdg = join(home, "xdg", "graft-black", "dist", "cli.js");
+  await mkdir(dirname(xdg), { recursive: true });
+  await writeFile(xdg, FAKE);
+  const binDir = join(home, "bin");
+  await mkdir(binDir);
+  await writeFile(join(binDir, "graft-black"), FAKE, { mode: 0o755 });
+  const sep = process.platform === "win32" ? ";" : ":";
+  const env = {
+    GRAFT_HOST_CONFIG: hostConfig,
+    HOME: home,
+    XDG_DATA_HOME: join(home, "xdg"),
+    PATH: [binDir].join(sep),
+  };
+  assert.deepEqual(resolveGraftBlack({ env, cliDir: dist }), {
+    file: configured,
+    viaNode: true,
+    source: "config",
+    searched: [configured],
+  });
+  const search = blackSearchPaths({ env, cliDir: dist });
+  assert.deepEqual(search.slice(0, 4), [configured, sibling, xdg, join(binDir, "graft-black")]);
+});
+
+test("resolution: standard XDG install path is used when XDG_DATA_HOME is set and when unset", async (t) => {
+  const home = await temp(t);
+  const dist = join(home, "graft", "apps", "cli", "dist");
+  const xdgHome = join(home, "xdg");
+  const xdgCli = join(xdgHome, "graft-black", "dist", "cli.js");
+  await mkdir(dirname(xdgCli), { recursive: true });
+  await writeFile(xdgCli, FAKE);
+  const env = {
+    GRAFT_HOST_CONFIG: join(home, "missing-host-config.json"),
+    HOME: home,
+    XDG_DATA_HOME: xdgHome,
+    PATH: "",
+  };
+  assert.deepEqual(resolveGraftBlack({ env, cliDir: dist }), {
+    file: xdgCli,
+    viaNode: true,
+    source: "xdg",
+    searched: [join(home, "graft-black", "dist", "cli.js"), xdgCli],
+  });
+
+  const fallbackHome = join(home, "fallback-home");
+  const fallbackCli = join(fallbackHome, ".local", "share", "graft-black", "dist", "cli.js");
+  await mkdir(dirname(fallbackCli), { recursive: true });
+  await writeFile(fallbackCli, FAKE);
+  const fallbackEnv = {
+    GRAFT_HOST_CONFIG: join(fallbackHome, "missing-host-config.json"),
+    HOME: fallbackHome,
+    PATH: "",
+  };
+  const found = resolveGraftBlack({ env: fallbackEnv, cliDir: dist });
+  assert.equal(found?.source, "xdg");
+  assert.equal(found?.file, fallbackCli);
+});
+
+test("resolution: a missing host-config blackBin is listed but falls through to later tiers", async (t) => {
+  const home = await temp(t);
+  const dist = join(home, "graft", "apps", "cli", "dist");
+  const missing = join(home, "missing-black", "cli.js");
+  const hostConfig = join(home, "host-config.json");
+  await writeFile(hostConfig, JSON.stringify({ blackBin: missing }));
+  const env = {
+    GRAFT_HOST_CONFIG: hostConfig,
+    HOME: home,
+    XDG_DATA_HOME: join(home, "xdg"),
+    PATH: "",
+  };
+  const found = resolveGraftBlack({ env, cliDir: dist });
+  assert.equal(found, undefined);
+  const searched = blackSearchPaths({ env, cliDir: dist });
+  assert.equal(searched[0], missing);
+  assert.ok(searched.includes(join(home, "graft-black", "dist", "cli.js")));
+  assert.ok(searched.includes(join(home, "xdg", "graft-black", "dist", "cli.js")));
+  const message = blackNotFoundMessage({ env, cliDir: dist });
+  assert.ok(
+    message.indexOf(missing) < message.indexOf(join(home, "graft-black", "dist", "cli.js")),
+  );
+  assert.match(message, /host-config\.json/);
+  assert.match(message, /XDG_DATA_HOME/);
+});
+
+test("runBlack environment adds GRAFT_BIN and GRAFT_DATA_DIR only when unset", async (t) => {
+  const home = await temp(t);
+  const fake = await writeFake(home);
+  const env = { GRAFT_BLACK_BIN: fake, HOME: home };
+  const filled = blackChildEnvironment({ env, cliEntry: cli });
+  assert.equal(filled.GRAFT_BIN, cli);
+  assert.equal(filled.GRAFT_DATA_DIR, join(home, ".local", "share", "graft", "data"));
+  const kept = blackChildEnvironment({
+    env: { ...env, GRAFT_BIN: "/custom/graft", GRAFT_DATA_DIR: "/custom/data" },
+    cliEntry: cli,
+  });
+  assert.equal(kept.GRAFT_BIN, "/custom/graft");
+  assert.equal(kept.GRAFT_DATA_DIR, "/custom/data");
+  const run = await graft(["black", "__env__"], {
+    env: { GRAFT_BLACK_BIN: fake, GRAFT_DATA_DIR: join(home, "custom-data") },
+  });
+  assert.equal(run.code, 0);
+  assert.deepEqual(JSON.parse(run.stdout), {
+    GRAFT_BIN: cli,
+    GRAFT_DATA_DIR: join(home, "custom-data"),
   });
 });
 
@@ -131,12 +256,20 @@ test("resolution: PATH executable is found, and not-found lists sibling then PAT
     process.platform === "win32" ? ["graft-black.exe", "graft-black.cmd"] : ["graft-black"];
   const pathFile = join(binDir, names[0]);
   await writeFile(pathFile, FAKE, { mode: 0o755 });
-  const env = { PATH: [binDir, emptyDir].join(sep) };
+  const env = {
+    PATH: [binDir, emptyDir].join(sep),
+    GRAFT_HOST_CONFIG: join(home, "no-host-config.json"),
+    HOME: home,
+    XDG_DATA_HOME: join(home, "xdg"),
+  };
   const found = resolveGraftBlack({ env, cliDir: dist });
   assert.equal(found?.source, "path");
   assert.equal(found?.file, pathFile);
   assert.equal(found?.viaNode, false);
-  assert.deepEqual(found?.searched.slice(0, 2), [sibling, pathFile]);
+  assert.deepEqual(found?.searched.slice(0, 2), [
+    sibling,
+    join(home, "xdg", "graft-black", "dist", "cli.js"),
+  ]);
 
   await rm(binDir, { recursive: true, force: true });
   assert.equal(resolveGraftBlack({ env, cliDir: dist }), undefined);
@@ -248,6 +381,10 @@ test(
     assert.equal(help.code, 0);
     assert.match(help.stdout, /GRAFT_BLACK_BIN/);
     assert.match(help.stdout, /sibling checkout/);
+    assert.match(help.stdout, /host-config\.json/);
+    assert.match(help.stdout, /blackBin/);
+    assert.match(help.stdout, /XDG_DATA_HOME/);
+    assert.match(help.stdout, /\.local\/share\/graft-black/);
     assert.match(help.stdout, /128 \+/);
   },
 );

@@ -193,6 +193,19 @@ export async function fillNode(
       throw new InputNotAppliedError(
         "The control did not accept the value (its previous value was restored): nothing was applied. Inspect the field before retrying.",
       );
+    if (native.startsWith("OPTION_UNCLEAR:")) {
+      let candidates: string[] = [];
+      try {
+        candidates = JSON.parse(native.slice("OPTION_UNCLEAR:".length)) as string[];
+      } catch {
+        candidates = [];
+      }
+      throw new BrowserActionError(
+        "TARGET_NOT_FOUND",
+        `OPTION_UNCLEAR: option_unclear: ${JSON.stringify(value)} has candidates (${candidates.join(" | ")}); ` +
+          "refusing to guess on a write. Pass the exact option label or value.",
+      );
+    }
     if (native !== "text") throw new Error(native);
     const typed = await fillTextNode(debuggee, id, value, {
       pace: options.pace === true,
@@ -205,15 +218,55 @@ export async function fillNode(
 function setNativeValue(this: HTMLInputElement | HTMLSelectElement, value: string): string {
   if (this instanceof HTMLSelectElement) {
     const options = [...this.options].filter((option) => !option.disabled);
-    const normalize = (text: string) => text.trim().toLowerCase();
-    let matches = options.filter(
-      (option) =>
-        normalize(option.value) === normalize(value) || normalize(option.text) === normalize(value),
+    const normalize = (text: string) =>
+      String(text ?? "")
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/['`]/g, "")
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .trim()
+        .replace(/\s+/g, " ");
+    const fold = (text: string) =>
+      String(text ?? "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\u00df/g, "ss")
+        .replace(/[\u00e6\u00c6]/g, "ae")
+        .replace(/[\u0153\u0152]/g, "oe")
+        .replace(/[\u00f8\u00d8]/g, "o")
+        .replace(/[\u0142\u0141]/g, "l");
+    const stem = (text: string) =>
+      fold(text)
+        .split(" ")
+        .map((word) => {
+          if (word.length > 4 && word.endsWith("ies")) return word.slice(0, -3) + "y";
+          if (word.length > 5 && word.endsWith("ing")) return word.slice(0, -3);
+          if (word.length > 4 && word.endsWith("ed")) return word.slice(0, -2);
+          if (word.length > 4 && /(?:ches|shes|sses|xes|zes)$/.test(word)) return word.slice(0, -2);
+          if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss"))
+            return word.slice(0, -1);
+          return word;
+        })
+        .join(" ");
+    const labels = (list: HTMLOptionElement[]) =>
+      list.slice(0, 20).map((option) => option.label || option.text || option.value);
+    const want = normalize(value);
+    const strict = options.filter(
+      (option) => normalize(option.value) === want || normalize(option.text) === want,
     );
-    if (!matches.length)
-      matches = options.filter((option) => normalize(option.text).startsWith(normalize(value)));
-    if (matches.length !== 1) return matches.length ? "AMBIGUOUS_TARGET" : "TARGET_NOT_FOUND";
-    const match = matches[0];
+    if (strict.length !== 1) {
+      if (strict.length > 1) return "OPTION_UNCLEAR:" + JSON.stringify(labels(strict));
+      const loose = options.filter(
+        (option) =>
+          fold(option.text) === fold(value) ||
+          stem(option.text) === stem(value) ||
+          normalize(option.text).startsWith(want) ||
+          fold(option.text).startsWith(fold(value)),
+      );
+      if (loose.length) return "OPTION_UNCLEAR:" + JSON.stringify(labels(loose));
+      return "TARGET_NOT_FOUND";
+    }
+    const match = strict[0];
     if (!match) return "TARGET_NOT_FOUND";
     this.value = match.value;
   } else if (

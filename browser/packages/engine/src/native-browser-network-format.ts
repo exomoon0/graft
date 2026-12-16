@@ -100,6 +100,11 @@ const JWT = /\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,}\b/g;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const PHONE = /(?<![\w/.-])\+?\d[\d\s().-]{8,}\d(?![\w/.-])/g;
 const CARD = /\b(?:\d[ -]?){13,19}\b/g;
+// Secret key=value / "key": "value" pairs in text bodies that were not parsed as JSON or a form
+// (a malformed JSON string, a text/plain log, a multipart part title). Kept linear: a key name
+// is a fixed alternation and the value stops at the first delimiter.
+const SECRET_TEXT_PAIR =
+  /\b((?:"|')?(?:password|passwd|pwd|pass|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|authorization|cookie|set-cookie|auth|session(?:[_-]?id)?|sid|ssn|card[_-]?number|cc[_-]?number|cvv|cvc|otp|pin|private[_-]?key|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|authenticity[_-]?token|signature|sig)(?:"|')?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&;,"'}]+)/gi;
 
 /** Text patterns no HAR viewer needs: tokens, addresses, card and phone numbers. */
 const TEXT_CAP = 262_144;
@@ -257,6 +262,16 @@ function applySecret(text: string, value: string): string {
   return text.replace(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, "g"), "<redacted>");
 }
 
+/** Key/value secrets in unparsed text or malformed JSON bodies. */
+export function redactSecretPairs(text: string): string {
+  return text.replace(SECRET_TEXT_PAIR, (_match, head: string) => `${head}<redacted>`);
+}
+
+/** Every body text secret surface: token shapes, key=value pairs and echoed header secrets. */
+export function redactUnparsedText(text: string, secrets: readonly string[] = []): string {
+  return redactSecretValues(redactSecretPairs(redactHarText(text)), secrets);
+}
+
 export function redactHarBody(
   body: string | undefined,
   raw: boolean,
@@ -294,12 +309,22 @@ function decodeSecretLayers(body: string): string {
 }
 
 function redactString(value: string, secrets: readonly string[]): string {
-  const direct = redactSecretValues(redactHarText(value), secrets);
+  const direct = redactUnparsedText(value, secrets);
   const decoded = decodeSecretLayers(value);
   if (decoded === value) return direct;
-  const plain = redactHarText(decoded);
-  const cleaned = redactSecretValues(plain, secrets);
-  return cleaned === plain ? direct : cleaned;
+  const cleaned = redactUnparsedText(decoded, secrets);
+  return cleaned === decoded ? direct : cleaned;
+}
+
+/** A recorded body with every known secret header/token value echoed in it redacted. */
+export function redactEntryBody(
+  entry: Pick<NetworkEntry, "requestHeaders" | "responseHeaders">,
+  body: string,
+  raw = false,
+): string {
+  return (
+    redactHarBody(body, raw, secretHeaderValues(entry.requestHeaders, entry.responseHeaders)) ?? ""
+  );
 }
 
 export function redactHarQuery(url: string, raw = false): HarHeader[] {

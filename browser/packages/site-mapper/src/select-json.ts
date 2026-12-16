@@ -3,7 +3,8 @@
 // never crosses the bridge into the daemon or the model's context.
 //
 // `selectJson(input, select, options?)` takes a value already in memory, or the text of one, and
-// returns `{values, bytes, truncated, missing}`:
+// returns `{values, bytes, truncated, missing}`: `select` is a map of output name to path, a
+// single path, or a list of paths (each output keyed by its path text):
 //
 // - A path is a string of dot and bracket keys (`"props.items[0].title"`, `"a.*.id"`) or a list of
 //   keys. `*` matches every item of an array or every value of an object. An array's items are
@@ -31,11 +32,17 @@ export interface JsonSelection {
 
 export type JsonSelect = Readonly<Record<string, JsonPath | JsonSelection>>;
 
+/** A selection map, a single path, or a list of paths (each keyed by its own path text). */
+export type JsonSelectInput =
+  JsonSelect | JsonPath | readonly (string | JsonSelection | readonly (string | number)[])[];
+
 export interface SelectJsonOptions {
   /** The most JSON text to return (default 200,000 characters). */
   maxBytes?: number;
   /** Percent-decode string input before parsing it. */
   decode?: "uri";
+  /** Skip inputs that are not JSON instead of throwing (used when scanning several scripts). */
+  skipInvalid?: boolean;
 }
 
 export interface SelectJsonResult {
@@ -151,26 +158,80 @@ export function jsonRecord(
   return out;
 }
 
+/** The output key a path or selection gets in list form. */
+export function jsonPathKey(path: JsonPath | JsonSelection): string {
+  const raw =
+    typeof path === "object" && !Array.isArray(path) ? (path as JsonSelection).path : path;
+  return Array.isArray(raw) ? raw.map((part) => String(part)).join(".") : String(raw);
+}
+
+/** A path list is one path's segments unless its items look like paths or selections. */
+function selectionMap(select: JsonSelectInput): JsonSelect {
+  if (typeof select === "string") return { value: select };
+  if (!Array.isArray(select)) return select as JsonSelect;
+  const list = select as readonly (string | JsonSelection | readonly (string | number)[])[];
+  const listMode = list.some(
+    (item) =>
+      (typeof item === "object" && item !== null && !Array.isArray(item)) ||
+      (Array.isArray(item) && item.length > 0 && item.every((part) => typeof part === "number")) ||
+      (typeof item === "string" && /[.[\]*]/.test(item)),
+  );
+  if (!listMode) return { value: list as JsonPath };
+  const out: Record<string, JsonPath | JsonSelection> = {};
+  for (const item of list) {
+    if (typeof item === "string") out[item] = item;
+    else if (Array.isArray(item)) out[jsonPathKey(item as JsonPath)] = item as JsonPath;
+    else {
+      const selection = item as JsonSelection & { name?: string };
+      out[selection.name ?? jsonPathKey(selection)] = selection;
+    }
+  }
+  return out;
+}
+
 /**
  * Slices `input` (a value, or JSON text) to the named paths. Throws on unusable paths, a bad
  * limit, or text that is not JSON; never on the data's shape.
  */
 export function selectJson(
   input: unknown,
-  select: JsonSelect,
+  select: JsonSelectInput,
   options: SelectJsonOptions = {},
 ): SelectJsonResult {
+  const map = selectionMap(select);
   const maxBytes = Math.max(64, options.maxBytes ?? 200_000);
   const encoder = new TextEncoder();
   const bytes = (value: unknown): number => encoder.encode(JSON.stringify(value)).length;
-  const decoded =
-    typeof input === "string" && options.decode === "uri" ? decodeURIComponent(input) : input;
-  const data: unknown = typeof decoded === "string" ? JSON.parse(decoded) : decoded;
+  let data: unknown;
+  try {
+    const decoded =
+      typeof input === "string" && options.decode === "uri" ? decodeURIComponent(input) : input;
+    data = typeof decoded === "string" ? JSON.parse(decoded) : decoded;
+  } catch (error) {
+    if (options.skipInvalid)
+      return finish(emptyValues(map), maxBytes, bytes, false, Object.keys(map));
+    throw error;
+  }
+  return sliceData(data, map, maxBytes, bytes);
+}
+
+function emptyValues(map: JsonSelect): Record<string, unknown[]> {
+  const values: Record<string, unknown[]> = {};
+  for (const name of Object.keys(map)) values[name] = [];
+  return values;
+}
+
+function sliceData(
+  data: unknown,
+  map: JsonSelect,
+  maxBytes: number,
+  bytes: (value: unknown) => number,
+): SelectJsonResult {
   const values: Record<string, unknown[]> = {};
   const missing: string[] = [];
   const state = { truncated: false, budget: maxBytes };
-  for (const name of Object.keys(select)) {
-    const spec = normalise(select[name] as JsonPath | JsonSelection);
+  for (const name of Object.keys(map)) {
+    const spec = normalise(map[name] as JsonPath | JsonSelection);
     const limit = Math.max(1, Math.min(500, Math.trunc(spec.limit ?? 500)));
     const matches = jsonMatch(data, jsonSegments(spec.path), limit + 1);
     if (matches.length > limit) state.truncated = true;
@@ -178,6 +239,42 @@ export function selectJson(
     values[name] = take(matches.slice(0, limit), spec, bytes, state);
   }
   return finish(values, maxBytes, bytes, state.truncated, missing);
+}
+
+/**
+ * Slices several sources with one selection and merges their matches in source order. Used for
+ * pages that spread JSON-LD or state over several script elements or window globals. A source
+ * that is not JSON is skipped when `skipInvalid` is set; a source that matches no path stays in
+ * `missing` only when every source missed it.
+ */
+export function selectJsonAll(
+  inputs: readonly unknown[],
+  select: JsonSelectInput,
+  options: SelectJsonOptions = {},
+): SelectJsonResult {
+  const map = selectionMap(select);
+  const maxBytes = Math.max(64, options.maxBytes ?? 200_000);
+  const encoder = new TextEncoder();
+  const bytes = (value: unknown): number => encoder.encode(JSON.stringify(value)).length;
+  const values = emptyValues(map);
+  const missing = new Set(Object.keys(map));
+  let truncated = false;
+  for (const input of inputs) {
+    let result: SelectJsonResult;
+    try {
+      result = selectJson(input, map, { ...options, skipInvalid: options.skipInvalid === true });
+    } catch (error) {
+      if (options.skipInvalid) continue;
+      throw error;
+    }
+    for (const name of Object.keys(map)) {
+      const found = result.values[name] ?? [];
+      values[name] = (values[name] ?? []).concat(found);
+      if (found.length) missing.delete(name);
+    }
+    truncated = truncated || result.truncated;
+  }
+  return finish(values, maxBytes, bytes, truncated, [...missing]);
 }
 
 function take(
@@ -236,10 +333,15 @@ export function selectJsonSource(): string {
     jsonMatch,
     jsonChildren,
     jsonRecord,
+    jsonPathKey,
+    selectionMap,
     normalise,
     take,
     finish,
+    emptyValues,
+    sliceData,
     selectJson,
+    selectJsonAll,
   ]
     .map((fn) => fn.toString())
     .join("\n");

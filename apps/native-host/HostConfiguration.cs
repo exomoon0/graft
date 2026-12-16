@@ -16,6 +16,8 @@ internal sealed class HostConfiguration
     public string Current;
     public string Previous;
     public string Channel;
+    // Optional graft-black path; read by the CLI resolver, not used by the native host.
+    public string BlackBin;
 
     public string ExtensionOrigin { get { return "chrome-extension://" + ExtensionId; } }
 
@@ -71,7 +73,8 @@ internal sealed class HostConfiguration
             DataDirectory = ReadString(values, "dataDirectory"),
             Current = ReadOptional(values, "current"),
             Previous = ReadOptional(values, "previous"),
-            Channel = ReadOptional(values, "channel")
+            Channel = ReadOptional(values, "channel"),
+            BlackBin = ReadOptional(values, "blackBin")
         };
         result.Validate();
         return result;
@@ -132,7 +135,8 @@ internal sealed class HostConfiguration
     private static bool KnownKey(string key)
     {
         return key == "extensionId" || key == "nodeExecutable" || key == "daemonEntrypoint" ||
-            key == "dataDirectory" || key == "current" || key == "previous" || key == "channel";
+            key == "dataDirectory" || key == "current" || key == "previous" || key == "channel" ||
+            key == "blackBin";
     }
 
     private static string ReadOptional(IDictionary<string, object> values, string key)

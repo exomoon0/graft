@@ -95,6 +95,7 @@ test("a build directory launches main.js and release fields survive", async () =
         current: "0.1.0-abc1234",
         previous: "0.1.0-def5678",
         channel: "stable",
+        blackBin: "/opt/graft-black/dist/cli.js",
       }),
     );
     const loaded = await loadConfig(sandbox.config, options(sandbox));
@@ -102,6 +103,7 @@ test("a build directory launches main.js and release fields survive", async () =
     assert.equal(loaded.current, "0.1.0-abc1234");
     assert.equal(loaded.previous, "0.1.0-def5678");
     assert.equal(loaded.channel, "stable");
+    assert.equal(loaded.blackBin, "/opt/graft-black/dist/cli.js");
   } finally {
     await cleanup(sandbox);
   }
