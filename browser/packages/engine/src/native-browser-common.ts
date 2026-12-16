@@ -94,6 +94,11 @@ export function restrictedPage(value: string): boolean {
   }
 }
 
+/** Throws PROTECTED_UI when `value` is a browser-internal, foreign-extension or local page. */
+export function assertNotRestricted(value: string | undefined): void {
+  if (value && !drivablePage(value) && restrictedPage(value)) throw restrictedPageError(value);
+}
+
 export function restrictedPageDetail(value: string): string {
   return `restricted page (${value.slice(0, 200)}): Chrome's own pages, other extensions' pages and browser-internal surfaces cannot be read or driven by the agent; ask the user to make that change themselves`;
 }

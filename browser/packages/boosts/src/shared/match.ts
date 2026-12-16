@@ -11,19 +11,23 @@ const escape = (text: string): string => text.replace(/[.+?^${}()|[\]\\/]/g, "\\
 const TLDS =
   "(?:com|net|org|io|co|de|uk|co\\.uk|fr|in|co\\.in|jp|ru|br|it|es|nl|ca|au|info|app|dev)";
 
+function slashGlobToRegex(glob: string): RegExp | undefined {
+  if (!(glob.length > 2 && glob.startsWith("/") && glob.lastIndexOf("/") > 0)) return undefined;
+  const end = glob.lastIndexOf("/");
+  const source = glob.slice(1, end);
+  if (source.length > PATTERN_LIMIT || RISKY_PATTERN.test(source)) return /$^/;
+  try {
+    return new RegExp(source, glob.slice(end + 1).replace(/[^imsu]/g, ""));
+  } catch {
+    return /$^/;
+  }
+}
+
 /** A glob as in @include: * is anything, and ".tld" is any common top-level domain. */
 export function globToRegex(glob: string): RegExp {
   if (typeof glob !== "string" || glob.length > PATTERN_LIMIT) return /$^/;
-  if (glob.length > 2 && glob.startsWith("/") && glob.lastIndexOf("/") > 0) {
-    const end = glob.lastIndexOf("/");
-    const source = glob.slice(1, end);
-    if (source.length > PATTERN_LIMIT || RISKY_PATTERN.test(source)) return /$^/;
-    try {
-      return new RegExp(source, glob.slice(end + 1).replace(/[^imsu]/g, ""));
-    } catch {
-      return /$^/;
-    }
-  }
+  const slash = slashGlobToRegex(glob);
+  if (slash) return slash;
   let source = "";
   for (let i = 0; i < glob.length; i++) {
     const char = glob[i] as string;

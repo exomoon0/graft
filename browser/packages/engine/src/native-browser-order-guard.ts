@@ -91,3 +91,9 @@ export function sameOrderTotal(left: unknown, right: unknown): boolean {
     { total: right as string | number },
   );
 }
+
+/** Runs the approved-order recheck, then the write-step network hook when it passes. */
+export async function guardWriteStep(tabId: number, beforeStep: () => void): Promise<void> {
+  await recheckApprovedOrder(tabId);
+  beforeStep();
+}

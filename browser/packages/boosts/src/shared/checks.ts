@@ -43,6 +43,18 @@ function globProblem(value: string): string | undefined {
     : `"${scheme}" is not a scheme (use http, https or *)`;
 }
 
+function regexRuleProblem(value: string): string | undefined {
+  if (value.length > 500) return "it is over 500 characters";
+  if (/\)[*+?{]|\\[1-9]|\\k</.test(value))
+    return "it has a quantified group or backreference that can backtrack too slowly; simplify it";
+  try {
+    new RegExp(value);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
 /** Why one site rule can never match, or undefined when it is fine. */
 export function siteRuleProblem(rule: SiteRule): string | undefined {
   const value = rule.value ?? "";
@@ -58,17 +70,8 @@ export function siteRuleProblem(rule: SiteRule): string | undefined {
     case "prefix":
     case "url":
       return urlProblem(value);
-    case "regex": {
-      if (value.length > 500) return "it is over 500 characters";
-      if (/\)[*+?{]|\\[1-9]|\\k</.test(value))
-        return "it has a quantified group or backreference that can backtrack too slowly; simplify it";
-      try {
-        new RegExp(value);
-        return undefined;
-      } catch (error) {
-        return error instanceof Error ? error.message : String(error);
-      }
-    }
+    case "regex":
+      return regexRuleProblem(value);
     default:
       return "unknown rule type";
   }
