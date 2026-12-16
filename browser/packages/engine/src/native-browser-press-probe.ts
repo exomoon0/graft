@@ -3,23 +3,31 @@ import { send } from "./cdp/send.js";
 
 // A press sent to a renderer that has not produced a frame since the page loaded, or that is busy
 // committing one, can be dropped: CDP acknowledges the mousePressed, the page never sees a
-// mousedown, and a hold then releases onto nothing ("hold unchanged" after the full dwell). The
-// probe arms a capture listener on the target's window, waits one frame so the page is painting,
-// and afterwards reads whether a left mousedown reached the target. A press it did not see is
-// released and sent again; the dwell is timed from the press the page actually received.
+// mousedown, and the action releases onto nothing (a hold stays "unchanged" after the full dwell;
+// a click never fires even though its mouseMoved hover arrived). A password fill can leave a frame
+// commit in flight, so the click right after it was dropped the same way. The probe arms a capture
+// listener on the target's document or shadow root, waits one visible frame so the page is
+// painting, and afterwards reads whether the press reached the target. A press it did not see is
+// released off the page and sent again; the dwell or click is timed from the press the page
+// actually received.
 
-const ARM = `function (key) {
+const ARM = `function (key, button) {
   var el = this, view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+  var root = (el.getRootNode && el.getRootNode()) || el.ownerDocument || document;
+  var listen = root && root.addEventListener ? root : view;
   var rec = { seen: false };
   var on = function (e) {
-    if (e.button !== 0) return;
+    if (e.button !== button) return;
     var path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
-    if (path.indexOf(el) >= 0) rec.seen = true;
+    // A control with pointer-events:none (a checkbox behind a styled label or overlay) receives
+    // the click through its ancestor, so the mousedown arrives on an ancestor that contains el.
+    var owned = e.target && typeof e.target.contains === "function" && (e.target.contains(el) || el.contains(e.target));
+    if (path.indexOf(el) >= 0 || owned) rec.seen = true;
   };
-  view.addEventListener("mousedown", on, true);
+  listen.addEventListener("mousedown", on, true);
   Object.defineProperty(el, key, {
     configurable: true,
-    value: { rec: rec, off: function () { view.removeEventListener("mousedown", on, true); } },
+    value: { rec: rec, off: function () { listen.removeEventListener("mousedown", on, true); } },
   });
   return new Promise(function (done) {
     var fallback = setTimeout(function () { done(true); }, 250);
@@ -43,9 +51,26 @@ export interface PressProbe {
 const PROBE_READS = 6;
 const PROBE_READ_MS = 50;
 
+export type PressButton = "left" | "middle" | "right" | "back" | "forward";
+const BUTTON_CODE: Record<PressButton, number> = {
+  left: 0,
+  middle: 1,
+  right: 2,
+  back: 3,
+  forward: 4,
+};
+const BUTTON_BITS: Record<PressButton, number> = {
+  left: 1,
+  right: 2,
+  middle: 4,
+  back: 8,
+  forward: 16,
+};
+
 export async function armPressProbe(
   debuggee: chrome.debugger.Debuggee,
   backendNodeId: number,
+  button = 0,
 ): Promise<PressProbe | undefined> {
   const node = await resolveNodeIsolated(
     debuggee,
@@ -61,7 +86,7 @@ export async function armPressProbe(
     {
       objectId,
       functionDeclaration: ARM,
-      arguments: [{ value: key }],
+      arguments: [{ value: key }, { value: button }],
       awaitPromise: true,
       returnByValue: true,
     },
@@ -97,37 +122,54 @@ export async function armPressProbe(
   };
 }
 
-const HOLD_PRESS_TRIES = 3;
+const PRESS_TRIES = 3;
 const OFF_PAGE = { x: -1, y: -1 };
 
 /**
- * Send the hold's mousePressed and, when the target is known, confirm the page received it. A
- * renderer that drops the press (no frame yet, a frame mid-commit) would otherwise get a release
- * with no mousedown after the whole dwell: the hold reads as "unchanged". A missed press is
- * released and sent again; one the page never sees is reported instead of held blind.
+ * Send the mousePressed and, when the target is known, confirm the page received it. A renderer
+ * that drops the press (no frame yet, a frame mid-commit) would otherwise get a release with no
+ * mousedown: a hold reads as "unchanged" after the whole dwell, and a click never fires. A missed
+ * press is released off the page and sent again; one the page never sees is reported instead of
+ * acted on blind. The caller sends the final mouseReleased on the target once this returns.
  */
 export async function pressConfirmed(
   debuggee: chrome.debugger.Debuggee,
   at: { x: number; y: number },
   target: { debuggee: chrome.debugger.Debuggee; backendNodeId: number } | undefined,
+  options: { button?: PressButton; modifiers?: number; label?: string } = {},
 ): Promise<void> {
-  const probe = target ? await armPressProbe(target.debuggee, target.backendNodeId) : undefined;
+  const button = options.button ?? "left";
+  const modifiers = options.modifiers ?? 0;
+  const held = modifiers ? { modifiers } : {};
+  const label = options.label ?? "holdAt";
+  const probe = target
+    ? await armPressProbe(target.debuggee, target.backendNodeId, BUTTON_CODE[button])
+    : undefined;
   const press = (type: "mousePressed" | "mouseReleased", point = at) =>
     send(
       debuggee,
       "Input.dispatchMouseEvent",
-      { type, ...point, button: "left", clickCount: 1, buttons: type === "mousePressed" ? 1 : 0 },
-      { label: "holdAt" },
+      {
+        type,
+        ...point,
+        button,
+        clickCount: 1,
+        buttons: type === "mousePressed" ? BUTTON_BITS[button] : 0,
+        ...held,
+      },
+      { label },
     );
   for (let attempt = 1; ; attempt++) {
     await press("mousePressed");
-    const last = attempt >= HOLD_PRESS_TRIES;
+    const last = attempt >= PRESS_TRIES;
     if (!probe || (await probe.seen(last)) !== false) return;
     // The browser counts the button as down; release it before the next press. The page never
     // saw that mousedown, so the release goes off the page: released on the target, it reached
     // the control as a stray mouseup (one press, two releases) once the renderer caught up.
     await press("mouseReleased", OFF_PAGE);
     if (last)
-      throw new Error("TARGET_LOST: the page never received the press; the hold was not held");
+      throw new Error(
+        "TARGET_LOST: the page never received the press; the press was not delivered",
+      );
   }
 }

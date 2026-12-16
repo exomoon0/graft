@@ -465,12 +465,14 @@ async function pressAt(
 ): Promise<void> {
   const at = await land(debuggee, x, y, "clickAt", spec?.modifiers ?? 0);
   await verifyPressTarget(debuggee, at, target, false);
-  await send(
-    debuggee,
-    "Input.dispatchMouseEvent",
-    { type: "mousePressed", ...at, ...mouseBits(spec, "down"), clickCount: 1 },
-    { label: "clickAt" },
-  );
+  // Confirm the page saw the press before releasing: a renderer busy committing a frame (for
+  // example right after a password fill blurred the field) can drop a mousePressed while its
+  // mouseMoved still arrives, so a blind click would report "nothing happened" with no events.
+  await pressConfirmed(debuggee, at, target, {
+    ...(spec?.button ? { button: spec.button } : {}),
+    ...(spec?.modifiers ? { modifiers: spec.modifiers } : {}),
+    label: "clickAt",
+  });
   await send(
     debuggee,
     "Input.dispatchMouseEvent",

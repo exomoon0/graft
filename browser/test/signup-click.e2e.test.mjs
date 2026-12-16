@@ -82,20 +82,25 @@ test(
         { stdio: "ignore" },
       );
       await connectExtension(profile, env);
-      const result = await run(
-        process.execPath,
-        [
-          cli,
-          "repl",
-          "--session",
-          "signup",
-          `page = await browser.openTab(${JSON.stringify(url)}, { foreground: true });
-           await page.fill('#password', 'hunter2-password');
-           await page.click('#go');
-           console.log('TITLE ' + (await page.title()));`,
-        ],
-        { env },
-      );
+      let result;
+      try {
+        result = await run(
+          process.execPath,
+          [
+            cli,
+            "repl",
+            "--session",
+            "signup",
+            `page = await browser.openTab(${JSON.stringify(url)}, { foreground: true });
+             await page.fill('#password', 'hunter2-password');
+             await page.click('#go');
+             console.log('TITLE ' + (await page.title()));`,
+          ],
+          { env },
+        );
+      } catch (error) {
+        throw new Error(`CLI failed: ${error.stderr || error.message}`);
+      }
       assert.match(result.stdout, /TITLE created/, result.stdout + result.stderr);
       assert.doesNotMatch(result.stdout, /Escape/, result.stdout + result.stderr);
     } finally {

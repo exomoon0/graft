@@ -155,7 +155,7 @@ class FakeSocket {
 }
 
 const { BrowserStepSchema, browserStepWrites } = await import("@browserkit/protocol");
-const { clampHoldMs, holdAt, HOLD_DEFAULT_MS, HOLD_MAX_MS } =
+const { clampHoldMs, clickAt, holdAt, HOLD_DEFAULT_MS, HOLD_MAX_MS } =
   await import("../dist/native-browser-debugger.js");
 const { performAction } = await import("../dist/native-browser-input.js");
 const { stepChangesPage } = await import("../dist/native-browser-guards.js");
@@ -401,4 +401,77 @@ test("press-and-hold", async (t) => {
     assert.equal(types.filter((type) => type === "mouseReleased").length, 3);
     assert.equal(types.at(-1), "mouseReleased");
   });
+});
+
+test("a click whose press the page never saw is re-pressed and released on the target", async () => {
+  const target = { debuggee: { tabId: 3 }, backendNodeId: 42, offsetX: 0, offsetY: 0 };
+  calls.length = 0;
+  let presses = 0;
+  const counting = calls.push.bind(calls);
+  calls.push = (call) => {
+    if (call.method === "Input.dispatchMouseEvent" && call.params.type === "mousePressed")
+      presses += 1;
+    return counting(call);
+  };
+  probeSeen = () => presses >= 2;
+  try {
+    await clickAt({ tabId: 3 }, 100, 200, undefined, target);
+  } finally {
+    calls.push = counting;
+    probeSeen = () => true;
+  }
+  const events = mice().filter((event) => event.params.type !== "mouseMoved");
+  assert.deepEqual(
+    events.map((event) => event.params.type),
+    ["mousePressed", "mouseReleased", "mousePressed", "mouseReleased"],
+  );
+  // The dropped press releases off the page; only the press the page saw releases on the target.
+  assert.equal(events[1].params.x, -1);
+  assert.equal(events[1].params.y, -1);
+  assert.equal(events[3].params.x, 100);
+  assert.equal(events[3].params.y, 200);
+  assert.equal(events[3].params.button, "left");
+  assert.equal(events[3].params.buttons, 0);
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.method === "Runtime.callFunctionOn" &&
+        /requestAnimationFrame/.test(call.params.functionDeclaration),
+    ),
+    "the press waits for a frame after arming the probe",
+  );
+});
+
+test("a click whose press is never seen fails without a stray release on the target", async () => {
+  const target = { debuggee: { tabId: 3 }, backendNodeId: 42, offsetX: 0, offsetY: 0 };
+  calls.length = 0;
+  probeSeen = () => false;
+  try {
+    await assert.rejects(clickAt({ tabId: 3 }, 100, 200, undefined, target), /TARGET_LOST/);
+  } finally {
+    probeSeen = () => true;
+  }
+  const released = mice().filter((event) => event.params.type === "mouseReleased");
+  assert.equal(released.length, 3);
+  assert.ok(
+    released.every((event) => event.params.x === -1 && event.params.y === -1),
+    "every release stays off the page",
+  );
+});
+
+test("a right-button click confirms the right button and keeps its modifiers", async () => {
+  const target = { debuggee: { tabId: 3 }, backendNodeId: 42, offsetX: 0, offsetY: 0 };
+  calls.length = 0;
+  await clickAt({ tabId: 3 }, 100, 200, { button: "right", modifiers: 8 }, target);
+  const events = mice().filter((event) => event.params.type !== "mouseMoved");
+  assert.deepEqual(
+    events.map((event) => event.params.type),
+    ["mousePressed", "mouseReleased"],
+  );
+  assert.equal(events[0].params.button, "right");
+  assert.equal(events[0].params.buttons, 2);
+  assert.equal(events[0].params.modifiers, 8);
+  assert.equal(events[1].params.button, "right");
+  assert.equal(events[1].params.buttons, 0);
+  assert.equal(events[1].params.modifiers, 8);
 });
