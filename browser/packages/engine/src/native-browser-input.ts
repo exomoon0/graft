@@ -410,7 +410,10 @@ export async function performAction(
     const scroll = await withDebugger(tabId, async (debuggee) => {
       // A restricted tab (Chrome's own page, a failed-load error page, another extension's page)
       // refuses input before any pointer or key leaves the engine.
-      const beforeTab = await chrome.tabs.get(tabId).catch(() => undefined);
+      const beforeTab =
+        typeof chrome.tabs?.get === "function"
+          ? await chrome.tabs.get(tabId).catch(() => undefined)
+          : undefined;
       assertActionablePage(beforeTab?.url, chrome.runtime?.id);
       const filled = request.step.op === "fill";
       // A fill's own read-back is its verification; preparing it checks the target again just
