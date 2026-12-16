@@ -3,6 +3,7 @@
 // stop(): the page gets a cue listener and a mutation observer then, never before, and stop() or
 // the tab closing removes them. Cue text is scrubbed of tokens and addresses before it leaves.
 import { redactHarText } from "./native-browser-network-format.js";
+import { boundedTest } from "./bounded-regex.js";
 import type { Cdp } from "./native-browser-visual-claws.js";
 
 type Value = Record<string, unknown>;
@@ -144,7 +145,8 @@ function matches(cue: Cue, filter: unknown): boolean {
   const f = filter as Value;
   if (typeof f.text === "string" && !cue.text.toLowerCase().includes(f.text.toLowerCase()))
     return false;
-  if (typeof f.regex === "string" && !new RegExp(f.regex, "i").test(cue.text)) return false;
+  if (typeof f.regex === "string" && !boundedTest(f.regex, cue.text, "i", "caption regex"))
+    return false;
   if (typeof f.source === "string" && !cue.source.startsWith(f.source)) return false;
   return true;
 }

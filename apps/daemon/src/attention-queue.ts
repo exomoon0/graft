@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { WaitRegistry } from "@graft/domain";
+import type { CheckoutOrder } from "@graft/protocol";
 
 // "Waiting on you": every chat, routine or scheduled sweep paused on the user (a sign-in, a check,
 // a go-ahead), kept by the daemon instead of an opaque error or a silent hang. The browsers report
@@ -26,6 +27,10 @@ export interface AttentionEntry {
   chatId?: string;
   routineId?: string;
   routineTitle?: string;
+  /** Optional structured checkout summary shown on /approvals. */
+  order?: CheckoutOrder;
+  /** The previously approved total when this request proposes a changed total. */
+  previousTotal?: string;
 }
 
 /** A tab's pending hand-off as a browser's inventory reports it. */
@@ -38,6 +43,8 @@ export interface PendingTab {
     startedAt: number;
     kind?: string | undefined;
     chatId?: string | undefined;
+    order?: CheckoutOrder | undefined;
+    previousTotal?: string | undefined;
   };
 }
 
@@ -154,6 +161,8 @@ export class AttentionQueue {
       clientInstanceId: tab.clientInstanceId,
       ...(chatId ? { chatId } : {}),
       ...(routine ? { routineId: routine.routineId, routineTitle: routine.title } : {}),
+      ...(tab.handoff.order ? { order: tab.handoff.order } : {}),
+      ...(tab.handoff.previousTotal ? { previousTotal: tab.handoff.previousTotal } : {}),
     };
   }
 

@@ -3,6 +3,7 @@
 // submit, delete) and waiting for their go-ahead. The cursor and the chat show the two
 // differently, so the agent says which one it is. Both are optional: a bare bu.handoff(message)
 // is exactly what it always was.
+import { orderMeta, type CheckoutOrder } from "./order.js";
 
 export const HANDOFF_KINDS = ["auth", "captcha", "cliff-edge"] as const;
 export type HandoffKind = (typeof HANDOFF_KINDS)[number];
@@ -11,6 +12,8 @@ export interface HandoffMeta {
   kind?: HandoffKind;
   /** The commitment in words, for the confirm button: "Pay $42.10", "Send", "Delete 3 files". */
   actionLabel?: string;
+  /** Structured checkout summary shown on /approvals and re-checked before later steps commit. */
+  order?: CheckoutOrder;
 }
 
 const MAX_ACTION_LABEL = 40;
@@ -19,7 +22,11 @@ const MAX_ACTION_LABEL = 40;
  * The kind and action label from a hand-off request, cleaned. An unknown kind is refused so a
  * typo does not quietly turn a go-ahead into an ordinary hand-off.
  */
-export function handoffMeta(input: { kind?: unknown; actionLabel?: unknown }): HandoffMeta {
+export function handoffMeta(input: {
+  kind?: unknown;
+  actionLabel?: unknown;
+  order?: unknown;
+}): HandoffMeta {
   const meta: HandoffMeta = {};
   if (input.kind !== undefined && input.kind !== null) {
     if (!HANDOFF_KINDS.includes(input.kind as HandoffKind))
@@ -30,5 +37,7 @@ export function handoffMeta(input: { kind?: unknown; actionLabel?: unknown }): H
   }
   const label = typeof input.actionLabel === "string" ? input.actionLabel.trim() : "";
   if (label) meta.actionLabel = label.slice(0, MAX_ACTION_LABEL);
+  const order = orderMeta(input.order);
+  if (order) meta.order = order;
   return meta;
 }

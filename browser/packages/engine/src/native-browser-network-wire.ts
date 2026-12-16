@@ -2,6 +2,11 @@
 import type { NetworkEntry } from "./native-browser-network-format.js";
 import { bodyPreview } from "./native-browser-network-wait.js";
 import {
+  redactEntryBody,
+  redactHarBody,
+  secretHeaderValues,
+} from "./native-browser-network-format.js";
+import {
   decodeRequestPayload,
   decodeWireBytes,
   fromBase64,
@@ -26,7 +31,28 @@ export function wireBodyOf(entry: NetworkEntry, options: Record<string, unknown>
   const mode = String(options.decode ?? "auto");
   if (!MODES.has(mode)) throw new Error("decode must be one of: " + [...MODES].join(", "));
   const result = decodeWireBytes(bytes, { mime, url: entry.url, mode: mode as DecodeMode });
-  return { ...result, truncated: result.truncated || truncated };
+  const redacted = redactDecodedResult(entry, result);
+  return { ...redacted, truncated: redacted.truncated || truncated };
+}
+
+/** Decoded wire bodies can echo a header secret back (a JSON token, a text log); redact it. */
+function redactDecodedResult(
+  entry: NetworkEntry,
+  result: { format: string; value?: unknown; truncated?: boolean },
+): { format: string; value?: unknown; truncated?: boolean } {
+  const secrets = secretHeaderValues(entry.requestHeaders, entry.responseHeaders);
+  if (!secrets.length) return result;
+  if (typeof result.value === "string")
+    return { ...result, value: redactHarBody(result.value, false, secrets) };
+  if (result.format === "json" && result.value !== undefined) {
+    try {
+      const text = redactHarBody(JSON.stringify(result.value), false, secrets);
+      return text === undefined ? result : { ...result, value: JSON.parse(text) as unknown };
+    } catch {
+      return result;
+    }
+  }
+  return result;
 }
 
 function bytesOf(entry: NetworkEntry): Uint8Array | undefined {
@@ -43,12 +69,29 @@ function base64Of(entry: NetworkEntry, bytes: Uint8Array): string {
 /** The full recorded request, with what its query or body carried decoded when it is binary. */
 export function detailOf(entry: NetworkEntry): Record<string, unknown> {
   const { rawBody: _raw, ...detail } = entry;
+  if (detail.requestBody !== undefined)
+    detail.requestBody = redactEntryBody(entry, detail.requestBody);
+  if (detail.body !== undefined) detail.body = redactEntryBody(entry, detail.body);
   const decoded = decodeRequestPayload({
     url: entry.url,
-    body: entry.requestBody,
+    body: detail.requestBody,
     contentType: headerOf(entry.requestHeaders, "content-type"),
   });
-  return decoded ? { ...detail, request: { decoded } } : detail;
+  if (!decoded) return detail;
+  const redacted = {
+    ...(decoded.query
+      ? {
+          query: Object.fromEntries(
+            Object.entries(decoded.query).map(([name, result]) => [
+              name,
+              redactDecodedResult(entry, result),
+            ]),
+          ),
+        }
+      : {}),
+    ...(decoded.body ? { body: redactDecodedResult(entry, decoded.body) } : {}),
+  };
+  return { ...detail, request: { decoded: redacted } };
 }
 
 function headerOf(headers: Record<string, string>, name: string): string | undefined {
@@ -58,15 +101,16 @@ function headerOf(headers: Record<string, string>, name: string): string | undef
 
 /** The default body: parsed JSON when it parses, else the text. */
 export function textBodyOf(entry: NetworkEntry & { body: string }): unknown {
+  const body = redactEntryBody(entry, entry.body);
   if (!entry.bodyTruncated) {
     try {
-      return JSON.parse(entry.body) as unknown;
+      return JSON.parse(body) as unknown;
     } catch {
       // Not JSON: return the text.
     }
   }
   return {
-    text: entry.body,
+    text: body,
     ...(entry.bodyTruncated ? { truncated: true, length: entry.bodyBytes } : {}),
   };
 }

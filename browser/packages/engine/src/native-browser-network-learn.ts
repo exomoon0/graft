@@ -1,4 +1,10 @@
-import { toHar, type NetworkEntry } from "./native-browser-network-format.js";
+import {
+  redactHarBody,
+  redactUnparsedText,
+  secretHeaderValues,
+  toHar,
+  type NetworkEntry,
+} from "./native-browser-network-format.js";
 import { classOfEntry, isApiLikeClass } from "./request-class.js";
 
 export { isTrackerUrl } from "./request-class.js";
@@ -66,6 +72,7 @@ export function takeLearned(recorder: Taking): unknown {
 }
 
 function withoutSecrets(entry: NetworkEntry): NetworkEntry {
+  const secrets = secretHeaderValues(entry.requestHeaders, entry.responseHeaders);
   const clean = (headers: Record<string, string> | undefined) =>
     headers &&
     Object.fromEntries(
@@ -77,21 +84,28 @@ function withoutSecrets(entry: NetworkEntry): NetworkEntry {
     ...entry,
     requestHeaders,
     ...(responseHeaders ? { responseHeaders } : {}),
-    ...(entry.requestBody !== undefined ? { requestBody: scrub(entry.requestBody) } : {}),
+    ...(entry.requestBody !== undefined ? { requestBody: scrub(entry.requestBody, secrets) } : {}),
   };
 }
 
-/** Passwords and card details in a JSON or form body become "[removed]". */
-function scrub(body: string): string {
+/**
+ * Passwords, card details and known header/token values in a JSON, form, multipart or raw
+ * unparsed text request body become "[removed]"/"<redacted>". An unparsed text body is never
+ * passed through untouched: a credential header echoed in a text/plain call is still scrubbed.
+ */
+function scrub(body: string, secrets: readonly string[] = []): string {
   try {
     return JSON.stringify(scrubValue(JSON.parse(body) as unknown));
   } catch {
     // Only a urlencoded form is rewritten: a multipart body keeps its parts and line breaks.
-    if (/content-disposition:/i.test(body)) return scrubMultipart(body);
-    if (!/^[\w.%*~+-]*=[^\r\n]*$/.test(body)) return body;
-    const form = new URLSearchParams(body);
-    for (const key of [...form.keys()]) if (SECRET_FIELDS.test(key)) form.set(key, "[removed]");
-    return form.toString();
+    if (/content-disposition:/i.test(body))
+      return redactUnparsedText(scrubMultipart(body), secrets);
+    if (/^[\w.%*~+-]*=[^\r\n]*$/.test(body)) {
+      const form = new URLSearchParams(body);
+      for (const key of [...form.keys()]) if (SECRET_FIELDS.test(key)) form.set(key, "[removed]");
+      return redactUnparsedText(form.toString(), secrets);
+    }
+    return redactHarBody(body, false, secrets) ?? body;
   }
 }
 

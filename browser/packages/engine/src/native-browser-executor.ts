@@ -1,5 +1,6 @@
 import { evalIsolated } from "./cdp/isolated-world.js";
 import { onChallengePage } from "./native-browser-challenge-page.js";
+import { guardWriteStep } from "./native-browser-order-guard.js";
 import { assertTabLocks } from "./native-browser-tab-locks.js";
 import { tier0Step } from "./native-browser-tier0-step.js";
 import { armVendorKinematics } from "./antibot-vendors.js";
@@ -95,6 +96,7 @@ import {
   BrowserActionError,
   assertOpenable,
   drivablePage,
+  assertNotRestricted,
   browserErrorDetail,
   errorCode,
   sameIdentity,
@@ -126,6 +128,7 @@ import {
   harGlobal,
   originsGlobal,
   queryGlobal,
+  redactStoredEntry,
   statsGlobal,
   type StoreFilter,
 } from "./network-store.js";
@@ -135,7 +138,6 @@ import { dialogExpectResult, noteDialogActivity } from "./evidence/dialogs.js";
 import { annotateStep } from "./evidence/step-notes.js";
 import { sweepBlockedAction } from "./native-browser-sweeper-runtime.js";
 import type { BrowserIdentity } from "./native-worker-identity.js";
-
 type Capability = Extract<
   BrowserStep,
   { op: "event" | "frames" | "upload" | "downloads" | "pointer" | "keys" | "reconnect" }
@@ -394,13 +396,14 @@ function networkStoreAction(step: NetworkStoreStep): unknown {
   const filter = storeFilterOf(step);
   switch (step.action) {
     case "list": {
-      const entries = queryGlobal(filter);
+      const entries = queryGlobal(filter).map(redactStoredEntry);
       return { entries, count: entries.length };
     }
-    case "get":
-      return step.id
-        ? (getGlobal(step.id) ?? { id: step.id, found: false })
-        : { error: "get needs an id" };
+    case "get": {
+      if (!step.id) return { error: "get needs an id" };
+      const found = getGlobal(step.id);
+      return found ? redactStoredEntry(found) : { id: step.id, found: false };
+    }
     case "body":
       return step.id ? bodyGlobal(step.id) : { error: "body needs an id" };
     case "curl":
@@ -592,7 +595,8 @@ async function executeStep(
     step,
     step.target.tabId,
     async () => {
-      if (isWriteStep(step)) wantNetwork(step.target.tabId);
+      if (isWriteStep(step))
+        await guardWriteStep(step.target.tabId, () => wantNetwork(step.target.tabId));
       stepInput(step.target.tabId, true);
       noteDialogActivity(step);
       if (step.op === "click" || step.op === "hold" || step.op === "press")
@@ -666,15 +670,17 @@ async function rebound(
     ? { ...request, expectedDocumentEpoch: fresh.documentEpoch }
     : request;
 }
-// Chrome reports activation only for a focused window: ask each window at list time.
 async function assertTarget(request: BrowserExecutorRequest): Promise<chrome.tabs.Tab> {
   if (!isTargetStep(request.step)) throw new Error("INVALID_TARGET");
   const target = request.step.target;
   const known = currentInventoryTabs().find((tab) => sameTarget(tab.target, target));
+  assertNotRestricted(known?.url);
   if (!inventoryMatchesRequest(known, request)) throw new Error("TARGET_LOST");
   const live = await chrome.tabs.get(target.tabId).catch(() => undefined);
-  if (live?.url && !drivablePage(live.url))
+  if (live?.url && !drivablePage(live.url)) {
+    assertNotRestricted(live.url);
     throw blockedPageError(live.url) ?? new Error("TARGET_LOST");
+  }
   if (!live?.url) throw new Error("TARGET_LOST");
   const refreshed = await refreshInventoryTab(target.tabId);
   if (!inventoryMatchesRequest(refreshed, request)) throw new Error("TARGET_LOST");

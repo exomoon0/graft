@@ -38,6 +38,7 @@ export {
   rebindBrowserCodeSocket,
   resetRealm,
 } from "./code-runtime-host.js";
+export { controlledTabIds, stopTabControl, type StopResult } from "./native-browser-stop.js";
 export { handleBrowserExecutorMessage, releaseBrowserExecutor } from "./native-browser-executor.js";
 export { installBrowserPopupGuard } from "./native-browser-popup.js";
 export { installBoosts } from "./native-browser-boosts.js";

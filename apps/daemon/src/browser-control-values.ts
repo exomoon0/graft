@@ -33,6 +33,76 @@ export function safeUrl(value: string): boolean {
 export function drivableTab(tab: { url: string; graftUi?: boolean | undefined }): boolean {
   return tab.graftUi === true || safeUrl(tab.url);
 }
+
+const RESTRICTED_URL =
+  /^(?:chrome|chrome-extension|edge|chrome-search|chrome-untrusted|devtools|view-source|file):/i;
+
+/** A browser-internal, other-extension, Web Store or file page the agent must never drive. */
+export function restrictedTabUrl(value: string): boolean {
+  try {
+    if (safeUrl(value)) {
+      const parsed = new URL(value);
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === "chromewebstore.google.com" ||
+        (host === "chrome.google.com" && /^\/webstore(?:\/|$)/i.test(parsed.pathname))
+      );
+    }
+    return RESTRICTED_URL.test(value);
+  } catch {
+    return RESTRICTED_URL.test(value);
+  }
+}
+
+export function restrictedTab(tab: { url: string; graftUi?: boolean | undefined }): boolean {
+  return !drivableTab(tab) && restrictedTabUrl(tab.url);
+}
+
+/** The daemon-side refusal detail for a restricted page; fails before any socket dispatch. */
+export function restrictedTabDetail(url: string): string {
+  return `restricted page (${url.slice(0, 200)}): Chrome's own pages, other extensions' pages and browser-internal surfaces cannot be read or driven by the agent; ask the user to make that change themselves`;
+}
+
+/** A restricted attach/open/navigate step fails before any runtime/version wait or dispatch. */
+export function restrictedStepFailure(
+  step: { op?: string; url?: unknown; target?: BrowserTargetKey },
+  inventories:
+    | {
+        findTarget(
+          target: BrowserTargetKey,
+        ): { url: string; graftUi?: boolean | undefined } | undefined;
+      }
+    | undefined,
+): { code: "PROTECTED_UI"; detail: string } | undefined {
+  const tab = step.target && inventories ? inventories.findTarget(step.target) : undefined;
+  if (tab && restrictedTab(tab))
+    return { code: "PROTECTED_UI", detail: restrictedTabDetail(tab.url) };
+  if (
+    (step.op === "openTab" || step.op === "navigate") &&
+    typeof step.url === "string" &&
+    restrictedTabUrl(step.url)
+  )
+    return { code: "PROTECTED_UI", detail: restrictedTabDetail(step.url) };
+  return undefined;
+}
+
+export function tabDriveFailure(
+  tab: { url: string; graftUi?: boolean | undefined } | undefined,
+): { code: "TARGET_LOST" | "PROTECTED_UI"; detail?: string } | undefined {
+  if (!tab) return { code: "TARGET_LOST" };
+  if (drivableTab(tab)) return undefined;
+  return restrictedTab(tab)
+    ? { code: "PROTECTED_UI", detail: restrictedTabDetail(tab.url) }
+    : { code: "TARGET_LOST" };
+}
+
+/** The tab's URL, or the clear PROTECTED_UI / TARGET_LOST refusal. */
+export function drivableTabUrl(tab: { url: string; graftUi?: boolean | undefined }): string {
+  const failure = tabDriveFailure(tab);
+  if (failure)
+    throw new Error(failure.detail ? `${failure.code}: ${failure.detail}` : failure.code);
+  return tab.url;
+}
 export function normalizedUrl(value: string): string {
   return new URL(value).href;
 }

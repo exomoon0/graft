@@ -16,7 +16,12 @@ import {
   mineTabIds,
   reclaimForeignTab,
 } from "./native-browser-tab-cleanup.js";
-import { drivablePage, sameTarget } from "./native-browser-common.js";
+import {
+  drivablePage,
+  restrictedPage,
+  restrictedPageError,
+  sameTarget,
+} from "./native-browser-common.js";
 import { controlOf } from "./native-browser-control.js";
 import { shareTabWith, tabOwnerChat, tabSharedWith } from "./native-browser-tab-ownership.js";
 import { handoffFor } from "./native-browser-handoff-state.js";
@@ -116,7 +121,11 @@ export function assertNotForeignTab(tabId: number, chatId: string): void {
 // share so its steps queue per tab alongside the owner's. Ambient reuse never goes through here.
 export function attachTab(target: BrowserTargetKey, chatId?: string): BrowserExecutorResult {
   const tab = currentInventoryTabs().find((known) => sameTarget(known.target, target));
-  if (!tab || !drivablePage(tab.url)) throw new Error("TARGET_LOST");
+  if (!tab) throw new Error("TARGET_LOST");
+  if (!drivablePage(tab.url)) {
+    if (restrictedPage(tab.url)) throw restrictedPageError(tab.url);
+    throw new Error("TARGET_LOST");
+  }
   if (chatId !== undefined) shareTabWith(tab.target.tabId, chatId);
   borrowAgentTab(tab.target.tabId);
   return BrowserExecutorResultSchema.parse({ kind: "tab", tab });

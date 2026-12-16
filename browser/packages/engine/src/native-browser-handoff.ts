@@ -25,6 +25,11 @@ import {
 } from "./native-browser-handoff-gates.js";
 import { gateInTab } from "./native-browser-handoff-gates-runtime.js";
 import { publishBrowserEvent } from "./native-browser-events.js";
+import {
+  forgetApprovedOrder,
+  orderChangeForHandoff,
+  rememberApprovedOrder,
+} from "./native-browser-order-guard.js";
 
 export { handoffFor };
 
@@ -222,13 +227,27 @@ export async function handOffToUser(
   // One record per tab, cleared in the single finally below: continue, timeout, cancel and tab
   // close all leave through it.
   const owner = browserSessionOwner(tabId);
+  const previousTotal = orderChangeForHandoff(tabId, meta.order);
   const status = beginHandoff(tabId, message, Date.now(), {
     ...(meta.kind ? { kind: meta.kind } : {}),
     ...(owner ? { chatId: owner } : {}),
+    ...(meta.order ? { order: meta.order } : {}),
+    ...(previousTotal ? { previousTotal } : {}),
   });
   publish(tabId);
   try {
-    return await waitOnUser(tabId, tab, message, active, status.startedAt, spotlight, meta);
+    const outcome = await waitOnUser(
+      tabId,
+      tab,
+      message,
+      active,
+      status.startedAt,
+      spotlight,
+      meta,
+    );
+    if (outcome === "done" && meta.order) rememberApprovedOrder(tabId, meta.order);
+    else if (outcome === "cancelled" && meta.order) forgetApprovedOrder(tabId);
+    return outcome;
   } finally {
     endHandoff(tabId);
     publish(tabId);

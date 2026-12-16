@@ -1,5 +1,7 @@
 import type { NetworkEntry } from "./native-browser-network-format.js";
 import { matchesType } from "./native-browser-network-list.js";
+import { INPUT_LIMIT, compileBoundedRegex } from "./bounded-regex.js";
+import { redactEntryBody } from "./native-browser-network-format.js";
 import { classFilter, classOfEntry } from "./request-class.js";
 
 // One request by what it looks like: a URL substring or regex, optionally a method and statuses.
@@ -36,13 +38,18 @@ export function waitMatcher(options: Record<string, unknown>): (entry: Waitable)
 function urlTest(match: string | undefined, regex: boolean): (url: string) => boolean {
   if (!match) return () => true;
   if (!regex) return (url) => url.includes(match);
-  try {
-    const pattern = new RegExp(match);
-    return (url) => pattern.test(url);
-  } catch {
-    // A regex that does not compile is still a recognizable substring.
+  const pattern = compileBoundedRegex(match, "", "waitFor match");
+  if (!pattern) {
+    // Invalid, over-long or catastrophic patterns fall back to a substring; they never backtrack.
     return (url) => url.includes(match);
   }
+  return (url) => {
+    try {
+      return pattern.test(url.slice(0, INPUT_LIMIT));
+    } catch {
+      return url.includes(match);
+    }
+  };
 }
 
 /** 200, "2xx", ">=400", ["3xx", 404]: a status, a class or a comparison. */
@@ -103,7 +110,7 @@ export function describeWait(options: Record<string, unknown>): string {
 export function bodyPreview(entry: NetworkEntry): Record<string, unknown> {
   if (entry.body === undefined)
     return entry.bodyBase64 ? { binary: true, bytes: entry.size ?? 0 } : { unavailable: true };
-  const text = entry.body;
+  const text = redactEntryBody(entry, entry.body);
   const result: Record<string, unknown> = {};
   if (text.length <= 4000) {
     try {

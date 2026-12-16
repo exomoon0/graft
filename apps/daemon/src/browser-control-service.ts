@@ -36,6 +36,8 @@ import {
   contextStale,
   CROSS_SESSION_HINT,
   drivableTab,
+  drivableTabUrl,
+  restrictedStepFailure,
   foreignAgentOwner,
   listBrowserTabs,
   namedOpenStep,
@@ -118,8 +120,8 @@ export class BrowserControlService {
     if (!this.getAssociation(chatId, target))
       throw new Error("Attach the exact browser target first.");
     const tab = this.inventories?.findTarget(target);
-    if (!tab || !drivableTab(tab)) throw new Error("TARGET_LOST");
-    return tab.url;
+    if (!tab) throw new Error("TARGET_LOST");
+    return drivableTabUrl(tab);
   }
   useInventories(inventories: BrowserInventoryRegistry): void {
     this.inventories = inventories;
@@ -128,9 +130,7 @@ export class BrowserControlService {
   pinChat(chatId: string, clientInstanceId: string): void {
     this.pins.set(chatId, clientInstanceId);
   }
-  /**
-   * The one browser a chat works in: its pin, else the only connected browser its tabs are in. Routines created in the chat inherit it, so their checks never hit AMBIGUOUS_BROWSER.
-   */
+  /** The one browser a chat works in: its pin, else the only connected browser its tabs are in. Routines created in the chat inherit it, so their checks never hit AMBIGUOUS_BROWSER. */
   browserForChat(chatId: string): string | undefined {
     const pinned = this.pins.get(chatId);
     if (pinned) return pinned;
@@ -559,6 +559,8 @@ export class BrowserControlService {
     timeoutMs: number,
   ): Promise<{ result?: BrowserExecutorResult; code?: string; detail?: string }> {
     if (!this.inventories) return { code: "DAEMON_OFFLINE" };
+    const restricted = restrictedStepFailure(step, this.inventories);
+    if (restricted) return restricted;
     if (step.op === "listTabs") return listBrowserTabs(step, this.executors, this.inventories);
     if (step.op === "openTab")
       return this.executeOpenTab(chatId, toolCallId, operationId, step, timeoutMs);

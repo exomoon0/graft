@@ -1,4 +1,5 @@
 // Trigger pattern matching, shared by the store, the dispatcher and tests.
+import { PATTERN_LIMIT, boundedTest, validatePattern } from "./bounded-regex.js";
 //
 // A --match pattern is one of three shapes, tried in this order:
 //   re:<regex>   a regular expression, tested against the event's subject
@@ -32,7 +33,7 @@ export interface TriggerEvent {
   tabId?: number;
 }
 
-const MAX_PATTERN_CHARS = 2000;
+const MAX_PATTERN_CHARS = PATTERN_LIMIT;
 const MAX_SUBJECT_CHARS = 4096;
 const compiled = new Map<string, RegExp>();
 
@@ -55,14 +56,14 @@ function compilePattern(pattern: string): RegExp {
   if (cached) return cached;
   let regex: RegExp;
   if (pattern.startsWith("re:")) {
+    const source = pattern.slice(3);
     try {
-      regex = new RegExp(pattern.slice(3));
+      validatePattern(source, { label: "The --match" });
     } catch (error) {
-      throw new Error(
-        `The --match regex does not compile: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`The --match regex does not compile: ${message}`, { cause: error });
     }
+    regex = new RegExp(source);
   } else if (pattern.includes("*")) {
     regex = new RegExp(`^${pattern.split("*").map(escapeRegExp).join(".*")}$`);
   } else {
@@ -76,6 +77,11 @@ function compilePattern(pattern: string): RegExp {
 /** Whether one pattern matches one subject string. An uncompilable stored regex never matches. */
 export function patternMatches(pattern: string, subject: string): boolean {
   try {
+    if (pattern.startsWith("re:")) {
+      const source = pattern.slice(3);
+      validatePattern(source, { label: "The --match" });
+      return boundedTest(source, subject, { label: "The --match" });
+    }
     return compilePattern(pattern).test(subject);
   } catch {
     return false;

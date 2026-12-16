@@ -43,6 +43,8 @@ export function handoffEvent(entry: AttentionEntry, at: Date): Record<string, un
     message: entry.message,
     kind: entry.kind,
     since: entry.since,
+    ...(entry.order ? { order: entry.order } : {}),
+    ...(entry.previousTotal ? { previousTotal: entry.previousTotal } : {}),
     firedAt: at.toISOString(),
   }) as Record<string, unknown>;
 }

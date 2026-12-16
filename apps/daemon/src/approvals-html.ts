@@ -49,6 +49,17 @@ main{padding:var(--graft-s-2) var(--graft-s-4) var(--graft-s-10);max-width:720px
 .elapsed{margin-left:auto;color:var(--fg-3);font-size:var(--fs-xs);font-variant-numeric:tabular-nums;white-space:nowrap}
 .message{margin:0;overflow-wrap:anywhere}
 .sub{color:var(--fg-3);font-size:var(--fs-xs);overflow-wrap:anywhere}
+.order{border:var(--hair) solid var(--graft-line);border-radius:var(--r-row);padding:var(--graft-s-2) var(--graft-s-3);display:grid;gap:var(--graft-s-1);min-width:0}
+.order-title{font-size:var(--fs-xs);color:var(--fg-3);font-weight:var(--fw-med)}
+.order-items{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.order-item{display:flex;flex-wrap:wrap;gap:var(--graft-s-2);align-items:baseline;min-width:0}
+.order-name{flex:1 1 200px;overflow-wrap:anywhere}
+.order-qty,.order-price{color:var(--fg-2);font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
+.order-lines{display:grid;grid-template-columns:1fr auto;gap:2px var(--graft-s-3);margin:0;font-size:var(--fs-sm)}
+.order-lines dt{color:var(--fg-3);margin:0}
+.order-lines dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.order-total{color:var(--fg-1);font-weight:var(--fw-med)}
+.order-flag{color:var(--graft-needs);font-size:var(--fs-xs);font-weight:var(--fw-med)}
 .actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--graft-s-2)}
 .actions button,.actions a.btn{height:30px;padding:0 var(--graft-s-3);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-row);background:transparent;color:var(--fg-1);font:inherit;font-weight:var(--fw-med);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;transition:border-color var(--t-fast) var(--ease)}
 .actions button:hover:not(:disabled),.actions a.btn:hover{border-color:var(--ink-wet-hi)}
@@ -80,6 +91,51 @@ function elapsedText(ms) {
   if (m < 60) return "waiting " + m + "m";
   const h = Math.floor(m / 60);
   return m % 60 ? "waiting " + h + "h " + (m % 60) + "m" : "waiting " + h + "h";
+}
+function orderText(value) { return value === undefined || value === null ? "" : String(value); }
+function orderSummary(order, previousTotal) {
+  const box = el("div", undefined, "order");
+  box.append(el("div", "Order summary", "order-title"));
+  const items = Array.isArray(order.items) ? order.items : [];
+  if (items.length) {
+    const list = el("ul", undefined, "order-items");
+    items.forEach(function (item, index) {
+      const row = el("li", undefined, "order-item");
+      const name = typeof item === "string" ? item : (item && item.name) || "";
+      let qty = "";
+      const quantities = order.quantities;
+      if (Array.isArray(quantities)) qty = quantities[index] !== undefined ? quantities[index] : "";
+      else if (quantities && typeof quantities === "object") qty = quantities[name] !== undefined ? quantities[name] : "";
+      else if (quantities !== undefined && items.length === 1) qty = quantities;
+      if (qty === "" && item && typeof item === "object" && item.quantity !== undefined) qty = item.quantity;
+      row.append(el("span", name, "order-name"));
+      if (orderText(qty) !== "") row.append(el("span", "\u00d7 " + orderText(qty), "order-qty"));
+      if (item && typeof item === "object" && item.price !== undefined) row.append(el("span", orderText(item.price), "order-price"));
+      list.append(row);
+    });
+    box.append(list);
+  } else if (order.quantities !== undefined) {
+    const qty = Array.isArray(order.quantities) ? order.quantities.join(", ") :
+      typeof order.quantities === "object" ? Object.entries(order.quantities).map(function (pair) { return pair[0] + " \u00d7 " + pair[1]; }).join(", ") : orderText(order.quantities);
+    if (qty) box.append(el("div", "Quantities: " + qty, "sub"));
+  }
+  const lines = el("dl", undefined, "order-lines");
+  function addLine(label, value, cls) {
+    if (orderText(value) === "") return;
+    lines.append(el("dt", label), el("dd", orderText(value), cls || ""));
+  }
+  const fees = order.fees;
+  if (Array.isArray(fees)) fees.forEach(function (fee) { addLine((fee && fee.label) || "Fee", fee && fee.amount); });
+  else if (fees && typeof fees === "object") Object.entries(fees).forEach(function (pair) { addLine(pair[0], pair[1]); });
+  else addLine("Fees", fees);
+  addLine("Tax", order.tax);
+  addLine("Shipping", order.shipping);
+  addLine("Total", order.total, "order-total");
+  if (lines.childNodes.length) box.append(lines);
+  if (previousTotal !== undefined && previousTotal !== null && previousTotal !== "") {
+    box.append(el("div", "Total changed from the approved " + orderText(previousTotal) + " \u2014 re-check before paying", "order-flag"));
+  }
+  return box;
 }
 function act(id, action, card) {
   const buttons = card.querySelectorAll("button");
@@ -124,6 +180,8 @@ function render(entries) {
     card.append(el("p", e.message || "Graft needs you in this tab.", "message"));
     const details = [e.routineTitle ? "routine " + e.routineTitle : "", e.url || "", "tab " + e.tabId].filter(Boolean);
     card.append(el("div", details.join(" · "), "sub"));
+    if (e.order) card.append(orderSummary(e.order, e.previousTotal));
+    else if (e.previousTotal) card.append(el("div", "Total changed from the approved " + e.previousTotal + " \u2014 re-check before paying", "order-flag"));
     card.append(el("div", undefined, "err"));
     const actions = el("div", undefined, "actions");
     const approve = el("button", "Approve", "approve"); approve.type = "button";

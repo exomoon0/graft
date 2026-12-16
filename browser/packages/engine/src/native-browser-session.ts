@@ -18,6 +18,7 @@ import {
 import { ensureFedCm, forgetFedCm } from "./native-browser-fedcm.js";
 import { withLock } from "./native-browser-scheduler.js";
 import { trackBrowserActivity, forgetBrowserActivity } from "./native-browser-navigation.js";
+import { restrictedPage, restrictedPageError } from "./native-browser-common.js";
 import { forgetDomains } from "./cdp/domains.js";
 import { forgetTrees } from "./native-browser-tree-baselines.js";
 import { bounded, send, sendWake } from "./cdp/send.js";
@@ -251,6 +252,10 @@ export async function withBrowserDebugger<T>(
   action: (debuggee: chrome.debugger.Debuggee) => Promise<T>,
 ): Promise<T> {
   tabId = followReplacement(tabId);
+  // Restricted pages (chrome://, another extension's page, Web Store, file:) cannot be
+  // debugged: refuse at once instead of retrying a Chrome access refusal for seconds.
+  const before = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (before?.url && restrictedPage(before.url)) throw restrictedPageError(before.url);
   let evicted = 0;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -264,6 +269,10 @@ export async function withBrowserDebugger<T>(
         await evictForeignFrames(tabId);
         await detach(tabId);
         continue;
+      }
+      if (/Cannot access a chrome|different extension/i.test(text)) {
+        const live = await chrome.tabs.get(tabId).catch(() => undefined);
+        if (live?.url && restrictedPage(live.url)) throw restrictedPageError(live.url);
       }
       if (attempt >= 4 || !NOT_READY.test(text)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
@@ -322,6 +331,21 @@ async function runWithBrowserDebugger<T>(
       await detach(tabId);
     throw error;
   }
+}
+
+/** Stop control of one tab: clear ownership, cursor, glow, badge/title and detach the debugger.
+ * The tab itself stays open for the user. True when this extension was driving it. */
+export async function releaseBrowserTab(tabId: number): Promise<boolean> {
+  const id = followReplacement(tabId);
+  const hadOwner = owners.has(id);
+  const hadAttachment = attachments.has(id);
+  if (!hadOwner && !hadAttachment) return false;
+  owners.delete(id);
+  cancelled.delete(id);
+  persistBrowserOwners(owners);
+  if (hadAttachment) await detach(id);
+  else forget(id);
+  return true;
 }
 
 export async function releaseBrowserSessions(chatId?: string, reset = false): Promise<void> {

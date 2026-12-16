@@ -84,9 +84,12 @@ function fbName(fiber: any): string {
 function fbMatcher(spec: any): ((name: string) => boolean) | null {
   if (!spec) return null;
   if (typeof spec === "string") return (name) => name === spec || name.includes(spec);
+  const source = String(spec.source ?? ""),
+    flags = String(spec.flags ?? "");
+  if (source.length > 500 || /\)[*+?{]|\\[1-9]|\\k</.test(source)) return null;
   try {
-    const re = new RegExp(spec.source, spec.flags);
-    return (name) => re.test(name);
+    const re = new RegExp(source, flags);
+    return (name) => re.test(String(name).slice(0, 65536));
   } catch {
     return null;
   }
