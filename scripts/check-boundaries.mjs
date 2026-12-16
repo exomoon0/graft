@@ -11,7 +11,7 @@ const packageRules = new Map([
   ["@graft/store", ["@graft/domain"]],
   ["@graft/daemon", ["@graft/protocol", "@graft/domain", "@graft/location", "@graft/store"]],
   ["@graft/native-host", []],
-  ["@graft/cli", ["@graft/location", "@graft/protocol"]],
+  ["@exomoon/graft", ["@graft/location", "@graft/protocol"]],
   ["@graft/chrome-extension", ["@graft/protocol"]],
 ]);
 const packagePaths = new Map([
@@ -21,7 +21,7 @@ const packagePaths = new Map([
   ["@graft/store", "packages/store"],
   ["@graft/daemon", "apps/daemon"],
   ["@graft/native-host", "apps/native-host"],
-  ["@graft/cli", "apps/cli"],
+  ["@exomoon/graft", "apps/cli"],
   ["@graft/chrome-extension", "apps/chrome-extension"],
 ]);
 const violations = [];

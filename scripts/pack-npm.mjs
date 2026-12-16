@@ -1,11 +1,11 @@
-// Stages the publishable prebuilt `@graft/cli` npm package in dist-npm/ (gitignored).
+// Stages the publishable prebuilt `@exomoon/graft` npm package in dist-npm/ (gitignored).
 //
 // Run after `pnpm build`:
 //
 //   pnpm pack:npm
-//   npm pack ./dist-npm                                  # → graft-cli-<version>.tgz
-//   npm install -g ./graft-cli-<version>.tgz             # install from the tarball
-//   npm install -g @graft/cli                            # once published (maintainer step:
+//   npm pack ./dist-npm                                  # → exomoon-graft-<version>.tgz
+//   npm install -g ./exomoon-graft-<version>.tgz             # install from the tarball
+//   npm install -g @exomoon/graft                            # once published (maintainer step:
 //                                                        #   npm publish ./dist-npm)
 //
 // Why a staging folder instead of publishing apps/cli: that package is private and depends
@@ -90,7 +90,7 @@ export function externalDependencies(cliManifest, daemonManifest) {
   for (const [name, manifest] of wanted) {
     const version = manifest?.dependencies?.[name];
     if (!version || version.startsWith("workspace:")) {
-      throw new Error(`Cannot stage @graft/cli: ${name} has no publishable version`);
+      throw new Error(`Cannot stage @exomoon/graft: ${name} has no publishable version`);
     }
     dependencies[name] = version;
   }
@@ -100,7 +100,7 @@ export function externalDependencies(cliManifest, daemonManifest) {
 /** The staged package's manifest: the publishable form of apps/cli/package.json. */
 export function packageManifest(version, dependencies) {
   return {
-    name: "@graft/cli",
+    name: "@exomoon/graft",
     version,
     description:
       "Graft: drive your real Chrome from the CLI and MCP. Prebuilt CLI, daemon, " +
@@ -221,7 +221,7 @@ export async function stagePackage(root, out, versionOverride) {
   const missing = missingArtifacts(root);
   if (missing.length) {
     throw new Error(
-      `Cannot stage @graft/cli; run \`pnpm build\` first. Missing:\n${missing.map((m) => `  ${m}`).join("\n")}`,
+      `Cannot stage @exomoon/graft; run \`pnpm build\` first. Missing:\n${missing.map((m) => `  ${m}`).join("\n")}`,
     );
   }
   const cliManifest = JSON.parse(await readFile(join(root, "apps", "cli", "package.json"), "utf8"));
@@ -262,8 +262,8 @@ async function main() {
   const out = join(root, "dist-npm");
   const { version, files, bytes } = await stagePackage(root, out);
   process.stdout.write(
-    `Staged @graft/cli ${version} in ${out} (${files} files, ${(bytes / 1e6).toFixed(1)} MB, no node_modules)\n` +
-      `Next: npm pack ./dist-npm && npm install -g ./graft-cli-${version}.tgz\n` +
+    `Staged @exomoon/graft ${version} in ${out} (${files} files, ${(bytes / 1e6).toFixed(1)} MB, no node_modules)\n` +
+      `Next: npm pack ./dist-npm && npm install -g ./exomoon-graft-${version}.tgz\n` +
       `Smoke-test it first: pnpm smoke:npm\n`,
   );
 }

@@ -1,5 +1,5 @@
 {
-  "name": "@graft/cli",
+  "name": "@exomoon/graft",
   "version": "0.1.0",
   "private": true,
   "type": "module",

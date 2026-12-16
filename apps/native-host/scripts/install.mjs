@@ -70,7 +70,7 @@ function checkBuild() {
   if (!existsSync(hostEntry) || !existsSync(daemonEntry))
     throw new Error(
       "Graft is not built in this folder. From a clone run `pnpm build` first; from the " +
-        "prebuilt npm package reinstall with `npm install -g @graft/cli@latest`.",
+        "prebuilt npm package reinstall with `npm install -g @exomoon/graft@latest`.",
     );
   if (existsSync(extensionManifest)) {
     const manifest = JSON.parse(readFileSync(extensionManifest, "utf8"));
