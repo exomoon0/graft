@@ -1,5 +1,6 @@
 import type { BrowserSemanticNode } from "@browserkit/protocol";
 import type { AxNode, AxRef } from "../native-browser-common.js";
+import { elementRefKey, priorRefsByElement } from "./ref-signatures.js";
 import { buildSemanticTree } from "./tree.js";
 import { renderState } from "./render.js";
 import { matchesQuery } from "./render-model.js";
@@ -28,17 +29,35 @@ export function attachClickables(
   },
   hits: readonly ResolvedClickable[],
   query?: string,
+  priorRefs?: ReadonlyMap<string, AxRef>,
 ): void {
   const used = new Set(semantic.nodes.map((node) => node.backendNodeId));
+  const usedRefs = new Set(semantic.nodes.map((node) => node.ref));
+  const priorByElement = priorRefsByElement(priorRefs);
   let next = nextRef(semantic.nodes);
+  for (const ref of priorRefs?.keys() ?? []) {
+    const match = /^e(\d+)$/.exec(ref);
+    if (match) next = Math.max(next, Number(match[1]) + 1);
+  }
   for (const hit of hits) {
     if (semantic.nodes.length >= 220 || used.has(hit.backendNodeId)) continue;
     if (query && !matchesQuery(`clickable ${hit.text}`, query)) continue;
-    const ref = semantic.allocateRef ? semantic.allocateRef() : `e${next}`;
-    next += 1;
     const name = hit.text.slice(0, 80);
     const role =
       hit.kind === "canvas" ? "canvas" : hit.kind === "scrollable" ? "scrollable" : "clickable";
+    const identity = elementRefKey({ backendNodeId: hit.backendNodeId });
+    const priorRef = priorByElement.get(identity);
+    let ref: string;
+    if (priorRef && /^e\d+$/.test(priorRef) && !usedRefs.has(priorRef)) {
+      ref = priorRef;
+    } else if (semantic.allocateRef) {
+      ref = semantic.allocateRef();
+    } else {
+      while (usedRefs.has(`e${next}`)) next += 1;
+      ref = `e${next}`;
+      next += 1;
+    }
+    usedRefs.add(ref);
     semantic.refs.set(ref, { backendNodeId: hit.backendNodeId, role, name });
     semantic.nodes.push({ ref, backendNodeId: hit.backendNodeId, role, name });
     used.add(hit.backendNodeId);

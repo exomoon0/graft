@@ -225,11 +225,21 @@ async function semanticResult(
   const autoDiff = !lookup && shouldDiffOnReread(step, seen);
   const priorSnapshotId = latestSnapshots.get(key);
   const visible = filterVisibleTextNodes(scoped, captured.text);
-  // Every read takes fresh ids from the tab's monotonic counter: an id from an older read can
-  // never come back on a different element after a re-render.
+  // An unchanged element keeps its ref; a new element takes the next id from the tab's monotonic
+  // counter (per frame prefix), so an old id never comes back on a different element.
   const tabKey = targetIdentity(target);
-  const allocateRef = (prefix?: string) => allocateTabRef(tabKey, prefix);
-  const semantic = createSemanticNodes(visible, options, { allocateRef });
+  // Lookup reads resolve a locator on the engine's behalf: they never touch the agent's counter.
+  const refTabKey = lookup ? `lookup:${tabKey}` : tabKey;
+  const allocateRef = (prefix?: string) => allocateTabRef(refTabKey, prefix);
+  const priorRefs =
+    !lookup && priorEpoch === current.documentEpoch && priorSnapshotId
+      ? snapshotRefs(priorSnapshotId)
+      : undefined;
+  const semantic = createSemanticNodes(visible, options, {
+    ...(priorRefs ? { refs: priorRefs } : {}),
+    ...(signatures.get(scopeIndexKey) ? { signatures: signatures.get(scopeIndexKey) } : {}),
+    allocateRef,
+  });
   const previous = {
     full: refs.get(priorSnapshotId ?? ""),
     scopeSignatures: signatures.get(scopeIndexKey),
@@ -237,7 +247,7 @@ async function semanticResult(
   };
   const snapshotId = crypto.randomUUID();
   try {
-    attachClickables(semantic, captured.clickables, step?.query);
+    attachClickables(semantic, captured.clickables, step?.query, priorRefs);
     const fullNodes = viewNodes(visible, options, semantic.nodes, step?.query);
     const pinKey = `${targetIdentity(target)}:${current.documentEpoch}`;
     const baseline = baselineFor(fullNodes, semantic.nodes, step);

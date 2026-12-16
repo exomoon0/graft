@@ -33,7 +33,7 @@ const page = [
   axNode(3, "link", "Help"),
 ];
 
-test("a remounted control gets new refs and an old id is never recycled onto it", () => {
+test("a remounted control gets a new ref and an old id is never recycled onto it", () => {
   const first = createSemanticNodes(page);
   assert.deepEqual(
     first.nodes.map((node) => node.ref),
@@ -46,17 +46,18 @@ test("a remounted control gets new refs and an old id is never recycled onto it"
     {},
     { signatures: first.signatures, refs: first.refs },
   );
+  // Unchanged Cancel and Help keep e1/e2; the remounted Save gets the next fresh id e3.
   assert.deepEqual(
     second.nodes.map((node) => node.ref),
-    ["e3", "e4", "e5"],
+    ["e3", "e1", "e2"],
   );
   assert.equal(second.refs.has("e0"), false);
   assert.equal(second.refs.get("e3").backendNodeId, 21);
   assert.equal(second.replaced.size, 0);
-  assert.equal(second.allocateRef(), "e6");
+  assert.equal(second.allocateRef(), "e4");
 });
 
-test("a changed name takes the next fresh ref and never an old id", () => {
+test("a renamed control keeps its ref because it is the same DOM node", () => {
   const first = createSemanticNodes([axNode(1, "button", "Save")]);
   const second = createSemanticNodes(
     [axNode(1, "button", "Save draft")],
@@ -66,10 +67,10 @@ test("a changed name takes the next fresh ref and never an old id", () => {
       refs: first.refs,
     },
   );
-  assert.equal(second.nodes[0].ref, "e1");
-  assert.equal(second.refs.has("e0"), false);
+  assert.equal(second.nodes[0].ref, "e0");
+  assert.equal(second.refs.get("e0").name, "Save draft");
   assert.equal(second.signatures.has("button::Save::0"), false);
-  assert.equal(second.signatures.get("button::Save draft::0"), "e1");
+  assert.equal(second.signatures.get("button::Save draft::0"), "e0");
 });
 
 test("scoped reads and replaced refs are kept beside the full tree's", () => {

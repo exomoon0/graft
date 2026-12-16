@@ -46,6 +46,45 @@ function clean(value: string, max: number): string {
     .slice(0, max);
 }
 
+export interface ElementRefIdentity {
+  backendNodeId: number;
+  sessionId?: string | undefined;
+  frameId?: string | undefined;
+}
+
+/**
+ * The identity of one live element for keeping its ref stable across reads: the same DOM node in
+ * its own frame session. A remounted node has a new backend id and takes the next fresh ref, so
+ * an old id is never moved onto it; a renamed node is still the same node and keeps its ref.
+ */
+export function elementRefKey(part: ElementRefIdentity): string {
+  return [part.sessionId ?? "", part.frameId ?? "", String(part.backendNodeId)].join("\u0000");
+}
+
+/** Maps element identities to their existing refs from a prior read. */
+export function priorRefsByElement(
+  refs:
+    | ReadonlyMap<
+        string,
+        {
+          backendNodeId: number;
+          role?: string;
+          name?: string;
+          sessionId?: string | undefined;
+          frameId?: string | undefined;
+        }
+      >
+    | undefined,
+): Map<string, string> {
+  const found = new Map<string, string>();
+  if (!refs) return found;
+  for (const [ref, ax] of refs) {
+    const key = elementRefKey(ax);
+    if (!found.has(key)) found.set(key, ref);
+  }
+  return found;
+}
+
 /** `role::name(0..100)::nth`: stable across a remount, distinct between lookalikes. */
 export function refSignature(role: string, name: string, nth: number): string {
   const suffix = Number.isFinite(nth) && nth > 0 ? `::${Math.floor(nth)}` : "::0";

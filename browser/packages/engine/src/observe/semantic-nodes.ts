@@ -6,7 +6,12 @@ import { booleanProperty, textValue } from "../native-browser-common.js";
 import type { AxNode, AxRef } from "../native-browser-common.js";
 import { unusableMainIds } from "./usable-main.js";
 import { nestedLabels } from "./nested-label.js";
-import { refSignature, type RefReplacement } from "./ref-signatures.js";
+import {
+  elementRefKey,
+  priorRefsByElement,
+  refSignature,
+  type RefReplacement,
+} from "./ref-signatures.js";
 import { matchesQuery } from "./render-model.js";
 
 const interactiveRoles = new Set([
@@ -217,15 +222,26 @@ export function createSemanticNodes(
   const labels = new Map<string, string>();
   const refs = new Map<string, AxRef>();
   const compact: BrowserSemanticNode[] = [];
-  let localNext = 0;
-  if (!prior?.allocateRef && prior?.refs?.size) {
+  const priorByElement = priorRefsByElement(prior?.refs);
+  const usedRefs = new Set<string>();
+  const localNext = new Map<string, number>();
+  if (!prior?.allocateRef) {
     // Stateless callers keep monotonic ids too: continue above the highest ref handed in.
-    for (const ref of prior.refs.keys()) {
-      const match = /(\d+)$/.exec(ref);
-      if (match) localNext = Math.max(localNext, Number(match[1]) + 1);
+    for (const ref of prior?.refs?.keys() ?? []) {
+      const match = /^(.*)e(\d+)$/.exec(ref);
+      if (!match) continue;
+      const prefix = match[1] ?? "";
+      localNext.set(prefix, Math.max(localNext.get(prefix) ?? 0, Number(match[2]) + 1));
     }
   }
-  const allocateRef = prior?.allocateRef ?? ((prefix = "") => `${prefix}e${localNext++}`);
+  const allocateRef =
+    prior?.allocateRef ??
+    ((prefix = "") => {
+      let next = localNext.get(prefix) ?? 0;
+      while (usedRefs.has(`${prefix}e${next}`)) next += 1;
+      localNext.set(prefix, next + 1);
+      return `${prefix}e${next}`;
+    });
   const entries: {
     backendNodeId: number;
     role: string;
@@ -258,7 +274,19 @@ export function createSemanticNodes(
     const nth = signatureCounts.get(signatureKey) ?? 0;
     signatureCounts.set(signatureKey, nth + 1);
     const signature = refSignature(signatureRole, name, nth);
-    const ref = allocateRef(label ? `${label}:` : "");
+    const prefix = label ? `${label}:` : "";
+    const identity = elementRefKey({
+      backendNodeId,
+      ...(node.frameId ? { frameId: node.frameId } : {}),
+      ...(node.sessionId ? { sessionId: node.sessionId } : {}),
+    });
+    const priorRef = priorByElement.get(identity);
+    // Keep the same DOM node's ref across reads; a fresh/remounted node takes the next new id.
+    const ref =
+      priorRef && priorRef.startsWith(`${prefix}e`) && !usedRefs.has(priorRef)
+        ? priorRef
+        : allocateRef(prefix);
+    usedRefs.add(ref);
     entries.push({
       backendNodeId,
       role,

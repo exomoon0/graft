@@ -47,14 +47,17 @@ function axNode(backendNodeId, role, name, extra = {}) {
   };
 }
 
-test("ref ids come from a monotonic per-tab counter and never repeat on a new read", () => {
+test("ref ids come from monotonic per-tab counters and a remount never recycles an old id", () => {
   resetTabRefs();
   assert.equal(allocateTabRef("tab-a"), "e0");
   assert.equal(allocateTabRef("tab-a"), "e1");
-  assert.equal(allocateTabRef("tab-a", "f1:"), "f1:e2");
+  // Each frame prefix has its own counter, so f1's first id is f1:e0, not shifted by the root.
+  assert.equal(allocateTabRef("tab-a", "f1:"), "f1:e0");
+  assert.equal(allocateTabRef("tab-a", "f2:"), "f2:e0");
   assert.equal(allocateTabRef("tab-b"), "e0");
-  assert.equal(tabRefCount("tab-a"), 3);
-  assert.equal(nextTabRefNumber("tab-a"), 3);
+  assert.equal(tabRefCount("tab-a"), 4);
+  assert.equal(nextTabRefNumber("tab-a"), 2);
+  assert.equal(nextTabRefNumber("tab-a", "f1:"), 1);
 
   const tab = "target-tab";
   const allocate = () => allocateTabRef(tab);
@@ -67,15 +70,15 @@ test("ref ids come from a monotonic per-tab counter and never repeat on a new re
     first.nodes.map((node) => node.ref),
     ["e0", "e1"],
   );
-  // A remount replaces Save's DOM node; the next read hands out fresh ids, never recycling e0.
+  // A remount replaces Save's DOM node: it takes the next fresh id, while unchanged Cancel keeps e1.
   const second = createSemanticNodes(
     [axNode(21, "button", "Save changes"), axNode(2, "button", "Cancel")],
     {},
-    { allocateRef: allocate },
+    { refs: first.refs, allocateRef: allocate },
   );
   assert.deepEqual(
     second.nodes.map((node) => node.ref),
-    ["e2", "e3"],
+    ["e2", "e1"],
   );
   assert.equal(second.refs.has("e0"), false);
   assert.equal(second.refs.get("e2").backendNodeId, 21);
