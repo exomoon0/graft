@@ -150,22 +150,68 @@ ${selectJsonSource()}
   return __pageSliceBody(arg);
 }
 
-// Reads the named element or global and returns only the selected values.
+// Reads the named element or global and returns only the selected values. With no source (or
+// "auto") it scans the page's embedded JSON scripts (__NEXT_DATA__, JSON-LD, application/json)
+// and the known window state globals, slicing each in the page before anything crosses.
 function __pageSliceBody(arg) {
   try {
-    var source = arg.source, input;
-    if (source && typeof source === 'object' && typeof source.global === 'string') {
-      input = window;
-      for (var key of source.global.split('.')) input = input === null || input === undefined ? undefined : input[key];
-      if (input === undefined) return {error: 'NOT_FOUND: the page has no global ' + source.global};
-    } else {
-      var selector = typeof source === 'string' ? source : String(source && source.selector || '');
-      var elements = document.querySelectorAll(selector);
-      if (elements.length !== 1) return {error: (elements.length ? 'AMBIGUOUS' : 'NOT_FOUND') + ': ' + elements.length + ' elements matched ' + selector};
-      input = elements[0].textContent || '';
+    var source = arg.source, select = arg.select, opts = {maxBytes: arg.maxBytes};
+    if (arg.decode === 'uri') opts.decode = 'uri';
+    var lenient = {...opts, skipInvalid: true};
+    var DOM = 'script#__NEXT_DATA__, script[type="application/ld+json"], script[type="application/json"], script[type="text/json"]';
+    var GLOBALS = ['__NEXT_DATA__', '__NUXT__', '__NUXT_DATA__', '__APOLLO_STATE__', '__INITIAL_STATE__', '__PRELOADED_STATE__', '__REDUX_STATE__', '__INITIAL_DATA__', '__DATA__', '__STATE__', '__remixContext', '__staticRouterHydrationData', '__next_f'];
+    var hits = function (result) {
+      if (!result || result.error || !result.values) return false;
+      for (var values of Object.values(result.values)) if (values && values.length) return true;
+      return false;
+    };
+    var readGlobal = function (path) {
+      var value = window;
+      for (var key of path.split('.')) value = value === null || value === undefined ? undefined : value[key];
+      if (value === undefined) throw Error('NOT_FOUND: the page has no global ' + path);
+      return selectJson(value, select, opts);
+    };
+    var readNodes = function (nodes, all, options) {
+      if (!nodes.length) throw Error('NOT_FOUND: 0 elements matched');
+      if (!all && nodes.length !== 1) throw Error('AMBIGUOUS: ' + nodes.length + ' elements matched');
+      var inputs = Array.from(nodes).map(function (node) { return node.textContent || ''; });
+      return all ? selectJsonAll(inputs, select, {...options, skipInvalid: true}) : selectJson(inputs[0], select, options);
+    };
+    var auto = source === null || source === undefined || source === 'auto' || (typeof source === 'object' && source.auto === true);
+    if (auto) {
+      var mode = typeof source === 'object' && source !== null ? source.auto : true;
+      if (mode !== 'window') {
+        var scripts = document.querySelectorAll(DOM);
+        if (scripts.length) {
+          var dom = readNodes(scripts, true, lenient);
+          if (hits(dom) || mode === 'dom') return dom;
+        }
+        if (mode === 'dom') return {error: 'NOT_FOUND: no embedded JSON script matched ' + select};
+      }
+      var states = [];
+      for (var name of GLOBALS) if (typeof window !== 'undefined' && window[name] !== undefined) states.push(window[name]);
+      if (!states.length) return {error: 'NOT_FOUND: the page has no embedded JSON or known window state'};
+      return selectJsonAll(states, select, opts);
     }
-    if (typeof input === 'string' && arg.decode === 'uri') input = decodeURIComponent(input);
-    return selectJson(input, arg.select, arg.maxBytes ? {maxBytes: arg.maxBytes} : {});
+    if (typeof source === 'object' && source !== null && typeof source.window === 'string') source = {global: source.window};
+    if (typeof source === 'object' && source !== null && typeof source.global === 'string') return readGlobal(source.global);
+    if (typeof source === 'string' && /^window[.:]/.test(source)) return readGlobal(source.replace(/^window[.:]/, ''));
+    if (typeof source === 'object' && source !== null && typeof source.selector === 'string') {
+      var elements = document.querySelectorAll(source.selector);
+      if (source.index !== undefined) {
+        var index = Number(source.index);
+        if (!Number.isInteger(index) || index < 0 || index >= elements.length) return {error: 'NOT_FOUND: index ' + source.index + ' is outside ' + elements.length + ' elements matched ' + source.selector};
+        return selectJson(elements[index].textContent || '', select, opts);
+      }
+      if (!elements.length) return {error: 'NOT_FOUND: 0 elements matched ' + source.selector};
+      if (!source.all && elements.length !== 1) return {error: 'AMBIGUOUS: ' + elements.length + ' elements matched ' + source.selector};
+      return readNodes(elements, source.all === true, source.all === true ? lenient : opts);
+    }
+    if (typeof source !== 'string') return {error: 'INVALID_INPUT: selectJson source is a CSS selector, {selector, all?, index?}, {global}, {window} or "auto"'};
+    var matched = document.querySelectorAll(source);
+    if (!matched.length) return {error: 'NOT_FOUND: 0 elements matched ' + source};
+    if (matched.length !== 1) return {error: 'AMBIGUOUS: ' + matched.length + ' elements matched ' + source};
+    return selectJson(matched[0].textContent || '', select, opts);
   } catch (error) {
     return {error: 'PAGE_DATA: ' + String(error && error.message || error)};
   }
@@ -173,8 +219,22 @@ function __pageSliceBody(arg) {
 async function __selectPageJson(base, target, source, select, options) {
   __noteRead(target);
   var arg = {source, select, maxBytes: options.maxBytes, decode: options.decode};
-  var global = typeof source === 'object' && source !== null && typeof source.global === 'string';
-  var answer = await (global ? base.inspect(__pageSliceEntry, arg) : base.peek(__pageSliceEntry, arg));
+  var auto = source === null || source === undefined || source === 'auto' || (typeof source === 'object' && source !== null && source.auto === true);
+  var hasValues = function (result) {
+    if (!result || result.error || !result.values) return false;
+    return Object.values(result.values).some(function (values) { return values && values.length; });
+  };
+  if (auto) {
+    var dom = await base.peek(__pageSliceEntry, {...arg, source: {auto: 'dom'}});
+    if (hasValues(dom)) return dom;
+    var state = await base.inspect(__pageSliceEntry, {...arg, source: {auto: 'window'}});
+    if (hasValues(state) || !state?.error) return state;
+    if (dom && !dom.error) return dom;
+    throw Error(state?.error || dom?.error || 'NOT_FOUND: no embedded JSON or window state matched');
+  }
+  var pageWorld = typeof source === 'object' && source !== null && (typeof source.global === 'string' || typeof source.window === 'string');
+  if (typeof source === 'string' && /^window[.:]/.test(source)) pageWorld = true;
+  var answer = await (pageWorld ? base.inspect(__pageSliceEntry, arg) : base.peek(__pageSliceEntry, arg));
   if (answer && answer.error) throw Error(answer.error);
   return answer;
 }

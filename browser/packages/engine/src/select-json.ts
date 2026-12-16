@@ -4,9 +4,11 @@
 export {
   DEFAULT_MAX_BYTES,
   selectJson,
+  selectJsonAll,
   selectJsonSource,
   type JsonPath,
   type JsonSelect,
+  type JsonSelectInput,
   type JsonSelection,
   type SelectJsonOptions,
   type SelectJsonResult,

@@ -27,11 +27,14 @@ import { refusedCdp } from "./native-browser-guards.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { noteInjectedScript } from "./stealth.js";
 import { domQuietProbe } from "./native-browser-quiet-probe.js";
+import { isStreamingResponse } from "./streaming-response.js";
 
 interface Activity {
   pending: Map<string, number>;
   /** The URL of each pending request, by the same key. */
   urls: Map<string, string>;
+  /** Requests whose response is a stream (SSE and other long-lived connections). */
+  streaming: Set<string>;
   last: number;
   navigating?: number;
 }
@@ -58,7 +61,7 @@ export interface PageSettle {
 }
 const activity = new Map<number, Activity>();
 export function trackBrowserActivity(tabId: number): void {
-  activity.set(tabId, { pending: new Map(), urls: new Map(), last: 0 });
+  activity.set(tabId, { pending: new Map(), urls: new Map(), streaming: new Set(), last: 0 });
 }
 export function forgetBrowserActivity(tabId: number): void {
   activity.delete(tabId);
@@ -82,13 +85,19 @@ onEngineInstall(() => {
       state.navigating = Date.now();
     else if (!source.sessionId && /^Page\.(?:frameStoppedLoading|loadEventFired)$/.test(method))
       state.navigating = 0;
-    const data = (raw ?? {}) as { requestId?: string; type?: string; request?: { url?: string } };
+    const data = (raw ?? {}) as {
+      requestId?: string;
+      type?: string;
+      request?: { url?: string };
+      response?: unknown;
+    };
     captureNetworkActivity(
       state,
       `${source.sessionId ?? ""}:${data.requestId}`,
       method,
       data.type,
       data.request?.url,
+      data.response,
     );
   });
 });
@@ -98,6 +107,7 @@ function captureNetworkActivity(
   method: string,
   type?: string,
   url?: string,
+  response?: unknown,
 ) {
   if (method === "Network.requestWillBeSent") {
     if (["WebSocket", "EventSource", "Media", "Ping", "Manifest"].includes(type ?? "")) return;
@@ -109,10 +119,17 @@ function captureNetworkActivity(
       state.urls.delete(oldest);
     }
     state.last = Date.now();
-  } else if (
-    ["Network.loadingFinished", "Network.loadingFailed"].includes(method) &&
-    state.pending.delete(key)
-  ) {
+  } else if (method === "Network.responseReceived" && isStreamingResponse(response)) {
+    // A streamed response (text/event-stream and friends) never finishes while the page is open:
+    // forget it so network idle and settle do not wait on it.
+    state.pending.delete(key);
+    state.urls.delete(key);
+    state.streaming.add(key);
+    if (state.streaming.size > 1000)
+      state.streaming.delete(state.streaming.values().next().value ?? "");
+  } else if (["Network.loadingFinished", "Network.loadingFailed"].includes(method)) {
+    if (state.streaming.delete(key)) return;
+    if (!state.pending.delete(key)) return;
     state.urls.delete(key);
     state.last = Date.now();
   }

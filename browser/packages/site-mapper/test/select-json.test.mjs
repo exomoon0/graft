@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectJson, DEFAULT_MAX_BYTES } from "../dist/select-json.js";
+import { selectJson, selectJsonAll, DEFAULT_MAX_BYTES } from "../dist/select-json.js";
 import { pageDataExpression, sliceEmbedded } from "../dist/page-data.js";
 
 const nextData = {
@@ -135,4 +135,38 @@ test("pageDataExpression carries the selector, selection and budget into the pag
   assert.match(expression, /props\.name/);
   assert.match(expression, /4096/);
   assert.match(expression, /function selectJson/);
+});
+
+test("a list of paths returns one array per path, keyed by the path text", () => {
+  const result = selectJson(nextData, [
+    "props.pageProps.store.name",
+    "props.pageProps.store.items.*.title",
+  ]);
+  assert.deepEqual(result.values["props.pageProps.store.name"], ["Pomerado"]);
+  assert.deepEqual(result.values["props.pageProps.store.items.*.title"].slice(0, 2), [
+    "Item 1",
+    "Item 2",
+  ]);
+});
+
+test("a named selection in a path list uses its name as the output key", () => {
+  const result = selectJson(nextData, [
+    { name: "top", path: "props.pageProps.store.items.*", limit: 1, fields: { id: "id" } },
+  ]);
+  assert.deepEqual(result.values.top, [{ id: 1 }]);
+});
+
+test("selectJsonAll merges matches across sources and skips non-JSON with skipInvalid", () => {
+  const jsonLd = [
+    '{"@type":"Product","name":"Kettle"}',
+    "{not json",
+    '{"@type":"Product","name":"Teapot"}',
+  ];
+  const result = selectJsonAll(jsonLd, { names: "name" }, { skipInvalid: true });
+  assert.deepEqual(result.values.names, ["Kettle", "Teapot"]);
+  assert.deepEqual(result.missing, []);
+  const strict = selectJsonAll(['{"name":"one"}', '{"name":"two"}'], {
+    names: "name",
+  });
+  assert.deepEqual(strict.values.names, ["one", "two"]);
 });

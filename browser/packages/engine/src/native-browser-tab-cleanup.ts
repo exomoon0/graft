@@ -21,7 +21,12 @@ import {
   setTabOwnership,
   type ClosedTabReason,
 } from "./native-browser-tab-ownership.js";
-import { chatRunActive, releaseStaleOwner } from "./native-browser-session.js";
+import {
+  chatRunActive,
+  reconnectBrowserSession,
+  releaseStaleOwner,
+} from "./native-browser-session.js";
+import { parkIdleMinutes, parkTabWith, type ParkResult } from "./native-browser-park.js";
 
 type Tracked = {
   touched: number;
@@ -397,6 +402,66 @@ async function idleMinutes(): Promise<number> {
 }
 const IDLE_KEY = "browserkit-idle-tab-minutes";
 
+/**
+ * browser.parkTab: discards one owned, idle background tab (its renderer and CPU go, the tab and
+ * its URL stay). The next interaction revives it in the background. A borrowed tab, the active
+ * tab or a pinned/audible/protected one is refused with a reason instead of guessed.
+ */
+export async function parkChatTab(
+  chatId: string,
+  tabId: number,
+  options: { detach?: (id: number) => Promise<void> } = {},
+): Promise<ParkResult> {
+  await restore();
+  const id = followReplacement(tabId);
+  const owner = tabOwnerChat(tabId) ?? tracked.get(tabId)?.chatId;
+  const owned =
+    isOwnedTab(tabId, chatId) ||
+    isOwnedTab(id, chatId) ||
+    (agentOpenedTab(tabId) && (owner === undefined || owner === chatId));
+  return parkTabWith(chrome.tabs, id, {
+    owned,
+    guarded: guarded.has(id) || guarded.has(tabId),
+    closing: closing.has(id) || closing.has(tabId),
+    detach: options.detach ?? reconnectBrowserSession,
+  });
+}
+
+/**
+ * Idle auto-park (browser.settings parkIdleMinutes, 0 disables it): parks owned background tabs
+ * untouched for that many minutes, skipping popups, tabs in an active run, and guarded tabs.
+ */
+export async function parkIdleAgentTabs(
+  options: { minutes?: number; now?: number; detach?: (id: number) => Promise<void> } = {},
+): Promise<number[]> {
+  await restore();
+  const minutes = options.minutes ?? (await parkIdleMinutes());
+  if (!Number.isFinite(minutes) || minutes <= 0) return [];
+  const now = options.now ?? Date.now();
+  const idleMs = minutes * 60_000;
+  const parked: number[] = [];
+  for (const [tabId, entry] of tracked) {
+    if (entry.popup || closing.has(tabId) || guarded.has(tabId)) continue;
+    if (now - entry.touched < idleMs) continue;
+    if (entry.chatId && chatRunActive(entry.chatId)) continue;
+    const id = followReplacement(tabId);
+    const tab = await chrome.tabs.get(id).catch(() => undefined);
+    if (!tab) continue;
+    const owned = isOwnedTab(id, entry.chatId) || agentOpenedTab(tabId);
+    const result = await parkTabWith(chrome.tabs, id, {
+      owned,
+      guarded: guarded.has(id) || guarded.has(tabId),
+      closing: closing.has(id) || closing.has(tabId),
+      now,
+      idleMs,
+      touchedAt: entry.touched,
+      detach: options.detach ?? reconnectBrowserSession,
+    });
+    if (result.parked && !result.already) parked.push(tabId);
+  }
+  return parked;
+}
+
 export async function cleanupAgentTabs(options: { minutes?: number } = {}): Promise<number[]> {
   await restore();
   const idle = (options.minutes ?? DEFAULT_IDLE_MINUTES) * 60_000;
@@ -626,10 +691,12 @@ onEngineInstall(() => {
       forgetAgentTab(tabId);
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === ALARM)
-      void idleMinutes().then(async (minutes) => {
-        if (minutes > 0) await cleanupAgentTabs({ minutes });
-      });
+    if (alarm.name !== ALARM) return;
+    void (async () => {
+      const minutes = await idleMinutes();
+      if (minutes > 0) await cleanupAgentTabs({ minutes });
+      await parkIdleAgentTabs().catch(() => []);
+    })();
   });
   void chrome.alarms.create(ALARM, { periodInMinutes: 1 });
 });
