@@ -171,6 +171,7 @@ async function __readFinish(base, target, options, run) {
   // text is the page text a check can match: the Markdown, then each frame's text under its name.
   var frames = (result.embedded || []).filter((entry) => entry.kind === 'frame');
   result.text = [String(result.markdown || ''), ...frames.map((frame) => '[frame: ' + frame.name + ']\\n' + frame.text)].join('\\n\\n');
+  if (result.text.length > max) result.text = result.text.slice(0, max);
   if (timedOut()) { result.partial = true; result.notes.push('time budget spent'); }
   (globalThis.__lastReads || (globalThis.__lastReads = new Map())).set(readKey, result);
   return result;
@@ -190,28 +191,81 @@ function __cleanListLinks(list) {
 }
 
 // Keeps a read under max characters; the full read goes to an artifact first, indented so grep
-// and a line reader can work through it.
+// and a line reader can work through it. The text cap is the page's Markdown/text: an oversized
+// embedded data blob or list is trimmed first, and Markdown itself is only cut when its own text
+// is over max. partial says what was actually left out; textTruncated says the text was cut.
 async function __readCap(result, max) {
-  var serialized = JSON.stringify(result);
-  if (serialized.length <= max) return;
+  result.notes = Array.isArray(result.notes) ? result.notes : [];
+  var original = JSON.stringify(result);
+  var text = String(result.markdown || '');
+  if (text.length <= max && original.length <= max) {
+    result.chars = text.length;
+    return;
+  }
   var saved = 'page-read-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
   var file = await artifact(saved, JSON.stringify(result, null, 2)).catch(() => null);
   var where = (file && file.path) || saved;
-  result.partial = true;
   result.artifact = where;
-  result.notes.push('the full read (' + serialized.length + ' characters) is saved as ' + where);
-  result.data = {partial: true, note: 'data omitted here; the full read is saved as ' + where};
-  result.markdown = result.markdown.slice(0, Math.max(500, Math.floor(max * 0.6))) + '\\n\\n[PARTIAL: cut to ' + max + ' characters; full read saved as ' + where + ']';
-  if (result.list) result.list = {...result.list, items: result.list.items.slice(0, 30), partial: true, note: 'list cut to 30 items; full read saved as ' + where};
-  if (JSON.stringify(result).length <= max) return;
-  var skeleton = {...result, markdown: '', list: null, data: null, scrollers: undefined, embedded: undefined};
-  var room = Math.max(0, max - JSON.stringify(skeleton).length - 250);
-  result.markdown = result.markdown.slice(0, room);
-  result.list = null;
-  delete result.scrollers;
-  delete result.embedded;
-  result.data = {partial: true, note: 'omitted to keep the read under ' + max + ' characters'};
-  result.notes.push('list and data omitted to keep the read under ' + max + ' characters');
+  result.notes.push('the full read (' + original.length + ' characters) is saved as ' + where);
+  var omitted = [];
+  var over = () => JSON.stringify(result).length > max;
+  var cutText = false;
+  if (text.length > max) {
+    var skeletonLength = JSON.stringify({...result, markdown: '', data: null, list: null, embedded: undefined, scrollers: undefined}).length;
+    var suffix = '\\n\\n[PARTIAL: cut at ' + max + ' characters; full read saved as ' + where + ']';
+    var roomForText = Math.max(0, max - skeletonLength - suffix.length - 24);
+    result.markdown = text.slice(0, roomForText) + suffix;
+    if (result.markdown.length > max) result.markdown = result.markdown.slice(0, max);
+    result.textTruncated = true;
+    result.partial = true;
+    cutText = true;
+    result.notes.push('cut at ' + max + ' characters');
+  }
+  if (over() && result.data) {
+    result.data = {partial: true, note: 'data omitted here; the full read is saved as ' + where};
+    omitted.push('data');
+  }
+  if (over() && result.list) {
+    result.list = {...result.list, items: (result.list.items || []).slice(0, 30), partial: true, note: 'list cut to 30 items; full read saved as ' + where};
+    omitted.push('list');
+  }
+  if (over() && result.embedded) {
+    delete result.embedded;
+    omitted.push('embedded');
+  }
+  if (over() && result.scrollers) {
+    delete result.scrollers;
+    omitted.push('scrollers');
+  }
+  // Still over because of JSON framing around an almost-max Markdown: trim the tail of the text
+  // (never invent a "cut" note when the text itself was well under max).
+  if (over() && !cutText && result.markdown) {
+    var excess = JSON.stringify(result).length - max;
+    var tail = '\\n\\n[PARTIAL: cut at ' + max + ' characters; full read saved as ' + where + ']';
+    var keep = Math.max(500, result.markdown.length - excess - tail.length);
+    if (keep < result.markdown.length) {
+      result.markdown = result.markdown.slice(0, keep) + tail;
+      if (result.markdown.length > max) result.markdown = result.markdown.slice(0, max);
+      result.textTruncated = true;
+      result.partial = true;
+      cutText = true;
+      result.notes.push('cut at ' + max + ' characters');
+    }
+  }
+  if (omitted.length) {
+    result.partial = true;
+    result.notes.push(omitted.join(', ') + ' omitted here to keep the read under ' + max + ' characters');
+  }
+  // JSON escaping can add a few characters past the skeleton estimate: trim the text tail so the
+  // whole answer stays within max.
+  result.chars = String(result.markdown || '').length;
+  while (over() && String(result.markdown || '').length > 0) {
+    var excess = JSON.stringify(result).length - max;
+    result.markdown = String(result.markdown).slice(0, Math.max(0, String(result.markdown).length - Math.max(1, excess)));
+    result.chars = String(result.markdown || '').length;
+    result.textTruncated = true;
+    result.partial = true;
+  }
 }
 
 // What the Markdown cannot see: open shadow roots (from the probe) and the text of the page's

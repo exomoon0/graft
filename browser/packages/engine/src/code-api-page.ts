@@ -116,8 +116,8 @@ function __uuid(value) {
 function __targetNow(target) {
   if (target == null || __isTargetKey(target)) return target;
   if (typeof target === 'object' && target.target && __isTargetKey(target.target)) return target.target;
-  var id = typeof target === 'number' ? target : target && typeof target === 'object' ? target.tabId ?? target.id : undefined;
-  if (typeof id === 'number') {
+  var id = __tabId(target);
+  if (id !== undefined) {
     var found = [...__tabs.values()].find(tab => tab.target && tab.target.tabId === id);
     if (found) return found.target;
   }
@@ -131,20 +131,23 @@ async function __boundTarget(target) {
   __binding++;
   try {
     if (typeof target === 'string') {
-      if (!/^p\\d{1,3}$/.test(target)) return target;
-      return await __labelTarget(target);
+      var text = target.trim();
+      if (/^[0-9]+$/.test(text)) return await __tabTarget(Number(text));
+      if (!/^p\\d{1,3}$/.test(text)) return target;
+      return await __labelTarget(text);
     }
     if (typeof target === 'number') return await __tabTarget(target);
     if (typeof target === 'object') {
       if (target.target) return await __tabTarget(target);
-      var id = target.tabId ?? target.id;
-      if (typeof id === 'number') return await __tabTarget(id);
+      var id = __tabId(target);
+      if (id !== undefined) return await __tabTarget(id);
     }
     return target;
   } finally { __binding--; }
 }
 async function __tabTarget(target) {
   // A tab id, a tab from browser.tabs(), a page, or a target itself.
+  if (typeof target === 'string' && /^[0-9]+$/.test(target.trim())) target = Number(target);
   if (target && typeof target === 'object' && target.target) return __isTargetKey(target.target) || typeof target.target.tabId !== 'number' ? target.target : __tabTarget(target.target.tabId);
   if (typeof target !== 'number') return target;
   if (__closedTabs.has(target)) {
@@ -525,18 +528,16 @@ function __bindPage(bound) {
 }
 function __useTarget(target) {
   var resolved = target;
-  if (typeof resolved === 'string' && /^\\d+$/.test(resolved)) resolved = Number(resolved);
-  if (resolved && typeof resolved === 'object') resolved = resolved.target || resolved;
-  if (typeof resolved === 'string' && /^\\d+$/.test(resolved)) resolved = Number(resolved);
+  if (typeof resolved === 'string' && /^[0-9]+$/.test(resolved.trim())) resolved = Number(resolved.trim());
+  if (resolved && typeof resolved === 'object' && !__isTargetKey(resolved)) resolved = resolved.target || resolved;
   var now = __targetNow(resolved);
   return __isTargetKey(now) ? now : resolved;
 }
 async function __useLater(target) {
   var resolved = await __boundTarget(__useTarget(target));
   if (!__isTargetKey(resolved)) {
-    var id = target && typeof target === 'object' ? target.id ?? target.tabId : undefined;
-    if (typeof id === 'string' && /^\\d+$/.test(id)) id = Number(id);
-    if (typeof id === 'number') resolved = await __tabTarget(id);
+    var id = __tabId(target);
+    if (id !== undefined) resolved = await __tabTarget(id);
   }
   if (!__isTargetKey(resolved)) throw Error('TARGET_LOST: bu.use takes a tab, a tab id or a session label (p1, p2…)');
   var entry = __tabs.get(__key(resolved));

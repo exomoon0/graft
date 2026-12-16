@@ -179,7 +179,7 @@ var __siteCapabilities = async (host) => {
   var base = await __call({siteCapabilities: {host: siteName}});
   var webmcp = __lastTarget ? await browser.page(__lastTarget).webmcp.list().catch(() => ({tools: []})) : {tools: []};
   return {
-    site: siteName,
+    site: (base && base.site) || siteName,
     abilities: Array.isArray(base && base.abilities) ? base.abilities : [],
     lookups: Array.isArray(base && base.lookups) ? base.lookups : [],
     changes: Array.isArray(base && base.changes) ? base.changes : [],

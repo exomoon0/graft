@@ -4,20 +4,20 @@ import {
   browserFetchCompat,
   browserInputFieldHelpers,
   browserOverlayApi,
+  browserTabIdHelper,
 } from "./code-api-helpers.js";
 import { SOFT_BLOCK_SOURCE } from "./portal-challenge.js";
 import { browserConsoleApi } from "./code-api-console.js";
 
 export { browserFetchCompat };
-
 // The browser_code page API, evaluated once in each chat's realm. Browser steps go through __call.
-
 export const browserCodeApi = `
 ${browserEmulationShims}
 ${browserDragHelper}
 ${SOFT_BLOCK_SOURCE}
 ${browserConsoleApi}
 ${browserOverlayApi}
+${browserTabIdHelper}
 // What the engine's strict step schema accepts of a locator; filters and regexes resolve in the page.
 function __wire(element) {
   var keys = element.kind === 'locator' ? ['kind','role','name','exact','scope'] : element.kind === 'query' ? ['kind','by','value','exact','scope'] : null;
@@ -172,8 +172,7 @@ var browser = Object.freeze({
   // Close any tab: this session's, the user's or another session's. A tab in Split View is
   // unsplit first.
   closeTab: async (tab) => {
-    var id = typeof tab === 'number' ? tab : tab?.tabId ?? tab?.target?.tabId;
-    if (!Number.isSafeInteger(id)) throw Error('INVALID_TARGET: browser.closeTab needs a tab id or a tab from browser.tabs()');
+    var id = __tabId(tab); if (id === undefined) throw Error('INVALID_TARGET: browser.closeTab needs a tab id or a tab from browser.tabs()');
     var known = [...__tabs.values()].find((item) => item.target?.tabId === id);
     var result = await __call({tabs:'close', tabId:id});
     __closedTabs.set(id, { url: known?.url || '', at: Date.now() });
@@ -193,7 +192,7 @@ var browser = Object.freeze({
   getActiveTab: async () => browser.activeTab(),
   // Reorder tabs (the user's too): browser.moveTab(tabIdOrPage | [..], {index, windowId}); index -1 = end.
   moveTab: (tabs, options = {}) => {
-    var ids = (Array.isArray(tabs) ? tabs : [tabs]).map(tab => typeof tab === 'number' ? tab : tab && (tab.tabId ?? tab.target?.tabId));
+    var ids = (Array.isArray(tabs) ? tabs : [tabs]).map(tab => __tabId(tab)); if (ids.some(id => id === undefined)) throw Error('INVALID_TARGET: browser.moveTab needs tab ids or tabs from browser.tabs()');
     if (typeof options === 'number') options = {index: options};
     return __call({tabs:'move', tabIds: ids, index: options.index ?? -1, ...(options.windowId !== undefined ? {windowId: options.windowId} : {})});
   },
@@ -240,7 +239,7 @@ var browser = Object.freeze({
         ...(options.present === false ? {present:false} : {}),
         ...(options.readOnly === true ? {readOnly:true} : {}),
         ...(options.allowedOrigins ? {allowedOrigins: [].concat(options.allowedOrigins).map(String)} : {}),
-        ...(options.windowOf !== undefined ? {windowOf: typeof options.windowOf === 'number' ? options.windowOf : (options.windowOf.tabId ?? options.windowOf.target?.tabId)} : {}),
+        ...(options.windowOf !== undefined && __tabId(options.windowOf) !== undefined ? {windowOf: __tabId(options.windowOf)} : {}),
         ...(options.timeoutMs ? {timeoutMs: Math.max(500, Math.min(Number(options.timeoutMs) || 0, 120000))} : {}),
         ...(options.window ? {window: {width: Math.round(options.window.width ?? 1920), height: Math.round(options.window.height ?? 1080)}} : {})});
       if (!options.window && options.readOnly !== true && !options.allowedOrigins) { __opened.set(originKey, result.tab.target); __opened.set(url, result.tab.target); }
@@ -300,7 +299,7 @@ var browser = Object.freeze({
   // with saveTake and edits them with the chat's trace.
   takes: async (chatId) => __call({takes: 'list', ...(chatId ? {chatId: String(chatId)} : {})}),
   saveTake: async (tabId, name) => {
-    var take = await __call({takes: 'stop', tabId});
+    tabId = __tabId(tabId); var take = await __call({takes: 'stop', tabId});
     var done = take && take.stopped;
     if (!done) throw Error('RECORDING_FAILED: ' + ((take && take.error) || 'no video'));
     var base = String(name || 'take-' + tabId).replace(/[^A-Za-z0-9._-]+/g, '-');
@@ -313,7 +312,7 @@ var browser = Object.freeze({
     } finally { await __call({takes: 'drop', tabId}).catch(() => {}); }
     return {saved: file, chatId: take.chatId, url: take.url, ...(take.chat ? {chat: true} : {}), ...(take.title ? {title: take.title} : {}), ...(take.favicon ? {favicon: take.favicon} : {}), mode: done.mode, bytes: done.bytes, ms: done.ms, firstFrameAt: done.firstFrameAt, steadyAt: done.steadyAt ?? done.firstFrameAt, width: done.width, height: done.height, ...(done.frames ? {frames: done.frames} : {})};
   },
-  dropTake: async (tabId) => __call({takes: 'drop', tabId}),
+  dropTake: async (tabId) => __call({takes: 'drop', tabId: __tabId(tabId)}),
   // The chat's workspace, read as well as written: a path is relative to the session's folder and
   // can never leave it. write is artifact().
   workspace: Object.freeze({
@@ -355,7 +354,7 @@ var browser = Object.freeze({
   scheduler: async () => (await __step({op:'scheduler', target: await __hostTarget()})).data,
   // Windows and zoom: the browser's own window list, resizing, and per-tab zoom.
   windows: __windows, workspaces: __visualMediaWorkspaces, suspension: __visualMediaSuspension,
-  setZoom: (factor, tabId) => __zoom(factor, tabId),
+  setZoom: (factor, tabId) => __zoom(factor, tabId === undefined ? undefined : __tabId(tabId) ?? tabId),
   // How agents look and run here, for when the user asks: browser.settings() lists each setting
   // with its value and choices; browser.settings({name: value}) changes them and returns all.
   // Reloads this extension (after an update); the cell's answer may not arrive.
@@ -432,7 +431,7 @@ var browser = Object.freeze({
     remove: (id, options = {}) => __call({bookmarks:"remove", id, ...options}),
   }),
   // Agents sometimes ask for a tab object by id: browser.tab(tabId or a listed tab).
-  tab: async (tab) => bu.use(typeof tab === 'object' && tab ? (tab.target || tab) : tab),
+  tab: async (tab) => bu.use(typeof tab === 'object' && tab && !__isTargetKey(tab) ? (tab.target || tab) : tab),
   getTab: async (tab) => browser.tab(tab),
   // Attach any tab, whoever opened it or is driving it. Actions in one tab queue.
   attachTab: async (target) => {

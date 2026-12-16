@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { WEBMCP_PRECEDENCE, siteCapabilities, withWebMcp } from "../dist/site-capabilities.js";
+import {
+  builtinAbilities,
+  handleSiteMapperRequest,
+  listAbilities,
+  siteName,
+} from "../dist/index.js";
 
 async function writeFixture(root, site) {
   const dir = join(root, "sites", site);
@@ -139,6 +145,56 @@ test("withWebMcp merges native tools as source webmcp, wins name collisions, and
   );
   assert.match(WEBMCP_PRECEDENCE, /native page WebMCP tool > compiled/);
   assert.equal(withWebMcp(base, []), base);
+});
+
+test("short site keys resolve to the same canonical site across registry, abilities and capabilities", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bue-alias-"));
+  const old = process.env.SITE_TO_API_HOME;
+  process.env.SITE_TO_API_HOME = root;
+  await writeFixture(root, "x.com");
+  try {
+    assert.equal(siteName("x"), "x.com");
+    assert.equal(siteName("x.com"), "x.com");
+    assert.equal(siteName("twitter.com"), "x.com");
+    assert.equal(siteName("https://www.twitter.com/user/status/1"), "x.com");
+    assert.equal(siteName("shop.example"), "shop.example");
+    const caps = await siteCapabilities("x");
+    assert.equal(caps.site, "x.com");
+    assert.deepEqual(caps.abilities.map((ability) => ability.name).sort(), [
+      "products",
+      "research",
+      "thread",
+    ]);
+    assert.deepEqual(
+      caps.operations.map((operation) => operation.name),
+      ["searchProducts", "createOrder"],
+    );
+    for (const key of ["x", "x.com", "twitter", "twitter.com"]) {
+      assert.deepEqual(
+        (await listAbilities(key)).map((ability) => ability.name).sort(),
+        ["products", "research", "thread"],
+        key,
+      );
+      assert.deepEqual(
+        builtinAbilities(key)
+          .map((ability) => ability.name)
+          .sort(),
+        ["research", "thread"],
+        key,
+      );
+      assert.equal((await siteCapabilities(key)).site, "x.com", key);
+    }
+    const ops = await handleSiteMapperRequest({ siteMapper: "operations", site: "x" });
+    assert.ok(Array.isArray(ops));
+    assert.deepEqual(ops.map((operation) => operation.id).sort(), [
+      "createOrder",
+      "searchProducts",
+    ]);
+  } finally {
+    if (old === undefined) delete process.env.SITE_TO_API_HOME;
+    else process.env.SITE_TO_API_HOME = old;
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("an ability file with no options or inputs still lists", async () => {

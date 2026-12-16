@@ -21,7 +21,7 @@ import { saveAccountMethod } from "./native-browser-signin-method.js";
 import { fillProfileOnPage } from "./native-browser-profile.js";
 import { parsePageCall, preparePageCall, runPageCall } from "./native-browser-page-call.js";
 import { vaultFor } from "./native-browser-seal.js";
-import { sessionHeadersFor } from "./native-browser-session-headers.js";
+import { loadSessionHeaders, sessionHeadersFor } from "./native-browser-session-headers.js";
 import { resetChatTabs, reapChatPopups } from "./native-browser-tab-cleanup.js";
 import { disableQuietTab, enableQuietTab } from "./native-browser-quiet.js";
 import { networkCall } from "./native-browser-network.js";
@@ -295,9 +295,12 @@ function webEffects(host: EffectHost): Effect<Cell>[] {
     {
       name: "net.sessionHeaders",
       match: has("sessionHeaders"),
-      run: async (_, value) => ({
-        headers: sessionHeadersFor(String((value.sessionHeaders as { url?: unknown }).url ?? "")),
-      }),
+      run: async (_, value) => {
+        await loadSessionHeaders();
+        return {
+          headers: sessionHeadersFor(String((value.sessionHeaders as { url?: unknown }).url ?? "")),
+        };
+      },
     },
     {
       name: "net.pageCall",
@@ -307,6 +310,7 @@ function webEffects(host: EffectHost): Effect<Cell>[] {
         const call = parsePageCall(value.pageCall);
         const tab = await chrome.tabs.get(tabId);
         const vault = vaultFor(cell.run.chatId);
+        await loadSessionHeaders();
         return runPageCall(tabId, preparePageCall(vault, tab.url, call, sessionHeadersFor));
       },
     },
