@@ -15,3 +15,5 @@ export * from "./trigger-store.js";
 export * from "./trigger-dispatch.js";
 export * from "./user-grants.js";
 export * from "./mapped-params.js";
+
+export * from "./bounded-regex.js";

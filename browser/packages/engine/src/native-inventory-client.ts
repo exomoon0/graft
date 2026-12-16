@@ -74,6 +74,8 @@ function handoffField(tabId: number | undefined): {
           startedAt: status.startedAt,
           ...(status.kind ? { kind: status.kind } : {}),
           ...(status.chatId ? { chatId: status.chatId } : {}),
+          ...(status.order ? { order: status.order } : {}),
+          ...(status.previousTotal ? { previousTotal: status.previousTotal } : {}),
         },
       }
     : {};

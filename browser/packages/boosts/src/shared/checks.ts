@@ -58,13 +58,17 @@ export function siteRuleProblem(rule: SiteRule): string | undefined {
     case "prefix":
     case "url":
       return urlProblem(value);
-    case "regex":
+    case "regex": {
+      if (value.length > 500) return "it is over 500 characters";
+      if (/\)[*+?{]|\\[1-9]|\\k</.test(value))
+        return "it has a quantified group or backreference that can backtrack too slowly; simplify it";
       try {
         new RegExp(value);
         return undefined;
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
       }
+    }
     default:
       return "unknown rule type";
   }

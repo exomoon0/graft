@@ -64,6 +64,7 @@ var human = Object.freeze({
     return bu.handoff(message, {
       ...(target ? {target} : {}), ...(kind ? {kind} : {}), ...(selector ? {selector} : {}),
       ...(options.actionLabel ? {actionLabel: options.actionLabel} : {}),
+      ...(options.order !== undefined ? {order: options.order} : {}),
       ...(options.start === true ? {start: true} : {}), ...(options.wait === true ? {wait: true} : {}),
     });
   },

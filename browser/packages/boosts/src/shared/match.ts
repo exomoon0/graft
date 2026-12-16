@@ -1,7 +1,11 @@
 import type { Boost, PagePlan, SiteRule } from "./types.js";
 
 // URL matching for every kind of site rule, plus the coarse Chrome match patterns used to
-// register scripts (the exact check runs again in the page).
+// register scripts (the exact check runs again in the page). User regexes are bounded: max 500
+// characters, and quantified groups/backreferences never run (ReDoS guard).
+
+const PATTERN_LIMIT = 500;
+const RISKY_PATTERN = /\)[*+?{]|\\[1-9]|\\k</;
 
 const escape = (text: string): string => text.replace(/[.+?^${}()|[\]\\/]/g, "\\$&");
 const TLDS =
@@ -9,10 +13,13 @@ const TLDS =
 
 /** A glob as in @include: * is anything, and ".tld" is any common top-level domain. */
 export function globToRegex(glob: string): RegExp {
+  if (typeof glob !== "string" || glob.length > PATTERN_LIMIT) return /$^/;
   if (glob.length > 2 && glob.startsWith("/") && glob.lastIndexOf("/") > 0) {
     const end = glob.lastIndexOf("/");
+    const source = glob.slice(1, end);
+    if (source.length > PATTERN_LIMIT || RISKY_PATTERN.test(source)) return /$^/;
     try {
-      return new RegExp(glob.slice(1, end), glob.slice(end + 1).replace(/[^imsu]/g, ""));
+      return new RegExp(source, glob.slice(end + 1).replace(/[^imsu]/g, ""));
     } catch {
       return /$^/;
     }
@@ -76,6 +83,8 @@ export function ruleMatches(rule: SiteRule, url: string): boolean {
 }
 
 function safeRegex(source: string): RegExp {
+  if (typeof source !== "string" || source.length > PATTERN_LIMIT || RISKY_PATTERN.test(source))
+    return /$^/;
   try {
     return new RegExp(source.startsWith("^") ? source : `^(?:${source})$`);
   } catch {

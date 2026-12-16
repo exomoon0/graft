@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { scrubSecrets } from "@graft/protocol";
+import { scrubSecrets, type CheckoutOrder } from "@graft/protocol";
 import type { AttentionEntry } from "./attention-queue.js";
 import type { AttentionRuntime } from "./attention-runtime.js";
 import { approvalsHtml } from "./approvals-html.js";
@@ -32,6 +32,10 @@ export interface ApprovalRow {
   chatId?: string;
   routineTitle?: string;
   viewerUrl?: string;
+  /** Structured checkout summary, when the approval request carried one. */
+  order?: CheckoutOrder;
+  /** Set when this request's order total differs from a previously approved total. */
+  previousTotal?: string;
 }
 
 /** A live tab viewer relay, when one is available; absent means the focus-local-tab fallback. */
@@ -93,6 +97,8 @@ export function approvalRow(
     ...(entry.chatId ? { chatId: entry.chatId } : {}),
     ...(entry.routineTitle ? { routineTitle: entry.routineTitle } : {}),
     ...(viewerUrl ? { viewerUrl } : {}),
+    ...(entry.order ? { order: scrubSecrets(entry.order) as CheckoutOrder } : {}),
+    ...(entry.previousTotal ? { previousTotal: scrubSecrets(entry.previousTotal) } : {}),
   };
 }
 

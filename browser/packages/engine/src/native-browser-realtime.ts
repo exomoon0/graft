@@ -5,6 +5,7 @@ import { send } from "./cdp/send.js";
 import { consoleCaptureEnabled } from "./native-browser-events.js";
 import { armTap, disarmTap } from "./stealth.js";
 import { hideSecrets } from "./native-browser-secrets.js";
+import { boundedTest } from "./bounded-regex.js";
 
 export const RING_MAX = 200;
 export const PAYLOAD_MAX = 4096;
@@ -197,11 +198,7 @@ function fieldOf(json: unknown, path: string): unknown {
 function urlMatches(item: RealtimeItem, filter: RealtimeFilter): boolean {
   if (!filter.url) return true;
   if (!filter.regex) return item.url.includes(filter.url);
-  try {
-    return new RegExp(filter.url).test(item.url);
-  } catch {
-    return false;
-  }
+  return boundedTest(filter.url, item.url, "", "stream filter");
 }
 
 function fieldMatches(item: RealtimeItem, filter: RealtimeFilter): boolean {

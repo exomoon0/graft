@@ -1,11 +1,14 @@
 // "Waiting on you: <msg>" — one wording for a pending hand-off wherever it is shown: the tab
 // list, `graft tabs`, `graft status`, the daemon's activity line and the cursor box.
+import type { CheckoutOrder } from "./order.js";
 
 export interface HandoffStatus {
   message: string;
   startedAt: number;
   kind?: string;
   chatId?: string;
+  order?: CheckoutOrder;
+  previousTotal?: string;
 }
 
 const CLIP = 80;

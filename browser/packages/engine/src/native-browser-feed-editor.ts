@@ -308,7 +308,16 @@ export async function cacheRead(arg: {
   const wanted = names.filter(
     (name) => !arg.cacheName || name === arg.cacheName || name.includes(arg.cacheName),
   );
-  const urlTest = Array.isArray(arg.url) ? new RegExp(arg.url[0], arg.url[1]) : null;
+  var urlTest = null;
+  if (Array.isArray(arg.url)) {
+    var urlSource = String(arg.url[0] ?? ""),
+      urlFlags = String(arg.url[1] ?? "");
+    if (urlSource.length <= 500 && !/\)[*+?{]|\\[1-9]|\\k</.test(urlSource)) {
+      try {
+        urlTest = new RegExp(urlSource, urlFlags);
+      } catch {}
+    }
+  }
   const limit = Math.min(arg.limit ?? 50, 500);
   const maxBytes = Math.min(arg.maxBytes ?? 200000, 2000000);
   const entries: any[] = [];
@@ -318,8 +327,12 @@ export async function cacheRead(arg: {
     for (const request of await cache.keys()) {
       if (entries.length >= limit) break;
       const url = String(request.url);
-      if (urlTest ? !urlTest.test(url) : typeof arg.url === "string" && !url.includes(arg.url))
-        continue;
+      var urlMatched = urlTest
+        ? urlTest.test(url.slice(0, 65536))
+        : typeof arg.url === "string"
+          ? url.includes(arg.url)
+          : true;
+      if (!urlMatched) continue;
       const response = await cache.match(request);
       if (!response) continue;
       const type = String(response.headers.get("content-type") || "");

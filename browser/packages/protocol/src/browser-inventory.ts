@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CheckoutOrderSchema } from "./order.js";
 
 export const BrowserTargetKeySchema = z
   .object({
@@ -49,6 +50,10 @@ export const BrowserTabSchema = z
         kind: z.string().max(40).optional(),
         /** The chat (or routine run's chat) whose agent is waiting. */
         chatId: z.string().max(200).optional(),
+        /** Optional structured checkout summary shown on the approvals inbox. */
+        order: CheckoutOrderSchema.optional(),
+        /** Set when this request's total differs from a previously approved total for the tab. */
+        previousTotal: z.string().max(40).optional(),
       })
       .strict()
       .optional(),
