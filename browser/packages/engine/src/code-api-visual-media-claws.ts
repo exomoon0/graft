@@ -30,8 +30,8 @@ var __visualMediaTap = (target) => ({
 });
 var __visualMediaWorkspaces = Object.freeze({
   list: () => __call({workspaces:'list'}),
-  group: (tabIds, options = {}) => __call({workspaces:'group', tabIds, ...options}),
-  ungroup: (tabIds) => __call({workspaces:'ungroup', tabIds}),
+  group: (tabIds, options = {}) => __call({workspaces:'group', tabIds: (Array.isArray(tabIds) ? tabIds : [tabIds]).map(t => __tabId(t) ?? t), ...options}),
+  ungroup: (tabIds) => __call({workspaces:'ungroup', tabIds: (Array.isArray(tabIds) ? tabIds : [tabIds]).map(t => __tabId(t) ?? t)}),
   update: (groupId, patch = {}) => __call({workspaces:'update', groupId, patch}),
   save: (name) => __call({workspaces:'save', name}),
   restore: (name) => __call({workspaces:'restore', name}),
@@ -39,7 +39,7 @@ var __visualMediaWorkspaces = Object.freeze({
   removeSaved: (name) => __call({workspaces:'removeSaved', name}),
 });
 var __visualMediaSuspension = Object.freeze({
-  protect: (tabId, keep = true) => __call({suspension:'protect', tabId, protected: keep !== false}),
+  protect: (tabId, keep = true) => __call({suspension:'protect', tabId: __tabId(tabId) ?? tabId, protected: keep !== false}),
   suspendIdle: (options = {}) => __call({suspension:'suspendIdle', options}),
   status: () => __call({suspension:'status'}),
 });

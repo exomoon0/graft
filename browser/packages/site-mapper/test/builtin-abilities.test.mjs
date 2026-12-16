@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 
 const home = await mkdtemp(join(tmpdir(), "builtin-abilities-"));
 process.env.SITE_TO_API_HOME = home;
@@ -187,6 +188,161 @@ test("site pages fill their addresses, and ids come from links", async () => {
     notionPageId("0123456789abcdef0123456789abcdef"),
     "01234567-89ab-cdef-0123-456789abcdef",
   );
+});
+
+function fakeXPage(url, { networkEntries = [], bodies = {}, articles = [] } = {}) {
+  let currentUrl = url;
+  const calls = { waitFor: 0, evaluate: 0, closed: 0, waits: 0 };
+  const page = {
+    calls,
+    async url() {
+      return currentUrl;
+    },
+    async close() {
+      calls.closed += 1;
+    },
+    async waitForTimeout() {
+      calls.waits += 1;
+    },
+    async goto(next) {
+      currentUrl = next;
+    },
+    async evaluate(fn) {
+      calls.evaluate += 1;
+      const document = {
+        querySelectorAll(selector) {
+          if (String(selector).includes("article")) return articles;
+          return [];
+        },
+      };
+      const context = vm.createContext({
+        document,
+        window: { innerHeight: 800, scrollBy() {} },
+        location: { href: currentUrl },
+        URL,
+      });
+      return vm.runInContext(`(${fn.toString()})()`, context);
+    },
+    network: {
+      async list(options) {
+        const match = typeof options === "string" ? options : options?.match;
+        return networkEntries
+          .filter((entry) => !match || entry.url.includes(match))
+          .map((entry) => ({
+            id: entry.id,
+            url: entry.url,
+            state: entry.done === false ? "pending" : "done",
+          }));
+      },
+      async body(id) {
+        return bodies[id];
+      },
+      async waitFor() {
+        calls.waitFor += 1;
+        return null;
+      },
+    },
+  };
+  return page;
+}
+
+function fakeArticle(href, text) {
+  const time = { getAttribute: (name) => (name === "datetime" ? "2026-12-16T00:00:00Z" : null) };
+  const anchor = { href, querySelector: (selector) => (selector === "time" ? time : null) };
+  return {
+    querySelectorAll: (selector) => (String(selector).includes("/status/") ? [anchor] : []),
+    querySelector: (selector) =>
+      String(selector).includes("tweetText")
+        ? { innerText: text }
+        : selector === "time"
+          ? time
+          : null,
+  };
+}
+
+test("X thread ability reads TweetDetail responses, reuses a matching tab and closes its own", async () => {
+  const tweet = {
+    __typename: "Tweet",
+    rest_id: "213",
+    core: { user_results: { result: { core: { screen_name: "maazinsf", name: "Maaz" } } } },
+    legacy: {
+      full_text: "Conversation tree post",
+      created_at: "Wed Dec 16 00:00:00 +0000 2026",
+      favorite_count: 1,
+      retweet_count: 0,
+      reply_count: 0,
+      quote_count: 0,
+    },
+  };
+  const response = {
+    data: {
+      threaded_conversation_with_injections_v2: {
+        instructions: [
+          {
+            type: "TimelineAddEntries",
+            entries: [
+              {
+                content: {
+                  itemContent: { tweet_results: { result: tweet } },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  const statusUrl = "https://x.com/maazinsf/status/213";
+  const caller = fakeXPage(statusUrl, {
+    networkEntries: [
+      {
+        id: "e1",
+        url: "https://x.com/i/api/graphql/DrWS8jRKzpxEpoUlbfPw/TweetDetail?vars=1",
+      },
+    ],
+    // Body wrapper shape (a non-truncated text body) is parsed too.
+    bodies: { e1: { text: JSON.stringify(response) } },
+  });
+  const opened = [];
+  const browser = {
+    async openTab(url) {
+      opened.push(url);
+      return fakeXPage(url);
+    },
+  };
+  const plan = await abilityPlan("x.com", "thread", { url: statusUrl, max: 1 });
+  const run = new Function("browser", `return (${plan.code});`)(browser);
+  const result = await run(caller);
+  assert.equal(result.via, "responses");
+  assert.equal(result.count, 1);
+  assert.equal(result.posts[0].id, "213");
+  assert.equal(result.posts[0].text, "Conversation tree post");
+  assert.equal(result.posts[0].author, "maazinsf");
+  assert.deepEqual(opened, [], "the matching caller tab is reused");
+  assert.equal(caller.calls.waitFor, 0, "an already-finished response needs no waitFor");
+  assert.equal(caller.calls.closed, 0, "the caller's tab is not closed");
+
+  const home = fakeXPage("https://x.com/home");
+  const own = fakeXPage(statusUrl, {
+    articles: [fakeArticle("https://x.com/ada/status/123/photo/1?s=20", "Fallback post")],
+  });
+  const openedFallback = [];
+  const browserFallback = {
+    async openTab(url) {
+      openedFallback.push(url);
+      return own;
+    },
+  };
+  const runFallback = new Function("browser", `return (${plan.code});`)(browserFallback);
+  const fallback = await runFallback(home);
+  assert.deepEqual(openedFallback, [statusUrl]);
+  assert.equal(fallback.via, "page");
+  assert.equal(fallback.count, 1);
+  assert.equal(fallback.posts[0].id, "123");
+  assert.equal(fallback.posts[0].author, "ada");
+  assert.equal(fallback.posts[0].url, "https://x.com/ada/status/123");
+  assert.equal(own.calls.closed, 1, "the tab this ability opened is closed");
+  assert.equal(home.calls.closed, 0, "the caller's tab stays open");
 });
 
 test("a demonstration-style named function saves as a read ability and runs with its inputs", async () => {

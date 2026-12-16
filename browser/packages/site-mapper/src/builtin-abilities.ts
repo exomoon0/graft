@@ -8,6 +8,7 @@ import { PROVIDERS, imagePrompt, imageScript, uiScript, youtubePrompt } from "./
 import { xResearchCode, xThreadCode } from "./builtin-x.js";
 import { CLIENT_BUILTINS } from "./builtin-clients.js";
 import { PLAYBOOKS, playbookFor, playbookUrl } from "./builtin-playbooks.js";
+import { canonicalSite } from "./registry.js";
 
 type Inputs = Record<string, unknown>;
 
@@ -164,25 +165,12 @@ function openBuiltin(playbook: (typeof PLAYBOOKS)[number]): Builtin {
   };
 }
 
-const ALIASES: Record<string, string> = {
-  "twitter.com": "x.com",
-  "m.youtube.com": "youtube.com",
-  "youtu.be": "youtube.com",
-  "app.slack.com": "slack.com",
-  "notion.com": "notion.so",
-};
-
 function matches(builtin: Builtin, key: string): boolean {
   return builtin.site === key || Boolean(builtin.anySubdomain && key.endsWith("." + builtin.site));
 }
 
 function siteKey(site: string): string {
-  const host = site
-    .replace(/^https?:\/\//, "")
-    .split("/")[0]
-    ?.replace(/^www\./, "")
-    .toLowerCase();
-  return host ? (ALIASES[host] ?? host) : "";
+  return canonicalSite(site);
 }
 
 function toAbility(builtin: Builtin, key: string): Ability {

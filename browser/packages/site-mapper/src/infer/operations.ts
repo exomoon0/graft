@@ -184,8 +184,11 @@ function separatingParam(clusters: Member[][]): string | undefined {
   return undefined;
 }
 
+// Authorization is no longer a "standard" trivially-repeatable header: it is recorded as a
+// session-derived header param (never its value), so a replayed GraphQL/REST call knows the
+// live page must supply it and the engine's page call carries it from the site's own traffic.
 const STANDARD_HEADERS =
-  /^(accept|accept-language|accept-encoding|content-type|content-length|user-agent|referer|origin|cookie|host|connection|cache-control|pragma|priority|dnt|te|upgrade-insecure-requests|if-none-match|if-modified-since|sec-.*|authorization|x-forwarded-.*)$/;
+  /^(accept|accept-language|accept-encoding|content-type|content-length|user-agent|referer|origin|cookie|host|connection|cache-control|pragma|priority|dnt|te|upgrade-insecure-requests|if-none-match|if-modified-since|sec-.*|x-forwarded-.*)$/;
 
 /**
  * Telemetry, tracing, correlation and client-hint headers: fresh on every request or describing

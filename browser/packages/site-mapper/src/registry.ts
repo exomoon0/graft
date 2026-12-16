@@ -20,13 +20,50 @@ export function registryRoot(): string {
   return process.env.SITE_TO_API_HOME ?? join(homedir(), ".site-to-api");
 }
 
-/** `https://www.shop.example/x` → `shop.example`. */
-export function siteName(input: string): string {
-  const trimmed = input.trim();
+/**
+ * Short names and well-known aliases people and agents use for a site. One canonical spelling
+ * (the host the site's API and built-ins live on) so every surface — mapped operations, saved
+ * abilities, built-in abilities, site.capabilities — resolves the same key.
+ */
+const SITE_ALIASES: Record<string, string> = {
+  x: "x.com",
+  twitter: "x.com",
+  "twitter.com": "x.com",
+  "mobile.twitter.com": "x.com",
+  youtube: "youtube.com",
+  "youtu.be": "youtube.com",
+  "m.youtube.com": "youtube.com",
+  slack: "slack.com",
+  "app.slack.com": "slack.com",
+  notion: "notion.so",
+  "notion.com": "notion.so",
+  gemini: "gemini.google.com",
+  github: "github.com",
+  linkedin: "linkedin.com",
+  gmail: "mail.google.com",
+  discord: "discord.com",
+  linear: "linear.app",
+  trello: "trello.com",
+  airtable: "airtable.com",
+  asana: "app.asana.com",
+  clickup: "app.clickup.com",
+  amazon: "amazon.com",
+  atlassian: "atlassian.net",
+};
+
+/** The canonical host for a site key: trims a URL, drops www, and resolves known aliases. */
+export function canonicalSite(site: string): string {
+  const trimmed = String(site ?? "").trim();
   const host = /^[a-z]+:\/\//i.test(trimmed)
     ? new URL(trimmed).host
     : (trimmed.split("/")[0] ?? trimmed);
-  return host.toLowerCase().replace(/^www\./, "");
+  const lower = host.toLowerCase().replace(/^www\./, "");
+  return SITE_ALIASES[lower] ?? lower;
+}
+
+/** `https://www.shop.example/x` → `shop.example`; short keys resolve (`x` → `x.com`). */
+export function siteName(input: string): string {
+  return canonicalSite(input);
 }
 
 /**

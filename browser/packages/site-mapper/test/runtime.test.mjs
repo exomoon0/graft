@@ -16,6 +16,7 @@ import { finishRead, SoftError } from "../dist/runtime/errors.js";
 import { startFixtureSite } from "./fixture-site.mjs";
 import { browseShop, NodeRecorder, tempHome } from "./helpers.mjs";
 import { FakeBrowser } from "./fake-browser.mjs";
+import { exchange } from "./shape-exchanges.mjs";
 
 async function shop(t, extra) {
   const site = await startFixtureSite();
@@ -245,6 +246,65 @@ test("page calls carry the sign-in header the site's own code sent, when none is
     none.calls.find((call) => call.url.endsWith("/api/products")).headers.authorization,
     undefined,
   );
+});
+
+test("a mapped X GraphQL page call carries the live bearer, CSRF and client headers", async (t) => {
+  const site = await startFixtureSite();
+  t.after(() => site.close());
+  const endpoint = `${site.origin}/i/api/graphql/DrWS8jRKzpxEpoUlbfPw/UserOriginalsTimeline`;
+  const call = (userId) => ({
+    ...exchange(endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer <redacted>",
+        "x-csrf-token": "<redacted>",
+        "x-client-transaction-id": "<redacted>",
+        "x-twitter-active-user": "yes",
+        "x-twitter-auth-type": "OAuth2Session",
+        "x-twitter-client-language": "en",
+      },
+      requestBody: JSON.stringify({
+        operationName: "UserOriginalsTimeline",
+        query: "query UserOriginalsTimeline($userId: String!) { user(id: $userId) { id } }",
+        variables: { userId },
+      }),
+      json: { data: { user: { id: userId } } },
+    }),
+    requestCookies: ["auth_token", "ct0"],
+  });
+  const { model } = await buildSiteModel([call("1"), call("2")], {
+    site: new URL(site.origin).host,
+  });
+  const operation = model.operations.find((item) =>
+    item.id.toLowerCase().includes("useroriginalstimeline"),
+  );
+  assert.ok(operation, model.operations.map((item) => item.id).join(", "));
+  const browser = new FakeBrowser();
+  browser.cookies.set("ct0", "csrf-from-cookie");
+  browser.cookies.set("auth_token", "cookie-auth");
+  browser.httpOnly.add("auth_token");
+  browser.sessionHeaders = {
+    authorization: "Bearer live-x-bearer",
+    "x-csrf-token": "csrf-from-header",
+    "x-client-transaction-id": "tx-live",
+  };
+  const api = await siteMapper(model.site, {
+    model,
+    transport: "page",
+    bridge: async () => browser,
+    session: false,
+  });
+  await api.call(operation.id, { userId: "3" }).catch(() => undefined);
+  const sent = browser.calls.find((item) => item.url.includes("UserOriginalsTimeline"));
+  assert.ok(sent, JSON.stringify(browser.calls.map((item) => item.url)));
+  assert.equal(sent.headers.authorization, "Bearer live-x-bearer");
+  assert.equal(sent.headers["x-csrf-token"], "csrf-from-cookie");
+  assert.equal(sent.headers["x-client-transaction-id"], "tx-live");
+  assert.equal(sent.headers["x-twitter-active-user"], "yes");
+  assert.equal(sent.headers["x-twitter-auth-type"], "OAuth2Session");
+  assert.equal(sent.headers["x-twitter-client-language"], "en");
+  assert.doesNotMatch(JSON.stringify(sent.headers), /<redacted>/);
 });
 
 test("watch reports only items that are new, changed or gone since the last check", async (t) => {

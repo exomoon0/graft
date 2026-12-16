@@ -42,7 +42,9 @@ const MAX_FRAMES = 200;
 const API_TYPES = new Set(["XHR", "Fetch", "EventSource", "WebSocket", "Document", "Ping"]);
 // A passively recorded tab keeps the page itself and the site's own calls, not fonts and images.
 const PASSIVE_TYPES = new Set(["XHR", "Fetch", "EventSource", "Document", "Ping"]);
-const PASSIVE_MAX_BODY = 256_000;
+// Large enough for one conversation/page API response (X TweetDetail and similar trees); the
+// recorder still caps total bodies at MAX_TOTAL_BODY and trims oldest first.
+const PASSIVE_MAX_BODY = 1_000_000;
 const DECODABLE = /protobuf|octet-stream|x-component|grpc/i;
 const TEXTUAL = /json|text|javascript|xml|html|graphql|x-www-form-urlencoded|csv|event-stream/i;
 interface Recorder {

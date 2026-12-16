@@ -128,6 +128,59 @@ test("auth provenance tags become scheme sources; no value is stored", async () 
   assert.deepEqual(csrf.source, { kind: "meta", name: "csrf" });
 });
 
+test("a mapped X GraphQL operation keeps auth headers as session-derived page headers, never from placeholders", async () => {
+  const X = "https://x.com";
+  const query =
+    "query UserOriginalsTimeline($userId: String!, $count: Int!) { user(id: $userId) { timeline(count: $count) { id } } }";
+  const call = (userId) => ({
+    ...exchange(`${X}/i/api/graphql/DrWS8jRKzpxEpoUlbfPw/UserOriginalsTimeline`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer <redacted>",
+        "x-csrf-token": "<redacted>",
+        "x-client-transaction-id": "<redacted>",
+        "x-twitter-active-user": "yes",
+        "x-twitter-auth-type": "OAuth2Session",
+        "x-twitter-client-language": "en",
+      },
+      requestBody: JSON.stringify({
+        query,
+        operationName: "UserOriginalsTimeline",
+        variables: { userId, count: 20 },
+      }),
+      json: { data: { user: { timeline: [] } } },
+    }),
+    requestCookies: ["auth_token", "ct0"],
+  });
+  const { model } = await buildSiteModel([call("1"), call("2")], { site: "x.com" });
+  const saved = JSON.stringify(model);
+  assert.doesNotMatch(saved, /<redacted>/);
+  assert.doesNotMatch(saved, /Bearer /);
+  const gql = model.operations.find((operation) =>
+    operation.id.toLowerCase().includes("useroriginalstimeline"),
+  );
+  assert.ok(gql, model.operations.map((operation) => operation.id).join(", "));
+  for (const name of ["authorization", "x-csrf-token", "x-client-transaction-id"]) {
+    const param = gql.params.find((item) => item.name === name);
+    assert.equal(param?.derived, "session", `${name} is session-derived`);
+    assert.equal(param?.constant, undefined, `${name} value is not stored`);
+    assert.equal(param?.examples, undefined, `${name} example is not stored`);
+  }
+  const csrf = model.security.find((scheme) => scheme.type === "csrf");
+  assert.deepEqual(csrf.source, { kind: "cookie", name: "ct0" });
+  const { request } = buildRequest(gql, { variables: { userId: "3", count: 5 } });
+  assert.equal(request.headers["x-twitter-active-user"], "yes");
+  assert.equal(request.headers["x-twitter-auth-type"], "OAuth2Session");
+  assert.equal(request.headers["x-twitter-client-language"], "en");
+  assert.equal(request.headers.authorization, undefined);
+  assert.equal(request.headers["x-csrf-token"], undefined);
+  assert.equal(request.headers["x-client-transaction-id"], undefined);
+  for (const name of ["authorization", "x-csrf-token", "x-client-transaction-id"]) {
+    assert.ok(request.pageHeaders?.includes(name), `page transport fills ${name}`);
+  }
+});
+
 test("one captured read sample keeps its required query values for rung-0 replay", async () => {
   const single = exchange(
     `${O}/w/api.php?action=cirrus-config-dump&format=json&formatversion=2&prop=usertesting`,

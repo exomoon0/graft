@@ -119,10 +119,15 @@ async function __readUrl(url, options = {}) {
     // challenge wall. Read it as a value, with the requested URL as the fallback.
     var finalUrl = String((await Promise.resolve().then(() => page.url()).catch(() => '')) || target);
     var title = clean(read && read.title) || (await page.title().catch(() => ''));
+    var fullText = clean(read && read.text) || markdown;
+    var textCut = markdown.length > max || fullText.length > max || !!(read && read.textTruncated);
+    var keptMarkdown = markdown.slice(0, max);
+    var keptText = fullText.slice(0, max);
     return {mode: mode, url: target, finalUrl: finalUrl, title: title, byline: '', published: '',
-      siteName: __contextHost(finalUrl), markdown: markdown.slice(0, max),
-      text: clean(read && read.text) || markdown.slice(0, max), words: words(markdown),
-      chars: markdown.length, truncated: !!(read && read.partial) || markdown.length > max,
+      siteName: __contextHost(finalUrl), markdown: keptMarkdown,
+      text: keptText, words: words(fullText),
+      chars: markdown.length,
+      truncated: textCut,
       ms: Date.now() - started, notes: (read && read.notes) || []};
   } finally {
     await page.close().catch(() => {});

@@ -1,6 +1,23 @@
 // Page-side helpers for the browser_code API, evaluated in the same realm as code-api.ts. Each
 // export is spliced into browserCodeApi verbatim, so the realm source is unchanged.
 
+export const browserTabIdHelper = `// One tab-id coercion for every browser helper: a number, a numeric string from a URL/DOM
+// attribute, or a tab object carrying one. Undefined when it is not a whole non-negative id.
+function __tabId(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  if (typeof value === 'string') {
+    var text = value.trim();
+    if (!/^[0-9]+$/.test(text)) return undefined;
+    var parsed = Number(text);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+  }
+  if (value && typeof value === 'object') {
+    var inner = value.tabId !== undefined ? value.tabId : value.id !== undefined ? value.id : value.target && value.target.tabId;
+    return __tabId(inner);
+  }
+  return undefined;
+}`;
+
 export const browserEmulationShims = `// Chrome accepts every alert/confirm/prompt by default; this lets the agent decline or answer them.
 function __dialogShim(policy) {
   var accept = policy.mode !== 'dismiss';

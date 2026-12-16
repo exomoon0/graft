@@ -10,7 +10,7 @@ const API_KEY_HEADER =
   /^(x-)?(api[-_]?key|apikey|x-.*-key|api[-_]?token|auth[-_]?token|access[-_]?token|client[-_]?id|app[-_]?id|subscription-key|x-algolia-api-key|x-algolia-application-id)$/i;
 const API_KEY_QUERY =
   /^(key|api[-_]?key|apikey|access[-_]?token|client[-_]?id|app[-_]?id|x-algolia-api-key|x-algolia-application-id)$/i;
-const CSRF = /csrf|xsrf|forgery|^_token$|^authenticity_token$|requestverificationtoken/i;
+const CSRF = /csrf|xsrf|forgery|^_token$|^authenticity_token$|requestverificationtoken|^ct0$/i;
 const SESSION_COOKIE = /sess|sid|auth|token|login|jwt|user|remember|connect\.sid|_identity/i;
 
 interface Draft extends SecurityScheme {
@@ -23,7 +23,12 @@ function schemeName(base: string, origin: string, multiOrigin: boolean): string 
 }
 
 function constantSource(values: string[]): SecurityScheme["source"] | undefined {
-  return new Set(values).size === 1 ? { kind: "constant", value: values[0] as string } : undefined;
+  if (new Set(values).size !== 1) return undefined;
+  const value = values[0] as string;
+  // A placeholder is not a replayable credential: never save "<redacted>" or a sealed handle
+  // into the model as a constant; the live page supplies the real value at call time.
+  if (!value || isPlaceholderName(value)) return undefined;
+  return { kind: "constant", value };
 }
 
 function dependencySource(operation: Operation, target: string): Dependency["source"] | undefined {

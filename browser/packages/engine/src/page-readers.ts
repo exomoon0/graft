@@ -246,15 +246,25 @@ export function __readMarkdown(options) {
   if (!options.selector && options.mainOnly !== false)
     outside = Math.max(outside, articles.filter((article) => !root.contains(article)).length);
   var hidden = (element) => {
+    // [hidden] is the page's own "not now" marker (Show more replies, closed panels): keep it
+    // out of the first read and report it as partial, as before.
+    if (element.hasAttribute && element.hasAttribute("hidden")) return true;
     var style = getComputedStyle(element);
-    return (
-      style.display === "none" ||
-      style.visibility === "hidden" ||
-      element.getAttribute("aria-hidden") === "true"
-    );
+    var styleText = (element.getAttribute && element.getAttribute("style")) || "";
+    // Content revealed by a CSS animation/transition (or simply laid out off-screen, transformed
+    // or faded) is real page text: include it. aria-hidden is for screen readers only, never a
+    // reason to drop visible text. Scripts/styles/templates stay skipped by the skip regex.
+    var animated =
+      (style.animationName && style.animationName !== "none") ||
+      (style.transitionProperty && style.transitionProperty !== "none") ||
+      /animation|transition/i.test(styleText);
+    if (style.contentVisibility === "hidden") return true;
+    if (style.display === "none" && !animated) return true;
+    if (style.visibility === "hidden" && !animated) return true;
+    return false;
   };
   var hiddenArticles = articles.filter(
-    (article) => hidden(article) || !!article.closest("[hidden]"),
+    (article) => hidden(article) || !!(article.closest && article.closest("[hidden]")),
   );
   // Session-shaped query values in link/image targets show as REDACTED: a signed-in page's own
   // links (HN logout/hide carry auth=...) must not put live tokens into agent output. Only the

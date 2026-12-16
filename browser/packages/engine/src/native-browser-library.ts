@@ -40,9 +40,19 @@ export function libraryCall(value: Request): Promise<unknown> {
 }
 
 /** Hand agent tabs to the user: out of the agent's group, never closed by the tidy-up. */
+const tabIdOf = (value: unknown): number | undefined => {
+  if (typeof value === "number")
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+  }
+  return undefined;
+};
+
 async function keepTabs(value: Request): Promise<unknown> {
   const ids = Array.isArray(value.tabIds)
-    ? value.tabIds.filter((id) => Number.isSafeInteger(id))
+    ? value.tabIds.map(tabIdOf).filter((id): id is number => id !== undefined)
     : [];
   if (!ids.length) throw new Error("INVALID_TARGET: pass one or more tab ids");
   for (const id of ids as number[]) forgetAgentTab(id);
@@ -57,8 +67,8 @@ async function keepTabs(value: Request): Promise<unknown> {
 /** Reorder tabs: move them, in the order given, to an index (-1 = the end) and optionally another
  * window. Pinned tabs stay among pinned tabs, as Chrome requires. */
 async function moveTabs(value: Request): Promise<unknown> {
-  const ids = Array.isArray(value.tabIds) ? value.tabIds : [];
-  if (!ids.length || !ids.every((id) => Number.isSafeInteger(id)))
+  const ids = (Array.isArray(value.tabIds) ? value.tabIds : []).map(tabIdOf);
+  if (!ids.length || !ids.every((id): id is number => id !== undefined))
     throw new Error("INVALID_TARGET: pass one or more tab ids");
   const index = Number.isSafeInteger(value.index) ? (value.index as number) : -1;
   const windowId = Number.isSafeInteger(value.windowId) ? (value.windowId as number) : undefined;
