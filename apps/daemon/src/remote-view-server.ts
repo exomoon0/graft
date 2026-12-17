@@ -1,356 +1,614 @@
-// Loopback HTTP surface for one-tap remote-view links. GET shows a redacted preview for an opaque
-// request id; POST (JSON, same Origin, allowed Host, trusted proxy only when configured) exchanges
-// it for a short-lived viewer session token. The token is returned in JSON and never appears in a
-// URL. Viewer sessions use a separate principal/scope from the core WebSocket token.
+// Remote-view HTTP + WebSocket route. Loopback-only by default with the same loopback/Host/
+// cross-site guard as the daemon's other local pages. Tokens never travel in URLs, fragments,
+// or logs: the page shell sets an opaque anti-CSRF request id; an explicit POST with the bearer
+// token in the Authorization header plus the CSRF header creates a session and a short-lived
+// single-use ticket; a second explicit POST exchanges that ticket for an HttpOnly SameSite
+// session cookie; the WebSocket authenticates only from that cookie. The preview GET never
+// consumes a request id or ticket. Logout/revoke closes live sockets immediately.
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdir, writeFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { HttpError, readJsonBody, sendJson } from "./http-util.js";
+import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer } from "ws";
+import { loopbackHosts, loopbackRefusal } from "./loopback-guard.js";
+import { validateHandoffBind, type HandoffBind } from "./tab-handoff-bind.js";
+import type { HandoffCdpChannel, ResolvedHandoffTab } from "./tab-handoff.js";
+import type { HandoffPauseGate } from "./tab-handoff-state.js";
+import { resolveRemoteViewConfig, type RemoteViewConfig } from "./remote-view-config.js";
 import {
-  REMOTE_SESSION_DEFAULT_TTL_SECONDS,
-  loadRemoteSessionSecret,
-  normalizeRemoteViewBaseUrl,
-  signViewerSessionToken,
-  verifyViewerSessionToken,
-} from "./remote-session-token.js";
+  RemoteViewTicketStore,
+  hasRemoteViewScope,
+  parseBearerHeader,
+  redactSecrets,
+  type RemoteViewPrincipal,
+} from "./remote-view-auth.js";
+import { RemoteViewHub } from "./remote-view-hub.js";
+import { RemoteViewError, type RemoteViewTab } from "./remote-view-types.js";
+import { RemoteViewLeaseStore } from "./remote-view-lease.js";
+import { remoteViewHtml } from "./remote-view-html.js";
 import {
-  RemoteViewStore,
-  RemoteViewStoreError,
-  type RemoteViewPreview,
-} from "./remote-view-store.js";
-import {
-  bearerToken,
-  guardRemoteRequest,
-  parseProxySecurityConfig,
-  type ProxySecurityConfig,
-} from "./trusted-proxy.js";
+  createRemoteViewRequestRoute,
+  type RemoteViewRequestRoute,
+} from "./remote-view-preview-server.js";
 
-export const REMOTE_VIEW_CONNECTION_FILE = "remote-view-connection.json";
-const REQUEST_PATH =
-  /^\/remote-view\/requests\/([A-Za-z0-9_-]{16,64})(?:\/(preview|exchange|session))?$/;
-
-export interface RemoteViewServerOptions {
-  directory: string;
+export interface RemoteViewRouteOptions {
+  cdp: HandoffCdpChannel;
+  resolveTarget(tabId: number, browser?: string): Promise<ResolvedHandoffTab>;
+  listTabs(browser?: string): RemoteViewTab[];
+  gate: HandoffPauseGate;
+  config?: RemoteViewConfig;
   env?: NodeJS.ProcessEnv;
-  now?: () => Date;
+  /** Directory for the durable human-lease file (remote-view-leases.json, mode 0600). */
+  directory?: string;
+  leaseStore?: RemoteViewLeaseStore;
+  drain?: (targetKey: string, timeoutMs: number) => Promise<void>;
+  now?: () => number;
+  log?: (line: string) => void;
+  /** Listener port when mounting on an existing server (Host guard). */
   port?: number;
-  publicBaseUrl?: string;
-  tokenTtlSeconds?: number;
+  /** Optional bind override for the standalone server (loopback/private only). */
+  bind?: string;
 }
 
-export interface RemoteViewServer {
-  url: string;
-  port: number;
-  publicBaseUrl: string;
+export interface RemoteViewRoute {
+  hub: RemoteViewHub;
+  config: RemoteViewConfig;
+  tickets: RemoteViewTicketStore;
+  handleHttp(req: IncomingMessage, res: ServerResponse): boolean;
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
+  setPort(port: number): void;
   close(): Promise<void>;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+export interface RemoteViewServer extends RemoteViewRoute {
+  url: string;
+  origin: string;
+  port: number;
+  bearerTokens: string[];
 }
 
-function previewHtml(preview: RemoteViewPreview): string {
-  const fields = [
-    ["Site", preview.site || "(not available)"],
-    ["Kind", preview.kind],
-    ["Title", preview.title],
-    ["Message", preview.message],
-    ["Address", preview.url || "(not available)"],
-    ["Waiting since", preview.since],
-    ["Expires", preview.expiresAt],
-  ]
-    .map(
-      ([label, value]) =>
-        `<tr><th>${escapeHtml(String(label))}</th><td>${escapeHtml(String(value))}</td></tr>`,
-    )
-    .join("");
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Graft request</title>
-<style>body{font:16px system-ui,sans-serif;margin:0;padding:24px;background:#f6f7f9;color:#111}
-main{max-width:640px;margin:0 auto;background:#fff;border:1px solid #ddd;border-radius:12px;padding:20px}
-th{text-align:left;vertical-align:top;padding:6px 12px 6px 0;color:#555;font-weight:600}td{padding:6px 0;overflow-wrap:anywhere}
-button{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid #222;background:#111;color:#fff;cursor:pointer}
-button.secondary{background:#fff;color:#111}p.note{color:#555;font-size:14px}</style></head>
-<body><main><h1>Graft needs you</h1><table>${fields}</table>
-<p class="note">This preview is redacted. Confirming exchanges the request for a short-lived viewer session; the token is returned only in the POST response.</p>
-<button id="open">Open in Graft</button> <button id="dismiss" class="secondary">Dismiss</button>
-<p id="status" role="status"></p></main>
-<script>
-const status = document.getElementById("status");
-async function send(action) {
-  status.textContent = "Working...";
-  try {
-    const response = await fetch(location.pathname + "/exchange", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action }),
-      credentials: "same-origin"
-    });
-    const body = await response.json();
-    status.textContent = response.ok ? (action === "open" ? "Viewer session ready (expires " + body.expiresAt + ")." : "Dismissed.") : (body.error || "Request failed");
-    if (response.ok && action === "open") document.getElementById("open").disabled = true;
-  } catch (error) { status.textContent = "Request failed"; }
-}
-document.getElementById("open").addEventListener("click", () => send("open"));
-document.getElementById("dismiss").addEventListener("click", () => send("dismiss"));
-</script></body></html>`;
-}
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_TAB_ID = 2_147_483_647;
+const CSRF_COOKIE = "graft_rv_csrf";
+const SESSION_COOKIE = "graft_rv_session";
+const SESSION_PATH = "/remote-view";
+const CSRF_HEADER = "x-graft-csrf";
 
-function errorStatus(error: unknown): number {
-  if (error instanceof HttpError) return error.status;
-  if (error instanceof RemoteViewStoreError)
-    return error.code === "not_found" ? 404 : error.code === "expired" ? 410 : 400;
-  return 500;
-}
-
-function sendError(response: ServerResponse, error: unknown): void {
-  const status = errorStatus(error);
-  const message =
-    error instanceof HttpError || error instanceof RemoteViewStoreError
-      ? error.message
-      : "request failed";
-  if (!response.headersSent) sendJson(response, status, { error: message });
-  else response.end();
-}
-
-/** Reads and verifies a viewer-only session from Authorization: Bearer; query tokens are ignored. */
-export function viewerPrincipalFromRequest(
-  request: Pick<IncomingMessage, "headers">,
-  secret: string,
-  now = new Date(),
-): { requestId: string; expiresAt: string } | undefined {
-  const token = bearerToken(request.headers);
-  if (!token) return undefined;
-  try {
-    const payload = verifyViewerSessionToken(token, secret, now);
-    return { requestId: payload.sub, expiresAt: new Date(payload.exp * 1000).toISOString() };
-  } catch {
-    return undefined;
-  }
-}
-
-interface RouteContext {
-  options: RemoteViewServerOptions;
-  env: NodeJS.ProcessEnv;
-  now: () => Date;
-  store: RemoteViewStore;
-  security: ProxySecurityConfig;
-  publicBase?: string;
-}
-
-function guardOptionsFor(ctx: RouteContext, method: string, action: string | undefined) {
-  const base = ctx.publicBase ? new URL(ctx.publicBase) : undefined;
+function resolveConfig(options: RemoteViewRouteOptions): RemoteViewConfig {
+  const base = options.config ?? resolveRemoteViewConfig(options.env ?? process.env).config;
+  if (options.port === undefined && options.bind === undefined) return base;
   return {
-    ...(base ? { publicOrigin: base.origin, allowedHosts: [base.host] } : {}),
-    mutating: method === "POST",
-    // Preview HTML may be opened from a notification (a cross-site top-level navigation).
-    // JSON/session endpoints stay same-origin.
-    allowCrossSiteNavigation: method === "GET" && action === undefined,
+    ...base,
+    ...(options.port !== undefined ? { port: options.port } : {}),
+    ...(options.bind !== undefined ? { bind: validateHandoffBind(options.bind) } : {}),
   };
 }
 
-async function sendPreviewHtml(
-  ctx: RouteContext,
-  requestId: string,
-  response: ServerResponse,
-): Promise<void> {
-  const preview = await ctx.store.preview(requestId, ctx.now());
-  const html = previewHtml(preview);
-  response.writeHead(200, {
-    "content-type": "text/html; charset=utf-8",
-    "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
-    "referrer-policy": "no-referrer",
-    "content-security-policy":
-      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-  });
-  response.end(html);
+function hostName(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
 
-async function sendPreviewJson(
-  ctx: RouteContext,
-  requestId: string,
-  response: ServerResponse,
-): Promise<void> {
-  const preview = await ctx.store.preview(requestId, ctx.now());
-  sendJson(response, 200, preview);
+function hostsFor(bind: HandoffBind, port: number, allowedHosts: readonly string[]): Set<string> {
+  const hosts = new Set<string>(allowedHosts.map((host) => host.toLowerCase()));
+  if (bind.listen === "127.0.0.1" || bind.listen === "::1") {
+    for (const host of loopbackHosts(port)) hosts.add(host);
+  } else {
+    hosts.add(`${hostName(bind.listen)}:${port}`.toLowerCase());
+  }
+  return hosts;
 }
 
-async function sendSession(
-  ctx: RouteContext,
-  requestId: string,
-  request: IncomingMessage,
-  response: ServerResponse,
-): Promise<void> {
-  // A viewer session is a separate principal from the core WebSocket token: only a signed
-  // remote-view token in Authorization: Bearer is accepted here, never a query string token.
-  const secret = await loadRemoteSessionSecret(ctx.options.directory, ctx.env);
-  const viewer = viewerPrincipalFromRequest(request, secret, ctx.now());
-  if (!viewer || viewer.requestId !== requestId)
-    throw new HttpError(401, "viewer session required");
-  const preview = await ctx.store.preview(requestId, ctx.now());
-  sendJson(response, 200, {
-    ok: true,
-    viewer: viewer.requestId,
-    expiresAt: viewer.expiresAt,
-    preview,
-  });
+function originAllowed(req: IncomingMessage, allowedOrigins: readonly string[]): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (origin === "null") return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const allowed = new Set(allowedOrigins.map((item) => item.replace(/\/$/, "").toLowerCase()));
+    if (allowed.has(parsed.origin.toLowerCase())) return true;
+    const host = String(req.headers.host ?? "").toLowerCase();
+    return parsed.host.toLowerCase() === host;
+  } catch {
+    return false;
+  }
 }
 
-async function exchangeRequest(
-  ctx: RouteContext,
-  requestId: string,
-  request: IncomingMessage,
-  response: ServerResponse,
-): Promise<void> {
-  const body = await readJsonBody(request);
-  const requested = body.action;
-  if (requested !== "open" && requested !== "dismiss")
-    throw new HttpError(400, 'Expected JSON {action: "open"|"dismiss"}');
-  const record = await ctx.store.exchange(requestId, requested, ctx.now());
-  if (requested === "dismiss") {
-    // Dismissing never mints a viewer session token.
-    sendJson(response, 200, { ok: true, action: "dismiss", requestId: record.requestId });
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  if (res.headersSent) {
+    res.end();
     return;
   }
-  const secret = await loadRemoteSessionSecret(ctx.options.directory, ctx.env);
-  const ttl = ctx.options.tokenTtlSeconds ?? REMOTE_SESSION_DEFAULT_TTL_SECONDS;
-  const signed = signViewerSessionToken(secret, record.requestId, {
-    ttlSeconds: ttl,
-    now: ctx.now(),
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    pragma: "no-cache",
+    "x-content-type-options": "nosniff",
   });
-  sendJson(response, 200, {
-    ok: true,
-    action: requested,
-    requestId: record.requestId,
-    sessionToken: signed.token,
-    tokenType: "Bearer",
-    expiresAt: signed.expiresAt,
+  res.end(JSON.stringify(body));
+}
+
+function sendHtml(res: ServerResponse, html: string, csrf: string): void {
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    pragma: "no-cache",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "set-cookie": `${CSRF_COOKIE}=${csrf}; Path=${SESSION_PATH}; SameSite=Strict; HttpOnly; Max-Age=3600`,
+    "content-security-policy":
+      "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  });
+  res.end(html);
+}
+
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new RemoteViewError(413, "request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (!size) return resolve({});
+      try {
+        const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (value && typeof value === "object" && !Array.isArray(value))
+          return resolve(value as Record<string, unknown>);
+      } catch {
+        // Reported below without echoing the body.
+      }
+      reject(new RemoteViewError(400, "invalid JSON body"));
+    });
+    req.on("error", () => reject(new RemoteViewError(400, "invalid request body")));
   });
 }
 
-async function dispatch(
-  ctx: RouteContext,
-  method: string,
-  action: string | undefined,
-  requestId: string,
-  request: IncomingMessage,
-  response: ServerResponse,
-): Promise<void> {
-  if (method === "GET" && action === undefined) return sendPreviewHtml(ctx, requestId, response);
-  if (method === "GET" && action === "preview") return sendPreviewJson(ctx, requestId, response);
-  if (method === "GET" && action === "session")
-    return sendSession(ctx, requestId, request, response);
-  if (method === "POST" && action === "exchange")
-    return exchangeRequest(ctx, requestId, request, response);
-  throw new HttpError(405, "method not allowed");
+function parseCookies(header: string | string[] | undefined): Record<string, string> {
+  const raw = Array.isArray(header) ? header.join("; ") : (header ?? "");
+  const out: Record<string, string> = {};
+  for (const part of raw.split(";")) {
+    const index = part.indexOf("=");
+    if (index <= 0) continue;
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (name && !(name in out)) out[name] = value;
+  }
+  return out;
 }
 
-async function route(
-  ctx: RouteContext,
-  request: IncomingMessage,
-  response: ServerResponse,
-): Promise<void> {
-  const method = String(request.method ?? "GET").toUpperCase();
-  const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  const match = REQUEST_PATH.exec(url.pathname);
-  const requestId = match?.[1];
-  if (!match || !requestId) throw new HttpError(404, "not found");
-  const action = match[2];
-  const guard = guardRemoteRequest(request, ctx.security, guardOptionsFor(ctx, method, action));
-  if (guard) throw new HttpError(guard.status, guard.error);
-  await dispatch(ctx, method, action, requestId, request, response);
+function safeEqualText(left: string, right: string): boolean {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function listenLoopback(
-  server: ReturnType<typeof createServer>,
-  port: number,
-): Promise<AddressInfo> {
-  return new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve());
-  }).then(() => server.address() as AddressInfo);
+function hasQueryToken(url: URL): boolean {
+  return url.searchParams.has("token") || url.searchParams.has("t");
 }
 
-function localSecurity(security: ProxySecurityConfig, port: number): ProxySecurityConfig {
+function sessionCookie(token: string, maxAgeSeconds: number): string {
+  return `${SESSION_COOKIE}=${token}; Path=${SESSION_PATH}; HttpOnly; SameSite=Strict; Max-Age=${Math.max(0, maxAgeSeconds)}`;
+}
+
+function clearSessionCookie(): string {
+  return `${SESSION_COOKIE}=; Path=${SESSION_PATH}; HttpOnly; SameSite=Strict; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+}
+
+function refuseSocket(socket: Duplex, status: number, message: string): void {
+  const reason =
+    status === 400
+      ? "Bad Request"
+      : status === 403
+        ? "Forbidden"
+        : status === 404
+          ? "Not Found"
+          : status === 409
+            ? "Conflict"
+            : status === 421
+              ? "Misdirected"
+              : "Unauthorized";
+  const body = JSON.stringify({ error: message });
+  socket.write(
+    `HTTP/1.1 ${status} ${reason}\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
+  );
+  socket.destroy();
+}
+
+function parseCreateBody(body: Record<string, unknown>): { tabId?: number; browser?: string } {
+  let tabId: number | undefined;
+  if (body.tabId !== undefined) {
+    if (
+      typeof body.tabId !== "number" ||
+      !Number.isSafeInteger(body.tabId) ||
+      body.tabId < 0 ||
+      body.tabId > MAX_TAB_ID
+    )
+      throw new RemoteViewError(400, "invalid tab id");
+    tabId = body.tabId;
+  }
+  let browser: string | undefined;
+  if (body.browser !== undefined) {
+    if (typeof body.browser !== "string" || !body.browser || body.browser.length > 200)
+      throw new RemoteViewError(400, "invalid browser");
+    browser = body.browser;
+  }
   return {
-    ...security,
-    publicOrigin: `http://127.0.0.1:${port}`,
-    allowedHosts: [
-      ...new Set([
-        ...security.allowedHosts,
-        `127.0.0.1:${port}`,
-        `localhost:${port}`,
-        `[::1]:${port}`,
-      ]),
-    ],
+    ...(tabId !== undefined ? { tabId } : {}),
+    ...(browser ? { browser } : {}),
   };
 }
 
-async function writeConnectionFile(directory: string, value: unknown): Promise<void> {
-  const connectionPath = join(directory, REMOTE_VIEW_CONNECTION_FILE);
-  await mkdir(directory, { recursive: true, mode: 0o700 }).catch(() => undefined);
-  await writeFile(connectionPath + ".tmp", JSON.stringify(value), { mode: 0o600 })
-    .then(() => rename(connectionPath + ".tmp", connectionPath))
-    .catch(() => undefined);
+class RemoteViewRouter implements RemoteViewRoute {
+  readonly hub: RemoteViewHub;
+  readonly tickets: RemoteViewTicketStore;
+  readonly config: RemoteViewConfig;
+  private readonly clock: () => number;
+  private readonly wss: WebSocketServer;
+  private readonly log: ((line: string) => void) | undefined;
+  private readonly requestRoute: RemoteViewRequestRoute | undefined;
+  private hosts: Set<string>;
+
+  constructor(
+    private readonly options: RemoteViewRouteOptions,
+    config: RemoteViewConfig,
+  ) {
+    this.config = config;
+    const leaseStore =
+      options.leaseStore ??
+      new RemoteViewLeaseStore(
+        options.directory ? join(options.directory, "remote-view-leases.json") : undefined,
+      );
+    this.hub = new RemoteViewHub({
+      cdp: options.cdp,
+      resolveTarget: options.resolveTarget,
+      listTabs: options.listTabs,
+      gate: options.gate,
+      config,
+      leaseStore,
+      ...(options.drain ? { drain: options.drain } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.log ? { log: options.log } : {}),
+    });
+    this.tickets = new RemoteViewTicketStore(options.now);
+    this.clock = options.now ?? (() => Date.now());
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: config.maxMessageBytes });
+    this.log = options.log;
+    this.requestRoute = options.directory
+      ? createRemoteViewRequestRoute({
+          directory: options.directory,
+          ...(options.env ? { env: options.env } : {}),
+          now: () => new Date((options.now ?? (() => Date.now()))()),
+        })
+      : undefined;
+    this.hosts = hostsFor(config.bind, config.port, config.allowedHosts);
+  }
+
+  handleHttp(req: IncomingMessage, res: ServerResponse): boolean {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      sendJson(res, 400, { error: "bad request" });
+      return true;
+    }
+    if (!url.pathname.startsWith("/remote-view")) return false;
+    if (url.pathname.startsWith("/remote-view/requests/") && this.requestRoute) {
+      void this.requestRoute.handle(req, res);
+      return true;
+    }
+    void this.route(req, res, url).catch(() => {
+      this.safeLog("remote-view: request failed");
+      sendJson(res, 500, { error: "internal error" });
+    });
+    return true;
+  }
+
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      refuseSocket(socket, 400, "bad request");
+      return true;
+    }
+    if (url.pathname !== "/remote-view/ws") return false;
+    if (!this.upgradeAllowed(req, url, socket)) return true;
+    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE] ?? "";
+    const verified = token ? this.hub.verifySessionToken(token) : undefined;
+    if (!verified) return (refuseSocket(socket, 401, "unauthorized"), true);
+    const sessionId = verified.session.sessionId;
+    if (this.hub.hasOpenViewer(sessionId))
+      return (refuseSocket(socket, 409, "session already connected"), true);
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.acceptSocket(ws, sessionId, token));
+    return true;
+  }
+
+  setPort(port: number): void {
+    this.hosts = hostsFor(this.config.bind, port, this.config.allowedHosts);
+    this.requestRoute?.setPort(port);
+  }
+
+  async close(): Promise<void> {
+    this.hub.close();
+    for (const client of this.wss.clients) client.terminate();
+    await new Promise<void>((resolve) => this.wss.close(() => resolve()));
+  }
+
+  private async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    if (hasQueryToken(url)) return sendJson(res, 400, { error: "tokens in URLs are not accepted" });
+    if (url.pathname === "/remote-view" || url.pathname === "/remote-view/")
+      return this.page(req, res);
+    const refused = loopbackRefusal(req, this.hosts);
+    if (refused) return sendJson(res, refused.status, { error: refused.error });
+    if (!originAllowed(req, this.config.allowedOrigins))
+      return sendJson(res, 403, { error: "origin not allowed" });
+    const handler = this.apiRoute(url.pathname);
+    if (handler) return handler(req, res);
+    if (url.pathname === "/remote-view/ws")
+      return sendJson(res, 426, { error: "upgrade required" });
+    return sendJson(res, 404, { error: "not found" });
+  }
+
+  private apiRoute(
+    path: string,
+  ): ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined {
+    if (path === "/remote-view/api/preview") return (req, res) => this.preview(req, res);
+    if (path === "/remote-view/api/session") return (req, res) => this.createSession(req, res);
+    if (path === "/remote-view/api/exchange") return (req, res) => this.exchange(req, res);
+    if (path === "/remote-view/api/state") return (req, res) => this.state(req, res);
+    if (path === "/remote-view/api/revoke" || path === "/remote-view/api/logout")
+      return (req, res) => this.revoke(req, res);
+    return undefined;
+  }
+
+  private page(req: IncomingMessage, res: ServerResponse): void {
+    const refused = loopbackRefusal(req, this.hosts, { allowCrossSiteNavigation: true });
+    if (refused) return sendJson(res, refused.status, { error: refused.error });
+    if (!originAllowed(req, this.config.allowedOrigins))
+      return sendJson(res, 403, { error: "origin not allowed" });
+    if (req.method !== "GET") return sendJson(res, 405, { error: "method not allowed" });
+    const csrf = randomBytes(18).toString("base64url");
+    sendHtml(res, remoteViewHtml(csrf), csrf);
+  }
+
+  private csrfValid(req: IncomingMessage): boolean {
+    const cookie = parseCookies(req.headers.cookie)[CSRF_COOKIE] ?? "";
+    const header = req.headers[CSRF_HEADER];
+    const value = Array.isArray(header) ? header[0] : (header ?? "");
+    return Boolean(cookie && value && safeEqualText(cookie, value));
+  }
+
+  private bearerPrincipal(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): RemoteViewPrincipal | undefined {
+    const principal = this.hub.authenticateBearer(parseBearerHeader(req.headers.authorization));
+    if (!principal) {
+      sendJson(res, 401, { error: "unauthorized" });
+      return undefined;
+    }
+    if (!hasRemoteViewScope(principal, "view")) {
+      sendJson(res, 403, { error: "view scope required" });
+      return undefined;
+    }
+    return principal;
+  }
+
+  private async preview(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "GET") return sendJson(res, 405, { error: "method not allowed" });
+    // Preview never creates a session, issues or consumes a ticket, or rotates the CSRF id.
+    const principal = this.bearerPrincipal(req, res);
+    if (!principal) return;
+    sendJson(res, 200, {
+      preview: true,
+      tabs: this.hub.listTabsForPrincipal(principal),
+      idleTimeoutMs: this.config.idleTimeoutMs,
+      epoch: this.hub.epoch,
+    });
+  }
+
+  private async createSession(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+    if (!this.csrfValid(req)) return sendJson(res, 403, { error: "csrf check failed" });
+    const principal = this.bearerPrincipal(req, res);
+    if (!principal) return;
+    try {
+      const input = parseCreateBody(await readJsonBody(req));
+      this.tickets.sweep();
+      const created = await this.hub.createSession({ principal, ...input });
+      const ticket = this.tickets.issue(created.sessionId, created.token, this.config.ticketTtlMs);
+      sendJson(res, 200, {
+        ticket: ticket.ticket,
+        ticketExpiresAt: ticket.expiresAt,
+        sessionId: created.sessionId,
+        expiresAt: created.expiresAt,
+        idleTimeoutMs: created.idleTimeoutMs,
+        tabId: created.tabId,
+        tabs: created.tabs,
+        mode: created.mode,
+        epoch: created.epoch,
+        targetGen: created.targetGen,
+        viewportGen: created.viewportGen,
+        leaseHeld: created.leaseHeld,
+      });
+    } catch (error) {
+      this.respondError(res, error);
+    }
+  }
+
+  private async exchange(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+    if (!this.csrfValid(req)) return sendJson(res, 403, { error: "csrf check failed" });
+    try {
+      const body = await readJsonBody(req);
+      const ticket = typeof body.ticket === "string" ? body.ticket : "";
+      const record = this.tickets.consume(ticket);
+      if (!record) return sendJson(res, 401, { error: "invalid or expired ticket" });
+      const verified = this.hub.verifySessionToken(record.token);
+      if (!verified || verified.session.sessionId !== record.sessionId) {
+        this.hub.revokeSession(record.sessionId);
+        return sendJson(res, 401, { error: "unauthorized" });
+      }
+      const remainingSeconds = Math.max(
+        1,
+        Math.ceil((verified.session.expiresAt - this.clock()) / 1000),
+      );
+      res.setHeader("set-cookie", sessionCookie(record.token, remainingSeconds));
+      sendJson(res, 200, {
+        ok: true,
+        sessionId: record.sessionId,
+        state: this.hub.stateForSession(record.sessionId),
+      });
+    } catch (error) {
+      this.respondError(res, error);
+    }
+  }
+
+  private async state(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "GET") return sendJson(res, 405, { error: "method not allowed" });
+    const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE] ?? "";
+    const header = parseBearerHeader(req.headers.authorization);
+    const token = cookieToken || header;
+    const verified = token ? this.hub.verifySessionToken(token) : undefined;
+    if (verified) return this.sessionState(res, verified.session.sessionId);
+    if (!header) return sendJson(res, 401, { error: "unauthorized" });
+    const principal = this.hub.authenticateBearer(header);
+    if (!principal) return sendJson(res, 401, { error: "unauthorized" });
+    if (!hasRemoteViewScope(principal, "view"))
+      return sendJson(res, 403, { error: "view scope required" });
+    sendJson(res, 200, {
+      authenticated: true,
+      tabs: this.hub.listTabsForPrincipal(principal),
+      idleTimeoutMs: this.config.idleTimeoutMs,
+      epoch: this.hub.epoch,
+    });
+  }
+
+  private sessionState(res: ServerResponse, sessionId: string): void {
+    this.hub.touch(sessionId);
+    const message = this.hub.stateForSession(sessionId);
+    if (!message) return sendJson(res, 401, { error: "unauthorized" });
+    sendJson(res, 200, { authenticated: true, ...message });
+  }
+
+  private async revoke(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+    if (!this.csrfValid(req)) return sendJson(res, 403, { error: "csrf check failed" });
+    const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE] ?? "";
+    const token = cookieToken || parseBearerHeader(req.headers.authorization);
+    const verified = token ? this.hub.verifySessionToken(token) : undefined;
+    if (!verified) return sendJson(res, 401, { error: "unauthorized" });
+    this.hub.revokeSession(verified.session.sessionId);
+    this.tickets.revokeSession(verified.session.sessionId);
+    res.setHeader("set-cookie", clearSessionCookie());
+    sendJson(res, 200, { ok: true });
+  }
+
+  private upgradeAllowed(req: IncomingMessage, url: URL, socket: Duplex): boolean {
+    if (hasQueryToken(url))
+      return (refuseSocket(socket, 400, "tokens in URLs are not accepted"), false);
+    const refused = loopbackRefusal(req, this.hosts);
+    if (refused) return (refuseSocket(socket, refused.status, refused.error), false);
+    if (!originAllowed(req, this.config.allowedOrigins))
+      return (refuseSocket(socket, 403, "origin not allowed"), false);
+    return true;
+  }
+
+  private acceptSocket(ws: WebSocket, sessionId: string, token: string): void {
+    const viewer = {
+      send: (text: string): boolean => {
+        if (ws.readyState !== WebSocket.OPEN) return false;
+        try {
+          ws.send(text);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      close: (code: number, reason: string): void => {
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.close(code, reason);
+        } catch {
+          // Already closed.
+        }
+      },
+      bufferedAmount: (): number => ws.bufferedAmount,
+      isOpen: (): boolean => ws.readyState === WebSocket.OPEN,
+    };
+    ws.on("message", (data: Buffer | ArrayBuffer | Buffer[]) => {
+      const text = Buffer.isBuffer(data)
+        ? Buffer.from(data).toString("utf8")
+        : Array.isArray(data)
+          ? Buffer.concat(data).toString("utf8")
+          : Buffer.from(data).toString("utf8");
+      this.hub.handleViewerMessage(sessionId, text);
+    });
+    ws.on("close", () => this.hub.viewerDisconnected(sessionId, viewer));
+    ws.on("error", () => undefined);
+    void this.hub.attachViewer(sessionId, token, viewer).catch(() => {
+      try {
+        ws.close(1008, "unavailable");
+      } catch {
+        // Already closed.
+      }
+    });
+  }
+
+  private respondError(res: ServerResponse, error: unknown): void {
+    if (error instanceof RemoteViewError)
+      return sendJson(res, error.status, { error: error.message });
+    throw error;
+  }
+
+  private safeLog(line: string): void {
+    this.log?.(redactSecrets(line, this.hub.bearerAuth.secretValues));
+  }
+}
+
+export function createRemoteViewRoute(options: RemoteViewRouteOptions): RemoteViewRoute {
+  const config = resolveConfig(options);
+  return new RemoteViewRouter(options, config);
 }
 
 export async function startRemoteViewServer(
-  options: RemoteViewServerOptions,
+  options: RemoteViewRouteOptions,
 ): Promise<RemoteViewServer> {
-  const env = options.env ?? process.env;
-  const now = options.now ?? (() => new Date());
-  const configuredBase = options.publicBaseUrl ?? env.GRAFT_REMOTE_VIEW_BASE_URL;
-  const publicBase = configuredBase ? normalizeRemoteViewBaseUrl(configuredBase) : undefined;
-  let security: ProxySecurityConfig;
-  try {
-    security = parseProxySecurityConfig(env);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "invalid proxy configuration";
-    throw new Error(message, { cause: error });
-  }
-  const ctx: RouteContext = {
-    options,
-    env,
-    now,
-    store: new RemoteViewStore(options.directory, () => now().getTime()),
-    security,
-    ...(publicBase ? { publicBase } : {}),
-  };
-  const server = createServer((request, response) => {
-    void route(ctx, request, response).catch((error: unknown) => sendError(response, error));
+  const route = createRemoteViewRoute(options);
+  const http = createServer((req, res) => {
+    if (!route.handleHttp(req, res)) sendJson(res, 404, { error: "not found" });
   });
-  const port = options.port ?? Number(env.GRAFT_REMOTE_VIEW_PORT ?? 0);
-  const address = await listenLoopback(server, port);
-  const localBase = `http://127.0.0.1:${address.port}`;
-  const effectiveBase = publicBase ?? localBase;
-  if (!publicBase) ctx.security = localSecurity(security, address.port);
-  await writeConnectionFile(options.directory, {
-    url: effectiveBase,
-    localUrl: localBase,
-    port: address.port,
-    pid: process.pid,
+  http.on("upgrade", (req, socket, head) => {
+    if (!route.handleUpgrade(req, socket, head)) refuseSocket(socket, 404, "not found");
   });
-  const connectionPath = join(options.directory, REMOTE_VIEW_CONNECTION_FILE);
-  let closed = false;
+  const bind = route.config.bind;
+  await new Promise<void>((resolve, reject) => {
+    http.once("error", reject);
+    http.listen(route.config.port, bind.listen, () => resolve());
+  });
+  const port = (http.address() as AddressInfo).port;
+  route.setPort(port);
+  const display = hostName(bind.display);
+  const origin = `http://${display}:${port}`;
   return {
-    url: effectiveBase,
-    port: address.port,
-    publicBaseUrl: effectiveBase,
-    close: async () => {
-      if (closed) return;
-      closed = true;
-      await unlink(connectionPath).catch(() => undefined);
+    ...route,
+    url: `${origin}/remote-view`,
+    origin,
+    port,
+    bearerTokens: route.config.bearerTokens.map((entry) => entry.token),
+    close: async (): Promise<void> => {
+      await route.close();
       await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
+        http.close(() => resolve());
+        http.closeAllConnections?.();
       });
     },
   };

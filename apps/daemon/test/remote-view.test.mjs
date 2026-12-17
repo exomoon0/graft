@@ -1,642 +1,444 @@
-// Remote-view tokens, ingress guards and the loopback preview/POST-exchange server: opaque ids in
-// paths, viewer tokens only in POST JSON, strict Host/Origin/proxy checks, and a viewer principal
-// separate from the core WebSocket token.
+// Remote-view auth, input mapping, adaptive screencast and redaction: scoped bearer tokens,
+// short-lived signed session tokens, single-use exchange tickets, sanitized/fenced input,
+// bounded latest-frame queue with ACK on every frame, and zero-secret diagnostics. No browser.
 import assert from "node:assert/strict";
-import { request as httpRequest } from "node:http";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import {
-  REMOTE_SESSION_KEY_FILE,
-  RemoteSessionTokenError,
-  createRemoteViewRequestId,
-  loadRemoteSessionSecret,
-  normalizeRemoteViewBaseUrl,
-  remoteViewLink,
-  signRemoteSessionToken,
-  signViewerSessionToken,
-  verifyRemoteSessionToken,
-  verifyViewerSessionToken,
-} from "../dist/remote-session-token.js";
+  hasRemoteViewScope,
+  parseBearerHeader,
+  redactSecrets,
+  RemoteViewBearerAuth,
+  RemoteViewSessionTokens,
+  RemoteViewTicketStore,
+} from "../dist/remote-view-auth.js";
+import { resolveRemoteViewConfig } from "../dist/remote-view-config.js";
 import {
-  bearerToken,
-  clientAddress,
-  coreIngressRefusal,
-  guardRemoteRequest,
-  parseProxySecurityConfig,
-} from "../dist/trusted-proxy.js";
-import {
-  REMOTE_VIEW_CONNECTION_FILE,
-  startRemoteViewServer,
-  viewerPrincipalFromRequest,
-} from "../dist/remote-view-server.js";
-import { RemoteViewStore } from "../dist/remote-view-store.js";
+  parseRemoteViewMessage,
+  sanitizeNavigationUrl,
+  virtualKeyCode,
+} from "../dist/remote-view-input.js";
+import { RemoteViewScreencast } from "../dist/remote-view-screencast.js";
+import { makeConfig } from "./remote-view-helpers.mjs";
 
-const SECRET = "0123456789abcdef0123456789abcdef";
-const T0 = new Date("2026-12-17T10:00:00.000Z");
-const ENTRY = {
-  id: "entry-1",
-  state: "waiting",
-  message: "Please sign in with token=supersecret123",
-  kind: "auth",
-  since: "2026-12-17T09:59:00.000Z",
-  tabId: 12,
-  url: "https://user:pass@www.example.com/login?token=urlsecret&session=abc#frag",
-  clientInstanceId: "6a1d6f0e-1b2c-4d5e-8f90-112233445566",
-  routineTitle: "Sign in <b>now</b>",
-};
+test("auth: scoped bearer tokens, signed session tokens and single-use tickets fail closed", () => {
+  assert.equal(parseBearerHeader("Bearer abc"), "abc");
+  assert.equal(parseBearerHeader("bearer abc"), "abc");
+  assert.equal(parseBearerHeader("Basic abc"), "");
+  assert.equal(parseBearerHeader(undefined), "");
 
-function mockReq({ method = "GET", headers = {}, remote = "127.0.0.1" } = {}) {
-  return {
-    method,
-    headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])),
-    socket: { remoteAddress: remote },
-  };
-}
+  const config = makeConfig();
+  const auth = new RemoteViewBearerAuth(config.bearerTokens);
+  const primary = auth.authenticate("primary-bearer-secret-0123456789");
+  const read = auth.authenticate("readonly-bearer-secret-0123456789");
+  assert.ok(primary);
+  assert.equal(primary.kind, "bearer");
+  assert.equal(hasRemoteViewScope(primary, "view"), true);
+  assert.equal(hasRemoteViewScope(primary, "control"), true);
+  assert.ok(read);
+  assert.equal(hasRemoteViewScope(read, "view"), true);
+  assert.equal(hasRemoteViewScope(read, "control"), false);
+  assert.equal(auth.authenticate("wrong"), undefined);
+  assert.equal(auth.authenticate(""), undefined);
+  assert.equal(auth.revoke("primary-bearer-secret-0123456789"), true);
+  assert.equal(auth.authenticate("primary-bearer-secret-0123456789"), undefined);
+  assert.ok(auth.authenticate("readonly-bearer-secret-0123456789"));
+  assert.equal(auth.revoke("not-a-token"), false);
 
-function tempDir(t, prefix = "graft-remote-view-") {
-  return mkdtemp(join(tmpdir(), prefix)).then((dir) => {
-    t.after(() => rm(dir, { recursive: true, force: true }));
-    return dir;
+  let now = 500_000;
+  const tokens = new RemoteViewSessionTokens(Buffer.alloc(32, 7), () => now);
+  const issued = tokens.issue({
+    sessionId: "sess-1",
+    subject: "primary",
+    scopes: ["view", "control"],
+    tabs: [11, 12],
+    ttlMs: 1_000,
   });
-}
+  assert.equal(issued.payload.exp, 501_000);
+  assert.deepEqual(tokens.verify(issued.token)?.tabs, [11, 12]);
+  assert.equal(tokens.verify(issued.token)?.sid, "sess-1");
+  assert.equal(tokens.verify(`${issued.token}x`), undefined, "tampered signature refused");
+  assert.equal(tokens.verify("rv1.bad.sig"), undefined, "malformed refused");
+  assert.equal(tokens.verify(issued.token.replace("rv1.", "rv2.")), undefined);
+  assert.equal(
+    new RemoteViewSessionTokens(Buffer.alloc(32, 8), () => now).verify(issued.token),
+    undefined,
+  );
+  now = 501_000;
+  assert.equal(tokens.verify(issued.token), undefined, "expired token refused");
 
-function call(base, path, { method = "GET", headers = {}, body } = {}) {
-  const url = new URL(path, base);
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      {
-        hostname: url.hostname,
-        port: url.port,
-        path: url.pathname + url.search,
-        method,
-        headers,
-      },
-      (res) => {
-        const chunks = [];
-        res.on("data", (chunk) => chunks.push(chunk));
-        res.on("end", () => {
-          const text = Buffer.concat(chunks).toString("utf8");
-          let json;
-          try {
-            json = JSON.parse(text);
-          } catch {
-            json = undefined;
-          }
-          resolve({ status: res.statusCode, headers: res.headers, text, json });
-        });
-      },
-    );
-    req.on("error", reject);
-    if (body !== undefined) req.write(body);
-    req.end();
-  });
-}
+  const tickets = new RemoteViewTicketStore(() => now);
+  const ticket = tickets.issue("sess-1", issued.token, 1_000);
+  assert.equal(tickets.peek(ticket.ticket)?.sessionId, "sess-1", "preview peek does not consume");
+  assert.equal(tickets.peek(ticket.ticket)?.token, issued.token);
+  assert.equal(tickets.size, 1);
+  const spent = tickets.consume(ticket.ticket);
+  assert.equal(spent?.sessionId, "sess-1");
+  assert.equal(tickets.consume(ticket.ticket), undefined, "single-use ticket cannot be replayed");
+  const expiring = tickets.issue("sess-2", "tok-2", 10);
+  now += 11;
+  assert.equal(tickets.peek(expiring.ticket), undefined, "expired ticket refused");
+  assert.equal(tickets.consume(expiring.ticket), undefined);
+  const revoked = tickets.issue("sess-3", "tok-3", 60_000);
+  tickets.revokeSession("sess-3");
+  assert.equal(tickets.peek(revoked.ticket), undefined, "revoked session tickets are gone");
 
-async function serverFixture(t) {
-  const dir = await tempDir(t);
-  const id = createRemoteViewRequestId();
-  const dismissId = createRemoteViewRequestId();
-  const expiredId = createRemoteViewRequestId();
-  const store = new RemoteViewStore(dir, () => T0.getTime());
-  await store.create(ENTRY, id, T0, 60);
-  await store.create({ ...ENTRY, id: "entry-2" }, dismissId, T0, 60);
-  await store.create({ ...ENTRY, id: "entry-3" }, expiredId, new Date(T0.getTime() - 100_000), 30);
-  const env = { GRAFT_REMOTE_SESSION_SECRET: SECRET };
-  const server = await startRemoteViewServer({ directory: dir, env, now: () => T0, port: 0 });
-  t.after(() => server.close());
-  return {
-    dir,
-    id,
-    dismissId,
-    expiredId,
-    server,
-    path: `/remote-view/requests/${id}`,
-    origin: new URL(server.url).origin,
-  };
-}
-
-function exchangeCall(server, path, origin, action) {
-  return call(server.url, `${path}/exchange`, {
-    method: "POST",
-    headers: { origin, "content-type": "application/json" },
-    body: JSON.stringify({ action }),
-  });
-}
-
-test("viewer tokens round-trip, reject tampering/expiry/scope confusion and clamp ttl", () => {
-  const requestId = createRemoteViewRequestId();
-  assert.match(requestId, /^[A-Za-z0-9_-]{16,64}$/);
-  const signed = signViewerSessionToken(SECRET, requestId, { ttlSeconds: 120, now: T0 });
-  assert.equal(signed.expiresAt, "2026-12-17T10:02:00.000Z");
-  const payload = verifyViewerSessionToken(signed.token, SECRET, T0);
-  assert.equal(payload.sub, requestId);
-  assert.equal(payload.scope, "remote-view");
-
-  const [prefix, body, sig] = signed.token.split(".");
+  const resolved = resolveRemoteViewConfig({});
+  const env = resolved.config;
+  assert.equal(env.bearerTokens.length, 1, "a random daemon token is generated");
+  assert.ok(env.bearerTokens[0].token.length >= 32);
+  assert.equal(resolved.generatedToken, env.bearerTokens[0].token);
+  assert.equal(env.ticketTtlMs, 30_000);
+  assert.equal(env.maxFrameBytes, 512 * 1024);
+  assert.equal(env.drainMs, 100);
   assert.throws(
-    () => verifyViewerSessionToken(`${prefix}.${body}.${sig.slice(0, -2)}AA`, SECRET, T0),
-    RemoteSessionTokenError,
+    () =>
+      resolveRemoteViewConfig({ GRAFT_REMOTE_VIEW_TOKEN: "x", GRAFT_REMOTE_VIEW_SCOPES: "root" }),
+    /scopes/,
+  );
+  assert.throws(() => resolveRemoteViewConfig({ GRAFT_REMOTE_VIEW_BIND: "0.0.0.0" }), /REFUSED/);
+});
+
+const viewport = { width: 1000, height: 500, deviceScaleFactor: 1 };
+const fence = { seq: 1, epoch: "epoch-1", targetGen: 2, viewportGen: 3 };
+
+test("input mapping: mouse, wheel, scaling and fence validation", () => {
+  const click = parseRemoteViewMessage(
+    { ...fence, type: "mouse", action: "click", fx: 0.5, fy: 0.25, button: "right", clickCount: 2 },
+    viewport,
+  );
+  assert.equal(click.kind, "input");
+  assert.deepEqual(click.fence, fence);
+  assert.equal(click.commands.length, 2);
+  assert.deepEqual(click.commands[0], {
+    method: "Input.dispatchMouseEvent",
+    params: {
+      type: "mousePressed",
+      x: 500,
+      y: 125,
+      button: "right",
+      clickCount: 2,
+      buttons: 2,
+    },
+  });
+  assert.equal(click.commands[1].params.buttons, 0);
+
+  const move = parseRemoteViewMessage(
+    { type: "mouse", action: "move", fx: 2, fy: -1, buttons: 1 },
+    viewport,
+  );
+  assert.equal(move.commands[0].params.x, 999, "fraction is clamped into the frame");
+  assert.equal(move.commands[0].params.y, 0);
+  assert.equal(move.commands[0].params.buttons, 1);
+
+  const wheel = parseRemoteViewMessage(
+    { type: "mouse", action: "wheel", fx: 0.5, fy: 0.5, deltaX: 99999, deltaY: -99999 },
+    viewport,
+  );
+  assert.equal(wheel.commands[0].params.type, "mouseWheel");
+  assert.equal(wheel.commands[0].params.deltaX, 2000);
+  assert.equal(wheel.commands[0].params.deltaY, -2000);
+
+  const scaled = parseRemoteViewMessage(
+    { type: "mouse", action: "down", fx: 0.5, fy: 0.5 },
+    { width: 2000, height: 1000, deviceScaleFactor: 2 },
+  );
+  assert.equal(scaled.commands[0].params.x, 500);
+  assert.equal(scaled.commands[0].params.y, 250);
+
+  assert.throws(
+    () => parseRemoteViewMessage({ type: "mouse", action: "move", fx: NaN, fy: 0 }),
+    /INVALID_REMOTE_VIEW_INPUT/,
   );
   assert.throws(
-    () => verifyViewerSessionToken(signed.token, "different-secret-0000", T0),
-    RemoteSessionTokenError,
+    () => parseRemoteViewMessage({ type: "mouse", action: "hover", fx: 0, fy: 0 }),
+    /INVALID_REMOTE_VIEW_INPUT/,
   );
   assert.throws(
-    () => verifyViewerSessionToken(signed.token, SECRET, new Date(T0.getTime() + 121_000)),
-    /expired/,
+    () => parseRemoteViewMessage({ type: "mouse", action: "down", fx: 0, fy: 0, clickCount: 99 }),
+    /INVALID_REMOTE_VIEW_INPUT/,
   );
-  assert.throws(() => verifyViewerSessionToken("not-a-token", SECRET, T0), /malformed/);
-  assert.throws(() => signViewerSessionToken("short", requestId, { now: T0 }), /at least 16/);
-
-  const coreScoped = signRemoteSessionToken({
-    secret: SECRET,
-    subject: "core-client",
-    scope: "core",
-    now: T0,
-  });
-  assert.throws(() => verifyViewerSessionToken(coreScoped.token, SECRET, T0), /scope/);
+  assert.throws(() => parseRemoteViewMessage({ type: "ping", seq: 0 }), /sequence/);
+  assert.throws(() => parseRemoteViewMessage({ type: "ping", seq: 1.5 }), /sequence/);
+  assert.throws(() => parseRemoteViewMessage({ type: "ping", epoch: "" }), /epoch/);
+  assert.throws(() => parseRemoteViewMessage({ type: "ping", targetGen: -1 }), /target generation/);
   assert.throws(
-    () => verifyRemoteSessionToken(signed.token, { secret: SECRET, scope: "core", now: T0 }),
-    /scope/,
+    () => parseRemoteViewMessage({ type: "ping", viewportGen: "x" }),
+    /viewport generation/,
   );
-  const viewerAsCore = verifyRemoteSessionToken(coreScoped.token, {
-    secret: SECRET,
-    scope: "core",
-    now: T0,
+});
+
+test("input mapping: keyboard, paste chords and text insertion", () => {
+  const typed = parseRemoteViewMessage({
+    type: "key",
+    action: "down",
+    key: "a",
+    code: "KeyA",
+    text: "a",
+    modifiers: 2,
   });
-  assert.equal(viewerAsCore.sub, "core-client");
-
-  const clamped = signViewerSessionToken(SECRET, requestId, { ttlSeconds: 999999, now: T0 });
-  assert.equal(clamped.payload.exp - clamped.payload.iat, 3600);
-  const short = signViewerSessionToken(SECRET, requestId, { ttlSeconds: 1, now: T0 });
-  assert.equal(short.payload.exp - short.payload.iat, 30);
-  const future = signViewerSessionToken(SECRET, requestId, {
-    now: new Date(T0.getTime() + 120_000),
+  assert.equal(typed.commands[0].params.type, "keyDown");
+  assert.equal(typed.commands[0].params.text, "a");
+  assert.equal(typed.commands[0].params.modifiers, 2);
+  assert.equal(typed.commands[0].params.windowsVirtualKeyCode, 65);
+  const pasteChord = parseRemoteViewMessage({
+    type: "key",
+    action: "down",
+    key: "v",
+    code: "KeyV",
+    modifiers: 4,
   });
-  assert.throws(() => verifyViewerSessionToken(future.token, SECRET, T0), /future/);
-});
-
-test("remote-view links use an opaque path id, never a query token; base URLs are strict", () => {
-  const id = createRemoteViewRequestId();
-  const link = remoteViewLink("https://graft.example.test/", id);
-  assert.equal(link, `https://graft.example.test/remote-view/requests/${id}`);
-  assert.ok(!link.includes("?"));
-  assert.ok(!link.includes("token"));
-  assert.equal(
-    normalizeRemoteViewBaseUrl("https://graft.example.test/base/"),
-    "https://graft.example.test/base",
-  );
-  for (const bad of [
-    "ftp://graft.example.test",
-    "https://user:pass@graft.example.test",
-    "https://graft.example.test/?token=1",
-    "https://graft.example.test/#frag",
-  ])
-    assert.throws(() => normalizeRemoteViewBaseUrl(bad), RemoteSessionTokenError);
-  assert.throws(() => remoteViewLink("https://graft.example.test", "short"), /request id/);
-});
-
-test("session secret loads from env or a private key file created once", async (t) => {
-  const dir = await tempDir(t);
-  const fromEnv = await loadRemoteSessionSecret(dir, {
-    GRAFT_REMOTE_SESSION_SECRET: "env-secret-0123456789",
+  assert.equal(pasteChord.commands[0].params.type, "rawKeyDown");
+  assert.deepEqual(pasteChord.commands[0].params.commands, ["paste"]);
+  const pasted = parseRemoteViewMessage({ type: "paste", text: "clipboard secret" });
+  assert.deepEqual(pasted.commands[0], {
+    method: "Input.insertText",
+    params: { text: "clipboard secret" },
   });
-  assert.equal(fromEnv, "env-secret-0123456789");
-  await assert.rejects(
-    loadRemoteSessionSecret(dir, { GRAFT_REMOTE_SESSION_SECRET: "short" }),
-    /at least 16/,
-  );
-  const generated = await loadRemoteSessionSecret(dir, {});
-  assert.ok(generated.length >= 32);
-  const again = await loadRemoteSessionSecret(dir, {});
-  assert.equal(again, generated);
-  const info = await stat(join(dir, REMOTE_SESSION_KEY_FILE));
-  assert.equal(info.mode & 0o777, 0o600);
-  assert.equal((await readFile(join(dir, REMOTE_SESSION_KEY_FILE), "utf8")).trim(), generated);
-});
-
-test("proxy config parses trusted CIDRs and public host/origin, failing closed on bad values", () => {
-  const config = parseProxySecurityConfig({
-    GRAFT_TRUSTED_PROXIES: "127.0.0.1, ::1, 10.0.0.0/8, 2001:db8::/32",
-    GRAFT_ALLOWED_HOSTS: "graft.example.test, Local.Example.Test:8443",
-    GRAFT_PUBLIC_URL: "https://Public.Example.Test/path",
+  assert.deepEqual(parseRemoteViewMessage({ type: "text", text: "ime text" }).commands[0], {
+    method: "Input.insertText",
+    params: { text: "ime text" },
   });
-  assert.equal(config.publicOrigin, "https://public.example.test");
-  assert.ok(config.allowedHosts.includes("public.example.test"));
-  assert.ok(config.allowedHosts.includes("local.example.test:8443"));
-  assert.equal(config.trustedProxies.length, 4);
-  for (const env of [
-    { GRAFT_TRUSTED_PROXIES: "not-an-ip" },
-    { GRAFT_TRUSTED_PROXIES: "10.0.0.0/33" },
-    { GRAFT_PUBLIC_URL: "ftp://graft.example.test" },
-    { GRAFT_PUBLIC_URL: "https://user:pass@graft.example.test" },
-    { GRAFT_PUBLIC_URL: "https://graft.example.test/?token=1" },
-  ])
-    assert.throws(() => parseProxySecurityConfig(env));
-});
-
-test("client identity trusts forwarded headers only from configured proxies", () => {
-  const config = parseProxySecurityConfig({
-    GRAFT_TRUSTED_PROXIES: "127.0.0.1,10.0.0.0/8",
+  assert.deepEqual(parseRemoteViewMessage({ type: "insertText", text: "a" }).commands[0], {
+    method: "Input.insertText",
+    params: { text: "a" },
   });
-  assert.equal(
-    clientAddress(mockReq({ headers: { "x-forwarded-for": "203.0.113.5, 10.0.0.2" } }), config),
-    "203.0.113.5",
+  assert.deepEqual(parseRemoteViewMessage({ type: "paste", text: "" }).commands, []);
+  const overlong = "x".repeat(9000);
+  assert.throws(
+    () => parseRemoteViewMessage({ type: "paste", text: overlong }),
+    (error) => !String(error.message).includes(overlong) && /too large/.test(error.message),
   );
-  assert.equal(
-    clientAddress(
-      mockReq({ headers: { "x-forwarded-for": "198.51.100.9" }, remote: "203.0.113.9" }),
-      config,
-    ),
-    undefined,
-    "forwarded headers from an untrusted peer fail closed",
+  assert.throws(
+    () =>
+      parseRemoteViewMessage({ type: "key", action: "down", key: "x".repeat(100), text: "SECRET" }),
+    (error) => !String(error.message).includes("SECRET"),
   );
-  assert.equal(
-    clientAddress(mockReq({ headers: { "x-forwarded-for": "garbage" } }), config),
-    undefined,
-  );
-  assert.equal(clientAddress(mockReq({ remote: "::ffff:127.0.0.1" }), config), "127.0.0.1");
-  assert.equal(clientAddress(mockReq({ remote: "198.51.100.2" }), config), "198.51.100.2");
+  assert.equal(virtualKeyCode("Enter"), 13);
+  assert.equal(virtualKeyCode("a", "KeyA"), 65);
 });
 
-test("viewer request guard checks proxy, Host, Origin, JSON and cross-site navigation", () => {
-  const config = parseProxySecurityConfig({
-    GRAFT_TRUSTED_PROXIES: "127.0.0.1",
-    GRAFT_ALLOWED_HOSTS: "graft.example.test",
-    GRAFT_PUBLIC_URL: "https://graft.example.test",
-  });
-  assert.equal(
-    guardRemoteRequest(mockReq({ headers: { host: "graft.example.test" } }), config),
-    undefined,
-  );
-  assert.equal(
-    guardRemoteRequest(mockReq({ headers: { host: "evil.example.test" } }), config)?.status,
-    421,
-  );
-  assert.equal(guardRemoteRequest(mockReq({ headers: {} }), config)?.status, 421);
-  assert.equal(
-    guardRemoteRequest(
-      mockReq({
-        remote: "203.0.113.9",
-        headers: { host: "graft.example.test", "x-forwarded-host": "graft.example.test" },
-      }),
-      config,
-    )?.status,
-    403,
-    "untrusted proxy headers are refused",
-  );
-  const trustedHeaders = {
-    host: "graft.example.test",
-    "x-forwarded-host": "graft.example.test",
-    "x-forwarded-proto": "https",
-    "x-forwarded-for": "203.0.113.9",
-  };
-  assert.equal(guardRemoteRequest(mockReq({ headers: trustedHeaders }), config), undefined);
-  assert.equal(
-    guardRemoteRequest(mockReq({ method: "POST", headers: trustedHeaders }), config)?.status,
-    403,
-    "mutating request needs Origin",
-  );
-  assert.equal(
-    guardRemoteRequest(
-      mockReq({
-        method: "POST",
-        headers: {
-          ...trustedHeaders,
-          origin: "https://graft.example.test",
-          "content-type": "application/json",
-        },
-      }),
-      config,
-    ),
-    undefined,
-  );
-  assert.equal(
-    guardRemoteRequest(
-      mockReq({
-        method: "POST",
-        headers: {
-          ...trustedHeaders,
-          origin: "http://graft.example.test",
-          "content-type": "application/json",
-        },
-      }),
-      config,
-    )?.status,
-    403,
-    "scheme mismatch is refused",
-  );
-  assert.equal(
-    guardRemoteRequest(
-      mockReq({
-        method: "POST",
-        headers: {
-          ...trustedHeaders,
-          origin: "https://graft.example.test",
-          "content-type": "text/plain",
-        },
-      }),
-      config,
-    )?.status,
-    415,
-  );
-});
-
-test("viewer guard limits cross-site requests to top-level preview navigation", () => {
-  const localConfig = parseProxySecurityConfig({ GRAFT_ALLOWED_HOSTS: "graft.example.test" });
-  const crossSite = {
-    host: "graft.example.test",
-    "sec-fetch-site": "cross-site",
-    "sec-fetch-mode": "navigate",
-    "sec-fetch-dest": "document",
-  };
-  assert.equal(guardRemoteRequest(mockReq({ headers: crossSite }), localConfig)?.status, 403);
-  assert.equal(
-    guardRemoteRequest(mockReq({ headers: crossSite }), localConfig, {
-      allowCrossSiteNavigation: true,
-    }),
-    undefined,
-  );
-  assert.equal(
-    guardRemoteRequest(
-      mockReq({ headers: { ...crossSite, "sec-fetch-dest": "iframe" } }),
-      localConfig,
-      { allowCrossSiteNavigation: true },
-    )?.status,
-    403,
-  );
-  assert.equal(
-    guardRemoteRequest(
-      mockReq({ method: "POST", headers: { ...crossSite, origin: "https://graft.example.test" } }),
-      localConfig,
-      { allowCrossSiteNavigation: true },
-    )?.status,
-    403,
-  );
-});
-
-test("core ingress keeps browser origins out and enforces allowed hosts for forwarded peers", () => {
-  assert.deepEqual(
-    coreIngressRefusal(mockReq({ headers: { host: "127.0.0.1:9", origin: "https://x" } }), {}),
+test("input mapping: touch, navigation sanitization and tab switching", () => {
+  const touch = parseRemoteViewMessage(
     {
-      status: 403,
-      error: "NATIVE_CLIENT_REQUIRED",
+      type: "touch",
+      action: "start",
+      points: [
+        { fx: 0.25, fy: 0.75, id: 3 },
+        { fx: 0.5, fy: 0.5, id: 4 },
+      ],
     },
+    viewport,
   );
-  assert.equal(coreIngressRefusal(mockReq({ headers: { host: "127.0.0.1:9" } }), {}), undefined);
-  assert.equal(coreIngressRefusal(mockReq({ headers: { host: "evil.example" } }), {})?.status, 421);
-  assert.equal(
-    coreIngressRefusal(
-      mockReq({ headers: { host: "127.0.0.1:9", "x-forwarded-host": "graft.example.test" } }),
-      { GRAFT_ALLOWED_HOSTS: "graft.example.test" },
-    )?.status,
-    403,
-    "untrusted forwarded headers are refused",
-  );
-  const env = {
-    GRAFT_TRUSTED_PROXIES: "127.0.0.1",
-    GRAFT_ALLOWED_HOSTS: "graft.example.test",
-    GRAFT_PUBLIC_URL: "https://graft.example.test",
-  };
-  assert.equal(coreIngressRefusal(mockReq({ headers: { host: "127.0.0.1:9" } }), env), undefined);
-  assert.equal(
-    coreIngressRefusal(
-      mockReq({
-        headers: { host: "graft.example.test", "x-forwarded-host": "graft.example.test" },
+  assert.equal(touch.commands[0].params.type, "touchStart");
+  assert.deepEqual(touch.commands[0].params.touchPoints, [
+    { x: 250, y: 375, id: 3 },
+    { x: 500, y: 250, id: 4 },
+  ]);
+  assert.throws(
+    () =>
+      parseRemoteViewMessage({
+        type: "touch",
+        action: "start",
+        points: Array(11).fill({ fx: 0, fy: 0 }),
       }),
-      env,
-    ),
-    undefined,
+    /INVALID_REMOTE_VIEW_INPUT/,
   );
-  assert.equal(
-    coreIngressRefusal(
-      mockReq({ headers: { host: "127.0.0.1:9", "x-forwarded-host": "evil.example" } }),
-      env,
-    )?.status,
-    421,
+
+  assert.equal(sanitizeNavigationUrl("example.com/path"), "https://example.com/path");
+  assert.equal(sanitizeNavigationUrl(" http://Example.com "), "http://example.com/");
+  assert.throws(() => sanitizeNavigationUrl("javascript:alert(1)"), /http or https/);
+  assert.throws(() => sanitizeNavigationUrl("data:text/html,x"), /http or https/);
+  assert.throws(() => sanitizeNavigationUrl("file:///etc/passwd"), /http or https/);
+  assert.throws(() => sanitizeNavigationUrl("chrome://settings"), /http or https/);
+  assert.throws(() => sanitizeNavigationUrl("//evil.example"), /scheme/);
+  assert.throws(() => sanitizeNavigationUrl("https://x/\nsecret"), /control/);
+  assert.throws(() => sanitizeNavigationUrl(`https://x/${"a".repeat(3000)}`), /invalid|long/);
+  assert.equal(parseRemoteViewMessage({ type: "nav", action: "back" }).kind, "back");
+  assert.equal(parseRemoteViewMessage({ type: "nav", action: "forward" }).kind, "forward");
+  assert.equal(parseRemoteViewMessage({ type: "nav", action: "reload" }).kind, "reload");
+  const nav = parseRemoteViewMessage({ type: "nav", action: "goto", url: "example.com" });
+  assert.equal(nav.kind, "navigate");
+  assert.equal(nav.url, "https://example.com/");
+  assert.deepEqual(parseRemoteViewMessage({ type: "tab", action: "switch", tabId: 12 }), {
+    kind: "tab-switch",
+    tabId: 12,
+    fence: {},
+  });
+  assert.throws(
+    () => parseRemoteViewMessage({ type: "tab", action: "switch", tabId: -1 }),
+    /INVALID_REMOTE_VIEW_INPUT/,
   );
-  assert.equal(
-    coreIngressRefusal(mockReq({ headers: { host: "127.0.0.1:9" } }), {
-      GRAFT_TRUSTED_PROXIES: "bad",
-    })?.status,
-    403,
+  assert.throws(
+    () => parseRemoteViewMessage({ type: "tab", action: "close", tabId: 1 }),
+    /INVALID_REMOTE_VIEW_INPUT/,
   );
-  assert.equal(bearerToken({ authorization: "Bearer abc" }), "abc");
-  assert.equal(bearerToken({ authorization: "Basic abc" }), undefined);
+  assert.equal(parseRemoteViewMessage({ type: "takeover" }).kind, "takeover");
+  assert.equal(parseRemoteViewMessage({ type: "handback" }).kind, "handback");
+  assert.equal(parseRemoteViewMessage({ type: "ping" }).kind, "ping");
+  assert.throws(() => parseRemoteViewMessage({ type: "nope" }), /unknown message type/);
 });
 
-test("remote-view server serves a redacted preview and blocks cross-site JSON", async (t) => {
-  const { dir, id, expiredId, server, path } = await serverFixture(t);
-  const connection = JSON.parse(await readFile(join(dir, REMOTE_VIEW_CONNECTION_FILE), "utf8"));
-  assert.equal(connection.url, server.url);
-  assert.equal(connection.port, server.port);
-  assert.equal((await stat(join(dir, REMOTE_VIEW_CONNECTION_FILE))).mode & 0o777, 0o600);
-
-  const html = await call(server.url, path);
-  assert.equal(html.status, 200);
-  assert.match(html.headers["content-type"], /text\/html/);
-  assert.match(html.headers["content-security-policy"], /default-src 'none'/);
-  assert.equal(html.headers["cache-control"], "no-store");
-  assert.ok(html.text.includes("Sign in &lt;b&gt;now&lt;/b&gt;"));
-  assert.ok(html.text.includes("https://www.example.com/login"));
-  assert.ok(!html.text.includes("supersecret123"));
-  assert.ok(!html.text.includes("urlsecret"));
-  assert.ok(!html.text.includes("session=abc"));
-  assert.ok(!html.text.includes("<b>now</b>"));
-
-  const preview = await call(server.url, `${path}/preview`);
-  assert.equal(preview.status, 200);
-  assert.equal(preview.json.requestId, id);
-  assert.equal(preview.json.status, "pending");
-  assert.ok(!preview.text.includes("supersecret123"));
-  assert.equal((await call(server.url, "/remote-view/requests/short")).status, 404);
-  assert.equal(
-    (await call(server.url, `/remote-view/requests/${createRemoteViewRequestId()}`)).status,
-    404,
-  );
-  assert.equal((await call(server.url, `/remote-view/requests/${expiredId}`)).status, 410);
-
-  const crossNav = await call(server.url, path, {
-    headers: {
-      "sec-fetch-site": "cross-site",
-      "sec-fetch-mode": "navigate",
-      "sec-fetch-dest": "document",
+function makeScreencastHarness() {
+  let now = 0;
+  const restarts = [];
+  const controller = new RemoteViewScreencast(
+    {
+      format: "webp",
+      quality: 80,
+      minQuality: 30,
+      maxWidth: 1200,
+      maxHeight: 800,
+      minFps: 2,
+      maxFps: 10,
+      highWaterBytes: 64 * 1024,
+      maxFrameBytes: 16 * 1024,
+      envelope: () => ({ epoch: "e1", targetGen: 2, frameSeq: 9 }),
+      now: () => now,
     },
-  });
-  assert.equal(crossNav.status, 200, "notification top-level navigation can open preview");
-  const crossIframe = await call(server.url, path, {
-    headers: {
-      "sec-fetch-site": "cross-site",
-      "sec-fetch-mode": "navigate",
-      "sec-fetch-dest": "iframe",
+    (params) => restarts.push(params),
+  );
+  const sent = [];
+  const sink = {
+    buffered: 0,
+    bufferedAmount() {
+      return this.buffered;
     },
-  });
-  assert.equal(crossIframe.status, 403);
-  const crossJson = await call(server.url, `${path}/preview`, {
-    headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors" },
-  });
-  assert.equal(crossJson.status, 403);
-  assert.equal((await call(server.url, `${path}?token=${SECRET}`)).status, 200);
-});
-
-test("remote-view exchange validates the POST and returns a viewer token only in JSON", async (t) => {
-  const { id, server, path, origin } = await serverFixture(t);
-  const missingOrigin = await call(server.url, `${path}/exchange`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: "open" }),
-  });
-  assert.equal(missingOrigin.status, 403);
-  const wrongOrigin = await call(server.url, `${path}/exchange`, {
-    method: "POST",
-    headers: { origin: "https://evil.example.test", "content-type": "application/json" },
-    body: JSON.stringify({ action: "open" }),
-  });
-  assert.equal(wrongOrigin.status, 403);
-  const wrongType = await call(server.url, `${path}/exchange`, {
-    method: "POST",
-    headers: { origin, "content-type": "text/plain" },
-    body: JSON.stringify({ action: "open" }),
-  });
-  assert.equal(wrongType.status, 415);
-  const badAction = await exchangeCall(server, path, origin, "run");
-  assert.equal(badAction.status, 400);
-
-  const opened = await exchangeCall(server, path, origin, "open");
-  assert.equal(opened.status, 200);
-  assert.equal(opened.json.ok, true);
-  assert.equal(opened.json.action, "open");
-  assert.equal(opened.json.tokenType, "Bearer");
-  assert.ok(opened.json.sessionToken.startsWith("v1."));
-  assert.ok(!opened.json.sessionToken.includes("?"));
-  assert.equal(opened.headers.location, undefined);
-  const payload = verifyViewerSessionToken(opened.json.sessionToken, SECRET, T0);
-  assert.equal(payload.sub, id);
-  assert.equal(payload.scope, "remote-view");
-});
-
-test("viewer session endpoint accepts only a remote-view bearer token for the request", async (t) => {
-  const { id, server, path, origin } = await serverFixture(t);
-  const opened = await exchangeCall(server, path, origin, "open");
-  const sessionPath = `${path}/session`;
-  assert.equal(
-    (await call(server.url, `${sessionPath}?token=${opened.json.sessionToken}`)).status,
-    401,
-  );
-  const session = await call(server.url, sessionPath, {
-    headers: { authorization: `Bearer ${opened.json.sessionToken}` },
-  });
-  assert.equal(session.status, 200);
-  assert.equal(session.json.viewer, id);
-  assert.equal(session.json.preview.status, "opened");
-  const coreScoped = signRemoteSessionToken({
-    secret: SECRET,
-    subject: id,
-    scope: "core",
-    now: T0,
-  }).token;
-  assert.equal(
-    (await call(server.url, sessionPath, { headers: { authorization: `Bearer ${coreScoped}` } }))
-      .status,
-    401,
-  );
-  assert.equal(
-    (await call(server.url, sessionPath, { headers: { authorization: `Bearer ${SECRET}` } }))
-      .status,
-    401,
-  );
-  const viewerReq = mockReq({
-    headers: { authorization: `Bearer ${opened.json.sessionToken}` },
-  });
-  assert.equal(viewerPrincipalFromRequest(viewerReq, SECRET, T0)?.requestId, id);
-  assert.equal(
-    viewerPrincipalFromRequest(viewerReq, SECRET, new Date(T0.getTime() + 700_000)),
-    undefined,
-  );
-  const crossSite = await call(server.url, sessionPath, {
-    headers: {
-      authorization: `Bearer ${opened.json.sessionToken}`,
-      "sec-fetch-site": "cross-site",
-      "sec-fetch-mode": "cors",
+    send(message) {
+      sent.push(message);
+      return true;
     },
-  });
-  assert.equal(crossSite.status, 403);
-});
-
-test("dismiss never mints a viewer token and closing removes the connection file", async (t) => {
-  const { dir, dismissId, server, origin } = await serverFixture(t);
-  const dismissPath = `/remote-view/requests/${dismissId}`;
-  const dismissed = await exchangeCall(server, dismissPath, origin, "dismiss");
-  assert.equal(dismissed.status, 200);
-  assert.equal(dismissed.json.action, "dismiss");
-  assert.equal(dismissed.json.sessionToken, undefined, "dismiss never mints a viewer token");
-  const reopened = await exchangeCall(server, dismissPath, origin, "open");
-  assert.equal(reopened.status, 400);
-  await server.close();
-  await assert.rejects(readFile(join(dir, REMOTE_VIEW_CONNECTION_FILE), "utf8"), /ENOENT/);
-});
-
-test("remote-view server behind a trusted proxy enforces public Host and Origin", async (t) => {
-  const dir = await tempDir(t);
-  const id = createRemoteViewRequestId();
-  await new RemoteViewStore(dir, () => T0.getTime()).create(ENTRY, id, T0, 60);
-  const env = {
-    GRAFT_REMOTE_SESSION_SECRET: SECRET,
-    GRAFT_REMOTE_VIEW_BASE_URL: "https://graft.example.test",
-    GRAFT_PUBLIC_URL: "https://graft.example.test",
-    GRAFT_TRUSTED_PROXIES: "127.0.0.1",
   };
-  const server = await startRemoteViewServer({ directory: dir, env, now: () => T0, port: 0 });
-  t.after(() => server.close());
-  const path = `/remote-view/requests/${id}`;
-  const local = `http://127.0.0.1:${server.port}`;
-  const proxyHeaders = {
-    host: "graft.example.test",
-    "x-forwarded-host": "graft.example.test",
-    "x-forwarded-proto": "https",
-    "x-forwarded-for": "203.0.113.9",
-  };
-  assert.equal((await call(local, path, { headers: proxyHeaders })).status, 200);
-  assert.equal(
-    (await call(local, path, { headers: { ...proxyHeaders, host: "127.0.0.1" } })).status,
-    200,
-  );
-  const wrongHost = await call(local, path, {
-    headers: {
-      ...proxyHeaders,
-      host: "evil.example.test",
-      "x-forwarded-host": "evil.example.test",
-    },
+  const frame = (id, extra = {}, data = "AAAA") => ({
+    data,
+    sessionId: id,
+    metadata: { deviceWidth: 1000, deviceHeight: 500, deviceScaleFactor: 1, ...extra },
   });
-  assert.equal(wrongHost.status, 421);
-  assert.equal(
-    (
-      await call(local, `${path}/exchange`, {
-        method: "POST",
-        headers: {
-          ...proxyHeaders,
-          origin: "https://graft.example.test",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ action: "open" }),
-      })
-    ).status,
-    200,
+  return {
+    controller,
+    sent,
+    sink,
+    frame,
+    restarts,
+    setNow: (value) => {
+      now = value;
+    },
+  };
+}
+
+test("screencast: bounded latest-frame queue, ACK every frame and backpressure", () => {
+  const h = makeScreencastHarness();
+  const { controller, sent, sink, frame } = h;
+  assert.deepEqual(controller.startParams(), {
+    format: "webp",
+    quality: 80,
+    maxWidth: 1200,
+    maxHeight: 800,
+    everyNthFrame: 1,
+  });
+  const first = controller.handleFrame(frame(1), undefined, sink);
+  assert.equal(first.sent, true);
+  assert.equal(first.ackSessionId, 1);
+  assert.equal(sent[0].type, "frame");
+  assert.equal(sent[0].format, "webp");
+  assert.equal(sent[0].epoch, "e1");
+  assert.equal(sent[0].targetGen, 2);
+  assert.equal(sent[0].frameSeq, 9);
+  assert.equal(sent[0].metadata.deviceWidth, 1000);
+
+  h.setNow(10);
+  const throttled = controller.handleFrame(frame(2), undefined, sink);
+  assert.equal(throttled.sent, false);
+  assert.equal(throttled.dropped, "throttle");
+  assert.equal(throttled.ackSessionId, 2, "throttled frames are still acknowledged");
+
+  h.setNow(100);
+  const second = controller.handleFrame(frame(3), undefined, sink);
+  assert.equal(second.sent, true);
+  assert.equal(sent.length, 2);
+
+  const invalid = controller.handleFrame({ data: "", sessionId: 4 }, undefined, sink);
+  assert.equal(invalid.dropped, "invalid");
+  assert.equal(invalid.ackSessionId, 4);
+
+  // Backpressure keeps only the latest pending frame; a newer frame replaces the older one.
+  h.setNow(200);
+  sink.buffered = 70_000;
+  const queued1 = controller.handleFrame(frame(5), undefined, sink);
+  assert.equal(queued1.dropped, "backpressure");
+  assert.equal(queued1.queued, true);
+  assert.equal(queued1.ackSessionId, 5);
+  assert.equal(controller.stats().pending, true, "queue holds one latest frame");
+  const queued2 = controller.handleFrame(frame(6), undefined, sink);
+  assert.equal(queued2.dropped, "stale");
+  assert.equal(queued2.queued, true);
+  assert.equal(queued2.ackSessionId, 6);
+  assert.equal(controller.stats().staleDrops, 1, "older pending frame dropped as stale");
+  assert.equal(controller.stats().pending, true);
+  sink.buffered = 0;
+  const at = 1_050;
+  h.setNow(at);
+  assert.equal(controller.flush(sink, at), true, "flush sends the latest pending frame");
+  assert.equal(sent[sent.length - 1].sessionId, 6);
+  assert.equal(controller.stats().pending, false);
+  assert.equal(controller.flush(sink, at), false, "queue is now empty");
+});
+
+test("screencast: oversized frames adapt size/FPS and clean windows recover", () => {
+  const h = makeScreencastHarness();
+  const { controller, sink, frame, restarts } = h;
+  // Oversized frames are never forwarded, are ACKed, and shrink quality/FPS/capture size.
+  const oversized = controller.handleFrame(
+    frame(7, {}, "Z".repeat(16 * 1024 + 1)),
+    undefined,
+    sink,
   );
-  assert.equal(
-    (
-      await call(local, `${path}/exchange`, {
-        method: "POST",
-        headers: {
-          ...proxyHeaders,
-          origin: "http://graft.example.test",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ action: "open" }),
-      })
-    ).status,
-    403,
+  assert.equal(oversized.sent, false);
+  assert.equal(oversized.dropped, "oversized");
+  assert.equal(oversized.ackSessionId, 7);
+  assert.ok(controller.stats().sizeDrops >= 1);
+  assert.ok(controller.stats().quality < 80, "quality adapts down");
+  assert.ok(controller.stats().fps < 10, "fps adapts down");
+  assert.ok(controller.stats().scale < 1, "capture size adapts down");
+  assert.ok(controller.stats().maxWidth < 1200);
+  assert.ok(restarts.length >= 1);
+  assert.ok(restarts[restarts.length - 1].quality <= controller.stats().quality);
+
+  // Clean windows recover quality and FPS.
+  let time = 0;
+  let id = 10;
+  for (let window = 0; window < 12; window++) {
+    for (let i = 0; i < 4; i++) {
+      time += 100;
+      h.setNow(time);
+      controller.handleFrame(frame(id++), undefined, sink);
+    }
+  }
+  assert.ok(controller.stats().quality > 60, "quality recovers after clean windows");
+  assert.ok(controller.stats().fps > 5, "fps recovers after clean windows");
+  controller.reset();
+  assert.equal(controller.stats().quality, 80);
+  assert.equal(controller.stats().fps, 10);
+  assert.equal(controller.stats().scale, 1);
+  assert.equal(controller.stats().pending, false);
+});
+
+test("redaction strips bearer, signed-session, ticket and query tokens from diagnostic lines", () => {
+  const signed = "rv1.eyJzaWQiOiJ4In0.signature_part";
+  const line = redactSecrets(
+    `Authorization: Bearer super-secret-token url /remote-view/ws?token=${signed}&t=abc123 ticket=tkt_secret extra`,
+    ["super-secret-token"],
   );
+  assert.equal(line.includes("super-secret-token"), false);
+  assert.equal(line.includes(signed), false);
+  assert.equal(line.includes("abc123"), false);
+  assert.equal(line.includes("tkt_secret"), false);
+  assert.match(line, /Bearer \[redacted\]/);
+  assert.match(line, /token=\[redacted\]/);
+  assert.match(line, /ticket=\[redacted\]/);
+  assert.equal(
+    redactSecrets("token " + signed).includes(signed),
+    false,
+    "a bare signed token is redacted",
+  );
+  assert.match(redactSecrets("token " + signed), /rv1\.\[redacted\]/);
 });

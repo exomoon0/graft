@@ -45,6 +45,9 @@ export class BrowserCdpLink {
   /** Browser tabs a hand-off has bound (`cdp.bind` sent, not yet released), as `clientId/tabId`. */
   private readonly handedOffTabs = new Set<string>();
   private readonly listeners = new Set<EventListener>();
+  private readonly presenceListeners = new Set<
+    (clientInstanceId: string, connected: boolean) => void
+  >();
   readonly handoffs: TabHandoffHub;
 
   constructor(private readonly deps: BrowserCdpLinkDeps) {
@@ -155,10 +158,43 @@ export class BrowserCdpLink {
 
   browserDisconnected(clientInstanceId: string): void {
     this.handoffs.browserDisconnected(clientInstanceId);
+    for (const listener of this.presenceListeners) listener(clientInstanceId, false);
   }
 
   browserReconnected(clientInstanceId: string): void {
     this.handoffs.browserReconnected(clientInstanceId);
+    for (const listener of this.presenceListeners) listener(clientInstanceId, true);
+  }
+
+  /** Other viewers (remote-view) follow browser presence on the same connection lifecycle. */
+  onBrowserPresence(handler: (clientInstanceId: string, connected: boolean) => void): () => void {
+    this.presenceListeners.add(handler);
+    return () => this.presenceListeners.delete(handler);
+  }
+
+  /** A separate view of the same CDP channel, for the remote-view relay. */
+  remoteViewChannel(): HandoffCdpChannel {
+    return this.channel();
+  }
+  resolveRemoteViewTab(tabId: number, browser?: string): Promise<ResolvedHandoffTab> {
+    return this.resolveHandoffTab(tabId, browser);
+  }
+  /** Drivable tabs for the interactive remote-view strip, optionally within one browser. */
+  remoteViewTabs(
+    browser?: string,
+  ): { tabId: number; title: string; url: string; active: boolean; browser: string }[] {
+    return this.deps.clientIds().flatMap((clientId) => {
+      if (browser && clientId !== browser && !clientId.startsWith(browser)) return [];
+      return (this.deps.inventories()?.get(clientId)?.tabs ?? [])
+        .filter((tab) => drivableTab(tab))
+        .map((tab) => ({
+          tabId: tab.target.tabId,
+          title: tab.title,
+          url: tab.url,
+          active: tab.active,
+          browser: clientId,
+        }));
+    });
   }
 
   async closeHandoffs(): Promise<void> {
