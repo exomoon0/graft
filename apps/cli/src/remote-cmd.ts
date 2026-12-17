@@ -11,11 +11,13 @@ import {
   tokenSourceOf,
   validateRemoteName,
 } from "./remotes.js";
+import { runRemoteDoctor } from "./remote-doctor.js";
 
 const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token TOKEN]
        graft remote list [--json]
        graft remote remove <name>
        graft remote test <name> [--json]
+       graft remote doctor <name> [--profile <name|clientId>] [--json]
 
 Remotes are named Graft daemons reached over a private network (for example Tailscale).
 <url> is ws://host:port/core/v1 or wss://... . Tokens come from --token-env <ENV> at connect
@@ -24,7 +26,11 @@ Use a remote from any command with --host <name|url>, or pin a profile with
 --browser <profile>@<remote>. The daemon opts in with --listen-tailnet (or --listen-host
 <tailnet-ip>), --remote-port, --remote-token and an optional read-only --remote-read-token.
 It stays on its default 127.0.0.1-only listener unless you ask for the remote one; all-interface
-binds are refused, and Tailscale Serve can front a loopback listener for HTTPS/WSS.`;
+binds are refused, and Tailscale Serve can front a loopback listener for HTTPS/WSS.
+
+remote doctor checks one named remote end to end without printing its token: identity/token source,
+route security and reachability, connected browser profile, extension/engine health, local storage
+and config permissions, and warm input round-trip latency (p50/p95 against the 350 ms target).`;
 
 export async function remoteCommand(args: Args): Promise<number> {
   const [action, first, second] = args.positional;
@@ -32,6 +38,7 @@ export async function remoteCommand(args: Args): Promise<number> {
   if (action === "list") return listAction(args);
   if (action === "remove") return removeAction(args, first);
   if (action === "test") return testAction(args, first);
+  if (action === "doctor") return doctorAction(args, first);
   throw new Error(USAGE);
 }
 
@@ -115,6 +122,18 @@ async function testAction(args: Args, rawName: string | undefined): Promise<numb
   } finally {
     client?.close();
   }
+}
+
+async function doctorAction(args: Args, rawName: string | undefined): Promise<number> {
+  if (!rawName) throw new Error(USAGE);
+  const profile = flag(args, "profile");
+  if (has(args, "profile") && profile === undefined)
+    throw new Error("--profile needs a browser profile name or client id.");
+  return runRemoteDoctor({
+    name: rawName,
+    ...(profile !== undefined ? { profile } : {}),
+    json: has(args, "json"),
+  });
 }
 
 function reportTestSuccess(

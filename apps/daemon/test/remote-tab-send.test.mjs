@@ -3,7 +3,7 @@
 // records the code cells; no real Chrome is involved.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -269,4 +269,67 @@ test("large handoffs are chunked under the code-cell limit", async (t) => {
   assert.equal(result.opened, 50);
   assert.ok(cells.length > 1, "large handoffs split into several browser_code cells");
   for (const code of cells) assert.ok(code.length <= 14_000 + 500);
+});
+
+test("a repeated request id replays the receipt and never opens duplicate tabs", async (t) => {
+  const dir = await tempDir(t);
+  const { browser, cells } = fakeBrowser();
+  const body = request();
+  const first = await send(browser, dir, body);
+  const second = await send(browser, dir, body);
+  assert.equal(first.result.ok, true);
+  assert.equal(second.result.ok, true);
+  assert.equal(second.result.requestId, body.requestId);
+  assert.equal(second.result.opened, 1);
+  assert.equal(cells.length, 1, "the same request id must execute once");
+  const receiptPath = join(dir, "remote-inbox", `${body.requestId}.receipt.json`);
+  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+  assert.equal(receipt.state, "complete");
+  assert.equal(receipt.result.ok, true);
+  assert.equal((await stat(receiptPath)).mode & 0o777, 0o600);
+});
+
+test("concurrent duplicates with one request id wait for one execution and both get the reply", async (t) => {
+  const dir = await tempDir(t);
+  const { browser, cells } = fakeBrowser();
+  const body = request();
+  const a = socket();
+  const b = socket();
+  assert.equal(handleCoreTabReceive(a, body, browser, dir), true);
+  assert.equal(handleCoreTabReceive(b, body, browser, dir), true);
+  await waitFor(() => a.sent.length > 0 && b.sent.length > 0, "both duplicate replies");
+  assert.equal(a.sent[0].ok, true);
+  assert.equal(b.sent[0].ok, true);
+  assert.equal(cells.length, 1);
+});
+
+test("a pending receipt from a crash mid-open returns OUTCOME_UNKNOWN without opening", async (t) => {
+  const dir = await tempDir(t);
+  const inbox = join(dir, "remote-inbox");
+  await mkdir(inbox, { recursive: true });
+  const body = request();
+  await writeFile(
+    join(inbox, `${body.requestId}.receipt.json`),
+    JSON.stringify({ state: "pending" }),
+    { mode: 0o600 },
+  );
+  const { browser, cells } = fakeBrowser();
+  const { result } = await send(browser, dir, body);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /OUTCOME_UNKNOWN/);
+  assert.equal(result.opened, 0);
+  assert.equal(cells.length, 0, "an unresolved receipt must not re-open tabs");
+});
+
+test("a corrupt receipt also fails closed as OUTCOME_UNKNOWN", async (t) => {
+  const dir = await tempDir(t);
+  const inbox = join(dir, "remote-inbox");
+  await mkdir(inbox, { recursive: true });
+  const body = request();
+  await writeFile(join(inbox, `${body.requestId}.receipt.json`), "{not-json", { mode: 0o600 });
+  const { browser, cells } = fakeBrowser();
+  const { result } = await send(browser, dir, body);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /OUTCOME_UNKNOWN/);
+  assert.equal(cells.length, 0);
 });

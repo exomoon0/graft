@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { flag, has, type Args } from "browserkit/dist/args.js";
 import type { Command } from "browserkit/dist/usage.js";
-import { GraftClient, dataDirectory } from "./client.js";
+import { GraftClient, RemoteRefusalError, dataDirectory } from "./client.js";
 import type { DaemonHost } from "./host.js";
 import { resolveHostTarget } from "./remotes.js";
+import { appendRemoteTaskEvent } from "./remote-task-journal.js";
 import {
   buildTabSendBody,
   collectLocalTabs,
@@ -53,20 +55,83 @@ async function sendTabs(host: DaemonHost, args: Args): Promise<number> {
   }
   const target = await resolveHostTarget(to, { dataDir: dataDirectory() });
   const body = buildTabSendBody({ from, tabs, sites });
-  const remote = await GraftClient.connect({
-    endpoint: target.endpoint,
-    token: target.token,
-    invite: target.invite,
+  const requestId = randomUUID();
+  const taskId = randomUUID();
+  const remoteName = target.name ?? to;
+  const summary = {
+    tabs: tabs.length,
+    abilities: sites.reduce((total, site) => total + site.abilities.length, 0),
+    notes: sites.reduce((total, site) => total + site.notes.length, 0),
+  };
+  await appendRemoteTaskEvent({
+    taskId,
+    kind: "tab.send",
+    phase: "intent",
+    remote: remoteName,
+    requestId,
+    summary,
   });
-  let result: Json;
+  let remote: GraftClient | undefined;
+  let sent = false;
   try {
+    remote = await GraftClient.connect({
+      endpoint: target.endpoint,
+      token: target.token,
+      invite: target.invite,
+    });
+    sent = true;
     // The remote receipt is required before reporting success; no source tab is closed here.
-    result = await remote.tabReceive({ ...body });
+    const result = await remote.tabReceive({ ...body, requestId });
+    await appendRemoteTaskEvent({
+      taskId,
+      kind: "tab.send",
+      phase: "result",
+      remote: remoteName,
+      requestId,
+      summary: {
+        ...summary,
+        ok: result.ok === true,
+        opened: numeric(result.opened),
+      },
+    });
+    reportSend(args, remoteName, tabs.length, result);
+    return 0;
+  } catch (error) {
+    await recordTabSendFailure({ taskId, remoteName, requestId, summary, sent, error });
+    throw error;
   } finally {
-    remote.close();
+    remote?.close();
   }
-  reportSend(args, target.name ?? to, tabs.length, result);
-  return 0;
+}
+
+function numeric(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+async function recordTabSendFailure(input: {
+  taskId: string;
+  remoteName: string;
+  requestId: string;
+  summary: Record<string, number>;
+  sent: boolean;
+  error: unknown;
+}): Promise<void> {
+  const definitive = !input.sent || input.error instanceof RemoteRefusalError;
+  const errorText = definitive
+    ? input.error instanceof Error
+      ? input.error.message
+      : String(input.error)
+    : "No definitive remote receipt: the tabs may or may not have opened. " +
+      "Check the remote browser and journal before retrying.";
+  await appendRemoteTaskEvent({
+    taskId: input.taskId,
+    kind: "tab.send",
+    phase: definitive ? "result" : "outcome-unknown",
+    remote: input.remoteName,
+    requestId: input.requestId,
+    summary: { ...input.summary, ok: false },
+    error: errorText,
+  });
 }
 
 function printPreview(args: Args, to: string, preview: ReturnType<typeof tabSendPreview>): void {

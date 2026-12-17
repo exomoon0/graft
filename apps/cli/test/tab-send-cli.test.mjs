@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,6 +104,7 @@ async function setup(t, options = {}) {
   const remote = await startFakeDaemon(join(home, "remote-data"), {
     invite: true,
     results: { "core.tab.receive": options.remoteResult ?? countHandoff },
+    ...(options.remoteOptions ?? {}),
   });
   const data = join(home, "data");
   mkdirSync(data, { recursive: true });
@@ -275,4 +276,47 @@ test("missing --to prints usage and unknown remotes never leak configured tokens
   assert.ok(!unknown.stderr.includes("remote-token-secret"));
   assert.equal(remote.messages.filter((message) => message.kind === "core.tab.receive").length, 0);
   assertNoSourceClose(local);
+});
+
+test("tab send journals intent and result without secrets, and outcome-unknown when the socket drops", async (t) => {
+  const ok = await setup(t);
+  const sent = await graft(ok.env, ["tab", "send", "--to", "laptop", "--json"]);
+  assert.equal(sent.code, 0, sent.stderr);
+  const result = JSON.parse(sent.stdout);
+  const journalText = await readFile(join(ok.data, "remote-task-journal.jsonl"), "utf8");
+  assertNoSecret(journalText, "task journal");
+  const entries = journalText
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    entries.map((entry) => entry.phase),
+    ["intent", "result"],
+  );
+  assert.equal(entries[0].requestId, result.requestId);
+  assert.equal(entries[1].requestId, result.requestId);
+  assert.equal(entries[1].summary.ok, true);
+  assert.equal(entries[1].summary.opened, 1);
+
+  const dropped = await setup(t, {
+    remoteOptions: {
+      onMessage: (message, socket) => {
+        if (message.kind === "core.tab.receive") socket.terminate();
+      },
+    },
+  });
+  const failed = await graft(dropped.env, ["tab", "send", "--to", "laptop"]);
+  assert.notEqual(failed.code, 0);
+  assertNoSecret(failed.stdout + failed.stderr, "dropped send output");
+  const dropJournal = await readFile(join(dropped.data, "remote-task-journal.jsonl"), "utf8");
+  assertNoSecret(dropJournal, "dropped journal");
+  const dropEntries = dropJournal
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    dropEntries.map((entry) => entry.phase),
+    ["intent", "outcome-unknown"],
+  );
+  assert.match(dropEntries[1].error, /No definitive remote receipt/);
 });
