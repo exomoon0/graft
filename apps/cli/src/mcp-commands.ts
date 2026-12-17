@@ -248,6 +248,7 @@ function httpServeOptions(
     ...(flag(args, "host") ? { host: flag(args, "host") } : {}),
     allowedHosts: list(args, "allowed-host"),
     allowedOrigins: list(args, "allowed-origin"),
+    ...(flag(args, "public-url") ? { publicUrl: flag(args, "public-url") } : {}),
     receive: (message: Record<string, unknown>, send: (reply: Record<string, unknown>) => void) =>
       session.receive(message, send),
   };
@@ -484,7 +485,7 @@ export function mcpCommands(map: Command | undefined): Command[] {
         "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
       help: `Usage: graft mcp [site] [--tools code|five|all|memory|mapped]
        graft mcp [--host <remote>] [--remote <name|url>]
-       graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--remote <name|url>]
+       graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--public-url <url>] [--remote <name|url>]
        graft mcp --http --tunnel [--port 4790] [--remote <name|url>]
        graft mcp --http --funnel [--teardown] [--port 4790] [--remote <name|url>]
        graft mcp token create|list|revoke --name <client>
@@ -511,8 +512,11 @@ mapped --site <host> --op <operation>, with each grant's parameter bounds enforc
 tool at all. With a site: that
 site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
 GRAFT_MCP_HTTP_TOKEN environment secret or a per-client token from graft mcp token create. With
-no token configured it serves loopback requests only and refuses any non-loopback bind. Tokens
-are also for graft rest and compiled clients. --host (stdio) or --remote names a remote Graft
+no token configured it serves loopback requests only and refuses any non-loopback bind. Remote
+clients can also sign in with OAuth 2.0 + PKCE (discovery at /.well-known/oauth-protected-resource
+and /.well-known/oauth-authorization-server, local consent at /oauth/authorize); --public-url or
+GRAFT_MCP_PUBLIC_URL sets the public origin advertised behind a reverse proxy. Tokens are also for
+graft rest and compiled clients. --host (stdio) or --remote names a remote Graft
 daemon added with graft remote add, or a ws:// URL; its token comes from the remote config or env.
 
 ${MCP_SERVERS_HELP}`,
