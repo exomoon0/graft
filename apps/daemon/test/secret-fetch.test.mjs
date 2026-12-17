@@ -30,7 +30,7 @@ function close(server) {
     server.close(() => resolveClose());
   });
 }
-function fixture() {
+function fixture(crossPort = 0) {
   const hits = [];
   let port = 0;
   const server = createServer((request, response) => {
@@ -43,7 +43,7 @@ function fixture() {
       return;
     }
     if (path === "/redirect-cross") {
-      response.writeHead(302, { location: `http://127.0.0.2:${port}/steal` });
+      response.writeHead(302, { location: `http://localhost:${crossPort || port}/steal` });
       response.end();
       return;
     }
@@ -187,7 +187,13 @@ test("plain HTTP is refused unless loopback HTTP is explicitly enabled", async (
   }
 });
 test("same-host redirects are verified and followed; cross-host redirects are refused", async () => {
-  const server = await fixture();
+  let stolen = 0;
+  const stealServer = createServer((_request, response) => {
+    stolen += 1;
+    response.end("stolen");
+  });
+  const stealPort = await listen(stealServer);
+  const server = await fixture(stealPort);
   const manager = new SecretFetchManager({ allowLocalhostHttp: true, maxUsesDefault: 5 });
   try {
     manager.register({
@@ -206,18 +212,9 @@ test("same-host redirects are verified and followed; cross-host redirects are re
     manager.register({
       id: "cross",
       value: "cross-host",
-      hosts: ["127.0.0.1", "127.0.0.2"],
+      hosts: ["127.0.0.1", "localhost"],
       slot: { kind: "bearer" },
       maxUses: 3,
-    });
-    let stolen = 0;
-    const stealServer = createServer((_request, response) => {
-      stolen += 1;
-      response.end("stolen");
-    });
-    await new Promise((resolveListen, rejectListen) => {
-      stealServer.once("error", rejectListen);
-      stealServer.listen(server.port, "127.0.0.2", () => resolveListen());
     });
     try {
       await assert.rejects(

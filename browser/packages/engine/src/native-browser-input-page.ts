@@ -63,6 +63,9 @@ function scrollNearest(this: HTMLElement): void {
 }
 
 function hitPoint(this: HTMLElement): PointerTarget {
+  // Interactive triggers a text node can sit inside (a Radix/HeadlessUI combobox, menu or tab).
+  const INTERACTIVE =
+    "a[href],button,[role=button],[role=link],[role=combobox],[role=menuitem],[role=option],[role=treeitem],[role=tab],[role=checkbox],[role=switch],[role=radio],[aria-haspopup],[onclick]";
   // Self-contained (it is serialised into the page): the real target, the top element at a
   // point, and a row's best child are local helpers.
   function pointerTarget(element: HTMLElement): HTMLElement {
@@ -85,9 +88,7 @@ function hitPoint(this: HTMLElement): PointerTarget {
       element.tabIndex >= 0;
     const ancestor = ownHandler
       ? null
-      : (element.parentElement?.closest(
-          "a[href],button,[role=button],[role=link]",
-        ) as HTMLElement | null);
+      : (element.parentElement?.closest(INTERACTIVE) as HTMLElement | null);
     return ancestor ?? element;
   }
   function bestChild(row: HTMLElement): HTMLElement | null {
@@ -152,6 +153,18 @@ function hitPoint(this: HTMLElement): PointerTarget {
   const lhit =
     label && lbox && lbox.width > 0 && lbox.height > 0 ? root.elementFromPoint(lx, ly) : null;
   if (label && lhit && (lhit === label || label.contains(lhit))) return { x: lx, y: ly, hit: true };
+  // The hit is a clickable trigger around this target (a text span inside a Radix/HeadlessUI
+  // button): a real pointer sequence lands on it, so pointerdown listeners open the menu. DOM
+  // activation (.click()) only fires click and leaves such triggers focused but closed.
+  const hitControl =
+    hit && typeof hit.closest === "function"
+      ? (hit.closest(INTERACTIVE) as HTMLElement | null)
+      : null;
+  if (
+    hitControl &&
+    (hitControl === target || hitControl.contains(target) || target.contains(hitControl))
+  )
+    return { x, y, hit: true, ...(blockedBy ? { blockedBy } : {}) };
   return { x, y, hit: true, activate: true, ...(blockedBy ? { blockedBy } : {}) };
   function ancestorOf(other: Element | null, inside: Element): boolean {
     let node: Node | null = inside;
@@ -205,7 +218,7 @@ function framePoint(this: HTMLElement): {
     const ancestor = ownHandler
       ? null
       : (element.parentElement?.closest(
-          "a[href],button,[role=button],[role=link]",
+          "a[href],button,[role=button],[role=link],[role=combobox],[role=menuitem],[role=option],[role=treeitem],[role=tab],[role=checkbox],[role=switch],[role=radio],[aria-haspopup],[onclick]",
         ) as HTMLElement | null);
     return ancestor ?? element;
   }

@@ -104,6 +104,8 @@ test("page.read falls back to accessibility state text when SPA dialog markdown 
   const ctx = vm.createContext({
     URL,
     Map,
+    setTimeout,
+    clearTimeout,
     __key: () => "t1",
     __tabs: new Map([["t1", { url: "http://127.0.0.1:3773/settings" }]]),
     __noteRead: () => undefined,

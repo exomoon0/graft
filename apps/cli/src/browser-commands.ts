@@ -149,9 +149,10 @@ Prints tab id, title and URL, one tab per line; --json prints the browser's own 
 
 The last expression is returned. Variables and tabs persist per session. @file.js runs code from
 a file and - reads it from stdin, so long cells need no quoting. --timeout is in seconds (30,
-500ms and 2s also work); a timed-out cell closes the session's own tabs and jobs. --browser keeps
-the session in one Chrome profile (a name from graft browsers). --quiet prints only errors (on
-stderr) and keeps the exit code.`,
+500ms and 2s also work; default 60); a timed-out cell closes the session's own tabs and jobs.
+--browser keeps the session in one Chrome profile (a name from graft browsers). --quiet hides
+Graft's own tips and receipts while your console.log output still prints; errors stay on stderr
+and the exit code is kept.`,
       run: (args) => repl(host, args),
     },
     {

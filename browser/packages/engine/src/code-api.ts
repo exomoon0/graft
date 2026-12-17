@@ -602,7 +602,7 @@ var browser = Object.freeze({
     getByText: (value, options = {}) => __locator(target,__withOptions({kind:'query',by:'text',value:String(value)}, options)),
     getByLabel: (value, options = {}) => __locator(target,__withOptions({kind:'query',by:'label',value:String(value)}, options)),
     getByPlaceholder: (value, options = {}) => __locator(target,__withOptions({kind:'query',by:'placeholder',value:String(value)}, options)),
-    press: (element, key, options = {}) => key === undefined ? __pressAlone(target, element) : __press(target, __element(target, element), key, options, __locatorFor(target, element) || undefined),
+    press: (element, key, options = {}) => key === undefined ? __pressAlone(target, element) : __retryStale(target, () => __press(target, __element(target, element), key, options, __locatorFor(target, element) || undefined)),
     screenshot: (options = {}) => options.labels ? __labeledScreenshot(target, options) : __step({op:'observe', target, kind:'screenshot', ...(options.format === 'png' || options.format === 'jpeg' ? {format: options.format} : {}), ...(options.fullSize === true ? {fullSize: true} : {})}),
     diffScreenshot: (baseline, options = {}) => __diffScreenshot(target, baseline, options),
     recordDemonstration: (options = {}) => __recordDemonstration(target, options),
