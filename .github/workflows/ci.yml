@@ -144,6 +144,7 @@ jobs:
             packages/location/dist
             packages/protocol/dist
             packages/store/dist
+            packages/utilities/dist
             browser/apps/bridge/dist
             browser/packages/cdp/dist
             browser/packages/crawl/dist
@@ -302,6 +303,7 @@ jobs:
             packages/location/dist
             packages/protocol/dist
             packages/store/dist
+            packages/utilities/dist
             browser/apps/bridge/dist
             browser/packages/*/dist
             apps/chrome-extension/native-dist

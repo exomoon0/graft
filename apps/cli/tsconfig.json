@@ -6,6 +6,16 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "references": [{ "path": "../../packages/location" }, { "path": "../../packages/protocol" }],
+  "references": [
+    {
+      "path": "../../packages/location"
+    },
+    {
+      "path": "../../packages/utilities"
+    },
+    {
+      "path": "../../packages/protocol"
+    }
+  ],
   "include": ["src/**/*.ts"]
 }

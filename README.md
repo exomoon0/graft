@@ -88,6 +88,14 @@ graft.close();
 
 Failed browser calls say whether a change may have reached the site (`writeStatus`) and what to do next (`retryRule`). Step results list the writes a step sent (`stateChangingRequests`), and `enteringCommit(name)` stops a retry from sending the same order twice.
 
+### Local developer utilities
+
+Five clean, browser-free utilities ship as `@graft/utilities`, as SDK exports, and as CLI
+commands: `graft cache`, `graft queue`, `graft poll`, `graft bundle-diff`, and `graft xray`.
+They are local-only (SQLite, HTTP, JSON) and need neither the daemon nor Chrome. See
+[docs/dev-utilities.md](docs/dev-utilities.md) for the modules, SDK exports, CLI help and
+storage paths.
+
 ## Install
 
 Requires Node.js 22.19.0 or newer (`node --version`); every installer checks the same minimum.
@@ -160,6 +168,7 @@ apps/
 packages/
   protocol          Graft's messages
   domain, store     routines, watchers and local storage
+  utilities         clean local dev utilities: HTTP cache, lease queue, poller, bundle radar, xray
 browser/            engine, site API, crawl, boosts and the browser CLI; builds first
 benchmarks/         kernel, chaos, stealth and installed-host benches
 ```
