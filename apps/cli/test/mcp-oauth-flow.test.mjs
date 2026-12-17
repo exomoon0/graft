@@ -88,6 +88,12 @@ test("OAuth discovery metadata, protected-resource 401 challenge and Host/Origin
     headers: { origin: "https://evil.example" },
   });
   assert.equal(evilOrigin.status, 403);
+  const evilPreflight = await httpReq(ctx.port, "/mcp", {
+    method: "OPTIONS",
+    host: "evil.example",
+    headers: { origin: "http://localhost:6274", "access-control-request-method": "POST" },
+  });
+  assert.equal(evilPreflight.status, 403);
 
   const loopback = await httpReq(ctx.port, "/.well-known/oauth-protected-resource");
   assert.equal(loopback.status, 200);

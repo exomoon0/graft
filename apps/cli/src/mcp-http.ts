@@ -518,6 +518,10 @@ class McpHttpEndpoint {
     publicOrigin?: string,
     allow = "GET, POST, DELETE, OPTIONS",
   ): void {
+    if (!hostAllowed(this.config, request.headers)) {
+      sendJson(response, 403, { error: "Forbidden" }, {});
+      return;
+    }
     if (request.headers.origin && !originAllowedAt(this.config, request.headers, publicOrigin)) {
       sendJson(response, 403, { error: "Forbidden" }, {});
       return;
