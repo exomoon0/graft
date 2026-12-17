@@ -3,8 +3,9 @@
 `graft mcp --http` serves Graft's MCP server over Streamable HTTP at one `/mcp` endpoint.
 Remote clients (ChatGPT connectors, Claude.ai custom connectors, hosted agents, another
 machine) need an HTTPS URL they can reach from the internet. Graft keeps the server on
-`127.0.0.1` and exposes it through one of three paths. All three keep the same bearer-token
-auth and the same `/mcp` endpoint.
+`127.0.0.1` and exposes it through one of three paths. All three keep the same `/mcp` endpoint
+and accept either a static Bearer token or native OAuth 2.0 + PKCE sign-in (discovery, dynamic
+client registration, local consent, rotating refresh tokens).
 
 Pick the path that fits:
 
@@ -128,6 +129,13 @@ Notes for path C:
 
 - `--allowed-host mcp.example.com` is required: Graft's Host check is a DNS-rebinding guard.
   Pass a comma-separated list or set `GRAFT_MCP_ALLOWED_HOSTS` for more hostnames.
+- For OAuth behind a proxy that rewrites `Host`, or to pin the advertised origin, add
+  `--public-url https://mcp.example.com` (or `GRAFT_MCP_PUBLIC_URL`). It must be a bare
+  `http(s)` origin (no path/query); its hostname is added to the allowed hosts, and it is used
+  in discovery metadata and `401` `WWW-Authenticate` `resource_metadata` URLs. Without it,
+  Graft derives the public origin from the allowed `Host` header; proxy headers
+  (`X-Forwarded-Host`, `X-Forwarded-Proto`) are trusted only from a loopback proxy and
+  non-loopback origins always stay `https`. Arbitrary `Host` or `Origin` values get `403`.
 - Disable proxy buffering and allow long-lived responses so the `GET /mcp` event stream
   works (Caddy does this by default; the Nginx example sets `proxy_buffering off`).
 - Browser-based MCP clients send an `Origin`; allowlist it with
@@ -138,59 +146,111 @@ Notes for path C:
 
 ## Client setup: ChatGPT, Claude.ai Web, any remote MCP client
 
-Create a custom MCP connector in the client and enter:
+Create a custom MCP connector in the client and enter the **URL:** the printed
+`https://.../mcp` URL. Then pick either auth mode:
+
+### Option 1: Native OAuth 2.0 + PKCE (recommended for OAuth-capable clients)
+
+For ChatGPT connectors, Claude.ai Web custom connectors, and any remote MCP client that
+supports OAuth sign-in, enter only the URL and choose the client's OAuth / "Sign in" flow.
+Graft advertises standard MCP OAuth discovery and endpoints on the same public origin:
+
+- `GET /.well-known/oauth-protected-resource` (and `/mcp` suffix) — resource metadata
+  (`resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported`)
+- `GET /.well-known/oauth-authorization-server` — issuer and endpoint metadata
+  (`authorization_endpoint`, `token_endpoint`, `registration_endpoint`,
+  `revocation_endpoint`, PKCE `S256`, grant types, client auth methods)
+- `POST /oauth/register` — dynamic client registration (RFC 7591), returning a `client_id`
+  (plus a one-time `client_secret` for `client_secret_post`/`client_secret_basic` clients;
+  public `none` clients use PKCE only)
+- `GET /oauth/authorize` — local consent page in your browser showing the client name,
+  requested scope (`mcp`), resource and redirect URI, with Approve / Deny buttons
+- `POST /oauth/token` — authorization-code exchange with PKCE `S256` required, and
+  rotating `refresh_token` grants
+- `POST /oauth/revoke` — RFC 7009 token revocation
+- `POST /oauth/disconnect` — revoke the whole OAuth grant with the access/refresh token
+
+The client fetches the metadata from the URL you entered, registers itself, opens
+`/oauth/authorize` in a browser, and waits for Graft's consent page. Approve only if you
+started that connection and trust the client; the default surface lets it run code in your
+signed-in Chrome. After approval the client receives a short-lived access token and a
+refresh token (only hashes are stored). Native OAuth works behind `--tunnel`, `--funnel`,
+and a custom domain/reverse proxy; set `--public-url` when a proxy rewrites `Host` or when
+you want a pinned issuer. `redirect_uri` must exactly match a URI registered by that client,
+authorization codes are single-use and short-lived, and every OAuth token is scoped to `mcp`.
+
+### Option 2: Static Bearer token (fallback)
+
+If the client supports a custom header, keep using a bearer token instead:
 
 - **URL:** the printed `https://.../mcp` URL
 - **Header:** `Authorization: Bearer <token>` (the token printed by Graft, or one from
   `graft mcp token create --name <client>`)
 
-The same URL and header work for any client that speaks MCP Streamable HTTP and supports a
-custom header. The default surface (`--tools code`) exposes `browser_code` and
-`catalog_search`; add `--tools memory` for a read-only surface that only looks up tabs,
-history and bookmarks.
-
-Clients that only offer an OAuth "Sign in" flow without custom headers cannot connect yet.
-Graft currently authenticates with static bearer tokens and does not advertise OAuth
-discovery metadata; OAuth 2.0/PKCE can be added later on top of the same `/mcp` endpoint
-while keeping bearer auth fail-closed.
+Both modes work at the same time on the same server. The default surface (`--tools code`)
+exposes `browser_code` and `catalog_search`; add `--tools memory` for a read-only surface
+that only looks up tabs, history and bookmarks.
 
 ## Tokens, revoke, disconnect and security
 
-- **Fail-closed auth:** every request needs `Authorization: Bearer <token>` (or the
-  `x-graft-token` header). Missing, wrong or revoked tokens get HTTP `401` with
-  `WWW-Authenticate: Bearer realm="graft-mcp"`. Token comparison is constant-time.
-- **Token storage:** `graft mcp token create --name <client>` prints a token once; Graft
-  stores only its SHA-256 hash in a `0600` file in its data directory. The token itself is
-  never logged.
+- **Fail-closed auth:** every `/mcp` request needs `Authorization: Bearer <token>` — a static
+  Bearer token (or `x-graft-token`) or an OAuth access token. Missing, wrong, expired or
+  revoked tokens get HTTP `401` with
+  `WWW-Authenticate: Bearer realm="graft-mcp", resource_metadata="<public-origin>/.well-known/oauth-protected-resource"`.
+  Token comparisons are constant-time. Arbitrary `Host` or `Origin` values get `403`.
+- **Token storage:** `graft mcp token create --name <client>` prints a static token once;
+  Graft stores only its SHA-256 hash in a `0600` file in its data directory. OAuth clients
+  and grants live in a separate `0600` `mcp-oauth.json` that stores only hashes of client
+  secrets, authorization-derived access tokens and refresh tokens. Raw tokens, codes, client
+  secrets and PKCE verifiers are never logged; OAuth protocol `code`/`state` appear only in
+  the standard redirect URL.
+- **OAuth security:** `/oauth/authorize` requires PKCE `S256` and renders a local consent
+  page protected by a single-use CSRF token; Deny redirects with `access_denied` and keeps
+  `state`. Registered `redirect_uri` values must match exactly (https, loopback http or
+  native app schemes; no fragments; dangerous schemes refused). Authorization codes are
+  single-use and expire quickly; access tokens expire (1 hour); refresh tokens rotate (30
+  days) and replaying an old refresh token revokes the whole grant. Public clients use
+  `none` auth with PKCE; confidential clients use `client_secret_post` or
+  `client_secret_basic`. Consent expires if left open.
 - **Auto-generated exposure tokens:** if `GRAFT_MCP_HTTP_TOKEN` is not set, `--tunnel`
   creates/replaces a client token named `mcp-tunnel` and `--funnel` creates/replaces
   `mcp-funnel`, printing the raw value once. Revoke with
   `graft mcp token revoke --name mcp-tunnel` or `--name mcp-funnel`. To keep one stable
   token across restarts, set `GRAFT_MCP_HTTP_TOKEN` before starting Graft.
-- **Revoke:** `graft mcp token list` shows client names; `graft mcp token revoke --name
-  <client>` takes effect immediately, even while the server is running. Rotate by creating a
-  new token and revoking the old one.
-- **Disconnect:** remove the connector in the client, revoke its token, and stop Graft
-  (Ctrl-C). For `--tunnel`, stopping Graft also stops `cloudflared`; for `--funnel`, either
-  start with `--teardown` or run `tailscale funnel reset`; for path C, remove the proxy or
-  tunnel route.
-- **Security:** treat the token like a password. Anyone holding it can drive your signed-in
-  Chrome (`browser_code` runs JavaScript in your real tabs). Use `--tools memory` when a
-  client only needs read-only lookups. Never expose Graft without a token, never put the token
-  in the URL, and keep `cloudflared`, Tailscale and your reverse proxy updated.
+- **Revoke:** `graft mcp token list` shows static client names; `graft mcp token revoke
+  --name <client>` takes effect immediately, even while the server is running. For OAuth,
+  `POST /oauth/revoke` with `token` and `client_id` (plus `client_secret` or HTTP Basic for
+  confidential clients) revokes an access token, or revokes the whole grant when given a
+  refresh token. Rotate static tokens by creating a new token and revoking the old one.
+- **Disconnect:** for OAuth, `POST /oauth/disconnect` with
+  `Authorization: Bearer <OAuth access or refresh token>` revokes the whole grant (`204`);
+  removing the connector in the client also discards its local tokens. For static tokens,
+  revoke the token as above. Then stop Graft (Ctrl-C). For `--tunnel`, stopping Graft also
+  stops `cloudflared`; for `--funnel`, either start with `--teardown` or run
+  `tailscale funnel reset`; for path C, remove the proxy or tunnel route.
+- **Security:** treat every token like a password. Anyone holding one can drive your signed-in
+  Chrome (`browser_code` runs JavaScript in your real tabs). Approve OAuth consent only for
+  clients you started. Use `--tools memory` when a client only needs read-only lookups. Never
+  expose Graft without a token, never put a token in the URL, use `--public-url`/`--allowed-host`
+  behind a reverse proxy, and keep `cloudflared`, Tailscale and your reverse proxy updated.
 
 ## Quick checks
 
 ```sh
-# 401 without the header; 200 with it, plus an Mcp-Session-Id response header:
+# OAuth discovery metadata:
+curl -i https://mcp.example.com/.well-known/oauth-protected-resource
+curl -i https://mcp.example.com/.well-known/oauth-authorization-server
+
+# 401 without the header; 200 with a static Bearer token, plus an Mcp-Session-Id header:
 curl -i https://mcp.example.com/mcp -H "Authorization: Bearer $GRAFT_MCP_HTTP_TOKEN" \
   -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 ```
 
-- `401` — token missing, wrong or revoked.
-- `403` — Host or Origin refused; add `--allowed-host <public-hostname>` and/or
-  `--allowed-origin <client-origin>`.
+- `401` — token missing, wrong, expired or revoked; check the
+  `WWW-Authenticate: Bearer realm="graft-mcp", resource_metadata="..."` header for discovery.
+- `403` — Host or Origin refused; add `--allowed-host <public-hostname>`, `--public-url`,
+  and/or `--allowed-origin <client-origin>`.
 - `404` on later requests — the MCP session expired or Graft restarted; reconnect so the
   client initializes again.
 - `cloudflared` missing or `tailscale` errors — follow the install/enable instructions in

@@ -17,6 +17,7 @@ export interface HttpMcpConfig {
   allowedHosts: Set<string>;
   allowedOrigins: Set<string>;
   envToken?: string;
+  publicUrl?: string;
   requireAuth: boolean;
   authMode: HttpAuthMode;
 }
@@ -28,6 +29,8 @@ export interface HttpMcpConfigInput {
   allowedOrigins?: string[] | undefined;
   /** Test seam: where client tokens live (default: Graft's data directory). */
   tokensDirectory?: string | undefined;
+  /** Public origin advertised in OAuth metadata (overrides Host-derived origin). */
+  publicUrl?: string | undefined;
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -82,6 +85,31 @@ function allowedOriginsOf(
   return new Set(splitList(values, env).map((origin) => origin.replace(/\/$/, "")));
 }
 
+/** Validates `--public-url` / GRAFT_MCP_PUBLIC_URL as a bare http(s) origin (no path/query). */
+export function normalizePublicUrl(raw: string | undefined): string | undefined {
+  const value = String(raw ?? "").trim();
+  if (!value) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`Invalid public URL: ${value}. Use an origin like https://mcp.example.com`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:")
+    throw new Error("Invalid public URL: only http:// and https:// are supported.");
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (url.pathname && url.pathname !== "/")
+  )
+    throw new Error(
+      `Invalid public URL: ${value}. Use only an origin like https://mcp.example.com (no path, query or credentials).`,
+    );
+  return url.origin;
+}
+
 /**
  * Resolves bind, token and allowlists. Throws when the requested shape would expose the server
  * without a token: binding off loopback, or admitting a non-loopback Host (a tunnel hostname).
@@ -93,12 +121,19 @@ export async function resolveHttpMcpConfig(
   const envToken = env.GRAFT_MCP_HTTP_TOKEN?.trim() || undefined;
   const storedCount = (await readTokens(input.tokensDirectory)).length;
   const requireAuth = envToken !== undefined || storedCount > 0;
+  const publicUrl = normalizePublicUrl(input.publicUrl ?? env.GRAFT_MCP_PUBLIC_URL);
+  const allowedHosts = normalizedHosts(input.allowedHosts, env.GRAFT_MCP_ALLOWED_HOSTS);
+  if (publicUrl) {
+    const publicHost = hostnameOf(new URL(publicUrl).host);
+    if (publicHost) allowedHosts.add(publicHost);
+  }
   const config: HttpMcpConfig = {
     port: portOf(input),
     bindHost: bindHostOf(input, env),
-    allowedHosts: normalizedHosts(input.allowedHosts, env.GRAFT_MCP_ALLOWED_HOSTS),
+    allowedHosts,
     allowedOrigins: allowedOriginsOf(input.allowedOrigins, env.GRAFT_MCP_ALLOWED_ORIGINS),
     ...(envToken ? { envToken } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
     requireAuth,
     authMode: requireAuth ? "token" : "loopback-anon",
   };
@@ -145,13 +180,16 @@ export async function authenticate(
   headers: IncomingMessage["headers"],
   verify?: TokenVerifier,
   tokensDirectory?: string,
+  oauthVerify?: TokenVerifier,
 ): Promise<string | undefined> {
   const token = requestToken(headers);
   if (verify) return token ? verify(token) : undefined;
   if (!config.requireAuth) return "loopback-anon";
   if (!token) return undefined;
   if (config.envToken && tokenMatches(token, config.envToken)) return "env-token";
-  return verifyToken(token, tokensDirectory);
+  const stored = await verifyToken(token, tokensDirectory);
+  if (stored) return stored;
+  return oauthVerify ? oauthVerify(token) : undefined;
 }
 
 /** DNS-rebinding guard: a loopback Host, a configured tunnel Host, or the bind host itself. */
@@ -169,9 +207,20 @@ export function hostAllowed(config: HttpMcpConfig, headers: IncomingMessage["hea
  * explicitly configured origin. Everything else is a cross-origin browser page: refuse it.
  */
 export function originAllowed(config: HttpMcpConfig, headers: IncomingMessage["headers"]): boolean {
+  return originAllowedAt(config, headers);
+}
+
+/** Origin check that also admits the request's trusted public origin (proxy-forwarded Host). */
+export function originAllowedAt(
+  config: HttpMcpConfig,
+  headers: IncomingMessage["headers"],
+  publicOrigin?: string,
+): boolean {
   const origin = headers.origin;
   if (!origin) return true;
-  if (config.allowedOrigins.has(origin.replace(/\/$/, ""))) return true;
+  const normalized = origin.replace(/\/$/, "");
+  if (config.allowedOrigins.has(normalized)) return true;
+  if (publicOrigin && normalized === publicOrigin) return true;
   if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) return true;
   let url: URL;
   try {
@@ -183,13 +232,56 @@ export function originAllowed(config: HttpMcpConfig, headers: IncomingMessage["h
   return isLoopbackHost(url.hostname) || url.host === String(headers.host ?? "");
 }
 
+function headerFirst(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const first = String(raw ?? "")
+    .split(",")[0]
+    ?.trim();
+  return first || undefined;
+}
+
+function isLoopbackPeer(address: string | undefined): boolean {
+  const value = String(address ?? "").toLowerCase();
+  return value === "127.0.0.1" || value === "::1" || value === "::ffff:127.0.0.1";
+}
+
+/**
+ * The public origin (scheme + host) OAuth metadata and 401 challenges advertise. Explicit
+ * `--public-url` wins. Otherwise the Host header must already be allowed (loopback, bind host or
+ * allowed/tunnel host), and proxy headers are honored only from a loopback peer. Non-loopback
+ * origins are always https (fail-closed, never downgraded by a header).
+ */
+export function derivePublicOrigin(
+  config: HttpMcpConfig,
+  request: Pick<IncomingMessage, "headers" | "socket">,
+): string | undefined {
+  if (config.publicUrl) return config.publicUrl;
+  if (!hostAllowed(config, request.headers)) return undefined;
+  const trustedProxy = isLoopbackPeer(request.socket?.remoteAddress);
+  const forwardedHost = trustedProxy ? headerFirst(request.headers["x-forwarded-host"]) : undefined;
+  const host =
+    forwardedHost && hostAllowed(config, { host: forwardedHost })
+      ? forwardedHost
+      : headerFirst(request.headers.host);
+  if (!host) return undefined;
+  let url: URL;
+  try {
+    url = new URL(`http://${host}`);
+  } catch {
+    return undefined;
+  }
+  if (isLoopbackHost(url.hostname)) return `http://${url.host}`;
+  return `https://${url.host}`;
+}
+
 /** CORS answers for a browser client whose Origin passed `originAllowed`; empty otherwise. */
 export function corsHeaders(
   config: HttpMcpConfig,
   headers: IncomingMessage["headers"],
+  publicOrigin?: string,
 ): Record<string, string> {
   const origin = headers.origin;
-  if (!origin || !originAllowed(config, headers)) return {};
+  if (!origin || !originAllowedAt(config, headers, publicOrigin)) return {};
   return {
     "access-control-allow-origin": origin,
     "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",

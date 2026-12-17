@@ -25,7 +25,10 @@ export function redactSecret(text: string, secret?: string): string {
   let redacted = text;
   if (secret) redacted = redacted.split(secret).join("[redacted]");
   redacted = redacted.replace(/(Bearer\s+)[^\s"'<>]+/gi, "$1[redacted]");
-  redacted = redacted.replace(/\bgraft_mcp_[A-Za-z0-9_-]+/g, "[redacted]");
+  redacted = redacted.replace(
+    /\bgraft_(?:mcp|oauth|refresh|code|secret|client)_[A-Za-z0-9_-]+/g,
+    "[redacted]",
+  );
   return redacted;
 }
 
@@ -59,7 +62,12 @@ export function exposeLines(options: {
   token: string;
   teardown?: boolean;
 }): string[] {
-  const lines = [`Public MCP URL: ${options.mcpUrl}`, `Authorization: Bearer ${options.token}`];
+  const origin = new URL(options.mcpUrl).origin;
+  const lines = [
+    `Public MCP URL: ${options.mcpUrl}`,
+    `OAuth discovery: ${origin}/.well-known/oauth-protected-resource (native sign-in for OAuth-capable MCP clients)`,
+    `Authorization: Bearer ${options.token}`,
+  ];
   if (options.mode === "tunnel") {
     lines.push(
       "Quick tunnel: this URL is temporary and is torn down when this command exits (Ctrl-C stops it).",

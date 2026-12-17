@@ -3,15 +3,17 @@ import { MCP_MODERN_VERSION, MCP_PROTOCOLS, MCP_SESSION_META } from "@graft/prot
 import {
   authenticate,
   corsHeaders,
+  derivePublicOrigin,
   hostAllowed,
   hostnameOf,
-  originAllowed,
+  originAllowedAt,
   resolveHttpMcpConfig,
   type HttpAuthMode,
   type HttpMcpConfig,
   type TokenVerifier,
 } from "./mcp-http-auth.js";
 import { SessionRegistry, StreamRouter, type HttpSession } from "./mcp-http-sessions.js";
+import { isOAuthPath, OAuthProvider, type OAuthProviderOptions } from "./mcp-oauth.js";
 
 // Streamable HTTP for `graft mcp --http` (MCP 2025-06-18, also 2025-03-26 and 2025-11-25):
 // POST /mcp takes JSON-RPC and answers as JSON (202 for notifications), GET /mcp opens the SSE
@@ -29,6 +31,7 @@ export interface HttpMcpOptions {
   host?: string | undefined;
   allowedHosts?: string[] | undefined;
   allowedOrigins?: string[] | undefined;
+  publicUrl?: string | undefined;
   tokensDirectory?: string | undefined;
   /** Test seam: replaces the env-token and stored-token checks. */
   verify?: TokenVerifier | undefined;
@@ -36,6 +39,8 @@ export interface HttpMcpOptions {
   config?: HttpMcpConfig | undefined;
   /** Test seam: idle session lifetime. */
   idleMs?: number | undefined;
+  /** OAuth options/test seams (token TTLs, clock, token directory). */
+  oauth?: OAuthProviderOptions | undefined;
   receive: (message: Json, send: Send, client: string) => Promise<void>;
   audit?: (line: string) => void;
 }
@@ -149,6 +154,7 @@ class McpHttpEndpoint {
   private readonly audit: (line: string) => void;
   private readonly router = new StreamRouter();
   private readonly sessions: SessionRegistry;
+  private readonly oauth: OAuthProvider;
   private server: Server | undefined;
 
   constructor(
@@ -159,6 +165,10 @@ class McpHttpEndpoint {
     this.sessions = new SessionRegistry({
       idleMs: options.idleMs,
       hasStream: (id) => this.router.has(id),
+    });
+    this.oauth = new OAuthProvider(config, this.audit, {
+      tokensDirectory: options.tokensDirectory,
+      ...options.oauth,
     });
   }
 
@@ -419,12 +429,13 @@ class McpHttpEndpoint {
     request: IncomingMessage,
     response: ServerResponse,
     cors: Cors,
+    publicOrigin?: string,
   ): Promise<string | undefined> {
     if (!hostAllowed(this.config, request.headers)) {
       sendJson(response, 403, { error: "Forbidden" }, cors);
       return undefined;
     }
-    if (!originAllowed(this.config, request.headers)) {
+    if (!originAllowedAt(this.config, request.headers, publicOrigin)) {
       sendJson(response, 403, { error: "Forbidden origin" }, cors);
       return undefined;
     }
@@ -433,13 +444,18 @@ class McpHttpEndpoint {
       request.headers,
       this.options.verify,
       this.options.tokensDirectory,
+      (token) => this.oauth.verifyAccessToken(token),
     );
     if (!client) {
+      const base = publicOrigin ?? derivePublicOrigin(this.config, request);
+      const challenge = base
+        ? `Bearer realm="graft-mcp", resource_metadata="${base}/.well-known/oauth-protected-resource"`
+        : 'Bearer realm="graft-mcp"';
       sendJson(
         response,
         401,
         { error: "Missing or wrong token" },
-        { ...cors, "www-authenticate": 'Bearer realm="graft-mcp"' },
+        { ...cors, "www-authenticate": challenge },
       );
       return undefined;
     }
@@ -452,16 +468,39 @@ class McpHttpEndpoint {
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const cors = corsHeaders(this.config, request.headers);
     let pathname: string;
     try {
       pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     } catch {
-      return sendRpcError(response, 400, -32600, "Invalid Request", cors);
+      return sendRpcError(response, 400, -32600, "Invalid Request", {});
     }
-    if (pathname !== "/mcp") return sendJson(response, 404, { error: "Not found" }, cors);
-    if (request.method === "OPTIONS") return this.preflight(request, response, cors);
-    const client = await this.authorize(request, response, cors);
+    if (pathname === "/mcp") return this.handleMcp(request, response);
+    if (!isOAuthPath(pathname)) return sendJson(response, 404, { error: "Not found" }, {});
+    return this.handleOAuth(request, response, pathname);
+  }
+
+  private async handleOAuth(
+    request: IncomingMessage,
+    response: ServerResponse,
+    pathname: string,
+  ): Promise<void> {
+    const publicOrigin = derivePublicOrigin(this.config, request);
+    const cors = corsHeaders(this.config, request.headers, publicOrigin);
+    if (!hostAllowed(this.config, request.headers))
+      return sendJson(response, 403, { error: "Forbidden" }, cors);
+    if (!originAllowedAt(this.config, request.headers, publicOrigin))
+      return sendJson(response, 403, { error: "Forbidden origin" }, cors);
+    if (request.method === "OPTIONS")
+      return this.preflight(request, response, cors, publicOrigin, "GET, POST, OPTIONS");
+    await this.oauth.handle(request, response, pathname, cors);
+  }
+
+  private async handleMcp(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const publicOrigin = derivePublicOrigin(this.config, request);
+    const cors = corsHeaders(this.config, request.headers, publicOrigin);
+    if (request.method === "OPTIONS")
+      return this.preflight(request, response, cors, publicOrigin, "GET, POST, DELETE, OPTIONS");
+    const client = await this.authorize(request, response, cors, publicOrigin);
     if (!client) return;
     if (request.method === "GET") return this.openStream(request, response, client, cors);
     if (request.method === "DELETE") return this.deleteSession(request, response, client, cors);
@@ -472,12 +511,22 @@ class McpHttpEndpoint {
     return this.handlePost(request, response, client, cors);
   }
 
-  private preflight(request: IncomingMessage, response: ServerResponse, cors: Cors): void {
-    if (request.headers.origin && !originAllowed(this.config, request.headers)) {
-      sendJson(response, 403, { error: "Forbidden" }, cors);
+  private preflight(
+    request: IncomingMessage,
+    response: ServerResponse,
+    cors: Cors,
+    publicOrigin?: string,
+    allow = "GET, POST, DELETE, OPTIONS",
+  ): void {
+    if (!hostAllowed(this.config, request.headers)) {
+      sendJson(response, 403, { error: "Forbidden" }, {});
       return;
     }
-    response.writeHead(204, { allow: "GET, POST, DELETE, OPTIONS", ...cors });
+    if (request.headers.origin && !originAllowedAt(this.config, request.headers, publicOrigin)) {
+      sendJson(response, 403, { error: "Forbidden" }, {});
+      return;
+    }
+    response.writeHead(204, { allow, ...cors });
     response.end();
   }
 }
@@ -490,6 +539,7 @@ export async function serveMcpHttp(options: HttpMcpOptions): Promise<HttpMcpServ
       host: options.host,
       allowedHosts: options.allowedHosts,
       allowedOrigins: options.allowedOrigins,
+      publicUrl: options.publicUrl,
       tokensDirectory: options.tokensDirectory,
     }));
   return new McpHttpEndpoint(options, config).start();
