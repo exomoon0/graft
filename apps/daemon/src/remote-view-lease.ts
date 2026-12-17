@@ -15,6 +15,8 @@ export interface RemoteViewLease {
   readonly tabId: number;
   readonly title: string;
   readonly url: string;
+  readonly expectedUrl?: string;
+  readonly expectedOrigin?: string;
   readonly acquiredAt: number;
   readonly sessionId: string;
   /** Gate keys paused for this lease (the tab plus sibling tabs in the same profile). */
@@ -27,6 +29,8 @@ export interface RemoteViewLeaseSnapshot {
   readonly tabId: number;
   readonly title: string;
   readonly url: string;
+  readonly expectedUrl?: string;
+  readonly expectedOrigin?: string;
   readonly acquiredAt: number;
   readonly sessionId: string;
   readonly pausedKeys: readonly string[];
@@ -44,7 +48,9 @@ function validLeaseIdentity(record: Record<string, unknown>): boolean {
     isBoundedText(record.clientInstanceId, 500) &&
     isSafeTabId(record.tabId) &&
     typeof record.title === "string" &&
-    typeof record.url === "string"
+    typeof record.url === "string" &&
+    (record.expectedUrl === undefined || typeof record.expectedUrl === "string") &&
+    (record.expectedOrigin === undefined || typeof record.expectedOrigin === "string")
   );
 }
 
@@ -84,6 +90,8 @@ export class RemoteViewLeaseStore {
         tabId: lease.tabId,
         title: lease.title,
         url: lease.url,
+        ...(lease.expectedUrl ? { expectedUrl: lease.expectedUrl } : {}),
+        ...(lease.expectedOrigin ? { expectedOrigin: lease.expectedOrigin } : {}),
         acquiredAt: lease.acquiredAt,
         sessionId: lease.sessionId,
         pausedKeys: [...new Set(lease.pausedKeys)],
@@ -107,6 +115,8 @@ export class RemoteViewLeaseStore {
             tabId: lease.tabId,
             title: lease.title,
             url: lease.url,
+            ...(lease.expectedUrl ? { expectedUrl: lease.expectedUrl } : {}),
+            ...(lease.expectedOrigin ? { expectedOrigin: lease.expectedOrigin } : {}),
             acquiredAt: lease.acquiredAt,
             sessionId: lease.sessionId,
             pausedKeys: [...lease.pausedKeys],
@@ -178,18 +188,45 @@ export async function recheckLeaseTarget(
   const key = targetIdentity(session.target);
   if (lease.targetKey !== key || lease.tabId !== session.target.tabId) return false;
   if (!deps.gate.isPaused(key)) return false;
-  let resolved: Awaited<ReturnType<RemoteViewHubDeps["resolveTarget"]>>;
-  try {
-    resolved = await deps.resolveTarget(session.target.tabId, session.browserClientId);
-  } catch {
-    return false;
-  }
+  const resolved = await resolveLeaseTarget(session, deps);
+  if (!resolved) return false;
   if (resolved.target.clientInstanceId !== lease.clientInstanceId) return false;
   if (targetIdentity(resolved.target) !== key) return false;
   const tab = deps
     .listTabs(session.browserClientId)
     .find((item) => item.tabId === session.target.tabId);
-  if (!tab) return false;
-  if (tab.url && lease.url && tab.url !== lease.url) return false;
-  return true;
+  return tab ? tabMatchesLease(tab, session, lease) : false;
+}
+
+async function resolveLeaseTarget(
+  session: Session,
+  deps: { resolveTarget: RemoteViewHubDeps["resolveTarget"] },
+): Promise<Awaited<ReturnType<RemoteViewHubDeps["resolveTarget"]>> | undefined> {
+  try {
+    return await deps.resolveTarget(session.target.tabId, session.browserClientId);
+  } catch {
+    return undefined;
+  }
+}
+
+function tabMatchesLease(
+  tab: { browser?: string; profile?: string; url: string },
+  session: Session,
+  lease: RemoteViewLease,
+): boolean {
+  if (tab.browser && tab.browser !== lease.clientInstanceId) return false;
+  if (tab.profile && session.allowedProfiles && !session.allowedProfiles.includes(tab.profile))
+    return false;
+  const expectedUrl = lease.expectedUrl ?? lease.url;
+  if (tab.url && expectedUrl && tab.url !== expectedUrl) return false;
+  return originMatches(tab.url, lease.expectedOrigin);
+}
+
+function originMatches(url: string, expectedOrigin: string | undefined): boolean {
+  if (!url || !expectedOrigin) return true;
+  try {
+    return new URL(url).origin === expectedOrigin;
+  } catch {
+    return false;
+  }
 }

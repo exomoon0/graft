@@ -91,6 +91,7 @@ export {
 } from "./projects.js";
 
 export * from "./core-client.js";
+export * from "./human-request.js";
 export * from "./mcp-protocol.js";
 export {
   CompanionRequestSchema,

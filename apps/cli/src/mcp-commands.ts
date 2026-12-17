@@ -87,25 +87,39 @@ function guardSurfaceSite(surface: McpSurface, args: Args): void {
     );
 }
 
+function remoteOf(args: Args): string | undefined {
+  const remote = flag(args, "remote") ?? (has(args, "http") ? undefined : flag(args, "host"));
+  if (has(args, "remote") && !remote) throw new Error("--remote needs a remote name or ws:// URL.");
+  return remote;
+}
+
+function targetOptions(
+  args: Args,
+  remote: string | undefined,
+): { host?: string; browser?: string } {
+  const browser = flag(args, "browser");
+  return {
+    ...(remote ? { host: remote } : {}),
+    ...(browser ? { browser } : {}),
+  };
+}
+
 async function mcpCommand(args: Args): Promise<number> {
-  if (args.positional[0] === "token") return tokenCommand(args);
+  const action = args.positional[0];
+  if (action === "token") return tokenCommand(args);
   // The raw words keep `-- <command> --its-flags` and repeated --header intact.
-  if (MCP_SERVER_ACTIONS.has(args.positional[0] ?? "")) {
+  if (MCP_SERVER_ACTIONS.has(action ?? "")) {
     const argv = process.argv.slice(2);
     return mcpServersCommand(argv.slice(argv.indexOf("mcp") + 1));
   }
+  if (action === "webmcp")
+    throw new Error("WebMCP was removed: graft mcp serves stdio, or Streamable HTTP with --http.");
   const surface = surfaceOf(args);
   guardSurfaceSite(surface, args);
   const expose = validateExposeFlags(args);
-  if (args.positional[0] === "webmcp")
-    throw new Error("WebMCP was removed: graft mcp serves stdio, or Streamable HTTP with --http.");
-  const remote = flag(args, "remote") ?? (has(args, "http") ? undefined : flag(args, "host"));
-  if (has(args, "remote") && !remote) throw new Error("--remote needs a remote name or ws:// URL.");
+  const remote = remoteOf(args);
   if (has(args, "http")) return httpCommand(args, surface, remote, expose);
-  await runMcpServer(flag(args, "site") ?? args.positional[0], {
-    surface,
-    ...(remote ? { host: remote } : {}),
-  });
+  await runMcpServer(flag(args, "site") ?? action, { surface, ...targetOptions(args, remote) });
   return 0;
 }
 
@@ -261,6 +275,7 @@ async function httpCommand(
   remote?: string,
   expose?: ExposeMode,
 ): Promise<number> {
+  const browser = flag(args, "browser");
   if (flag(args, "site") ?? args.positional[0])
     throw new Error("--http serves Graft itself; a site argument is only for the stdio server");
   const port = parseHttpPort(args);
@@ -268,7 +283,11 @@ async function httpCommand(
   const token = mode ? await prepareExposeToken(mode) : undefined;
   let broadcast: (message: Record<string, unknown>) => void = () => undefined;
   const session = await startMcpServer(
-    { surface, ...(remote ? { host: remote } : {}) },
+    {
+      surface,
+      ...(remote ? { host: remote } : {}),
+      ...(browser ? { browser } : {}),
+    },
     (message) => broadcast(message),
   );
   const shutdown = createShutdownController();
@@ -484,8 +503,8 @@ export function mcpCommands(map: Command | undefined): Command[] {
       summary:
         "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
       help: `Usage: graft mcp [site] [--tools code|five|all|memory|mapped]
-       graft mcp [--host <remote>] [--remote <name|url>]
-       graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--public-url <url>] [--remote <name|url>]
+       graft mcp [--host <remote>] [--remote <name|url>] [--browser <profile>]
+       graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--public-url <url>] [--remote <name|url>] [--browser <profile>]
        graft mcp --http --tunnel [--port 4790] [--remote <name|url>]
        graft mcp --http --funnel [--teardown] [--port 4790] [--remote <name|url>]
        graft mcp token create|list|revoke --name <client>
@@ -518,6 +537,8 @@ and /.well-known/oauth-authorization-server, local consent at /oauth/authorize);
 GRAFT_MCP_PUBLIC_URL sets the public origin advertised behind a reverse proxy. Tokens are also for
 graft rest and compiled clients. --host (stdio) or --remote names a remote Graft
 daemon added with graft remote add, or a ws:// URL; its token comes from the remote config or env.
+--browser pins every browser tool call to that exact authorized Chrome profile; an unauthorized
+or offline profile fails closed instead of falling back to another account.
 
 ${MCP_SERVERS_HELP}`,
       run: mcpCommand,

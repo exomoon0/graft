@@ -408,10 +408,16 @@ test("preview store redacts, dedupes, expires, and records open/dismiss exchange
   const reopened = new RemoteViewStore(dir, () => T0.getTime());
   const persisted = await reopened.preview(requestId, new Date(T0.getTime() + 2000));
   assert.equal(persisted.status, "opened");
-  const dismissed = await reopened.exchange(requestId, "dismiss", new Date(T0.getTime() + 3000));
+  await assert.rejects(
+    reopened.exchange(requestId, "open", new Date(T0.getTime() + 3000)),
+    (error) => error.code === "opened",
+  );
+  const dismissId = createRemoteViewRequestId();
+  await reopened.create(entry({ id: "p-dismiss" }), dismissId, T0, 60);
+  const dismissed = await reopened.exchange(dismissId, "dismiss", new Date(T0.getTime() + 3000));
   assert.equal(dismissed.status, "dismissed");
   await assert.rejects(
-    reopened.exchange(requestId, "open", new Date(T0.getTime() + 4000)),
+    reopened.exchange(dismissId, "open", new Date(T0.getTime() + 4000)),
     (error) => error.code === "dismissed",
   );
   const expiredId = createRemoteViewRequestId();

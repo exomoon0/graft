@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import { runMcpServer as runSiteMcpServer, siteName } from "@browserkit/tools/site-to-api";
 import { GraftClient, type CoreConnectionOptions } from "./client.js";
-import { resolveHostTarget } from "./remotes.js";
+import { resolveCliTarget, resolveRemoteProfile, type ResolvedRemoteTarget } from "./remotes.js";
 import {
   browserActionCode,
   browserActionDescription,
@@ -113,16 +113,27 @@ async function callChatTool(
   defaultSession = "mcp",
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const { session, ...rest } = args;
+  const { session, browser: argBrowser, ...rest } = args;
   // An explicit session argument always wins; the caller's _meta session is the default so
   // parallel subagents of one client do not share a REPL.
   const chosen = chooseMcpSession(session, defaultSession);
+  const requestedBrowser =
+    typeof argBrowser === "string" && argBrowser.trim() ? argBrowser.trim() : undefined;
+  const browser = requestedBrowser
+    ? mcpTarget
+      ? resolveRemoteProfile(mcpTarget, requestedBrowser)
+      : requestedBrowser
+    : mcpBrowser;
   // One discrete action is one browser_code cell; the tool lists and the semantics are shared.
   if (name === "browser_action")
     return callChatTool(
       client,
       "browser_code",
-      { ...(chosen ? { session: chosen } : {}), code: browserActionCode(rest as never) },
+      {
+        ...(chosen ? { session: chosen } : {}),
+        code: browserActionCode(rest as never),
+        ...(browser ? { browser } : {}),
+      },
       defaultSession,
       signal,
     );
@@ -132,6 +143,7 @@ async function callChatTool(
       tool: name,
       session: chosen,
       arguments: rest,
+      ...(browser ? { browser } : {}),
     },
     undefined,
     signal,
@@ -225,11 +237,17 @@ export interface McpServerOptions {
   host?: string | undefined;
   /** Token override for a remote daemon; never logged. Default: the remote's token/env. */
   token?: string | undefined;
+  /** Authorized Chrome profile to route every browser step to (name or client id). */
+  browser?: string | undefined;
 }
 
 let mappedDataDir: string | undefined;
 /** Connection overrides for the current MCP server: empty means the local core-connection.json. */
 let mcpConnection: CoreConnectionOptions = {};
+/** Server-pinned Chrome profile; every browser tool call routes only to this profile. */
+let mcpBrowser: string | undefined;
+/** Named remote target (when any) for per-call profile authorization checks. */
+let mcpTarget: ResolvedRemoteTarget | undefined;
 
 async function listConnectedBrowsers(): Promise<ConnectedBrowser[]> {
   const client = await GraftClient.connect(mcpConnection);
@@ -251,7 +269,7 @@ function mappedDeps(): MappedReadDeps {
     // per call and refuse a disconnected/unknown/ambiguous browser instead of falling back.
     // The gate's resolved identity flows into the mapped call, scoping its session to that
     // one profile and re-verifying it again before execution.
-    browser: process.env.GRAFT_BROWSER || undefined,
+    browser: mcpBrowser ?? (process.env.GRAFT_BROWSER || undefined),
     connectedBrowsers: listConnectedBrowsers,
     runOperation: (site, operation, params, browser) =>
       callMappedOperation(site, operation, params, {
@@ -298,13 +316,21 @@ export async function startMcpServer(options: McpServerOptions, notify: Send): P
   notifySend = notify;
   let client: GraftClient | undefined;
   const connection: CoreConnectionOptions = {};
-  if (options.host !== undefined) {
-    const target = await resolveHostTarget(options.host, {
-      ...(options.token !== undefined ? { token: options.token } : {}),
-    });
-    connection.endpoint = target.endpoint;
-    connection.token = target.token;
-    connection.invite = target.invite;
+  if (options.host !== undefined || options.browser !== undefined) {
+    const resolved = await resolveCliTarget(
+      { host: options.host, browser: options.browser },
+      { ...(options.token !== undefined ? { token: options.token } : {}) },
+    );
+    if (resolved.target) {
+      connection.endpoint = resolved.target.endpoint;
+      connection.token = resolved.target.token;
+      connection.invite = resolved.target.invite;
+    }
+    mcpTarget = resolved.target;
+    mcpBrowser = resolved.browser;
+  } else {
+    mcpTarget = undefined;
+    mcpBrowser = undefined;
   }
   mcpConnection = connection;
   bindCatalog(
@@ -517,12 +543,20 @@ async function toolValue(
   defaultSession = "mcp",
   signal?: AbortSignal,
 ): Promise<unknown> {
+  const requestedBrowser =
+    typeof args.browser === "string" && args.browser.trim() ? args.browser.trim() : undefined;
+  const browser = requestedBrowser
+    ? mcpTarget
+      ? resolveRemoteProfile(mcpTarget, requestedBrowser)
+      : requestedBrowser
+    : mcpBrowser;
   const reply = await client.tool(
     {
       kind: "core.tool.call",
       tool,
       session: chooseMcpSession(args.session, defaultSession),
       arguments: args,
+      ...(browser ? { browser } : {}),
     },
     undefined,
     signal,

@@ -18,6 +18,7 @@ import {
   RemoteViewStore,
   RemoteViewStoreError,
   type RemoteViewPreview,
+  type RemoteViewRecord,
 } from "./remote-view-store.js";
 import {
   bearerToken,
@@ -30,6 +31,15 @@ export const REMOTE_VIEW_CONNECTION_FILE = "remote-view-connection.json";
 const REQUEST_PATH =
   /^\/remote-view\/requests\/([A-Za-z0-9_-]{16,64})(?:\/(preview|exchange|session))?$/;
 
+export interface RemoteViewInteractiveBridge {
+  /** Opens the interactive session for this exact request (profile + tab), never a fallback. */
+  openRequest(record: RemoteViewRecord): Promise<{
+    sessionId: string;
+    token: string;
+    expiresAt: number;
+  }>;
+}
+
 export interface RemoteViewServerOptions {
   directory: string;
   env?: NodeJS.ProcessEnv;
@@ -37,6 +47,8 @@ export interface RemoteViewServerOptions {
   port?: number;
   publicBaseUrl?: string;
   tokenTtlSeconds?: number;
+  /** Mounted inside the interactive remote-view server: exchange bridges to an rv1 session. */
+  interactive?: RemoteViewInteractiveBridge;
 }
 
 export interface RemoteViewServer {
@@ -95,7 +107,10 @@ async function send(action) {
     });
     const body = await response.json();
     status.textContent = response.ok ? (action === "open" ? "Viewer session ready (expires " + body.expiresAt + ")." : "Dismissed.") : (body.error || "Request failed");
-    if (response.ok && action === "open") document.getElementById("open").disabled = true;
+    if (response.ok && action === "open") {
+      document.getElementById("open").disabled = true;
+      if (body.viewerUrl) location.href = body.viewerUrl;
+    }
   } catch (error) { status.textContent = "Request failed"; }
 }
 document.getElementById("open").addEventListener("click", () => send("open"));
@@ -106,7 +121,17 @@ document.getElementById("dismiss").addEventListener("click", () => send("dismiss
 function errorStatus(error: unknown): number {
   if (error instanceof HttpError) return error.status;
   if (error instanceof RemoteViewStoreError)
-    return error.code === "not_found" ? 404 : error.code === "expired" ? 410 : 400;
+    return error.code === "not_found"
+      ? 404
+      : error.code === "expired"
+        ? 410
+        : error.code === "opened"
+          ? 409
+          : 400;
+  if (error && typeof error === "object" && "status" in error) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number" && status >= 400 && status < 600) return status;
+  }
   return 500;
 }
 
@@ -115,7 +140,12 @@ function sendError(response: ServerResponse, error: unknown): void {
   const message =
     error instanceof HttpError || error instanceof RemoteViewStoreError
       ? error.message
-      : "request failed";
+      : error &&
+          typeof error === "object" &&
+          "message" in error &&
+          typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : "request failed";
   if (!response.headersSent) sendJson(response, status, { error: message });
   else response.end();
 }
@@ -218,6 +248,27 @@ async function exchangeRequest(
   if (requested === "dismiss") {
     // Dismissing never mints a viewer session token.
     sendJson(response, 200, { ok: true, action: "dismiss", requestId: record.requestId });
+    return;
+  }
+  if (ctx.options.interactive) {
+    // Bridge the one-tap exchange straight into the interactive viewer's rv1 session for this
+    // exact profile + tab. The cookie carries the session; the token is never in a URL.
+    const created = await ctx.options.interactive.openRequest(record);
+    const maxAge = Math.max(1, Math.ceil((created.expiresAt - ctx.now().getTime()) / 1000));
+    response.setHeader(
+      "set-cookie",
+      `graft_rv_session=${created.token}; Path=/remote-view; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`,
+    );
+    sendJson(response, 200, {
+      ok: true,
+      action: requested,
+      requestId: record.requestId,
+      sessionToken: created.token,
+      tokenType: "Bearer",
+      sessionId: created.sessionId,
+      expiresAt: new Date(created.expiresAt).toISOString(),
+      viewerUrl: "/remote-view",
+    });
     return;
   }
   const secret = await loadRemoteSessionSecret(ctx.options.directory, ctx.env);

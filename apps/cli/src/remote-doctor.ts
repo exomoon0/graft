@@ -36,7 +36,13 @@ export interface RemoteDoctorLatency {
 
 export interface RemoteDoctorReport {
   ok: boolean;
-  remote: { name: string; url?: string; tokenSource?: string };
+  remote: {
+    name: string;
+    url?: string;
+    tokenSource?: string;
+    profiles?: string[];
+    profile?: string;
+  };
   checks: RemoteDoctorCheck[];
   latency?: RemoteDoctorLatency;
 }
@@ -176,11 +182,18 @@ function tokenSourceFor(
   dataDir: string,
   name: string,
   env: NodeJS.ProcessEnv,
-): Promise<{ url?: string; tokenSource?: string }> {
+): Promise<{ url?: string; tokenSource?: string; profiles?: string[]; profile?: string }> {
   return readRemotes(dataDir).then(
     (entries) => {
       const entry = entries.find((candidate) => candidate.name === name);
-      return entry ? { url: entry.url, tokenSource: tokenSourceOf(entry, env) } : {};
+      return entry
+        ? {
+            url: entry.url,
+            tokenSource: tokenSourceOf(entry, env),
+            ...(entry.profiles ? { profiles: [...entry.profiles] } : {}),
+            ...(entry.profile ? { profile: entry.profile } : {}),
+          }
+        : {};
     },
     () => ({}),
   );
@@ -222,7 +235,7 @@ interface DiagnoseState {
   samples: number;
   timeoutMs: number;
   now: () => number;
-  summary: { url?: string; tokenSource?: string };
+  summary: { url?: string; tokenSource?: string; profiles?: string[]; profile?: string };
   storage: RemoteDoctorCheck;
   target?: { endpoint: string; token: string; invite: true };
   route?: { ok: boolean; detail: string; note?: string };
@@ -232,12 +245,49 @@ interface DiagnoseState {
   tokenForRedaction?: string;
   latency?: RemoteDoctorLatency;
   profile?: string;
+  profileError?: string;
+}
+
+function profilePolicy(
+  name: string,
+  summary: DiagnoseState["summary"],
+  requestedOption: string | undefined,
+): { profile?: string; error?: string } {
+  const authorized = summary.profiles ?? [];
+  const requested =
+    requestedOption ?? summary.profile ?? (authorized.length === 1 ? authorized[0] : undefined);
+  const error = profilePolicyError(name, summary, authorized, requestedOption);
+  return {
+    ...(requested !== undefined ? { profile: requested } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
+function profilePolicyError(
+  name: string,
+  summary: DiagnoseState["summary"],
+  authorized: readonly string[],
+  requestedOption: string | undefined,
+): string | undefined {
+  if (requestedOption !== undefined && authorized.length && !authorized.includes(requestedOption))
+    return (
+      `Profile "${requestedOption}" is not authorized for remote "${name}" ` +
+      `(authorized: ${authorized.join(", ")}); refusing to fall back to another profile.`
+    );
+  if (requestedOption === undefined && !summary.profile && authorized.length > 1)
+    return (
+      `Remote "${name}" authorizes multiple profiles (${authorized.join(", ")}) and has no default; ` +
+      `pass --profile <profile> or pin one with graft remote authorize ${name} --profile <profile>.`
+    );
+  return undefined;
 }
 
 async function buildDiagnoseState(options: RemoteDoctorOptions): Promise<DiagnoseState> {
   const env = options.env ?? process.env;
   const dataDir = options.dataDir ?? dataDirectory();
   const name = validateRemoteName(options.name);
+  const summary = await tokenSourceFor(dataDir, name, env);
+  const policy = profilePolicy(name, summary, options.profile);
   const state: DiagnoseState = {
     name,
     env,
@@ -245,9 +295,10 @@ async function buildDiagnoseState(options: RemoteDoctorOptions): Promise<Diagnos
     samples: Math.max(3, Math.min(20, options.samples ?? 5)),
     timeoutMs: options.timeoutMs ?? 5000,
     now: options.now ?? (() => performance.now()),
-    summary: await tokenSourceFor(dataDir, name, env),
+    summary,
     storage: await storageCheck(dataDir, name, env),
-    ...(options.profile !== undefined ? { profile: options.profile } : {}),
+    ...(policy.profile !== undefined ? { profile: policy.profile } : {}),
+    ...(policy.error ? { profileError: policy.error } : {}),
   };
   try {
     const target = await resolveHostTarget(name, { dataDir, env });
@@ -359,7 +410,12 @@ function connectionChecks(state: DiagnoseState): [RemoteDoctorCheck, RemoteDocto
 async function connectedChecks(state: DiagnoseState): Promise<RemoteDoctorCheck[]> {
   const health = await readHealth(state);
   const [identity, route] = connectionChecks(state);
-  const browser = await checkBrowsers(state.client, state.profile, state.tokenForRedaction);
+  const browser = await checkBrowsers(
+    state.client,
+    state.profile,
+    state.tokenForRedaction,
+    state.profileError,
+  );
   return [
     identity,
     route,
@@ -417,6 +473,8 @@ export async function diagnoseRemote(options: RemoteDoctorOptions): Promise<Remo
       name: state.name,
       ...(state.summary.url ? { url: state.summary.url } : {}),
       ...(state.summary.tokenSource ? { tokenSource: state.summary.tokenSource } : {}),
+      ...(state.summary.profiles ? { profiles: state.summary.profiles } : {}),
+      ...(state.profile ? { profile: state.profile } : {}),
     },
     checks: ordered,
     ...(state.latency ? { latency: state.latency } : {}),
@@ -427,7 +485,15 @@ async function checkBrowsers(
   client: GraftClient | undefined,
   profile: string | undefined,
   secret: string | undefined,
+  profileError?: string,
 ): Promise<RemoteDoctorCheck> {
+  if (profileError)
+    return {
+      name: "browser",
+      status: "fail",
+      detail: profileError,
+      fix: PROFILE_FIX,
+    };
   if (!client)
     return {
       name: "browser",
@@ -458,17 +524,19 @@ async function checkBrowsers(
         return {
           name: "browser",
           status: "fail",
-          detail: `Requested profile "${profile}" is not connected on the remote.`,
+          detail:
+            `Pinned profile "${profile}" is not connected on the remote ` +
+            `(connected: ${labelsOf(names)}); refusing to fall back to another profile.`,
           fix: PROFILE_FIX,
         };
       return {
         name: "browser",
         status: "ok",
-        detail: `Requested profile "${profile}" is connected (${selected.name ?? selected.id}).`,
+        detail: `Pinned profile "${profile}" is connected (${selected.name ?? selected.id}).`,
         fix: PROFILE_FIX,
       };
     }
-    const labels = names.map((entry) => entry.name ?? entry.id.slice(0, 8));
+    const labels = labelsOf(names);
     return {
       name: "browser",
       status: "ok",
@@ -533,6 +601,10 @@ const ORDER: RemoteDoctorCheckName[] = [
 
 function orderChecks(checks: RemoteDoctorCheck[]): RemoteDoctorCheck[] {
   return [...checks].sort((left, right) => ORDER.indexOf(left.name) - ORDER.indexOf(right.name));
+}
+
+function labelsOf(names: { name?: string | undefined; id: string }[]): string[] {
+  return names.map((entry) => entry.name ?? entry.id.slice(0, 8));
 }
 
 function messageOf(error: unknown): string {

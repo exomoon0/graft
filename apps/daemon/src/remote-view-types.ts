@@ -15,6 +15,7 @@ export interface RemoteViewTab {
   url: string;
   active: boolean;
   browser?: string;
+  profile?: string;
 }
 
 export interface RemoteViewViewerSocket {
@@ -94,6 +95,7 @@ export interface Session {
   subject: string;
   scopes: ReadonlySet<RemoteViewScope>;
   allowedTabs?: readonly number[];
+  allowedProfiles?: readonly string[];
   tokenJti: string;
   browserClientId: string;
   target: BrowserTargetKey;

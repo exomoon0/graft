@@ -4,7 +4,7 @@
 // daemon, and mapped site calls reuse the compiled Site -> API runtime directly in-process.
 import { GraftClient as DaemonClient } from "./client.js";
 import { cellErrorMessage } from "./cell-run.js";
-import { resolveHostTarget } from "./remotes.js";
+import { resolveHostTarget, resolveRemoteProfile } from "./remotes.js";
 
 export interface ConnectOptions {
   /** Default connected Chrome profile to use for eval and mapped calls (name from graft browsers). */
@@ -101,12 +101,13 @@ export class GraftClient {
       const target = await resolveHostTarget(options.host, {
         ...(options.token !== undefined ? { token: options.token } : {}),
       });
+      const browser = resolveRemoteProfile(target, options.browser);
       const daemon = await DaemonClient.connect({
         endpoint: target.endpoint,
         token: target.token,
         invite: target.invite,
       });
-      return new GraftClient(daemon, options.browser);
+      return new GraftClient(daemon, browser);
     }
     const daemon = await DaemonClient.connect({
       ...(options.daemonUrl !== undefined ? { endpoint: options.daemonUrl } : {}),

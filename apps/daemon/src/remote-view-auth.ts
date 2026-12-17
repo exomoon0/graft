@@ -8,6 +8,7 @@ export interface RemoteViewPrincipal {
   readonly kind: "bearer" | "session";
   readonly scopes: ReadonlySet<RemoteViewScope>;
   readonly tabs?: readonly number[];
+  readonly profiles?: readonly string[];
   readonly subject: string;
   readonly tokenId: string;
   readonly sessionId?: string;
@@ -19,6 +20,7 @@ export interface RemoteViewSessionPayload {
   readonly sub: string;
   readonly scopes: readonly RemoteViewScope[];
   readonly tabs?: readonly number[];
+  readonly profiles?: readonly string[];
   readonly iat: number;
   readonly exp: number;
   readonly jti: string;
@@ -56,6 +58,7 @@ interface BearerEntry {
   readonly token: string;
   readonly scopes: ReadonlySet<RemoteViewScope>;
   readonly tabs?: readonly number[];
+  readonly profiles?: readonly string[];
   readonly label: string;
   revoked: boolean;
 }
@@ -74,6 +77,7 @@ export class RemoteViewBearerAuth {
         token: entry.token,
         scopes: new Set(entry.scopes),
         ...(entry.tabs ? { tabs: [...entry.tabs] } : {}),
+        ...(entry.profiles ? { profiles: [...entry.profiles] } : {}),
         label: entry.label ?? tokenFingerprint(entry.token),
         revoked: false,
       };
@@ -92,6 +96,7 @@ export class RemoteViewBearerAuth {
       kind: "bearer",
       scopes: new Set(matched.scopes),
       ...(matched.tabs ? { tabs: matched.tabs } : {}),
+      ...(matched.profiles ? { profiles: matched.profiles } : {}),
       subject: matched.label,
       tokenId: tokenFingerprint(matched.token),
     };
@@ -198,6 +203,13 @@ function parseTabs(value: unknown): number[] | undefined | null {
   return [...new Set(value)];
 }
 
+function parseProfiles(value: unknown): string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 64) return null;
+  if (!value.every((item) => boundedString(item, 100))) return null;
+  return [...new Set(value as string[])];
+}
+
 function parsePayloadIdentity(
   record: Record<string, unknown>,
 ): Omit<RemoteViewSessionPayload, "iat" | "exp"> | undefined {
@@ -211,7 +223,16 @@ function parsePayloadIdentity(
   if (!scopes) return undefined;
   const tabs = parseTabs(record.tabs);
   if (tabs === null) return undefined;
-  return { sid, sub, jti, scopes, ...(tabs ? { tabs } : {}) };
+  const profiles = parseProfiles(record.profiles);
+  if (profiles === null) return undefined;
+  return {
+    sid,
+    sub,
+    jti,
+    scopes,
+    ...(tabs ? { tabs } : {}),
+    ...(profiles ? { profiles } : {}),
+  };
 }
 
 function boundedString(value: unknown, max: number): string | undefined {
@@ -261,6 +282,7 @@ export class RemoteViewSessionTokens {
     subject: string;
     scopes: readonly RemoteViewScope[];
     tabs?: readonly number[];
+    profiles?: readonly string[];
     ttlMs: number;
   }): { token: string; payload: RemoteViewSessionPayload } {
     const iat = this.now();
@@ -270,6 +292,7 @@ export class RemoteViewSessionTokens {
       sub: input.subject,
       scopes: [...input.scopes],
       ...(input.tabs ? { tabs: [...input.tabs] } : {}),
+      ...(input.profiles ? { profiles: [...input.profiles] } : {}),
       iat,
       exp,
       jti: createHash("sha256")

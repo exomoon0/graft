@@ -17,13 +17,16 @@ import type { ProductionRuntime } from "./production-runtime.js";
 import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
 import { relayAgentSettings } from "./agent-settings.js";
-import { startApprovalsServer, type ApprovalsServer } from "./approvals.js";
+import type { ApprovalsServer, ApprovalsViewer } from "./approvals.js";
+import { startApprovalsInbox } from "./approvals-mount.js";
 import { registerApprovalsUrl } from "./approvals-url.js";
 import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./patches-server.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
 import { handleCoreHandoff } from "./tab-handoff.js";
 import { startRemoteViewServer, type RemoteViewServer } from "./remote-view-server.js";
+import { wireRequestRecords } from "./request-records.js";
+import { REMOTE_REQUEST_ID } from "./remote-session-token.js";
 import { useChangeSets, useLiveViews } from "./host-requests.js";
 import { handleBlockedSites } from "./core-blocked-sites.js";
 import { handleWaitingMessage } from "./core-waiting.js";
@@ -131,11 +134,20 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
-  const approvals = await startApprovalsInbox(directory, browser, deps.waiting);
-  registerApprovalsUrl(approvals?.url);
-  const patches = await startPatchesMount(directory);
   const remoteView = await startRemoteViewMount(directory, browser);
   const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
+  wireRequestRecords(directory, deps.waiting);
+  const viewer: ApprovalsViewer | undefined = remoteView
+    ? {
+        viewerUrlFor: (entry) =>
+          REMOTE_REQUEST_ID.test(entry.id)
+            ? `${remoteView.origin}/remote-view/requests/${entry.id}`
+            : undefined,
+      }
+    : undefined;
+  const approvals = await startApprovalsInbox(directory, browser, deps.waiting, viewer);
+  registerApprovalsUrl(approvals?.url);
+  const patches = await startPatchesMount(directory);
   return {
     ...coreTransportLinks(approvals, patches, remote, remoteView),
     close: () =>
@@ -242,43 +254,6 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   cleanup.events.close();
   for (const socket of server.clients) socket.terminate();
   await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-/**
- * The approvals inbox rides this daemon: it reads the waiting runtime the production runtime
- * installs, and its link is left beside the core connection file (mode 0600, like that file).
- * Hand Back asks the entry's browser to bring its tab forward; the entry stays waiting.
- */
-async function startApprovalsInbox(
-  directory: string,
-  browser: BrowserControlService,
-  waiting: AttentionRuntime | undefined,
-): Promise<ApprovalsServer | undefined> {
-  if (!waiting) return undefined;
-  const approvals = await startApprovalsServer({
-    waiting,
-    focus: (entry) => {
-      const socket = browser.executorSocket(entry.clientInstanceId);
-      if (socket?.readyState !== WebSocket.OPEN) return false;
-      socket.send(JSON.stringify({ kind: "browser.code.handoff-focus", tabId: entry.tabId }));
-      return true;
-    },
-  }).catch(() => undefined);
-  if (!approvals) return undefined;
-  const approvalsPath = join(directory, "approvals-connection.json");
-  await writeFile(
-    approvalsPath + ".tmp",
-    JSON.stringify({
-      url: approvals.url,
-      origin: approvals.origin,
-      port: approvals.port,
-      pid: process.pid,
-    }),
-    { mode: 0o600 },
-  )
-    .then(() => rename(approvalsPath + ".tmp", approvalsPath))
-    .catch(() => undefined);
-  return approvals;
 }
 
 function wireRemoteView(remoteView: RemoteViewServer, browser: BrowserControlService): () => void {

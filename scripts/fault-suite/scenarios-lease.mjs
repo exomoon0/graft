@@ -61,7 +61,7 @@ async function scenarioBackgroundAgentWork() {
     const key = targetKey(fixture.tabs[0]);
     const sibling = targetKey(fixture.tabs[1]);
     assert.equal(fixture.gate.isPaused(key), true);
-    assert.equal(fixture.gate.isPaused(sibling), true);
+    assert.equal(fixture.gate.isPaused(sibling), false, "other tabs stay runnable");
     const held = fixture.gate.waitResumed(key, 60);
     assert.equal(await held, false, "agent dispatch stays held while the human owns the tab");
 
@@ -127,7 +127,7 @@ async function scenarioCrashDuringSignIn() {
       const key = targetKey(changedTabs[0]);
       const sibling = targetKey(changedTabs[1]);
       assert.equal(second.gate.isPaused(key), true, "restart re-pauses the persisted lease");
-      assert.equal(second.gate.isPaused(sibling), true);
+      assert.equal(second.gate.isPaused(sibling), false);
       const restored = await establishSession(second.server, TOKEN_A, { tabId: 11 });
       assert.equal(restored.status, 200);
       assert.equal(restored.created.mode, "user");
@@ -145,7 +145,7 @@ async function scenarioCrashDuringSignIn() {
         "changed URL blocks handback",
       );
       assert.equal(second.gate.isPaused(key), true, "no silent resume after URL change");
-      assert.equal(second.gate.isPaused(sibling), true);
+      assert.equal(second.gate.isPaused(sibling), false);
       changedTabs[0].url = "https://a.example/login";
       next.socket.send(fenced(nextState, 2, { type: "handback" }));
       await waitForMessage(

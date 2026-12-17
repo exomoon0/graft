@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { WaitRegistry } from "@graft/domain";
-import type { CheckoutOrder } from "@graft/protocol";
+import type { CheckoutOrder, HumanRequest } from "@graft/protocol";
+import { humanRequestFromEntry } from "./human-request.js";
 
 // "Waiting on you": every chat, routine or scheduled sweep paused on the user (a sign-in, a check,
 // a go-ahead), kept by the daemon instead of an opaque error or a silent hang. The browsers report
@@ -31,6 +32,14 @@ export interface AttentionEntry {
   order?: CheckoutOrder;
   /** The previously approved total when this request proposes a changed total. */
   previousTotal?: string;
+  /** Browser profile name, when the daemon knows it; the profile id is clientInstanceId. */
+  profile?: string;
+  /** Expected page/account state verified again on hand-back. */
+  expected?: { url?: string; origin?: string; account?: string };
+  /** Request link/request expiry, when the request was created with one. */
+  expiresAt?: string;
+  /** The one typed request emitted by approvals, NDJSON, MCP and remote-view. */
+  request?: HumanRequest;
 }
 
 /** A tab's pending hand-off as a browser's inventory reports it. */
@@ -38,6 +47,8 @@ export interface PendingTab {
   clientInstanceId: string;
   tabId: number;
   url: string;
+  profile?: string | undefined;
+  expected?: { url?: string; origin?: string; account?: string } | undefined;
   handoff: {
     message: string;
     startedAt: number;
@@ -68,7 +79,8 @@ export function attentionId(
   tab: Pick<PendingTab, "clientInstanceId" | "tabId" | "handoff">,
 ): string {
   const key = `${tab.clientInstanceId}|${tab.tabId}|${tab.handoff.startedAt}`;
-  return "w" + createHash("sha256").update(key).digest("hex").slice(0, 10);
+  // 21 chars: stable across surfaces and valid as an opaque remote-view request id (16..64).
+  return "w" + createHash("sha256").update(key).digest("hex").slice(0, 20);
 }
 
 async function writeAtomic(path: string, text: string): Promise<void> {
@@ -150,7 +162,7 @@ export class AttentionQueue {
   #entry(id: string, tab: PendingTab): AttentionEntry {
     const chatId = tab.handoff.chatId ?? this.deps.waitingChat?.(tab.handoff.message);
     const routine = chatId ? this.deps.routineFor?.(chatId) : undefined;
-    return {
+    const entry: AttentionEntry = {
       id,
       state: "waiting",
       message: tab.handoff.message.slice(0, 500),
@@ -159,11 +171,15 @@ export class AttentionQueue {
       tabId: tab.tabId,
       url: tab.url.slice(0, 2000),
       clientInstanceId: tab.clientInstanceId,
+      ...(tab.profile ? { profile: tab.profile } : {}),
+      ...(tab.expected ? { expected: tab.expected } : {}),
       ...(chatId ? { chatId } : {}),
       ...(routine ? { routineId: routine.routineId, routineTitle: routine.title } : {}),
       ...(tab.handoff.order ? { order: tab.handoff.order } : {}),
       ...(tab.handoff.previousTotal ? { previousTotal: tab.handoff.previousTotal } : {}),
     };
+    entry.request = humanRequestFromEntry(entry);
+    return entry;
   }
 
   #save(): Promise<unknown> {

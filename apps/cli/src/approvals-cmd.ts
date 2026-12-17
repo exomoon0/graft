@@ -17,13 +17,15 @@ export const APPROVALS_HELP = `Usage: graft approvals [list] [--json]
        graft approvals open
        graft approvals approve <id>
        graft approvals deny <id>
+       graft approvals handback <id>
        graft approvals watch [--interval <seconds>] [--webhook <url>]
 
 list     every tab paused on you: id, what it waits for, the page, and since when
 open     print the approvals inbox link (the page behind this command)
 approve  mark one done — you finished the check in its tab — so its run resumes
 deny     cancel one, so its waiting run stops instead of resuming
-watch    stream pauses as NDJSON lines ({"ts","event":"waiting"|"resolved","id",...}) on
+handback return one to its live tab in /remote-view (or focus it) without resolving it
+watch    stream pauses as NDJSON lines ({"ts","event":"waiting"|"resolved","id","requestId",...}) on
          stdout until Ctrl+C; --interval seconds between polls (5); --webhook POSTs each
          event as JSON to the URL (for a 24/7 agent notifying a phone), failures go to stderr
 
@@ -47,11 +49,14 @@ const message = (error: unknown): string =>
 
 interface ApprovalEntry {
   id?: string;
+  requestId?: string;
   site?: string;
   url?: string;
   message?: string;
   kindLabel?: string;
   since?: string;
+  profile?: string;
+  request?: Record<string, unknown>;
 }
 
 function entryLine(entry: ApprovalEntry): string {
@@ -124,16 +129,25 @@ async function resolveApproval(
     deps.stderr(`Usage: graft approvals ${action} <id>\n`);
     return 2;
   }
-  await approvalsRequest(deps, connection, "/approvals/action", {
+  const body = await approvalsRequest(deps, connection, "/approvals/action", {
     method: "POST",
-    body: JSON.stringify({ id, action: action === "approve" ? "approve" : "cancel" }),
+    body: JSON.stringify({
+      id,
+      action: action === "approve" ? "approve" : action === "handback" ? "handback" : "cancel",
+    }),
   });
+  const viewerUrl =
+    action === "handback" && body && typeof body === "object"
+      ? (body as { viewerUrl?: unknown }).viewerUrl
+      : undefined;
   deps.stdout(
     json
-      ? `${JSON.stringify({ id, action })}\n`
+      ? `${JSON.stringify({ id, action, ...(viewerUrl ? { viewerUrl } : {}) })}\n`
       : action === "approve"
         ? `Approved ${id}: its run resumes.\n`
-        : `Denied ${id}: its waiting run stops.\n`,
+        : action === "handback"
+          ? `Handed back ${id}${typeof viewerUrl === "string" ? `: ${viewerUrl}` : ""}.\n`
+          : `Denied ${id}: its waiting run stops.\n`,
   );
   return 0;
 }
@@ -142,6 +156,9 @@ interface WatchEvent {
   ts: string;
   event: "waiting" | "resolved";
   id?: string;
+  requestId?: string;
+  profile?: string;
+  request?: Record<string, unknown>;
   site?: string;
   url?: string;
   message?: string;
@@ -178,6 +195,11 @@ function entryKey(entry: ApprovalEntry): string {
     entry.message ?? null,
     entry.url ?? null,
   ]);
+}
+
+function requestIdOf(entry: ApprovalEntry): string | undefined {
+  const id = entry.requestId ?? entry.id;
+  return typeof id === "string" && id ? id : undefined;
 }
 
 async function postWebhook(deps: ApprovalsDeps, webhook: string, event: WatchEvent): Promise<void> {
@@ -219,10 +241,14 @@ interface WatchState {
 }
 
 function waitingEvent(entry: ApprovalEntry, nowMs: number): WatchEvent {
+  const requestId = requestIdOf(entry);
   return {
     ts: new Date(nowMs).toISOString(),
     event: "waiting",
     ...(entry.id ? { id: entry.id } : {}),
+    ...(requestId ? { requestId } : {}),
+    ...(entry.profile ? { profile: entry.profile } : {}),
+    ...(entry.request ? { request: entry.request } : {}),
     ...(entry.site ? { site: entry.site } : {}),
     ...(entry.url ? { url: entry.url } : {}),
     ...(entry.message ? { message: entry.message } : {}),
@@ -249,10 +275,14 @@ async function emitResolvedEntries(state: WatchState, current: Set<string>): Pro
   for (const [key, entry] of [...state.active]) {
     if (current.has(key)) continue;
     state.active.delete(key);
+    const requestId = requestIdOf(entry);
     await emitWatchEvent(state, {
       ts: new Date(state.now()).toISOString(),
       event: "resolved",
       ...(entry.id ? { id: entry.id } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(entry.profile ? { profile: entry.profile } : {}),
+      ...(entry.request ? { request: entry.request } : {}),
     });
   }
 }
@@ -339,7 +369,7 @@ export async function runApprovals(args: Args, deps: ApprovalsDeps): Promise<num
       deps.stdout(`${connection.url}\n`);
       return 0;
     }
-    if (action === "approve" || action === "deny")
+    if (action === "approve" || action === "deny" || action === "handback")
       return await resolveApproval(deps, connection, action, id, json);
     if (action === "watch") {
       try {

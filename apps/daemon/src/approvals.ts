@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { scrubSecrets, type CheckoutOrder } from "@graft/protocol";
+import { scrubSecrets, type CheckoutOrder, type HumanRequest } from "@graft/protocol";
 import type { AttentionEntry } from "./attention-queue.js";
+import { humanRequestFromEntry } from "./human-request.js";
 import type { AttentionRuntime } from "./attention-runtime.js";
 import { approvalsHtml } from "./approvals-html.js";
 import { loopbackHosts, loopbackRefusal } from "./loopback-guard.js";
@@ -36,6 +37,12 @@ export interface ApprovalRow {
   order?: CheckoutOrder;
   /** Set when this request's order total differs from a previously approved total. */
   previousTotal?: string;
+  /** The profile the paused tab belongs to (id is clientInstanceId; name when known). */
+  profile: string;
+  /** The one stable request id shared with remote-view, MCP and CLI. */
+  requestId: string;
+  /** The typed cross-device request emitted by approvals and NDJSON. */
+  request: HumanRequest;
 }
 
 /** A live tab viewer relay, when one is available; absent means the focus-local-tab fallback. */
@@ -84,8 +91,12 @@ export function approvalRow(
   viewer?: ApprovalsViewer,
 ): ApprovalRow {
   const viewerUrl = viewer?.viewerUrlFor(entry);
+  const request = entry.request ?? humanRequestFromEntry(entry);
   return {
     id: entry.id,
+    requestId: entry.id,
+    profile: entry.clientInstanceId,
+    request,
     site: siteOf(entry.url),
     url: scrubSecrets(entry.url),
     message: scrubSecrets(entry.message),
