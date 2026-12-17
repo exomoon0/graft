@@ -8,6 +8,7 @@ import {
 } from "./code-api-helpers.js";
 import { SOFT_BLOCK_SOURCE } from "./portal-challenge.js";
 import { browserConsoleApi } from "./code-api-console.js";
+import { browserActionReceiptApi } from "./code-api-action-receipt.js";
 
 export { browserFetchCompat };
 // The browser_code page API, evaluated once in each chat's realm. Browser steps go through __call.
@@ -16,6 +17,7 @@ ${browserEmulationShims}
 ${browserDragHelper}
 ${SOFT_BLOCK_SOURCE}
 ${browserConsoleApi}
+${browserActionReceiptApi}
 ${browserOverlayApi}
 ${browserTabIdHelper}
 // What the engine's strict step schema accepts of a locator; filters and regexes resolve in the page.
@@ -606,6 +608,7 @@ var browser = Object.freeze({
     screenshot: (options = {}) => options.labels ? __labeledScreenshot(target, options) : __step({op:'observe', target, kind:'screenshot', ...(options.format === 'png' || options.format === 'jpeg' ? {format: options.format} : {}), ...(options.fullSize === true ? {fullSize: true} : {})}),
     diffScreenshot: (baseline, options = {}) => __diffScreenshot(target, baseline, options),
     recordDemonstration: (options = {}) => __recordDemonstration(target, options),
+    actionReceipt: (action, options = {}) => __actionReceipt(target, action, options),
     // One resolver for ids, frame and tab refs, exact visible names and CSS (code-api-target.ts).
     click: async (element, options) => __clickResolved(target, await __resolveTarget(target, element), options),
     fill: async (element, value, options) => __fillResolved(target, await __resolveTarget(target, element), value, options),

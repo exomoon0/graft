@@ -451,6 +451,7 @@ export async function performAction(
   let beforeUrl: string | undefined;
   let note: string | undefined;
   let changes: number | undefined;
+  let alreadySettled = false;
   let readback: string | undefined;
   let via: FillVia | undefined;
   let box: { x: number; y: number; width: number; height: number } | undefined;
@@ -492,6 +493,7 @@ export async function performAction(
       const answered = dialogsDuringAction(tabId).length > 0;
       if (!filled) {
         const settled = await settleBrowserPage(debuggee, 800, since, 80);
+        alreadySettled = settled.why === "quiet";
         outcome = pageOutcome(before, settled.probe);
         // The mutation count the page reported between the two probes: evidence for a DOM change.
         if (before && settled.probe) changes = Math.max(0, settled.probe.changes - before.changes);
@@ -524,6 +526,7 @@ export async function performAction(
             { ...request, expectedDocumentEpoch: current.documentEpoch },
             liveTab,
             revalidateTarget,
+            { alreadySettled: alreadySettled && outcome !== "navigated" },
           );
     dialogs = dialogsDuringAction(tabId);
     const receipt = await finishReceipt(actionId);
