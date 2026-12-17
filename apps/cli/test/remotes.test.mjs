@@ -1,0 +1,564 @@
+// Named remote daemons: config persistence with 0600 permissions, secret redaction, token
+// resolution, --host / --browser profile@remote routing, SDK connect({ host, token }) and MCP
+// remote targeting. Every remote connection goes to an in-process fake daemon requiring the
+// bearer header at the upgrade and a separate one-time invite token in core.hello; no real
+// daemon, Chrome or subprocess from the SDK is involved.
+import assert from "node:assert/strict";
+import { execFile, ChildProcess } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
+import { WebSocketServer } from "ws";
+import { SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
+import { connect as sdkConnect } from "../dist/sdk.js";
+import { startMcpServer } from "../dist/mcp.js";
+import {
+  addRemote,
+  listRemotes,
+  parseBrowserTarget,
+  readRemotes,
+  redactSecrets,
+  removeRemote,
+  remotesPath,
+  resolveCliTarget,
+  resolveHostTarget,
+} from "../dist/remotes.js";
+
+const run = promisify(execFile);
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+
+async function tempDir(t, prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function setEnv(t, key, value) {
+  const previous = process.env[key];
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+}
+
+function banSubprocesses(t) {
+  const original = ChildProcess.prototype.spawn;
+  ChildProcess.prototype.spawn = function spawn() {
+    throw new Error("the Graft SDK must not spawn a subprocess");
+  };
+  t.after(() => {
+    ChildProcess.prototype.spawn = original;
+  });
+}
+
+async function startRemoteDaemon(t, { token, browsers = [], onRun } = {}) {
+  const connections = [];
+  const invites = [];
+  const hellos = [];
+  const badHellos = [];
+  const requests = [];
+  const server = new WebSocketServer({
+    host: "127.0.0.1",
+    port: 0,
+    verifyClient: (info, callback) => {
+      const header = info.req.headers.authorization;
+      if (token !== undefined && header !== `Bearer ${token}`) {
+        callback(false, 401, "Unauthorized");
+        return;
+      }
+      connections.push({ authorization: header });
+      callback(true);
+    },
+  });
+  await new Promise((resolve) => server.once("listening", resolve));
+  server.on("connection", (socket) => {
+    // The device bearer opened the socket; the hello must present this separate invite instead.
+    const invite = randomBytes(32).toString("base64url");
+    invites.push(invite);
+    socket.send(JSON.stringify({ kind: "core.invite", token: invite }));
+    socket.on("message", (raw) => {
+      const message = JSON.parse(String(raw));
+      if (message.kind === "core.hello") {
+        if (message.token !== invite) {
+          badHellos.push(message);
+          socket.close(1008, "AUTHENTICATION_FAILED");
+          return;
+        }
+        hellos.push(message);
+        socket.send(
+          JSON.stringify({ kind: "core.ready", protocolVersion: SUPPORTED_PROTOCOL_VERSION }),
+        );
+        return;
+      }
+      requests.push(message);
+      if (message.kind === "core.health") {
+        socket.send(
+          JSON.stringify({
+            kind: "core.health.result",
+            requestId: message.requestId,
+            ok: true,
+            daemon: true,
+            extension: true,
+            engine: true,
+            protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+            ms: 1,
+          }),
+        );
+      } else if (message.kind === "core.browsers") {
+        socket.send(
+          JSON.stringify({
+            kind: "core.browsers.result",
+            requestId: message.requestId,
+            browsers,
+          }),
+        );
+      } else if (message.kind === "core.browser.run") {
+        const value = onRun ? onRun(message) : (message.browser ?? "none");
+        socket.send(
+          JSON.stringify({
+            kind: "core.browser.result",
+            requestId: message.requestId,
+            value,
+          }),
+        );
+      } else if (message.kind === "core.tool.list") {
+        socket.send(
+          JSON.stringify({
+            kind: "core.tool.list.result",
+            requestId: message.requestId,
+            tools: [],
+          }),
+        );
+      } else if (message.kind === "ping") {
+        socket.send(
+          JSON.stringify({ kind: "core.ping.result", requestId: message.requestId, ok: true }),
+        );
+      }
+    });
+  });
+  t.after(async () => {
+    for (const socket of server.clients) socket.terminate();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  return {
+    url: `ws://127.0.0.1:${server.address().port}/core/v1`,
+    connections,
+    invites,
+    hellos,
+    badHellos,
+    requests,
+  };
+}
+
+function assertInvited(daemon, token) {
+  assert.equal(daemon.badHellos.length, 0, "the device bearer must never be reused as hello");
+  const invite = daemon.invites.at(-1);
+  assert.equal(daemon.hellos.at(-1).token, invite);
+  assert.notEqual(invite, token);
+}
+
+async function graft(home, args, env = {}) {
+  try {
+    const { stdout, stderr } = await run(process.execPath, [cli, ...args], {
+      env: {
+        ...process.env,
+        GRAFT_DATA_DIR: join(home, "data"),
+        SITE_TO_API_HOME: join(home, "site-to-api"),
+        BROWSERKIT_HOME: join(home, "browserkit"),
+        ...env,
+      },
+    });
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    return { code: error.code ?? 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" };
+  }
+}
+
+test("remote config persists with 0600 permissions, validates input and never lists tokens", async (t) => {
+  const dataDir = await tempDir(t, "graft-remotes-");
+  const added = await addRemote(
+    { name: "Laptop", url: "ws://100.100.1.2:4781", tokenEnv: "LAPTOP_TOKEN" },
+    dataDir,
+  );
+  assert.equal(added.name, "laptop");
+  assert.equal(added.url, "ws://100.100.1.2:4781/core/v1");
+  assert.equal(added.tokenEnv, "LAPTOP_TOKEN");
+  if (process.platform !== "win32")
+    assert.equal((await stat(remotesPath(dataDir))).mode & 0o777, 0o600);
+
+  const stored = await addRemote(
+    { name: "desk", url: "wss://desk.example:4781/core/v1", token: "super-secret-token" },
+    dataDir,
+  );
+  assert.equal(stored.token, "super-secret-token");
+  const listed = await listRemotes(dataDir, {});
+  const text = JSON.stringify(listed);
+  assert.equal(text.includes("super-secret-token"), false);
+  assert.deepEqual(
+    listed.map((entry) => [entry.name, entry.tokenSource]),
+    [
+      ["desk", "config"],
+      ["laptop", "env:LAPTOP_TOKEN"],
+    ],
+  );
+
+  await assert.rejects(
+    () => addRemote({ name: "laptop", url: "ws://100.100.1.2:4781" }, dataDir),
+    /already exists/,
+  );
+  await assert.rejects(
+    () => addRemote({ name: "bad name", url: "ws://x:1" }, dataDir),
+    /Remote name/,
+  );
+  await assert.rejects(
+    () => addRemote({ name: "x", url: "http://x:1" }, dataDir),
+    /ws:\/\/ or wss:\/\//,
+  );
+  await assert.rejects(
+    () => addRemote({ name: "x", url: "ws://user:pass@x:1" }, dataDir),
+    /must not include credentials/,
+  );
+  await assert.rejects(
+    () => addRemote({ name: "x", url: "ws://x:1/?token=abc" }, dataDir),
+    /query or fragment/,
+  );
+  await assert.rejects(
+    () => addRemote({ name: "x", url: "ws://x:1", tokenEnv: "bad env" }, dataDir),
+    /environment variable name/,
+  );
+  await assert.rejects(
+    () => addRemote({ name: "x", url: "ws://x:1", tokenEnv: "OK", token: "abc" }, dataDir),
+    /either --token-env or --token/,
+  );
+
+  assert.equal(await removeRemote("laptop", dataDir), true);
+  assert.equal(await removeRemote("laptop", dataDir), false);
+  assert.deepEqual(
+    (await readRemotes(dataDir)).map((entry) => entry.name),
+    ["desk"],
+  );
+
+  if (process.platform !== "win32") {
+    await chmod(remotesPath(dataDir), 0o644);
+    await assert.rejects(() => readRemotes(dataDir), /must be 600/);
+    await chmod(remotesPath(dataDir), 0o600);
+  }
+});
+
+test("token resolution uses env/config, reports missing env without leaking secrets", async (t) => {
+  const dataDir = await tempDir(t, "graft-remotes-token-");
+  await addRemote({ name: "box", url: "ws://100.64.0.9:4781", tokenEnv: "BOX_TOKEN" }, dataDir);
+  await assert.rejects(() => resolveHostTarget("box", { dataDir, env: {} }), /BOX_TOKEN.*not set/);
+  const resolved = await resolveHostTarget("box", {
+    dataDir,
+    env: { BOX_TOKEN: "env-secret-value" },
+  });
+  assert.equal(resolved.endpoint, "ws://100.64.0.9:4781/core/v1");
+  assert.equal(resolved.token, "env-secret-value");
+  assert.equal(resolved.invite, true);
+
+  const explicit = await resolveHostTarget("box", {
+    dataDir,
+    env: { BOX_TOKEN: "env-secret-value" },
+    token: "explicit-secret",
+  });
+  assert.equal(explicit.token, "explicit-secret");
+
+  await addRemote(
+    { name: "stored", url: "ws://100.64.0.10:4781", token: "stored-secret" },
+    dataDir,
+  );
+  const stored = await resolveHostTarget("stored", { dataDir, env: {} });
+  assert.equal(stored.token, "stored-secret");
+
+  const direct = await resolveHostTarget("ws://100.64.0.11:4781", {
+    dataDir,
+    env: { GRAFT_REMOTE_TOKEN: "url-secret" },
+  });
+  assert.equal(direct.endpoint, "ws://100.64.0.11:4781/core/v1");
+  assert.equal(direct.token, "url-secret");
+  await assert.rejects(
+    () => resolveHostTarget("ws://100.64.0.11:4781", { dataDir, env: {} }),
+    /needs a token/,
+  );
+  await assert.rejects(() => resolveHostTarget("missing", { dataDir, env: {} }), /Unknown remote/);
+
+  assert.equal(
+    redactSecrets("failed with token stored-secret and env-secret-value", [
+      "stored-secret",
+      "env-secret-value",
+    ]),
+    "failed with token [redacted] and [redacted]",
+  );
+});
+
+test("--browser profile@remote parsing and --host resolution agree on one remote", async (t) => {
+  const dataDir = await tempDir(t, "graft-remotes-parse-");
+  await addRemote({ name: "box", url: "ws://100.64.0.9:4781", token: "secret" }, dataDir);
+  assert.deepEqual(parseBrowserTarget("eval"), { browser: "eval" });
+  assert.deepEqual(parseBrowserTarget("eval@box"), { browser: "eval", remote: "box" });
+  assert.deepEqual(parseBrowserTarget(undefined), {});
+  assert.throws(() => parseBrowserTarget("eval@box@extra"), /only one @/);
+  assert.throws(() => parseBrowserTarget("@box"), /profile name before @/);
+  assert.throws(() => parseBrowserTarget("eval@"), /remote name after @/);
+
+  const fromBrowser = await resolveCliTarget({ browser: "eval@box" }, { dataDir, env: {} });
+  assert.equal(fromBrowser.browser, "eval");
+  assert.equal(fromBrowser.target?.name, "box");
+  assert.equal(fromBrowser.target?.token, "secret");
+
+  const both = await resolveCliTarget({ host: "box", browser: "eval@box" }, { dataDir, env: {} });
+  assert.equal(both.browser, "eval");
+  assert.equal(both.target?.endpoint, "ws://100.64.0.9:4781/core/v1");
+  await assert.rejects(
+    () => resolveCliTarget({ host: "other", browser: "eval@box" }, { dataDir, env: {} }),
+    /name different remotes/,
+  );
+});
+
+test("graft remote add/list/remove/test works against a bearer-authenticated daemon", async (t) => {
+  const home = await tempDir(t, "graft-remote-cli-");
+  const token = "cli-remote-secret-token";
+  const daemon = await startRemoteDaemon(t, { token });
+
+  const added = await graft(home, ["remote", "add", "box", daemon.url, "--token-env", "BOX_TOKEN"]);
+  assert.equal(added.code, 0, added.stderr);
+  assert.match(added.stdout, /Added remote box/);
+  assert.equal(added.stdout.includes(token), false);
+  if (process.platform !== "win32")
+    assert.equal((await stat(join(home, "data", "remotes.json"))).mode & 0o777, 0o600);
+
+  const listed = await graft(home, ["remote", "list", "--json"]);
+  assert.equal(listed.code, 0, listed.stderr);
+  const listedJson = JSON.parse(listed.stdout);
+  assert.equal(listedJson.remotes[0].name, "box");
+  assert.equal(listedJson.remotes[0].tokenSource, "env:BOX_TOKEN");
+  assert.equal(listed.stdout.includes(token), false);
+
+  const passed = await graft(home, ["remote", "test", "box", "--json"], { BOX_TOKEN: token });
+  assert.equal(passed.code, 0, passed.stderr + passed.stdout);
+  assert.equal(JSON.parse(passed.stdout).ok, true);
+  assert.equal(passed.stdout.includes(token), false);
+  assertInvited(daemon, token);
+  assert.equal(daemon.connections.at(-1).authorization, `Bearer ${token}`);
+
+  const wrongSecret = "wrong-secret-value";
+  const failed = await graft(home, ["remote", "test", "box"], { BOX_TOKEN: wrongSecret });
+  assert.equal(failed.code, 1);
+  const failureText = failed.stdout + failed.stderr;
+  assert.match(failureText, /invalid or missing token/);
+  assert.equal(failureText.includes(wrongSecret), false);
+  assert.equal(failureText.includes(token), false);
+
+  const stored = await graft(home, ["remote", "add", "desk", daemon.url, "--token", token]);
+  assert.equal(stored.code, 0, stored.stderr);
+  const config = await readFile(join(home, "data", "remotes.json"), "utf8");
+  assert.match(config, /"token": "cli-remote-secret-token"/);
+  const storedTest = await graft(home, ["remote", "test", "desk", "--json"]);
+  assert.equal(storedTest.code, 0, storedTest.stderr);
+  assert.equal(storedTest.stdout.includes(token), false);
+
+  const removed = await graft(home, ["remote", "remove", "box"]);
+  assert.equal(removed.code, 0, removed.stderr);
+  const removedAgain = await graft(home, ["remote", "remove", "box"]);
+  assert.equal(removedAgain.code, 1);
+  assert.equal((await graft(home, ["remote", "list", "--json"])).stdout.includes("box"), false);
+});
+
+test("CLI repl, browsers and doctor route --host and --browser profile@remote to the remote daemon", async (t) => {
+  const home = await tempDir(t, "graft-remote-route-");
+  const token = "route-secret-token";
+  const browsers = [
+    {
+      clientInstanceId: "11111111-aaaa-4111-8111-111111111111",
+      name: "eval",
+      tabs: 1,
+      sites: [],
+    },
+  ];
+  const daemon = await startRemoteDaemon(t, { token, browsers });
+  const env = { BOX_TOKEN: token };
+  assert.equal(
+    (await graft(home, ["remote", "add", "box", daemon.url, "--token-env", "BOX_TOKEN"])).code,
+    0,
+  );
+
+  const byHost = await graft(home, ["repl", "1 + 1", "--host", "box"], env);
+  assert.equal(byHost.code, 0, byHost.stderr);
+  assert.equal(byHost.stdout.trim(), "none");
+  assertInvited(daemon, token);
+  assert.equal(daemon.connections.at(-1).authorization, `Bearer ${token}`);
+
+  const byBrowser = await graft(home, ["repl", "1 + 1", "--browser", "eval@box"], env);
+  assert.equal(byBrowser.code, 0, byBrowser.stderr);
+  assert.equal(byBrowser.stdout.trim(), "eval");
+  const run = daemon.requests.filter((message) => message.kind === "core.browser.run").at(-1);
+  assert.equal(run.browser, "eval");
+  assertInvited(daemon, token);
+
+  const listed = await graft(home, ["browsers", "--host", "box", "--json"], env);
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(JSON.parse(listed.stdout).browsers[0].name, "eval");
+
+  const doctor = await graft(home, ["doctor", "--host", "box", "--json"], env);
+  const report = JSON.parse(doctor.stdout);
+  const daemonCheck = report.checks.find((check) => check.name === "daemon");
+  assert.equal(daemonCheck.status, "ok");
+  assert.match(daemonCheck.detail, /answered the health ping/);
+
+  const unknown = await graft(home, ["repl", "1 + 1", "--host", "missing"], env);
+  assert.notEqual(unknown.code, 0);
+  assert.match(unknown.stdout + unknown.stderr, /Unknown remote "missing"/);
+});
+
+test("missing or unreachable remotes fail closed and never fall back to the local daemon", async (t) => {
+  const home = await tempDir(t, "graft-remote-failclosed-");
+  const token = "fail-closed-secret";
+  const env = { DEAD_TOKEN: token };
+
+  // A reachable local daemon in the same data directory: a silent fallback would connect to it.
+  const local = await startRemoteDaemon(t, { browsers: [] });
+  await mkdir(join(home, "data"), { recursive: true, mode: 0o700 });
+  await writeFile(
+    join(home, "data", "core-connection.json"),
+    JSON.stringify({
+      protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+      endpoint: local.url,
+      token: "local-token",
+      pid: process.pid,
+    }),
+    { mode: 0o600 },
+  );
+
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const deadPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const added = await graft(home, [
+    "remote",
+    "add",
+    "dead",
+    `ws://127.0.0.1:${deadPort}`,
+    "--token-env",
+    "DEAD_TOKEN",
+  ]);
+  assert.equal(added.code, 0, added.stderr);
+
+  for (const args of [
+    ["repl", "1 + 1", "--host", "dead"],
+    ["repl", "1 + 1", "--browser", "eval@dead"],
+    ["status", "--host", "dead", "--json"],
+    ["browsers", "--host", "dead", "--json"],
+    ["doctor", "--host", "dead", "--json"],
+    ["remote", "test", "dead"],
+  ]) {
+    const result = await graft(home, args, env);
+    assert.notEqual(result.code, 0, `${args.join(" ")} must fail closed`);
+    const text = result.stdout + result.stderr;
+    assert.match(
+      text,
+      /Could not reach the Graft daemon|daemon did not answer|invalid or missing token|fail dead/i,
+      `${args.join(" ")}: ${text}`,
+    );
+    assert.equal(text.includes(token), false, `${args.join(" ")} leaked the token`);
+  }
+  assert.equal(local.hellos.length, 0, "commands must never fall back to the local daemon");
+  assert.equal(local.connections.length, 0, "commands must never dial the local daemon");
+
+  setEnv(t, "GRAFT_DATA_DIR", join(home, "data"));
+  setEnv(t, "DEAD_TOKEN", token);
+  await assert.rejects(
+    () => sdkConnect({ host: "dead" }),
+    (error) => {
+      assert.match(error.message, /Could not reach the Graft daemon/);
+      assert.equal(error.message.includes(token), false);
+      return true;
+    },
+  );
+  assert.equal(local.connections.length, 0);
+});
+
+test("SDK connect({ host, token }) targets a named or direct remote without spawning or leaking", async (t) => {
+  const dataDir = await tempDir(t, "graft-sdk-remote-");
+  setEnv(t, "GRAFT_DATA_DIR", dataDir);
+  const token = "sdk-remote-secret-token";
+  const daemon = await startRemoteDaemon(t, {
+    token,
+    browsers: [
+      {
+        clientInstanceId: "22222222-aaaa-4222-8222-222222222222",
+        name: "eval",
+        tabs: 2,
+        sites: ["example.com"],
+      },
+    ],
+  });
+  await addRemote({ name: "box", url: daemon.url, tokenEnv: "SDK_BOX_TOKEN" }, dataDir);
+  setEnv(t, "SDK_BOX_TOKEN", token);
+  banSubprocesses(t);
+
+  const client = await sdkConnect({ host: "box", browser: "eval" });
+  assert.equal(daemon.connections.at(-1).authorization, `Bearer ${token}`);
+  assertInvited(daemon, token);
+  assert.equal((await client.status()).running, true);
+  assert.equal(await client.eval("return 1"), "eval");
+  client.close();
+
+  const direct = await sdkConnect({ host: daemon.url, token });
+  assert.equal((await direct.status()).browsers, 1);
+  direct.close();
+
+  await assert.rejects(
+    () => sdkConnect({ host: daemon.url, token: "wrong-secret" }),
+    (error) => {
+      assert.match(error.message, /invalid or missing token/);
+      assert.equal(error.message.includes("wrong-secret"), false);
+      assert.equal(error.message.includes(token), false);
+      return true;
+    },
+  );
+  await assert.rejects(
+    () => sdkConnect({ host: "box", daemonUrl: daemon.url }),
+    /either host or daemonUrl/,
+  );
+});
+
+test("MCP server host option targets the remote daemon and keeps the token out of replies", async (t) => {
+  const dataDir = await tempDir(t, "graft-mcp-remote-");
+  setEnv(t, "GRAFT_DATA_DIR", dataDir);
+  const token = "mcp-remote-secret-token";
+  const daemon = await startRemoteDaemon(t, { token });
+  await addRemote({ name: "box", url: daemon.url, tokenEnv: "MCP_BOX_TOKEN" }, dataDir);
+  setEnv(t, "MCP_BOX_TOKEN", token);
+
+  const sent = [];
+  const server = await startMcpServer({ surface: "full", host: "box" }, (message) =>
+    sent.push(message),
+  );
+  try {
+    await server.receive({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }, (message) =>
+      sent.push(message),
+    );
+    const reply = sent.find((message) => message.id === 1);
+    assert.ok(reply, "tools/list answered");
+    assert.equal(reply.error, undefined);
+    assert.equal(daemon.connections.at(-1).authorization, `Bearer ${token}`);
+    assertInvited(daemon, token);
+    assert.ok(daemon.requests.some((message) => message.kind === "core.tool.list"));
+    assert.equal(JSON.stringify(sent).includes(token), false);
+  } finally {
+    await server.close();
+  }
+
+  await assert.rejects(
+    () => startMcpServer({ surface: "code", host: "missing" }, () => undefined),
+    /Unknown remote/,
+  );
+});

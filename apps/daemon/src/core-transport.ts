@@ -1,5 +1,6 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdir, writeFile, rename, unlink } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { once } from "node:events";
 import {
@@ -39,6 +40,12 @@ import {
   runExternalRoutine,
 } from "./routine-tool.js";
 import type { ChatId } from "@graft/domain";
+import {
+  hostAllowed,
+  tokensEqual,
+  type RemoteListenConfig,
+  type RemoteScope,
+} from "./remote-bind.js";
 
 /** What the core transport needs from the runtime: browser control, the waiting runtime (the
  * approvals inbox and `graft attention`), the store (routine scopes) and the MCP bridge. */
@@ -51,11 +58,25 @@ export interface CoreDeps {
 
 export type { ProductionRuntime };
 
+export interface CoreTransportOptions {
+  /** Explicit opt-in remote listener. Omitted: the Core endpoint stays 127.0.0.1-only. */
+  remote?: RemoteListenConfig | undefined;
+}
+
+export interface CoreTransport {
+  close(): Promise<void>;
+  approvalsUrl?: string;
+  patchesUrl?: string;
+  /** Present only when the operator opted into a remote listener. */
+  remote?: { endpoint: string; host: string; port: number };
+}
+
 export async function startCoreTransport(
   directory: string,
   deps: CoreDeps,
   activity: () => ActivityCounts = idleActivity,
-): Promise<{ close(): Promise<void>; approvalsUrl?: string; patchesUrl?: string }> {
+  options: CoreTransportOptions = {},
+): Promise<CoreTransport> {
   const browser = deps.browserControl;
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
@@ -112,14 +133,28 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
+  let remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
+  try {
+    if (options.remote)
+      remote = await startRemoteListener(options.remote, deps, directory, activity);
+  } catch (error) {
+    await unlink(path).catch(() => undefined);
+    server.close();
+    throw error;
+  }
   const approvals = await startApprovalsInbox(directory, browser, deps.waiting);
   registerApprovalsUrl(approvals?.url);
   const patches = await startPatchesMount(directory);
   return {
     ...(approvals ? { approvalsUrl: approvals.url } : {}),
     ...(patches ? { patchesUrl: patches.url } : {}),
+    ...(remote
+      ? { remote: { endpoint: remote.endpoint, host: remote.host, port: remote.port } }
+      : {}),
     close: async () => {
       registerApprovalsUrl(undefined);
+      await remote?.close().catch(() => undefined);
+      await unlink(join(directory, "remote-connection.json")).catch(() => undefined);
       await unlink(path).catch(() => undefined);
       await unlink(join(directory, "approvals-connection.json")).catch(() => undefined);
       await unlink(join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`)).catch(
@@ -200,13 +235,198 @@ async function startPatchesMount(directory: string): Promise<PatchesServer | und
   return patches;
 }
 
+interface RemoteListener {
+  endpoint: string;
+  host: string;
+  port: number;
+  close(): Promise<void>;
+}
+
+/** Which request kinds a read-only device credential may use; everything else is denied. */
+const READ_ONLY_KINDS = new Set([
+  "core.ping",
+  "core.health",
+  "core.activity",
+  "core.browsers",
+  "core.tool.list",
+]);
+
+/**
+ * The opt-in remote Core endpoint. Every request fails closed without the bearer token; any
+ * Origin header is refused (native clients only); a direct peer must name the bound host, while
+ * a loopback peer is the trusted local proxy path (for example Tailscale Serve). After the
+ * upgrade the server sends a one-time `core.invite` session token: the bearer authenticates the
+ * device, the invite authenticates the session, and the two credentials are never reused.
+ */
+interface RemoteAccess {
+  scope?: RemoteScope;
+  status?: number;
+  error?: string;
+}
+
+function remoteAccessOf(
+  request: IncomingMessage,
+  config: RemoteListenConfig,
+  listenPort: number,
+): RemoteAccess {
+  if (request.headers.origin) return { status: 403, error: "NATIVE_CLIENT_REQUIRED" };
+  if (
+    !hostAllowed(request.headers.host, config.host, listenPort, request.socket.remoteAddress, {
+      strict: config.strictHost === true,
+    })
+  )
+    return { status: 403, error: "HOST_NOT_ALLOWED" };
+  const scope = bearerScope(request.headers.authorization, config.token, config.readToken);
+  if (!scope) return { status: 401, error: "AUTHENTICATION_FAILED" };
+  return { scope };
+}
+
+function writeRemoteReply(response: ServerResponse, status: number, error: string): void {
+  const headers: Record<string, string> = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  };
+  if (status === 401) headers["www-authenticate"] = "Bearer";
+  response.writeHead(status, headers);
+  response.end(JSON.stringify({ error }));
+}
+
+function upgradePath(request: IncomingMessage): string | undefined {
+  try {
+    return new URL(request.url ?? "/", "http://localhost").pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+async function startRemoteListener(
+  config: RemoteListenConfig,
+  deps: CoreDeps,
+  directory: string,
+  activity: () => ActivityCounts,
+): Promise<RemoteListener> {
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 4 * 1024 * 1024,
+    perMessageDeflate: false,
+  });
+  let listenPort = config.port;
+  const scopes = new WeakMap<object, RemoteScope>();
+  wss.on("connection", (socket, request) => {
+    const scope = scopes.get(request) ?? "full";
+    const invite = randomBytes(32).toString("base64url");
+    socket.send(JSON.stringify({ kind: "core.invite", token: invite }));
+    authenticate(socket, invite, deps, directory, activity, { scope });
+  });
+  const http = createServer((request, response) => {
+    const access = remoteAccessOf(request, config, listenPort);
+    if (!access.scope) {
+      writeRemoteReply(response, access.status ?? 401, access.error ?? "AUTHENTICATION_FAILED");
+      return;
+    }
+    writeRemoteReply(response, 404, "NOT_FOUND");
+  });
+  http.on("upgrade", (request, socket, head) => {
+    if (upgradePath(request) !== "/core/v1") {
+      rejectUpgrade(socket, 404, "NOT_FOUND");
+      return;
+    }
+    const access = remoteAccessOf(request, config, listenPort);
+    if (!access.scope) {
+      rejectUpgrade(socket, access.status ?? 401, access.error ?? "AUTHENTICATION_FAILED");
+      return;
+    }
+    scopes.set(request, access.scope);
+    wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws, request));
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    http.once("error", rejectListen);
+    http.listen(config.port, config.host, () => {
+      http.off("error", rejectListen);
+      resolveListen();
+    });
+  });
+  const address = http.address();
+  if (!address || typeof address === "string") {
+    http.close();
+    wss.close();
+    throw new Error("Remote core endpoint unavailable");
+  }
+  listenPort = address.port;
+  const urlHost = config.host.includes(":") ? `[${config.host}]` : config.host;
+  const endpoint = `ws://${urlHost}:${address.port}/core/v1`;
+  const connectionPath = join(directory, "remote-connection.json");
+  try {
+    await writeFile(
+      connectionPath + ".tmp",
+      JSON.stringify({ endpoint, host: config.host, port: address.port, pid: process.pid }),
+      { mode: 0o600 },
+    );
+    await rename(connectionPath + ".tmp", connectionPath);
+  } catch (error) {
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise<void>((resolveClose) => http.close(() => resolveClose()));
+    wss.close();
+    throw error;
+  }
+  return {
+    endpoint,
+    host: config.host,
+    port: address.port,
+    close: async () => {
+      for (const socket of wss.clients) socket.terminate();
+      await new Promise<void>((resolveClose) => wss.close(() => resolveClose()));
+      await new Promise<void>((resolveClose) => http.close(() => resolveClose()));
+    },
+  };
+}
+
+/** Which device credential the bearer matched: full, read-only, or none (fail closed). */
+function bearerScope(
+  header: string | undefined,
+  fullToken: string,
+  readToken: string | undefined,
+): RemoteScope | undefined {
+  if (typeof header !== "string") return undefined;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  if (!match) return undefined;
+  const presented = match[1] ?? "";
+  if (tokensEqual(fullToken, presented)) return "full";
+  if (readToken !== undefined && tokensEqual(readToken, presented)) return "read";
+  return undefined;
+}
+
+function rejectUpgrade(
+  socket: { write(chunk: string): unknown; destroy(): unknown },
+  status: number,
+  error: string,
+): void {
+  const body = JSON.stringify({ error });
+  const reason = status === 401 ? "Unauthorized" : status === 403 ? "Forbidden" : "Not Found";
+  socket.write(
+    `HTTP/1.1 ${status} ${reason}\r\n` +
+      "Content-Type: application/json; charset=utf-8\r\n" +
+      `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+      "Connection: close\r\n\r\n" +
+      body,
+  );
+  socket.destroy();
+}
+
+interface AuthenticateOptions {
+  /** What this connection's device credential may do; enforced on every routed request. */
+  scope?: RemoteScope;
+}
+
 function authenticate(
   socket: WebSocket,
   token: string,
   deps: CoreDeps,
   directory: string,
   activity: () => ActivityCounts,
+  options: AuthenticateOptions = {},
 ): void {
+  const scope = options.scope ?? "full";
   const timer = setTimeout(() => socket.close(1008, "AUTHENTICATION_TIMEOUT"), 3000);
   socket.once("close", () => clearTimeout(timer));
   const onMessage = (data: Buffer | string, binary: boolean): void => {
@@ -249,10 +469,36 @@ function authenticate(
       } catch {
         return;
       }
-      routeAuthenticated(socket, candidate, deps, directory, activity);
+      routeAuthenticated(socket, candidate, deps, directory, activity, scope);
     });
   };
   socket.on("message", onMessage);
+}
+
+/** Request kinds whose reply kind is not simply `<kind>.result`. */
+const SCOPE_DENIED_REPLY_KINDS: Record<string, string> = {
+  "core.browser.run": "core.browser.result",
+  "core.tool.call": "core.tool.result",
+  "core.tool.cancel": "core.tool.result",
+  "core.chat.pin": "core.chat.pinned",
+  "core.model.complete": "core.model.result",
+};
+
+/** Refuses a request a limited device credential may not run, in the request's reply shape. */
+function replyScopeDenied(socket: WebSocket, candidate: unknown): void {
+  if (!candidate || typeof candidate !== "object") return;
+  const { kind, requestId } = candidate as { kind?: unknown; requestId?: unknown };
+  if (typeof kind !== "string" || typeof requestId !== "string") return;
+  if (socket.readyState !== WebSocket.OPEN) return;
+  socket.send(
+    JSON.stringify({
+      kind: SCOPE_DENIED_REPLY_KINDS[kind] ?? `${kind}.result`,
+      requestId,
+      error:
+        "SCOPE_DENIED: this device token is read-only; use the daemon's full token to run browser or tool actions.",
+      isError: true,
+    }),
+  );
 }
 
 function routeAuthenticated(
@@ -261,8 +507,19 @@ function routeAuthenticated(
   deps: CoreDeps,
   directory: string,
   activity: () => ActivityCounts,
+  scope: RemoteScope = "full",
 ): boolean {
   const browser = deps.browserControl;
+  if (scope !== "full") {
+    const kind =
+      candidate && typeof candidate === "object"
+        ? (candidate as { kind?: unknown }).kind
+        : undefined;
+    if (typeof kind === "string" && !READ_ONLY_KINDS.has(kind)) {
+      replyScopeDenied(socket, candidate);
+      return true;
+    }
+  }
   const routes = [
     () => handleCoreActivity(socket, candidate, activity),
     () => handleWaitingMessage(socket, candidate, deps.waiting),
@@ -421,7 +678,5 @@ async function resolveNamedBrowser(
 }
 
 function equalToken(expected: string, actual: string): boolean {
-  const left = Buffer.from(expected),
-    right = Buffer.from(actual);
-  return left.length === right.length && timingSafeEqual(left, right);
+  return tokensEqual(expected, actual);
 }

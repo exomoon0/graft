@@ -10,6 +10,7 @@ import {
 } from "@graft/location";
 import { createProductionRuntime } from "./production-runtime.js";
 import { startCoreTransport } from "./core-transport.js";
+import { parseRemoteFlags, resolveRemoteListenConfig } from "./remote-bind.js";
 import { clearOwner, serveOwner, type OwnerOptions } from "./core-owner.js";
 import { startSessionKeepalive, type SessionKeepalive } from "./session-keepalive.js";
 import { sharedGuardedFetch, stopSharedDispatcherGuard } from "./dispatcher-guard.js";
@@ -42,6 +43,9 @@ export async function acquireCoreLock(
 
 export async function startStandaloneCore(): Promise<void> {
   const directory = resolve(process.env.GRAFT_CORE_DATA_DIR ?? graftDataDirectory());
+  const remote = await resolveRemoteListenConfig(parseRemoteFlags(process.argv.slice(2)), {
+    dataDir: directory,
+  });
   let stopNow: (() => void) | undefined;
   const unlock = await acquireCoreLock(directory, { onYield: () => stopNow?.() });
   let runtime: ReturnType<typeof createProductionRuntime> | undefined;
@@ -51,13 +55,14 @@ export async function startStandaloneCore(): Promise<void> {
     runtime = createProductionRuntime(directory);
     await runtime.ready;
     const activity = runtime.activity;
-    core = await startCoreTransport(directory, runtime, activity);
+    core = await startCoreTransport(directory, runtime, activity, remote ? { remote } : {});
     const origin = process.env.GRAFT_BROWSER_ORIGIN;
     if (origin)
       throw new Error(
         "Browser bootstrap requires the installed native supervisor; omit GRAFT_BROWSER_ORIGIN.",
       );
     process.stdout.write("Core ready. Native clients can discover it in the data directory.\n");
+    reportRemoteReady(core, remote);
     keepalive = await startSessionKeepalive(directory, { fetch: sharedGuardedFetch() });
     await new Promise<void>((resolveStop) => {
       stopNow = resolveStop;
@@ -74,4 +79,19 @@ export async function startStandaloneCore(): Promise<void> {
       await unlock();
     }
   }
+}
+
+/** Prints where the opt-in remote listener is and what the operator still needs to copy. */
+function reportRemoteReady(
+  core: Awaited<ReturnType<typeof startCoreTransport>>,
+  remote: Awaited<ReturnType<typeof resolveRemoteListenConfig>>,
+): void {
+  if (!core.remote) return;
+  process.stdout.write(`Remote core listening on ${core.remote.endpoint}\n`);
+  if (remote?.tokenFile && remote.tokenSource === "generated")
+    process.stdout.write(`Remote token saved to ${remote.tokenFile} (mode 0600).\n`);
+  if (remote?.readToken)
+    process.stdout.write(
+      "Remote read-only token active: health, browser list and tool list only.\n",
+    );
 }

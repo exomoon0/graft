@@ -5,6 +5,7 @@ import { has, parseArgs } from "browserkit/dist/args.js";
 import { out, printError } from "browserkit/dist/output.js";
 import { commandHelp, type Command } from "browserkit/dist/usage.js";
 import { DaemonHost, installCliHostOnly, installGraftCliHost } from "./host.js";
+import { applyCliTarget } from "./remote-cli.js";
 import { exitCodeFor } from "./exit-codes.js";
 
 type Loader = (host: DaemonHost) => Promise<Command | undefined>;
@@ -42,8 +43,7 @@ export async function runSiteFast(argv: string[]): Promise<number> {
       out(commandHelp(command, "graft"));
       return 0;
     }
-    const browser = args.flags.browser;
-    if (typeof browser === "string") host.pinBrowser(browser);
+    await applyCliTarget(host, args);
     return await command.run({ ...args, positional: rest });
   } catch (error) {
     return await reportError(error);
