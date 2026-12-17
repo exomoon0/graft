@@ -4,6 +4,7 @@ import {
   authenticate,
   corsHeaders,
   hostAllowed,
+  hostnameOf,
   originAllowed,
   resolveHttpMcpConfig,
   type HttpAuthMode,
@@ -46,6 +47,8 @@ export interface HttpMcpServer {
   authMode: HttpAuthMode;
   config: HttpMcpConfig;
   broadcast: Send;
+  /** Admits a tunnel/funnel hostname once its public URL is known. */
+  allowHost(host: string): void;
   close(): Promise<void>;
 }
 
@@ -183,6 +186,10 @@ class McpHttpEndpoint {
       authMode: this.config.authMode,
       config: this.config,
       broadcast: (message) => this.router.broadcast(message),
+      allowHost: (host) => {
+        const name = hostnameOf(host);
+        if (name) this.config.allowedHosts.add(name);
+      },
       close: () => this.close(),
     };
   }

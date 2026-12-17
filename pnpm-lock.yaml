@@ -120,6 +120,9 @@ importers:
       "@graft/store":
         specifier: workspace:*
         version: link:../../packages/store
+      "@graft/utilities":
+        specifier: workspace:*
+        version: link:../../packages/utilities
       "@modelcontextprotocol/client":
         specifier: 2.2.0
         version: 2.2.0

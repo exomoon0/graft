@@ -39,6 +39,7 @@ coverage/
 !/docs/evals.md
 !/docs/tools-for-agents.md
 !/docs/web-mcp.md
+!/docs/remote-mcp.md
 !/docs/dev-utilities.md
 !/docs/remote-host.md
 # The Graft skill ships with the CLI: agents install it with `graft install`.
