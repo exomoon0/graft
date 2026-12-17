@@ -23,6 +23,8 @@ export interface AttentionBrowser {
 
 export interface AttentionRuntimeDeps {
   directory: string;
+  /** Owning host name for live tab references; generic (for example GRAFT_HOST_NAME). */
+  host?: string;
   browser: AttentionBrowser;
   routines: () => readonly Pick<RoutineRecord, "routineId" | "title" | "chatId" | "webhook">[];
   waitingChats?: () => ReadonlyMap<string, { message: string }>;
@@ -154,6 +156,7 @@ export function installAttention(deps: AttentionRuntimeDeps): AttentionRuntime {
   const queue = new AttentionQueue({
     waits,
     directory: deps.directory,
+    ...(deps.host ? { host: deps.host } : {}),
     routineFor: (chatId) => {
       const routine = deps.routines().find((item) => item.chatId === chatId);
       return routine ? { routineId: routine.routineId, title: routine.title } : undefined;

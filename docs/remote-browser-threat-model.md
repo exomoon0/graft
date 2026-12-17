@@ -82,9 +82,13 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
     profile, restart on failure, and keep a single-writer host lock.
 12. **Task journal intent/result/outcome-unknown.** A remote write records an intent before the
     request, a definitive result on reply/refusal, and `outcome-unknown` when the transport drops
-    or times out after the request may have arrived. A retried request id must not repeat a write:
+    or times out after the request may have arrived. Entries carry the checked browser-action
+    receipt shape (`effect`, `outcome`, `verification`, `documentEpoch`, `next`; no page-text
+    delta), the last verified step and any uncertain outcome (`inspect_postcondition` or
+    `ask_human`). After `outcome-unknown`, a new request id is refused until the postcondition is
+    inspected or the same request id is replayed; a retried request id must not repeat a write:
     the remote keeps a durable per-request receipt ledger (`state=complete` replay; pending or
-    corrupt receipt returns `OUTCOME_UNKNOWN` without opening tabs).
+    corrupt receipt returns `OUTCOME_UNKNOWN` without opening tabs, preserving progress).
 13. **Remote doctor and authorized profile routing.** `graft remote doctor <name>` checks
     identity/token source, route security and reachability, authorized/pinned/connected browser
     profile, extension/engine health, local storage/config hygiene, and warm round-trip latency
@@ -96,6 +100,12 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
     Preview exchange is one-shot and bridges `v1`/`rv1` viewer sessions for the exact bound
     profile+tab; viewer bearer tokens and config can be profile-scoped; wrong-profile/offline/
     denied/changed-state opens and handbacks fail closed.
+15. **Host-bound live continuation refs.** Requests, approval rows, hand-backs and journal entries
+    reference live tabs/tab groups on the owning host by generic host name (`GRAFT_HOST_NAME` or
+    machine hostname), profile, tab id and group id — never by reconstructing a tab elsewhere.
+    Another host refuses (`HOST_MISMATCH`), an unauthorized profile is denied, and an offline
+    browser or missing tab fails closed (`BROWSER_OFFLINE`). `graft tab send` stays sanitized
+    context-only when reopening elsewhere and keeps the source tab until the remote receipt.
 
 ## 3. Audit of merged A/B/C/D/E code
 
@@ -113,7 +123,8 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
 | Redacted notifications | Verified | `handoff-notify.ts` allowlist, opaque payload, outbox dedupe/retry/quiet hours; provider secret redaction in errors. |
 | Tab-send URL sanitization, no cookies/storage | Verified; **duplicate-write gap fixed** | `packages/protocol/src/core-client.ts` strict schemas + `secret-scrub.ts`, CLI `tab-send.ts`, daemon `remote-tab-send.ts`. Added idempotent durable receipts and client task journal (below). |
 | ARM64-aware host packaging | Verified statically | `scripts/remote-host/detect-arch.sh`, `Dockerfile`, `install-systemd.sh`, `docs/remote-host.md`, `scripts/remote-host.test.mjs`. Target-architecture build is still an operator/CI check; no Docker build was run in this Oracle task. |
-| Task journal intent/result/outcome-unknown | **Gap found and fixed** | Merged code only had a result-only CLI cell journal. Added `apps/cli/src/remote-task-journal.ts` (intent/result/outcome-unknown for `tab send`, scrubbed/secret-free), wired in `tab-cmd.ts`, plus durable receipt ledger in `remote-tab-send.ts` (complete replay, pending/corrupt `OUTCOME_UNKNOWN`, concurrent duplicate sharing one execution). |
+| Task journal intent/result/outcome-unknown | **Gap found and fixed** | Merged code only had a result-only CLI cell journal. Added `apps/cli/src/remote-task-journal.ts` (intent/result/outcome-unknown for `tab send`, scrubbed/secret-free), wired in `tab-cmd.ts`, plus durable receipt ledger in `remote-tab-send.ts` (complete replay, pending/corrupt `OUTCOME_UNKNOWN`, concurrent duplicate sharing one execution). Extended with the PR #232 checked-action receipt schema, last verified/uncertain step, pending progress and a zero-blind-replay guard (`--request-id` / `--outcome-checked`). |
+| Host-bound live continuation refs | **Gap found and fixed** | `HumanRequest` carries optional `host` and live tab `group`; approvals rows/hand-backs return `liveTab`/`liveGroup`; remote-view preview records and leases carry `host` and fail closed on `HOST_MISMATCH`, denied profile or offline/missing tab. Two-host fixture tests cover both directions. |
 | Remote doctor | **Gap found and fixed** | Merged CLI had only `remote add/list/remove/test`. Added `graft remote doctor <name> [--profile <name|clientId>] [--json]` (`apps/cli/src/remote-doctor.ts`, `remote-cmd.ts`) covering identity, route, browser/profile, extension/engine, local storage/config, and warm latency p50/p95. |
 
 ### Remaining gaps (not silently fixed in this wave)
@@ -141,7 +152,9 @@ pnpm build
 node --test apps/cli/test/remotes.test.mjs \
   apps/cli/test/tab-send-cli.test.mjs \
   apps/cli/test/tab-send.test.mjs \
+  apps/cli/test/remote-task-journal.test.mjs \
   apps/daemon/test/remote-tab-send.test.mjs \
+  apps/daemon/test/remote-continuation.test.mjs \
   apps/daemon/test/remote-view-preview.test.mjs \
   apps/daemon/test/remote-view-server.test.mjs \
   apps/daemon/test/remote-view.test.mjs \

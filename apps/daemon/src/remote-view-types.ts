@@ -27,6 +27,8 @@ export interface RemoteViewViewerSocket {
 
 export interface RemoteViewHubDeps {
   cdp: HandoffCdpChannel;
+  /** Owning host name; a request bound to another host fails closed. */
+  hostName?: string;
   resolveTarget(tabId: number, browser?: string): Promise<ResolvedHandoffTab>;
   listTabs(browser?: string): RemoteViewTab[];
   gate: HandoffPauseGate;

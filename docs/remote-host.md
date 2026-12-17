@@ -78,6 +78,7 @@ Copy `scripts/remote-host/remote-host.env.example` as a starting point. The impo
 | --- | --- |
 | `GRAFT_DATA_DIR` | Daemon data directory (default `$XDG_DATA_HOME/graft/data`). |
 | `GRAFT_PROFILE` | Profile name; its Chrome user-data-dir is persistent and dedicated. |
+| `GRAFT_HOST_NAME` | Optional generic owning-host name for live tab references (defaults to the machine hostname). A request bound to another host name fails closed. |
 | `GRAFT_REMOTE_SESSION_SECRET` | Secret for short-lived viewer session tokens (>= 16 chars). If unset, Graft creates `<dataDir>/remote-session.key` (0600). |
 | `GRAFT_REMOTE_VIEW_SERVER` | `1` starts the loopback preview/POST-exchange server. |
 | `GRAFT_REMOTE_VIEW_BASE_URL` | Public base URL used for one-tap links, e.g. `https://graft.example.test`. |
@@ -222,6 +223,8 @@ graft tab send --to laptop
 graft tab send --to laptop --tab 42
 graft tab send --to laptop --group "Research"
 graft tab send --to laptop --group 3 --json
+graft tab send --to laptop --request-id <uuid> --json
+graft tab send --to laptop --outcome-checked
 ```
 
 Before anything leaves the machine, URLs are reduced to http(s), stripped of user name/password,
@@ -232,7 +235,11 @@ or forbidden keys (forms, storage, permissions, scripts, code, cookies, tokens, 
 keychain, credentials) are dropped and credential-looking text is redacted. The remote daemon
 re-validates the strict schema, refuses secret/forbidden fields and unsanitized URLs, opens the
 tabs in its Chrome, and saves the ability/note bundle under `remote-inbox/`. The local source tab
-stays open; success is reported only after the remote receipt arrives.
+stays open; success is reported only after the remote receipt arrives. A sanitized send carries
+only context: it never copies cookies, forms, storage, permissions or auto-run scripts. An
+uncertain remote outcome is recorded as `outcome-unknown`; inspect the remote browser or ask the
+human before retrying. Reuse `--request-id` for an idempotent receipt replay, or pass
+`--outcome-checked` after confirming the postcondition.
 
 ## 6. One cross-device request lifecycle
 
@@ -251,6 +258,12 @@ denied profile fails closed and keeps the agent paused. Screen streaming is only
 renders the tab, not a separate workflow. `graft approvals handback <id>` returns the request's
 live tab link without resolving it.
 
+Requests and hand-backs carry live tab/group references on the owning host: `host`, profile,
+`tabId`, `groupId`/`groupTitle` and the expected page state. Another host refuses to drive them
+(`HOST_MISMATCH`), an unauthorized profile is denied, and an offline browser or missing tab
+fails closed (`BROWSER_OFFLINE`); the tab is never reconstructed on the other machine. The owning
+host name comes from `GRAFT_HOST_NAME` or the machine hostname (no fixed host list).
+
 ## 7. Health and troubleshooting
 
 - `graft doctor --json` reports whether the daemon, extension and browser pieces are healthy;
@@ -262,10 +275,16 @@ live tab link without resolving it.
   and exits non-zero if any check fails, including an unauthorized profile or an offline pinned
   profile (it refuses to fall back to another profile).
 - `tab send` writes an owner-only task journal (`remote-task-journal.jsonl`) with `intent`,
-  `result` and `outcome-unknown` phases (no tokens, URLs or titles). The remote daemon keeps a
-  durable per-request receipt under `remote-inbox/<request-id>.receipt.json`; replaying the same
-  request id returns the stored receipt instead of opening duplicate tabs, and an unresolved
-  pending receipt returns `OUTCOME_UNKNOWN` rather than retrying blindly.
+  `result` and `outcome-unknown` phases (no tokens, URLs or titles). Entries reuse the checked
+  browser-action receipt schema (`effect`, `outcome`, `verification`, `documentEpoch`, `next`;
+  page-text deltas are dropped) plus the last verified step and any uncertain outcome
+  (`inspect_postcondition` or `ask_human`). After `outcome-unknown`, a new request id is refused
+  until the postcondition is inspected (`--outcome-checked`) or the same request id is replayed
+  idempotently (`--request-id <uuid>`). The remote daemon keeps a durable per-request receipt
+  under `remote-inbox/<request-id>.receipt.json` with the same action receipt, last verified
+  step and uncertain outcome; replaying the same request id returns the stored receipt instead of
+  opening duplicate tabs, and a pending/corrupt receipt returns `OUTCOME_UNKNOWN` rather than
+  retrying blindly. See `docs/remote-continuation.md`.
 - See `docs/remote-browser-threat-model.md` for the frozen security contract and the independent
   fault suite (`pnpm build && node scripts/fault-suite/remote-fault-suite.mjs`).
 - Logs from the host script and daemon supervisor go to stderr (systemd journal or

@@ -47,20 +47,44 @@ export function requestExpiry(entry: { expiresAt?: string }): string | undefined
   return entry.expiresAt;
 }
 
+function expectedFields(entry: AttentionEntry, url: string): Record<string, unknown> {
+  const origin = originOf(entry.url);
+  const account = entry.expected?.account;
+  const expected = {
+    ...(url ? { url } : {}),
+    ...(origin ? { origin } : {}),
+    ...(account ? { account: scrubSecretText(account).slice(0, 200) } : {}),
+  };
+  return Object.keys(expected).length ? { expected } : {};
+}
+
+function groupField(entry: AttentionEntry): { group?: { id: number; title?: string } } {
+  if (entry.groupId === undefined) return {};
+  return {
+    group: {
+      id: entry.groupId,
+      ...(entry.groupTitle ? { title: scrubSecretText(entry.groupTitle).slice(0, 120) } : {}),
+    },
+  };
+}
+
+function hostField(entry: AttentionEntry): { host?: string } {
+  return entry.host ? { host: scrubSecretText(entry.host).slice(0, 120) } : {};
+}
+
+function profileField(entry: AttentionEntry): { id: string; name?: string } {
+  return {
+    id: entry.clientInstanceId,
+    ...(entry.profile ? { name: entry.profile.slice(0, 80) } : {}),
+  };
+}
+
 export function humanRequestFromEntry(
   entry: AttentionEntry,
   state: HumanRequestState = "waiting",
   at: string = entry.since,
 ): HumanRequest {
   const url = safeUrl(entry.url);
-  const origin = originOf(entry.url);
-  const expected = {
-    ...(url ? { url } : {}),
-    ...(origin ? { origin } : {}),
-    ...(entry.expected?.account
-      ? { account: scrubSecretText(entry.expected.account).slice(0, 200) }
-      : {}),
-  };
   return HumanRequestSchema.parse({
     version: 1,
     id: entry.id,
@@ -71,11 +95,10 @@ export function humanRequestFromEntry(
     url,
     since: entry.since || at,
     tabId: entry.tabId,
-    profile: {
-      id: entry.clientInstanceId,
-      ...(entry.profile ? { name: entry.profile.slice(0, 80) } : {}),
-    },
-    ...(Object.keys(expected).length ? { expected } : {}),
+    profile: profileField(entry),
+    ...hostField(entry),
+    ...groupField(entry),
+    ...expectedFields(entry, url),
     ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
     previewPath: `/remote-view/requests/${entry.id}`,
   });
@@ -92,6 +115,9 @@ export function humanRequestFromRecord(record: {
   tabId: number;
   profile: string;
   profileName?: string;
+  host?: string;
+  groupId?: number;
+  groupTitle?: string;
   expectedUrl?: string;
   expectedOrigin?: string;
   status: "pending" | "opened" | "dismissed";
@@ -115,6 +141,15 @@ export function humanRequestFromRecord(record: {
       since: record.since,
       tabId: record.tabId,
       profile: { id: record.profile, ...(record.profileName ? { name: record.profileName } : {}) },
+      ...(record.host ? { host: record.host } : {}),
+      ...(record.groupId !== undefined
+        ? {
+            group: {
+              id: record.groupId,
+              ...(record.groupTitle ? { title: record.groupTitle } : {}),
+            },
+          }
+        : {}),
       ...(Object.keys(expected).length ? { expected } : {}),
       expiresAt: record.expiresAt,
       previewPath: `/remote-view/requests/${record.requestId}`,

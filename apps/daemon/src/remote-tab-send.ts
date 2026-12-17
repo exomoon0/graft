@@ -1,9 +1,13 @@
 // `graft tab send --to <remote>` lands here on the remote daemon: the request is validated against
 // a strict schema, secret-named fields and credential-looking values are refused, http(s) tabs are
 // opened in the remote Chrome, and the public ability/note bundle is saved to remote-inbox/.
+// Each request id keeps one durable receipt carrying the checked-action receipt, the last verified
+// step and any uncertain outcome, so a disconnect never replays a write blindly.
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CheckedActionReceiptSchema,
+  ContinuationStepSchema,
   CoreTabReceiveRequestSchema,
   CoreTabReceiveResultSchema,
   assertNoSealedSecrets,
@@ -12,8 +16,12 @@ import {
   isSensitiveUrlParam,
   scrubSecretText,
   scrubSecrets,
+  type CheckedActionReceipt,
+  type ContinuationStep,
+  type ContinuationUncertain,
   type CoreTabReceiveRequest,
   type CoreTabReceiveResult,
+  type RemoteActionRequest,
 } from "@graft/protocol";
 import { WebSocket } from "ws";
 import type { BrowserControlService } from "./browser-control-service.js";
@@ -22,6 +30,7 @@ import type { McpBridge } from "./mcp-code-bridge.js";
 
 const MAX_CODE_CHARS = 14_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RETRY_NOTE = "Inspect the result before retrying. The input may have been delivered.";
 
 interface ReceiveContext {
   browser: BrowserControlService;
@@ -32,6 +41,13 @@ interface ReceiveContext {
 interface OpenOutcome {
   opened: number;
   errors: string[];
+}
+
+interface ReceiptProgress {
+  opened: number;
+  total: number;
+  lastVerifiedStep?: ContinuationStep;
+  actionReceipt?: CheckedActionReceipt;
 }
 
 export function handleCoreTabReceive(
@@ -88,7 +104,14 @@ async function receiveOnce(
 ): Promise<CoreTabReceiveResult> {
   const prior = await readReceipt(context.directory, request.requestId);
   if (prior?.state === "complete") return prior.result;
-  if (prior) return outcomeUnknown(request.requestId);
+  if (prior?.state === "pending")
+    return outcomeUnknown(
+      request,
+      prior.progress,
+      "a previous attempt with this request id may have run",
+    );
+  if (prior)
+    return outcomeUnknown(request, undefined, "the previous receipt is unreadable", "ask_human");
   return receiveTabs(context, request);
 }
 
@@ -113,10 +136,27 @@ function refuseSecrets(request: CoreTabReceiveRequest): string | undefined {
         return `refused: sites[${index}].notes carries a secret-named key`;
     }
   }
+  const continuationProblem = continuationUrlProblem(request);
+  if (continuationProblem) return `refused: continuation ${continuationProblem}`;
   try {
     assertNoSealedSecrets(request, "tab handoff");
   } catch {
     return "refused: payload carries a credential-looking value";
+  }
+  return undefined;
+}
+
+function continuationUrlProblem(request: CoreTabReceiveRequest): string | undefined {
+  const continuation = request.continuation;
+  if (!continuation) return undefined;
+  const tabs = [
+    ...continuation.tabs,
+    ...(continuation.groups ?? []).flatMap((group) => group.tabs),
+  ];
+  for (const tab of tabs) {
+    if (!tab.expected?.url) continue;
+    const problem = tabUrlProblem(tab.expected.url);
+    if (problem) return `live tab expected URL ${problem}`;
   }
   return undefined;
 }
@@ -183,12 +223,36 @@ function sendResult(socket: WebSocket, result: CoreTabReceiveResult): void {
  * daemon crashed mid-open) returns OUTCOME_UNKNOWN instead of blindly opening duplicate tabs.
  */
 type ReceiptState =
-  { state: "complete"; result: CoreTabReceiveResult } | { state: "pending" } | { state: "unknown" };
+  | { state: "complete"; result: CoreTabReceiveResult }
+  | { state: "pending"; progress?: ReceiptProgress }
+  | { state: "unknown" };
 
 const inFlightReceive = new Map<string, Promise<CoreTabReceiveResult>>();
 
 function receiptPath(directory: string, requestId: string): string {
   return join(directory, "remote-inbox", `${requestId}.receipt.json`);
+}
+
+function validProgress(value: unknown): ReceiptProgress | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (
+    typeof raw.opened !== "number" ||
+    !Number.isSafeInteger(raw.opened) ||
+    raw.opened < 0 ||
+    typeof raw.total !== "number" ||
+    !Number.isSafeInteger(raw.total) ||
+    raw.total < 0
+  )
+    return undefined;
+  const step = ContinuationStepSchema.safeParse(raw.lastVerifiedStep);
+  const receipt = CheckedActionReceiptSchema.safeParse(raw.actionReceipt);
+  return {
+    opened: raw.opened,
+    total: raw.total,
+    ...(step.success ? { lastVerifiedStep: step.data } : {}),
+    ...(receipt.success ? { actionReceipt: receipt.data } : {}),
+  };
 }
 
 async function readReceipt(
@@ -203,8 +267,11 @@ async function readReceipt(
     return { state: "unknown" };
   }
   try {
-    const parsed = JSON.parse(text) as { state?: unknown; result?: unknown };
-    if (parsed.state === "pending") return { state: "pending" };
+    const parsed = JSON.parse(text) as { state?: unknown; result?: unknown; progress?: unknown };
+    if (parsed.state === "pending") {
+      const progress = validProgress(parsed.progress);
+      return { state: "pending", ...(progress ? { progress } : {}) };
+    }
     if (parsed.state === "complete") {
       const result = CoreTabReceiveResultSchema.safeParse(parsed.result);
       if (result.success && result.data.requestId === requestId)
@@ -219,7 +286,9 @@ async function readReceipt(
 async function writeReceipt(
   directory: string,
   requestId: string,
-  payload: { state: "pending" } | { state: "complete"; result: CoreTabReceiveResult },
+  payload:
+    | { state: "pending"; progress?: ReceiptProgress }
+    | { state: "complete"; result: CoreTabReceiveResult },
 ): Promise<void> {
   const inbox = join(directory, "remote-inbox");
   await mkdir(inbox, { recursive: true, mode: 0o700 });
@@ -229,17 +298,228 @@ async function writeReceipt(
   await rename(temporary, target);
 }
 
-function outcomeUnknown(requestId: string): CoreTabReceiveResult {
-  return failure(
-    requestId,
-    "OUTCOME_UNKNOWN: a previous attempt with this request id may already have opened tabs; " +
-      "inspect the remote browser before retrying with a new request.",
-  );
+function unknownPrior(
+  request: CoreTabReceiveRequest,
+  progress: ReceiptProgress | undefined,
+): ContinuationStep | undefined {
+  return progress?.lastVerifiedStep ?? request.continuation?.lastVerifiedStep;
+}
+
+function unknownStepId(
+  action: RemoteActionRequest | undefined,
+  prior: ContinuationStep | undefined,
+): string {
+  return action?.stepId ?? prior?.id ?? "remote-write";
+}
+
+function unknownPostcondition(
+  action: RemoteActionRequest | undefined,
+  prior: ContinuationStep | undefined,
+): RemoteActionRequest["postcondition"] {
+  return action?.postcondition ?? prior?.postcondition;
+}
+
+function unknownReceipt(
+  progress: ReceiptProgress | undefined,
+  prior: ContinuationStep | undefined,
+): CheckedActionReceipt | undefined {
+  return progress?.actionReceipt ?? prior?.receipt;
+}
+
+function unknownParts(
+  request: CoreTabReceiveRequest,
+  progress: ReceiptProgress | undefined,
+): {
+  prior: ContinuationStep | undefined;
+  stepId: string;
+  postcondition: RemoteActionRequest["postcondition"];
+  receipt: CheckedActionReceipt | undefined;
+} {
+  const prior = unknownPrior(request, progress);
+  return {
+    prior,
+    stepId: unknownStepId(request.action, prior),
+    postcondition: unknownPostcondition(request.action, prior),
+    receipt: unknownReceipt(progress, prior),
+  };
+}
+
+function buildUncertain(input: {
+  stepId: string;
+  reason: string;
+  next?: ContinuationUncertain["next"];
+  postcondition?: RemoteActionRequest["postcondition"];
+  receipt?: CheckedActionReceipt;
+}): ContinuationUncertain {
+  const postcondition = input.postcondition;
+  return {
+    outcome: "outcome-unknown",
+    stepId: input.stepId,
+    reason: input.reason.slice(0, 300),
+    next: input.next ?? (postcondition ? "inspect_postcondition" : "ask_human"),
+    at: new Date().toISOString(),
+    ...(input.receipt ? { receipt: input.receipt } : {}),
+    ...(postcondition ? { postcondition } : {}),
+  };
+}
+
+function outcomeUnknown(
+  request: CoreTabReceiveRequest,
+  progress: ReceiptProgress | undefined,
+  reason: string,
+  next?: ContinuationUncertain["next"],
+): CoreTabReceiveResult {
+  const parts = unknownParts(request, progress);
+  const uncertain = buildUncertain({
+    stepId: parts.stepId,
+    reason,
+    ...(next ? { next } : {}),
+    ...(parts.postcondition ? { postcondition: parts.postcondition } : {}),
+    ...(parts.receipt ? { receipt: parts.receipt } : {}),
+  });
+  return {
+    ...failure(
+      request.requestId,
+      "OUTCOME_UNKNOWN: a previous attempt with this request id may already have run; " +
+        "inspect the postcondition or ask the human before retrying with a new request.",
+    ),
+    opened: progress?.opened ?? 0,
+    tabs: progress?.total ?? request.tabs.length,
+    ...(parts.receipt ? { actionReceipt: parts.receipt } : {}),
+    ...(parts.prior ? { lastVerifiedStep: parts.prior } : {}),
+    uncertain,
+  };
 }
 
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return scrubSecretText(message).slice(0, 2000);
+}
+
+function actionMeta(request: CoreTabReceiveRequest): {
+  action: RemoteActionRequest;
+  stepId: string;
+  kind: "open" | "write" | "submit";
+  idempotent: boolean;
+} {
+  const action =
+    request.action ??
+    ({
+      stepId: "open-tabs",
+      kind: "open",
+      idempotent: true,
+    } satisfies RemoteActionRequest);
+  return {
+    action,
+    stepId: action.stepId,
+    kind: action.kind,
+    idempotent: action.idempotent,
+  };
+}
+
+function makeActionReceipt(
+  meta: { action: RemoteActionRequest; stepId: string; kind: string; idempotent: boolean },
+  opened: number,
+  total: number,
+  failed: boolean,
+): CheckedActionReceipt {
+  const postcondition = meta.action.postcondition;
+  const verification = postcondition
+    ? failed
+      ? "unknown"
+      : "not_observed"
+    : failed
+      ? "unknown"
+      : "not_requested";
+  return {
+    effect: failed || opened !== total ? "unverifiable" : "confirmed",
+    outcome: opened > 0 ? "changed" : "unknown",
+    verification,
+    ...(failed || postcondition ? { next: RETRY_NOTE } : {}),
+  };
+}
+
+function makeStep(
+  meta: {
+    action: RemoteActionRequest;
+    stepId: string;
+    kind: "open" | "write" | "submit";
+    idempotent: boolean;
+  },
+  status: ContinuationStep["status"],
+  receipt: CheckedActionReceipt,
+): ContinuationStep {
+  return {
+    id: meta.stepId,
+    action: meta.kind === "open" ? "write" : meta.kind,
+    idempotent: meta.idempotent,
+    status,
+    receipt,
+    ...(meta.action.postcondition ? { postcondition: meta.action.postcondition } : {}),
+    at: new Date().toISOString(),
+  };
+}
+
+async function writeProgress(
+  context: ReceiveContext,
+  requestId: string,
+  meta: ReturnType<typeof actionMeta>,
+  opened: number,
+  total: number,
+): Promise<void> {
+  const receipt = makeActionReceipt(meta, opened, total, opened !== total);
+  const step = makeStep(meta, opened === total ? "verified" : "unverified", receipt);
+  await writeReceipt(context.directory, requestId, {
+    state: "pending",
+    progress: { opened, total, lastVerifiedStep: step, actionReceipt: receipt },
+  });
+}
+
+function failedUncertain(
+  meta: ReturnType<typeof actionMeta>,
+  receipt: CheckedActionReceipt,
+  errors: readonly string[],
+): ContinuationUncertain {
+  const postcondition = meta.action.postcondition;
+  const reason = errors.join("; ") || "the remote browser did not confirm every tab";
+  return buildUncertain({
+    stepId: meta.stepId,
+    reason,
+    receipt,
+    ...(postcondition
+      ? { postcondition, next: "inspect_postcondition" as const }
+      : { next: "ask_human" as const }),
+  });
+}
+
+function buildReceiveResult(input: {
+  request: CoreTabReceiveRequest;
+  meta: ReturnType<typeof actionMeta>;
+  outcome: OpenOutcome;
+  priorStep: ContinuationStep | undefined;
+  abilities: number;
+  notes: number;
+}): CoreTabReceiveResult {
+  const { request, meta, outcome, priorStep } = input;
+  const failed = outcome.errors.length > 0 || outcome.opened !== request.tabs.length;
+  const actionReceipt = makeActionReceipt(meta, outcome.opened, request.tabs.length, failed);
+  const currentStep = makeStep(meta, failed ? "unverified" : "verified", actionReceipt);
+  const uncertain = failed ? failedUncertain(meta, actionReceipt, outcome.errors) : undefined;
+  const lastVerifiedStep = failed ? (priorStep ?? currentStep) : currentStep;
+  const error = outcome.errors.length ? outcome.errors.join("; ").slice(0, 2000) : undefined;
+  return {
+    kind: "core.tab.receive.result",
+    requestId: request.requestId,
+    ok: !failed,
+    opened: outcome.opened,
+    tabs: request.tabs.length,
+    abilities: input.abilities,
+    notes: input.notes,
+    actionReceipt,
+    lastVerifiedStep,
+    ...(uncertain ? { uncertain } : {}),
+    ...(error ? { error } : {}),
+  };
 }
 
 async function receiveTabs(
@@ -248,24 +528,32 @@ async function receiveTabs(
 ): Promise<CoreTabReceiveResult> {
   const clean = scrubSecrets(request);
   await saveInbox(context.directory, clean);
-  await writeReceipt(context.directory, clean.requestId, { state: "pending" });
+  const meta = actionMeta(clean);
+  const priorStep = clean.continuation?.lastVerifiedStep;
+  const initialProgress: ReceiptProgress = {
+    opened: 0,
+    total: clean.tabs.length,
+    ...(priorStep ? { lastVerifiedStep: priorStep } : {}),
+  };
+  await writeReceipt(context.directory, clean.requestId, {
+    state: "pending",
+    progress: initialProgress,
+  });
   const outcome = await openTabs(
     context,
     clean.tabs.map((tab) => tab.url),
+    (opened) => writeProgress(context, clean.requestId, meta, opened, clean.tabs.length),
   );
   const abilities = clean.sites.reduce((total, site) => total + site.abilities.length, 0);
   const notes = clean.sites.reduce((total, site) => total + site.notes.length, 0);
-  const failed = outcome.errors.length > 0;
-  const result: CoreTabReceiveResult = {
-    kind: "core.tab.receive.result",
-    requestId: clean.requestId,
-    ok: !failed && outcome.opened === clean.tabs.length,
-    opened: outcome.opened,
-    tabs: clean.tabs.length,
+  const result = buildReceiveResult({
+    request: clean,
+    meta,
+    outcome,
+    priorStep,
     abilities,
     notes,
-    ...(failed ? { error: outcome.errors.join("; ").slice(0, 2000) } : {}),
-  };
+  });
   await writeReceipt(context.directory, clean.requestId, { state: "complete", result });
   return result;
 }
@@ -281,14 +569,20 @@ async function saveInbox(directory: string, request: CoreTabReceiveRequest): Pro
     from: request.from ?? null,
     tabs: request.tabs,
     sites: request.sites,
+    ...(request.action ? { action: request.action } : {}),
+    ...(request.continuation ? { continuation: request.continuation } : {}),
   };
   await writeFile(temporary, JSON.stringify(bundle, null, 2) + "\n", { mode: 0o600 });
   await rename(temporary, target);
 }
 
-function openTabs(context: ReceiveContext, urls: readonly string[]): Promise<OpenOutcome> {
+function openTabs(
+  context: ReceiveContext,
+  urls: readonly string[],
+  onProgress?: (opened: number) => Promise<void>,
+): Promise<OpenOutcome> {
   if (!urls.length) return Promise.resolve({ opened: 0, errors: [] });
-  return openChunks(context, chunkUrls(urls));
+  return openChunks(context, chunkUrls(urls), onProgress);
 }
 
 interface ChunkOutcome {
@@ -325,6 +619,7 @@ async function runChunk(context: ReceiveContext, chunk: readonly string[]): Prom
 async function openChunks(
   context: ReceiveContext,
   chunks: readonly string[][],
+  onProgress?: (opened: number) => Promise<void>,
 ): Promise<OpenOutcome> {
   let opened = 0;
   const errors: string[] = [];
@@ -332,6 +627,7 @@ async function openChunks(
     const outcome = await runChunk(context, chunk);
     opened += outcome.opened;
     errors.push(...outcome.errors);
+    await onProgress?.(opened).catch(() => undefined);
     if (outcome.fatal) break;
   }
   return { opened, errors: errors.slice(0, 10) };

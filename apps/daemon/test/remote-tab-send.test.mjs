@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
+import { CoreTabReceiveResultSchema } from "@graft/protocol";
 import { handleCoreTabReceive } from "../dist/remote-tab-send.js";
 
 function socket() {
@@ -331,5 +332,195 @@ test("a corrupt receipt also fails closed as OUTCOME_UNKNOWN", async (t) => {
   const { result } = await send(browser, dir, body);
   assert.equal(result.ok, false);
   assert.match(result.error, /OUTCOME_UNKNOWN/);
+  assert.equal(cells.length, 0);
+});
+
+const postcondition = { kind: "text", selector: "#status", contains: "Saved" };
+const priorStep = {
+  id: "fill-form",
+  action: "write",
+  idempotent: false,
+  status: "verified",
+  receipt: { effect: "confirmed", outcome: "changed", verification: "satisfied" },
+  postcondition: { kind: "visible", selector: "#form" },
+};
+
+test("checked action receipts and the last verified step are stored in the result and receipt ledger", async (t) => {
+  const dir = await tempDir(t);
+  const { browser } = fakeBrowser();
+  const body = request({
+    action: {
+      stepId: "open-tabs",
+      kind: "open",
+      idempotent: true,
+      postcondition: { kind: "text", selector: "#status", contains: "Done" },
+    },
+    continuation: {
+      version: 1,
+      sourceHost: "mac",
+      profile: { id: "profile-a", name: "work" },
+      tabs: [{ host: "mac", profile: { id: "profile-a" }, tabId: 11 }],
+      lastVerifiedStep: priorStep,
+    },
+  });
+  const { result } = await send(browser, dir, body);
+  CoreTabReceiveResultSchema.parse(result);
+  assert.equal(result.ok, true);
+  assert.equal(result.actionReceipt.effect, "confirmed");
+  assert.equal(result.actionReceipt.outcome, "changed");
+  assert.equal(result.actionReceipt.verification, "not_observed");
+  assert.match(result.actionReceipt.next, /before retrying/);
+  assert.equal(result.lastVerifiedStep.id, "open-tabs");
+  assert.equal(result.uncertain, undefined);
+  const receipt = JSON.parse(
+    await readFile(join(dir, "remote-inbox", `${body.requestId}.receipt.json`), "utf8"),
+  );
+  assert.equal(receipt.state, "complete");
+  assert.equal(receipt.result.actionReceipt.effect, "confirmed");
+  assert.equal(receipt.result.lastVerifiedStep.id, "open-tabs");
+  const bundle = JSON.parse(
+    await readFile(join(dir, "remote-inbox", `${body.requestId}.json`), "utf8"),
+  );
+  assert.equal(bundle.action.stepId, "open-tabs");
+  assert.equal(bundle.continuation.sourceHost, "mac");
+});
+
+test("a pending receipt after a submit preserves last verified step/postcondition and never opens again", async (t) => {
+  const dir = await tempDir(t);
+  const inbox = join(dir, "remote-inbox");
+  await mkdir(inbox, { recursive: true });
+  const body = request({
+    action: {
+      stepId: "submit-order",
+      kind: "submit",
+      idempotent: false,
+      postcondition,
+    },
+    continuation: {
+      version: 1,
+      sourceHost: "mac",
+      profile: { id: "profile-a" },
+      tabs: [{ host: "mac", profile: { id: "profile-a" }, tabId: 11 }],
+      lastVerifiedStep: { ...priorStep, postcondition },
+    },
+  });
+  await writeFile(
+    join(inbox, `${body.requestId}.receipt.json`),
+    JSON.stringify({
+      state: "pending",
+      progress: {
+        opened: 0,
+        total: 1,
+        lastVerifiedStep: { ...priorStep, id: "submit-order", action: "submit", postcondition },
+        actionReceipt: {
+          effect: "unverifiable",
+          outcome: "unknown",
+          verification: "unknown",
+          next: "Inspect the result before retrying. The input may have been delivered.",
+        },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const { browser, cells } = fakeBrowser();
+  const first = await send(browser, dir, body);
+  assert.equal(first.result.ok, false);
+  assert.match(first.result.error, /OUTCOME_UNKNOWN/);
+  assert.equal(first.result.opened, 0);
+  assert.equal(first.result.uncertain.outcome, "outcome-unknown");
+  assert.equal(first.result.uncertain.stepId, "submit-order");
+  assert.equal(first.result.uncertain.next, "inspect_postcondition");
+  assert.deepEqual(first.result.uncertain.postcondition, postcondition);
+  assert.equal(first.result.lastVerifiedStep.id, "submit-order");
+  assert.equal(first.result.actionReceipt.verification, "unknown");
+  const second = await send(browser, dir, body);
+  assert.equal(second.result.ok, false);
+  assert.match(second.result.error, /OUTCOME_UNKNOWN/);
+  assert.equal(cells.length, 0, "a pending submit is never replayed blindly");
+});
+
+test("a corrupt receipt fails closed and asks the human without executing the write", async (t) => {
+  const dir = await tempDir(t);
+  const inbox = join(dir, "remote-inbox");
+  await mkdir(inbox, { recursive: true });
+  const body = request({
+    action: { stepId: "submit-order", kind: "submit", idempotent: false },
+  });
+  await writeFile(join(inbox, `${body.requestId}.receipt.json`), "{not-json", { mode: 0o600 });
+  const { browser, cells } = fakeBrowser();
+  const { result } = await send(browser, dir, body);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /OUTCOME_UNKNOWN/);
+  assert.equal(result.uncertain.stepId, "submit-order");
+  assert.equal(result.uncertain.next, "ask_human");
+  assert.equal(cells.length, 0);
+});
+
+test("an ambiguous submit failure returns a checked receipt and replay never resubmits", async (t) => {
+  const dir = await tempDir(t);
+  const body = request({
+    action: {
+      stepId: "submit-order",
+      kind: "submit",
+      idempotent: false,
+      postcondition,
+    },
+    continuation: {
+      version: 1,
+      sourceHost: "mac",
+      profile: { id: "profile-a" },
+      tabs: [{ host: "mac", profile: { id: "profile-a" }, tabId: 11 }],
+      lastVerifiedStep: { ...priorStep, postcondition },
+    },
+  });
+  const failing = fakeBrowser(() => ({ opened: [], errors: ["submit timed out after send"] }));
+  const first = await send(failing.browser, dir, body);
+  assert.equal(first.result.ok, false);
+  assert.equal(first.result.actionReceipt.effect, "unverifiable");
+  assert.equal(first.result.actionReceipt.verification, "unknown");
+  assert.match(first.result.actionReceipt.next, /before retrying/);
+  assert.equal(first.result.uncertain.outcome, "outcome-unknown");
+  assert.equal(first.result.uncertain.stepId, "submit-order");
+  assert.equal(first.result.uncertain.next, "inspect_postcondition");
+  assert.equal(first.result.lastVerifiedStep.id, "fill-form", "prior verified step is preserved");
+  assert.equal(failing.cells.length, 1);
+  const replay = await send(failing.browser, dir, body);
+  assert.equal(replay.result.ok, false);
+  assert.equal(replay.result.uncertain.stepId, "submit-order");
+  assert.equal(failing.cells.length, 1, "the same request id replays the receipt, not the submit");
+});
+
+test("continuation live refs refuse unsanitized expected URLs and forbidden fields", async (t) => {
+  const dir = await tempDir(t);
+  const { browser, cells } = fakeBrowser();
+  const badUrl = request({
+    continuation: {
+      version: 1,
+      sourceHost: "mac",
+      profile: { id: "profile-a" },
+      tabs: [
+        {
+          host: "mac",
+          profile: { id: "profile-a" },
+          tabId: 11,
+          expected: { url: "https://example.com/page?token=secret" },
+        },
+      ],
+    },
+  });
+  const first = await send(browser, dir, badUrl);
+  assert.equal(first.result.ok, false);
+  assert.match(first.result.error, /refused: continuation live tab expected URL/);
+  const badKey = request({
+    continuation: {
+      version: 1,
+      sourceHost: "mac",
+      profile: { id: "profile-a" },
+      tabs: [{ host: "mac", profile: { id: "profile-a" }, tabId: 11, cookies: [] }],
+    },
+  });
+  const second = await send(browser, dir, badKey);
+  assert.equal(second.result.ok, false);
+  assert.match(second.result.error, /INVALID_INPUT/);
   assert.equal(cells.length, 0);
 });

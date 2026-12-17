@@ -320,3 +320,124 @@ test("tab send journals intent and result without secrets, and outcome-unknown w
   );
   assert.match(dropEntries[1].error, /No definitive remote receipt/);
 });
+
+test("a remote outcome-unknown after submit is journaled with last step/postcondition and blocks blind replay", async (t) => {
+  const postcondition = { kind: "text", selector: "#status", contains: "Saved" };
+  const receipt = {
+    effect: "unverifiable",
+    outcome: "unknown",
+    verification: "unknown",
+    next: "Inspect the result before retrying. The input may have been delivered.",
+  };
+  const uncertainResult = () => ({
+    kind: "core.tab.receive.result",
+    ok: false,
+    opened: 0,
+    tabs: 1,
+    abilities: 0,
+    notes: 0,
+    error:
+      "OUTCOME_UNKNOWN: a previous attempt with this request id may already have run; " +
+      "inspect the postcondition or ask the human before retrying with a new request.",
+    actionReceipt: receipt,
+    lastVerifiedStep: {
+      id: "submit-order",
+      action: "submit",
+      idempotent: false,
+      status: "unverified",
+      receipt,
+      postcondition,
+    },
+    uncertain: {
+      outcome: "outcome-unknown",
+      stepId: "submit-order",
+      reason: "disconnect immediately after submit",
+      receipt,
+      postcondition,
+      next: "inspect_postcondition",
+    },
+  });
+  const fx = await setup(t, { remoteResult: uncertainResult });
+  const first = await graft(fx.env, ["tab", "send", "--to", "laptop"]);
+  assert.notEqual(first.code, 0);
+  assert.match(first.stderr, /OUTCOME_UNKNOWN/);
+  assertNoSecret(first.stdout + first.stderr, "uncertain output");
+  const journalText = await readFile(join(fx.data, "remote-task-journal.jsonl"), "utf8");
+  assertNoSecret(journalText, "uncertain journal");
+  const entries = journalText
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    entries.map((entry) => entry.phase),
+    ["intent", "outcome-unknown"],
+  );
+  const last = entries[1];
+  assert.equal(last.actionReceipt.effect, "unverifiable");
+  assert.equal(last.lastVerifiedStep.id, "submit-order");
+  assert.equal(last.lastVerifiedStep.idempotent, false);
+  assert.deepEqual(last.lastVerifiedStep.postcondition, postcondition);
+  assert.equal(last.uncertain.outcome, "outcome-unknown");
+  assert.equal(last.uncertain.next, "inspect_postcondition");
+  assert.deepEqual(last.uncertain.postcondition, postcondition);
+  const requestId = entries[0].requestId;
+  assert.equal(entries[1].requestId, requestId);
+
+  const requestsBefore = () =>
+    fx.remote.messages.filter((message) => message.kind === "core.tab.receive").length;
+  assert.equal(requestsBefore(), 1);
+  const blind = await graft(fx.env, ["tab", "send", "--to", "laptop"]);
+  assert.notEqual(blind.code, 0);
+  assert.match(blind.stderr, /OUTCOME_UNKNOWN: the previous write to laptop/);
+  assert.match(blind.stderr, /inspect the postcondition first/);
+  assert.equal(requestsBefore(), 1, "a blind retry never reaches the remote");
+
+  const sameId = await graft(fx.env, ["tab", "send", "--to", "laptop", "--request-id", requestId]);
+  assert.notEqual(sameId.code, 0);
+  assert.equal(requestsBefore(), 2, "the same request id is an idempotent receipt replay");
+  const afterReplay = (await readFile(join(fx.data, "remote-task-journal.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(afterReplay.at(-1).taskId, entries[0].taskId, "replay stays in one task");
+
+  const checked = await graft(fx.env, ["tab", "send", "--to", "laptop", "--outcome-checked"]);
+  assert.notEqual(checked.code, 0);
+  assert.equal(requestsBefore(), 3, "an explicitly inspected outcome may retry");
+
+  const badId = await graft(fx.env, [
+    "tab",
+    "send",
+    "--to",
+    "laptop",
+    "--request-id",
+    "not-a-uuid",
+  ]);
+  assert.notEqual(badId.code, 0);
+  assert.match(badId.stderr, /--request-id needs a UUID/);
+});
+
+test("an explicit --request-id is sent to the remote and journaled as the idempotency key", async (t) => {
+  const { remote, env, data } = await setup(t);
+  const requestId = "44444444-4444-4444-8444-444444444444";
+  const sent = await graft(env, [
+    "tab",
+    "send",
+    "--to",
+    "laptop",
+    "--request-id",
+    requestId,
+    "--json",
+  ]);
+  assert.equal(sent.code, 0, sent.stderr);
+  assert.equal(JSON.parse(sent.stdout).requestId, requestId);
+  const message = remote.messages.find((entry) => entry.kind === "core.tab.receive");
+  assert.equal(message.requestId, requestId);
+  const entries = (await readFile(join(data, "remote-task-journal.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(entries[0].requestId, requestId);
+  assert.equal(entries[1].requestId, requestId);
+  assert.equal(entries[1].phase, "result");
+});

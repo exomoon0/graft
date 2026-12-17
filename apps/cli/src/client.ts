@@ -96,6 +96,20 @@ export function connectionCloseMessage(code: number, reason: string): string {
 /** The remote daemon answered and explicitly refused a tab handoff (nothing was opened). */
 export class RemoteRefusalError extends Error {}
 
+/** The remote outcome is uncertain (disconnect, pending receipt or ambiguous write): never replay blindly. */
+export class RemoteOutcomeUnknownError extends RemoteRefusalError {
+  constructor(
+    message: string,
+    readonly details: {
+      actionReceipt?: unknown;
+      lastVerifiedStep?: unknown;
+      uncertain?: unknown;
+    } = {},
+  ) {
+    super(message);
+  }
+}
+
 export class GraftClient {
   private readonly waiting = new Map<string, (message: Json) => void>();
   private pinger: Heartbeat | undefined;
@@ -458,7 +472,18 @@ export class GraftClient {
   /** Sends tabs and public site capabilities to another Graft daemon (`graft tab send`). */
   async tabReceive(body: Json, timeoutMs = 120_000): Promise<Json> {
     const reply = await this.ask("core.tab.receive", body, "core.tab.receive.result", timeoutMs);
-    if (typeof reply.error === "string" && reply.error) throw new RemoteRefusalError(reply.error);
+    const details = {
+      ...(reply.actionReceipt !== undefined ? { actionReceipt: reply.actionReceipt } : {}),
+      ...(reply.lastVerifiedStep !== undefined ? { lastVerifiedStep: reply.lastVerifiedStep } : {}),
+      ...(reply.uncertain !== undefined ? { uncertain: reply.uncertain } : {}),
+    };
+    const message = typeof reply.error === "string" ? reply.error : "";
+    if (reply.uncertain !== undefined || /OUTCOME_UNKNOWN/.test(message))
+      throw new RemoteOutcomeUnknownError(
+        message || "OUTCOME_UNKNOWN: the remote write may have happened; inspect before retrying.",
+        details,
+      );
+    if (message) throw new RemoteRefusalError(message);
     if (reply.ok !== true)
       throw new RemoteRefusalError("The remote Graft did not confirm the tab handoff.");
     return reply;

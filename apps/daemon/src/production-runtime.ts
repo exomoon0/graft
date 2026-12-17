@@ -5,6 +5,7 @@ import type { TriggerEvent, TriggerRecord } from "@graft/location";
 import { migrateAllAbilities } from "@browserkit/site-mapper";
 import { openChatStore } from "@graft/store";
 import { installAttention, type AttentionRuntime } from "./attention-runtime.js";
+import { hostIdentity } from "./host-identity.js";
 import { createHandoffNotifier } from "./handoff-notify.js";
 import { type ActivityCounts } from "./daemon-activity.js";
 import { recordRoutineEvent } from "./routine-events.js";
@@ -108,6 +109,7 @@ function installWaiting(
   const notifier = createHandoffNotifier({ directory: dataRoot });
   const attention = installAttention({
     directory: dataRoot,
+    host: hostIdentity(),
     browser: browserControl,
     routines: () => store.listRoutines(),
     waitingChats: () => browserControl.waitingChats(),

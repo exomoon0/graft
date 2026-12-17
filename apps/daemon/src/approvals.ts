@@ -1,7 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { scrubSecrets, type CheckoutOrder, type HumanRequest } from "@graft/protocol";
+import {
+  liveGroupRefFromRequest,
+  liveTabRefFromRequest,
+  scrubSecrets,
+  type CheckoutOrder,
+  type HumanRequest,
+  type LiveTabGroupRef,
+  type LiveTabRef,
+} from "@graft/protocol";
 import type { AttentionEntry } from "./attention-queue.js";
 import { humanRequestFromEntry } from "./human-request.js";
 import type { AttentionRuntime } from "./attention-runtime.js";
@@ -43,6 +51,10 @@ export interface ApprovalRow {
   requestId: string;
   /** The typed cross-device request emitted by approvals and NDJSON. */
   request: HumanRequest;
+  /** Live tab reference on the owning host (host + profile + tab id/group), when known. */
+  liveTab?: LiveTabRef;
+  /** Live tab group reference on the owning host, when the tab belongs to a group. */
+  liveGroup?: LiveTabGroupRef;
 }
 
 /** A live tab viewer relay, when one is available; absent means the focus-local-tab fallback. */
@@ -56,6 +68,8 @@ export interface ApprovalsDeps {
   /** Brings a waiting entry's tab forward; only ever called from the Hand Back action. */
   focus?: (entry: AttentionEntry) => boolean;
   viewer?: ApprovalsViewer;
+  /** This daemon's owning host name; a request bound to another host fails closed. */
+  hostName?: string;
   now?: () => number;
   port?: number;
 }
@@ -92,11 +106,15 @@ export function approvalRow(
 ): ApprovalRow {
   const viewerUrl = viewer?.viewerUrlFor(entry);
   const request = entry.request ?? humanRequestFromEntry(entry);
+  const liveTab = liveTabRefFromRequest(request);
+  const liveGroup = liveGroupRefFromRequest(request, liveTab ? [liveTab] : []);
   return {
     id: entry.id,
     requestId: entry.id,
     profile: entry.clientInstanceId,
     request,
+    ...(liveTab ? { liveTab } : {}),
+    ...(liveGroup ? { liveGroup } : {}),
     site: siteOf(entry.url),
     url: scrubSecrets(entry.url),
     message: scrubSecrets(entry.message),
@@ -193,13 +211,72 @@ function serveEvents(ctx: Ctx, request: IncomingMessage, response: ServerRespons
   request.on("close", () => ctx.clients.delete(response));
 }
 
-function handBack(ctx: Ctx, id: string): { focused: boolean; viewerUrl?: string } {
+function assertHandbackHost(entry: AttentionEntry, hostName: string | undefined): void {
+  if (!entry.host || !hostName || entry.host === hostName) return;
+  throw new HttpError(
+    409,
+    `HOST_MISMATCH: request belongs to host ${entry.host}, not ${hostName}; ` +
+      "continue it on its owning host.",
+  );
+}
+
+function handbackRefs(request: HumanRequest): {
+  liveTab?: LiveTabRef;
+  liveGroup?: LiveTabGroupRef;
+} {
+  const liveTab = liveTabRefFromRequest(request);
+  const liveGroup = liveGroupRefFromRequest(request, liveTab ? [liveTab] : []);
+  return {
+    ...(liveTab ? { liveTab } : {}),
+    ...(liveGroup ? { liveGroup } : {}),
+  };
+}
+
+function handBack(
+  ctx: Ctx,
+  id: string,
+): { focused: boolean; viewerUrl?: string; liveTab?: LiveTabRef; liveGroup?: LiveTabGroupRef } {
   ctx.deps.waiting.sync();
   const entry = ctx.deps.waiting.queue.get(id);
   if (!entry) throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
+  assertHandbackHost(entry, ctx.deps.hostName);
+  const request = entry.request ?? humanRequestFromEntry(entry);
+  const refs = handbackRefs(request);
   const viewerUrl = ctx.deps.viewer?.viewerUrlFor(entry);
-  if (viewerUrl) return { focused: false, viewerUrl };
-  return { focused: ctx.deps.focus?.(entry) ?? false };
+  if (viewerUrl) return { focused: false, viewerUrl, ...refs };
+  const focused = ctx.deps.focus?.(entry) ?? false;
+  if (!focused)
+    throw new HttpError(
+      503,
+      "BROWSER_OFFLINE: the request's browser profile is offline or its tab is gone; " +
+        "reconnect it on the owning host before continuing.",
+    );
+  return { focused, ...refs };
+}
+
+function serveHandback(ctx: Ctx, id: string, response: ServerResponse): void {
+  const { focused, viewerUrl, liveTab, liveGroup } = handBack(ctx, id);
+  sendJson(response, 200, {
+    ok: true,
+    action: "handback",
+    focused,
+    ...(viewerUrl ? { viewerUrl } : {}),
+    ...(liveTab ? { liveTab } : {}),
+    ...(liveGroup ? { liveGroup } : {}),
+  });
+}
+
+function serveResolve(
+  ctx: Ctx,
+  id: string,
+  action: "approve" | "cancel",
+  response: ServerResponse,
+): void {
+  const answer = action === "approve" ? "done" : "cancelled";
+  if (!ctx.deps.waiting.resolve(id, answer))
+    throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
+  broadcast(ctx);
+  sendJson(response, 200, { ok: true, action, resolved: true, answer });
 }
 
 async function serveAction(
@@ -213,20 +290,8 @@ async function serveAction(
   const action = body.action;
   if (!id || (action !== "approve" && action !== "cancel" && action !== "handback"))
     throw new HttpError(400, "Expected JSON {id, action: approve|cancel|handback}");
-  if (action === "handback") {
-    const { focused, viewerUrl } = handBack(ctx, id);
-    return sendJson(response, 200, {
-      ok: true,
-      action,
-      focused,
-      ...(viewerUrl ? { viewerUrl } : {}),
-    });
-  }
-  const answer = action === "approve" ? "done" : "cancelled";
-  if (!ctx.deps.waiting.resolve(id, answer))
-    throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
-  broadcast(ctx);
-  return sendJson(response, 200, { ok: true, action, resolved: true, answer });
+  if (action === "handback") return serveHandback(ctx, id, response);
+  return serveResolve(ctx, id, action, response);
 }
 
 function is(request: IncomingMessage, method: string, path: string, url: URL): boolean {
