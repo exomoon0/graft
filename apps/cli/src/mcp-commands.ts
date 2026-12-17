@@ -90,13 +90,18 @@ async function mcpCommand(args: Args): Promise<number> {
   guardSurfaceSite(surface, args);
   if (args.positional[0] === "webmcp")
     throw new Error("WebMCP was removed: graft mcp serves stdio, or Streamable HTTP with --http.");
-  if (has(args, "http")) return httpCommand(args, surface);
-  await runMcpServer(flag(args, "site") ?? args.positional[0], { surface });
+  const remote = flag(args, "remote") ?? (has(args, "http") ? undefined : flag(args, "host"));
+  if (has(args, "remote") && !remote) throw new Error("--remote needs a remote name or ws:// URL.");
+  if (has(args, "http")) return httpCommand(args, surface, remote);
+  await runMcpServer(flag(args, "site") ?? args.positional[0], {
+    surface,
+    ...(remote ? { host: remote } : {}),
+  });
   return 0;
 }
 
 /** `graft mcp --http`: the same server state as stdio, over one Streamable HTTP endpoint. */
-async function httpCommand(args: Args, surface: McpSurface): Promise<number> {
+async function httpCommand(args: Args, surface: McpSurface, remote?: string): Promise<number> {
   if (flag(args, "site") ?? args.positional[0])
     throw new Error("--http serves Graft itself; a site argument is only for the stdio server");
   const portFlag = flag(args, "port");
@@ -104,7 +109,10 @@ async function httpCommand(args: Args, surface: McpSurface): Promise<number> {
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65_535))
     throw new Error(`Invalid --port: ${portFlag}`);
   let broadcast: (message: Record<string, unknown>) => void = () => undefined;
-  const session = await startMcpServer({ surface }, (message) => broadcast(message));
+  const session = await startMcpServer(
+    { surface, ...(remote ? { host: remote } : {}) },
+    (message) => broadcast(message),
+  );
   try {
     const server = await serveMcpHttp({
       ...(port === undefined ? {} : { port }),
@@ -310,7 +318,8 @@ export function mcpCommands(map: Command | undefined): Command[] {
       summary:
         "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
       help: `Usage: graft mcp [site] [--tools code|five|all|memory|mapped]
-       graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>]
+       graft mcp [--host <remote>] [--remote <name|url>]
+       graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--remote <name|url>]
        graft mcp token create|list|revoke --name <client>
 
 Without a site: Graft for another agent, over stdio, or over Streamable HTTP with --http (one
@@ -330,7 +339,8 @@ tool at all. With a site: that
 site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
 GRAFT_MCP_HTTP_TOKEN environment secret or a per-client token from graft mcp token create. With
 no token configured it serves loopback requests only and refuses any non-loopback bind. Tokens
-are also for graft rest and compiled clients.
+are also for graft rest and compiled clients. --host (stdio) or --remote names a remote Graft
+daemon added with graft remote add, or a ws:// URL; its token comes from the remote config or env.
 
 ${MCP_SERVERS_HELP}`,
       run: mcpCommand,

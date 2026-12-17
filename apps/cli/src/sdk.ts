@@ -4,13 +4,19 @@
 // daemon, and mapped site calls reuse the compiled Site -> API runtime directly in-process.
 import { GraftClient as DaemonClient } from "./client.js";
 import { cellErrorMessage } from "./cell-run.js";
+import { resolveHostTarget } from "./remotes.js";
 
 export interface ConnectOptions {
   /** Default connected Chrome profile to use for eval and mapped calls (name from graft browsers). */
   browser?: string | undefined;
+  /**
+   * Remote daemon target: a name from `graft remote add` or a `ws://` / `wss://` URL.
+   * Default: the local daemon named in core-connection.json.
+   */
+  host?: string | undefined;
   /** Daemon Core WebSocket URL (`ws://` or `wss://`). Default: core-connection.json. */
   daemonUrl?: string | undefined;
-  /** Daemon token. Default: the token in core-connection.json. */
+  /** Daemon token. For `host`, overrides the remote's configured token/env resolution. */
   token?: string | undefined;
 }
 
@@ -89,6 +95,19 @@ export class GraftClient {
 
   /** Opens one connection to the running Graft daemon. */
   static async connect(options: ConnectOptions = {}): Promise<GraftClient> {
+    if (options.host !== undefined && options.daemonUrl !== undefined)
+      throw new Error("Pass either host or daemonUrl to connect(), not both.");
+    if (options.host !== undefined) {
+      const target = await resolveHostTarget(options.host, {
+        ...(options.token !== undefined ? { token: options.token } : {}),
+      });
+      const daemon = await DaemonClient.connect({
+        endpoint: target.endpoint,
+        token: target.token,
+        invite: target.invite,
+      });
+      return new GraftClient(daemon, options.browser);
+    }
     const daemon = await DaemonClient.connect({
       ...(options.daemonUrl !== undefined ? { endpoint: options.daemonUrl } : {}),
       ...(options.token !== undefined ? { token: options.token } : {}),

@@ -5,6 +5,7 @@ import type { Bridge, ModelLike } from "@browserkit/tools/site-to-api";
 import { configureCliHost } from "browserkit/dist/host.js";
 import { GraftClient } from "./client.js";
 import { cellErrorMessage, journalPath, offline, runCellOn, type BrowserCell } from "./cell-run.js";
+import type { ResolvedRemoteTarget } from "./remotes.js";
 
 // What browserkit's commands need from Graft: the browser is the user's Chrome, reached through
 // the daemon's executor (the same runtime browser_code uses). There is no Graft model any more:
@@ -21,6 +22,8 @@ export class DaemonHost {
   private browserUsed = false;
   /** `--browser <name>` on any command: every cell it runs goes to that Chrome profile. */
   private pinnedBrowser: string | undefined;
+  /** `--host <name|url>` or `--browser <profile>@<remote>`: which daemon this command talks to. */
+  private target: ResolvedRemoteTarget | undefined;
 
   /** Sends cells without their own `browser` to the named profile (a name from graft browsers). */
   pinBrowser(name: string | undefined): void {
@@ -31,9 +34,16 @@ export class DaemonHost {
     return this.pinnedBrowser;
   }
 
+  setTarget(target: ResolvedRemoteTarget | undefined): void {
+    this.target = target;
+  }
+
   connect(): Promise<GraftClient> {
     if (this.client) return Promise.resolve(this.client);
-    this.connecting ??= GraftClient.connect().then(
+    const target = this.target;
+    this.connecting ??= GraftClient.connect(
+      target ? { endpoint: target.endpoint, token: target.token, invite: target.invite } : {},
+    ).then(
       (client) => {
         this.client = client;
         return client;

@@ -1,4 +1,6 @@
 import { parseArgs } from "browserkit/dist/args.js";
+import { resolveArgsTarget } from "./remote-cli.js";
+import type { ResolvedRemoteTarget } from "./remotes.js";
 import { out, printError } from "browserkit/dist/output.js";
 import { errorKind } from "@browserkit/tools/site-to-api";
 import { cellErrorMessage, runCellOn, type BrowserCell, type CellOptions } from "./cell-run.js";
@@ -11,8 +13,13 @@ import { repl } from "./repl.js";
 class LeanRunner {
   private client: Promise<GraftClient> | undefined;
 
+  constructor(private readonly target?: ResolvedRemoteTarget) {}
+
   async runCell(code: string, options: CellOptions = {}): Promise<BrowserCell> {
-    this.client ??= GraftClient.connect();
+    const target = this.target;
+    this.client ??= GraftClient.connect(
+      target ? { endpoint: target.endpoint, token: target.token, invite: target.invite } : {},
+    );
     const result = await runCellOn(await this.client, code, options);
     if (result.error)
       throw Object.assign(new Error(cellErrorMessage(result)), { output: result.output });
@@ -43,9 +50,11 @@ export function replArgs(argv: string[]): ReturnType<typeof parseArgs> {
 }
 
 export async function runRepl(argv: string[]): Promise<number> {
-  const runner = new LeanRunner();
+  let runner: LeanRunner | undefined;
   try {
     const args = replArgs(argv);
+    const resolved = await resolveArgsTarget(args);
+    runner = new LeanRunner(resolved.target);
     return await repl(runner, { ...args, positional: args.positional.slice(1) });
   } catch (error) {
     if (process.argv.includes("--json")) {
@@ -63,6 +72,6 @@ export async function runRepl(argv: string[]): Promise<number> {
     }
     return 1;
   } finally {
-    await runner.close();
+    await runner?.close();
   }
 }

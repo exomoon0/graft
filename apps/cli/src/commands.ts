@@ -38,6 +38,7 @@ import { sandboxCommand } from "./sandbox-cmd.js";
 import { patchesCommand } from "./patches-cmd.js";
 import { sitesCliCommand } from "./sites-cmd.js";
 import { permissionsCommand } from "./permissions-cmd.js";
+import { remoteCommands } from "./remote-cmd.js";
 import { cacheCommand } from "./cache-cmd.js";
 import { queueCommand } from "./queue-cmd.js";
 import { pollCommand } from "./poll-cmd.js";
@@ -308,6 +309,7 @@ restart.`,
     patchesCommand(),
     sandboxCommand(),
     permissionsCommand(),
+    ...remoteCommands(),
     cacheCommand(),
     queueCommand(),
     pollCommand(),
@@ -355,6 +357,7 @@ export const CORE: ReadonlySet<string> = new Set([
   "sandbox",
   "browsers",
   "settings",
+  "remote",
   "cache",
   "queue",
   "poll",

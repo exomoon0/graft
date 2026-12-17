@@ -15,9 +15,29 @@ export const CoreHelloSchema = z
     protocolVersion: ProtocolVersionSchema,
     clientId: z.string().uuid(),
     surface: z.enum(["orb", "desktop", "development", "cli"]),
-    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    /** Local Core tokens are 43-char base64url; remote tokens may be operator-supplied. */
+    token: z
+      .string()
+      .min(1)
+      .max(512)
+      .regex(/^[\x21-\x7e]+$/),
     /** The caller's own process id, so its work stops even if the socket lingers after a crash. */
     clientPid: z.number().int().positive().optional(),
+  })
+  .strict();
+/**
+ * Sent by a remote Core listener right after an authenticated upgrade: a one-time session token
+ * the client presents in `core.hello`. The bearer token that opened the socket is never reused
+ * as the hello token.
+ */
+export const CoreInviteSchema = z
+  .object({
+    kind: z.literal("core.invite"),
+    token: z
+      .string()
+      .min(1)
+      .max(512)
+      .regex(/^[\x21-\x7e]+$/),
   })
   .strict();
 export const CoreAttentionRequestSchema = z.discriminatedUnion("kind", [
