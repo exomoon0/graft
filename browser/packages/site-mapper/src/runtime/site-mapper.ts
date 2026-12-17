@@ -1,12 +1,10 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { initialSession, paceOnChallenge, sessionRefresher } from "./client-helpers.js";
 import { directWall, pageAfterWall } from "./page-retry.js";
 import { originMatches } from "../filter.js";
 import { breakingChanges, responseChanges } from "../diff.js";
 import { hiddenInputs, inlineScriptTokens, metaTags } from "../infer/html.js";
 import { getPointer } from "../infer/schema.js";
-import { readOverrides, siteDir, siteHome, siteName } from "../registry.js";
+import { readOverrides, siteHome, siteName } from "../registry.js";
 import { loadCurrentModel } from "../model-refresh.js";
 import {
   readTransportPreferences,
@@ -22,6 +20,7 @@ import { buildRequest, type Params, type RuntimeRequest, type RuntimeResponse } 
 import { fillMissingInputs } from "./resolve-missing.js";
 import { pageSessionFor, type SessionFile } from "./session.js";
 import { stopsRetry } from "./net-guard.js";
+import { assertRouteReady } from "./route-review.js";
 import { DirectTransport, PageTransport, type CallContext, type Transport } from "./transports.js";
 import { chooseTransport, rememberedTransport } from "./transport-choice.js";
 import type { PageDataOptions } from "../page-data.js";
@@ -55,9 +54,6 @@ export {
   errorKind,
   type ErrorKind,
 } from "./errors.js";
-
-// The runtime: `const api = await siteMapper("shop.example")`, then `await api.searchProducts({ q })`
-// or `for await (const item of api.paginate.searchProducts({ q }))`.
 
 export interface SiteMapperOptions {
   /** auto (default): the page whenever a browser is connected, else direct. */
@@ -98,7 +94,6 @@ export class SiteClient {
   private readonly cache = new Map<string, { value: string; at: number }>();
   private refreshedAt = 0;
   private prefs?: Record<string, TransportNote>;
-  private reviewRoutes?: Promise<Set<string>>;
 
   constructor(
     readonly model: SiteModel,
@@ -133,7 +128,6 @@ export class SiteClient {
     return operation;
   }
 
-  /** Where the site calls this operation from: its tab is opened there. */
   home(operation: { origin: string; pageUrls?: string[] }): string {
     const page = operation.pageUrls?.[0];
     if (page) return new URL(page).origin + "/";
@@ -469,7 +463,6 @@ export class SiteClient {
       : undefined;
   }
 
-  /** A direct read walled by a 429 or challenge in auto mode: the page retries it, no backoff. */
   private wallToPage(transport: Transport, readOnly: boolean, response: RuntimeResponse): boolean {
     return readOnly && this.canRetryInPage({ transport }) && directWall(response);
   }
@@ -478,48 +471,17 @@ export class SiteClient {
     return sent.transport === this.direct && (this.options.transport ?? "auto") === "auto";
   }
 
-  private async readReviewRoutes(): Promise<Set<string>> {
-    try {
-      const saved = JSON.parse(await readFile(join(siteDir(this.site), "health.json"), "utf8")) as {
-        modelGeneratedAt?: string;
-        results?: { id?: unknown; status?: unknown; requiresRouteReview?: unknown }[];
-      };
-      if (saved.modelGeneratedAt !== this.model.generatedAt || !Array.isArray(saved.results))
-        return new Set();
-      return new Set(
-        saved.results
-          .filter(
-            (row) =>
-              row &&
-              typeof row.id === "string" &&
-              (row.requiresRouteReview === true ||
-                row.status === "stale" ||
-                row.status === "origin-changed"),
-          )
-          .map((row) => String(row.id)),
-      );
-    } catch {
-      return new Set();
-    }
-  }
-
-  /** Explicit verification can sample a previously stale mapping; still strictly read-only. */
-  async probeRead(id: string, params: Params = {}): Promise<RuntimeResponse> {
+  async request(
+    id: string,
+    params: Params = {},
+    depth = 0,
+    healthProbe = false,
+  ): Promise<RuntimeResponse> {
     const operation = this.operation(id);
     if (operation.role !== "read") throw new WriteThroughApi(id);
-    return this.exchange(operation, params, 0, true);
-  }
-
-  /** The full response (status, headers, body) for an operation. Reads only. */
-  async request(id: string, params: Params = {}, depth = 0): Promise<RuntimeResponse> {
-    const operation = this.operation(id);
-    if (operation.role !== "read") throw new WriteThroughApi(id);
-    this.reviewRoutes ??= this.readReviewRoutes();
-    if ((await this.reviewRoutes).has(id))
-      throw new Error("MAPPED_ROUTE_REVIEW: revalidate " + id + " before replaying it");
+    if (!healthProbe) await assertRouteReady(this.model, id);
     return this.exchange(operation, params, depth, true);
   }
-
   /**
    * Sends a write (an operation that changes state) once, from the site's own tab, with no
    * retries. The runtime never decides on its own that a write may go through the API: callers

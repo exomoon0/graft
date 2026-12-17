@@ -95,9 +95,42 @@ function unavailable(
   return { id, status: "site_unavailable", httpStatus: status, error: verdict.reason };
 }
 
+function summarizeProbe(
+  client: SiteClient,
+  operation: Operation,
+  response: Awaited<ReturnType<SiteClient["request"]>>,
+): HealthResult {
+  const status = response.status;
+  const outage = unavailable(operation.id, status, response);
+  if (outage) return outage;
+  const route =
+    operation.role === "read"
+      ? mappedRouteHealth(
+          operation.samples.at(-1)?.url,
+          "url" in response && typeof response.url === "string" ? response.url : undefined,
+          status,
+        )
+      : undefined;
+  if (route)
+    return {
+      id: operation.id,
+      status: route,
+      httpStatus: status,
+      error:
+        route === "stale"
+          ? "The recorded read returned 410; revalidate the mapping before reusing it"
+          : "The recorded read moved to a different origin; review or remap it explicitly",
+    };
+  if (status === 401 || status === 403)
+    return { id: operation.id, status: "signed-out", httpStatus: status };
+  if (status >= 400 || status === 0)
+    return { id: operation.id, status: "broken", httpStatus: status };
+  return compare(client, operation, status, response.json);
+}
+
 async function probe(client: SiteClient, operation: Operation): Promise<HealthResult> {
   try {
-    const response = await client.probeRead(operation.id, sampleParams(operation));
+    const response = await client.request(operation.id, sampleParams(operation), 0, true);
     const status = response.status;
     const challenge = detectChallenge(
       response,
@@ -117,31 +150,7 @@ async function probe(client: SiteClient, operation: Operation): Promise<HealthRe
         httpStatus: status,
         error: "rate limited; not a site change",
       };
-    const outage = unavailable(operation.id, status, response);
-    if (outage) return outage;
-    const route =
-      operation.role === "read"
-        ? mappedRouteHealth(
-            operation.samples.at(-1)?.url,
-            "url" in response && typeof response.url === "string" ? response.url : undefined,
-            status,
-          )
-        : undefined;
-    if (route)
-      return {
-        id: operation.id,
-        status: route,
-        httpStatus: status,
-        error:
-          route === "stale"
-            ? "The recorded read returned 410; revalidate the mapping before reusing it"
-            : "The recorded read moved to a different origin; review or remap it explicitly",
-      };
-    if (status === 401 || status === 403)
-      return { id: operation.id, status: "signed-out", httpStatus: status };
-    if (status >= 400 || status === 0)
-      return { id: operation.id, status: "broken", httpStatus: status };
-    return compare(client, operation, status, response.json);
+    return summarizeProbe(client, operation, response);
   } catch (error) {
     if (error instanceof WriteThroughApi)
       return { id: operation.id, status: "skipped", error: error.message };
