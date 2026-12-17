@@ -8,6 +8,9 @@
       "path": "./packages/location"
     },
     {
+      "path": "./packages/utilities"
+    },
+    {
       "path": "./packages/protocol"
     },
     {

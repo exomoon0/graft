@@ -18,7 +18,8 @@
     "@graft/protocol": "workspace:*",
     "browserkit": "workspace:*",
     "pdf-lib": "1.17.1",
-    "ws": "8.22.0"
+    "ws": "8.22.0",
+    "@graft/utilities": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.6.3",

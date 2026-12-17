@@ -100,12 +100,20 @@ async function __withMiss(resolved, run) {
   }
 }
 // One short retry when the page replaced the node (or its context) under us: refresh the
-// observation and act again once. Anything else fails now, exactly as before.
+// observation and act again once. A dialog opening or an inert transition is the same kind of
+// change: the tab is alive, so re-resolve against the active document/dialog instead of failing.
 var __STALE_LIKE = /STALE_(NODE|REF)|DETACHED|could not find node|not attached|Execution context was destroyed/i;
+var __TRANSITION_LIKE = /TARGET_BLOCKED[\\s\\S]*(?:dialog|inert)/i;
 function __staleLike(error) { return __STALE_LIKE.test(String(error && error.message || error)); }
 async function __retryStale(target, run) {
   try { return await run(); }
   catch (error) {
+    var message = String(error && error.message || error);
+    if (__TRANSITION_LIKE.test(message)) {
+      await __sleep(50);
+      await browser.page(target).snapshot({}).catch(() => null);
+      return run();
+    }
     if (!__staleLike(error)) throw error;
     await __sleep(50);
     await __targetNodes(target).catch(() => []);

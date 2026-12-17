@@ -40,6 +40,11 @@ import { patchesCommand } from "./patches-cmd.js";
 import { sitesCliCommand } from "./sites-cmd.js";
 import { permissionsCommand } from "./permissions-cmd.js";
 import { remoteCommands } from "./remote-cmd.js";
+import { cacheCommand } from "./cache-cmd.js";
+import { queueCommand } from "./queue-cmd.js";
+import { pollCommand } from "./poll-cmd.js";
+import { bundleDiffCommand } from "./bundle-diff-cmd.js";
+import { xrayCommand } from "./xray-cmd.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -307,6 +312,11 @@ restart.`,
     sandboxCommand(),
     permissionsCommand(),
     ...remoteCommands(),
+    cacheCommand(),
+    queueCommand(),
+    pollCommand(),
+    bundleDiffCommand(),
+    xrayCommand(),
   ];
   // A command Graft defines itself replaces browserkit's; help lists each name once.
   const taken = new Set(own.map((command) => command.name));
@@ -351,6 +361,11 @@ export const CORE: ReadonlySet<string> = new Set([
   "browsers",
   "settings",
   "remote",
+  "cache",
+  "queue",
+  "poll",
+  "bundle-diff",
+  "xray",
 ]);
 
 const SCOPED = new Set(["boosts", "map", "cookies"]);

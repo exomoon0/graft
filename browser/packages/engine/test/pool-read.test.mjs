@@ -120,6 +120,7 @@ function readContext(delayMs = 0) {
       if (delayMs) await new Promise((done) => setTimeout(done, delayMs));
       return BATCH;
     },
+    inspect: async () => ({ url: "https://shop.test/", title: "Shop", text: "A shop page" }),
     summary: async () => "",
   };
   return { context, base, target: { tabId: 1 } };
@@ -148,5 +149,8 @@ test("page.read returns partial content and says so when its time budget runs ou
   });
   assert.equal(result.partial, true);
   assert.match(String(result.markdown), /A shop page/);
-  assert.ok(result.notes.includes("time budget spent"), JSON.stringify(result.notes));
+  assert.ok(
+    result.notes.some((note) => /time budget|visible text/i.test(note)),
+    JSON.stringify(result.notes),
+  );
 });

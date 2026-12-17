@@ -22,6 +22,53 @@ function __compact(fn) {
   return fn.toString().split(nl).map((line) => line.trim()).filter((line) => line && !line.startsWith('//')).join(nl);
 }
 
+// A page call inside page.read() can stall on a heavy SPA: race every step against the remaining
+// read budget so one unanswered probe can never wedge the cell, then fall back to visible text.
+function __readDeadlineError(label) {
+  var error = Error('READ_DEADLINE: ' + label + ' did not answer before the page.read deadline');
+  error.readDeadline = true;
+  return error;
+}
+function __withReadDeadline(promise, ms, label) {
+  if (!(ms > 0)) return Promise.reject(__readDeadlineError(label));
+  var timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise(function (_, reject) { timer = setTimeout(function () { reject(__readDeadlineError(label)); }, ms); }),
+  ]).finally(function () { clearTimeout(timer); });
+}
+async function __readVisibleFallback(base, target, options, max, reason, readKey) {
+  var read = typeof base.inspect === 'function'
+    ? function () {
+        return base.inspect(function () {
+          return { url: location.href, title: document.title, text: (document.body && document.body.innerText) || '' };
+        });
+      }
+    : typeof base.peek === 'function'
+      ? function () {
+          return base.peek('({url: location.href, title: document.title, text: (document.body && document.body.innerText) || ""})');
+        }
+      : null;
+  var info = read ? await __withReadDeadline(read(), 2500, 'visible text').catch(function () { return null; }) : null;
+  if (!info || typeof info !== 'object') info = { text: typeof info === 'string' ? info : '' };
+  var text = String(info.text || '').slice(0, max);
+  var result = {
+    url: String(info.url || ''),
+    title: String(info.title || ''),
+    data: undefined,
+    list: null,
+    markdown: text,
+    text: text,
+    wait: { settled: false, partial: true, note: 'visible text fallback' },
+    expand: { clicked: [], skipped: [] },
+    partial: true,
+    notes: ['read fell back to visible text: ' + __cleanNote(reason || 'the page read did not finish').slice(0, 200)],
+    chars: text.length,
+  };
+  (globalThis.__lastReads || (globalThis.__lastReads = new Map())).set(readKey, result);
+  return result;
+}
+
 async function __readBatchCall(base, options, max, skipWait, waitMs) {
   var fns = '{expand: ' + __compact(__expandRead) + ', wait: ' + __compact(__waitRead) +
     ', markdown: ' + __compact(__readMarkdown) + ', data: ' + __compact(__readPageData) +
@@ -70,19 +117,33 @@ async function __pageRead(base, target, options) {
   var budget = Number(options.timeMs);
   var deadline = Date.now() + Math.max(500, budget > 0 ? budget : 30000);
   var timedOut = () => Date.now() > deadline;
+  var left = (cap) => Math.max(100, Math.min(Math.max(0, deadline - Date.now()), cap));
   var max = Math.max(2000, Math.min(200000, Number(options.max) || 40000));
   var waitMs = Math.min(options.waitMs ?? 5000, Math.max(0, deadline - Date.now()));
-  var batch = await __readBatchCall(base, options, max, false, waitMs);
+  var batch;
+  try {
+    batch = await __withReadDeadline(__readBatchCall(base, options, max, false, waitMs), left(15000), 'initial read');
+  } catch (error) {
+    return __readVisibleFallback(base, target, options, max, String(error && error.message || error), readKey);
+  }
+  if (!batch || typeof batch !== 'object')
+    return __readVisibleFallback(base, target, options, max, 'the page returned no read result', readKey);
   // A bot check, captcha or wall on the page: auto-scroll (the list collector, the window
   // feed and the panel scrollers below) only re-triggers the check and burns the budget, so
   // it stops before the first scroll and the read says why. Heuristic: any challenge the
   // page-side detector names, a login form included, counts as a wall for scrolling.
-  var wall = typeof __challenges === 'function' ? await __challenges(target).catch(() => []) : [];
-  var more = wall && wall.length ? {list: null, feed: null, wall} : await __readMore(base, options, batch.probe, deadline);
+  var wall = [];
+  if (typeof __challenges === 'function')
+    wall = await __withReadDeadline(__challenges(target), left(3000), 'challenge probe').catch(function () { return []; });
+  var more = wall && wall.length
+    ? {list: null, feed: null, wall}
+    : await __withReadDeadline(__readMore(base, options, batch.probe || {}, deadline), left(Math.max(0, deadline - Date.now())), 'more')
+        .catch(function () { return {list: null, feed: null, partial: true, note: 'scroll read stopped at the time budget'}; });
   // The feed grew: its new items are in the page now, so read the Markdown again.
   if (more.feed && more.feed.rounds > 1)
-    batch = {...batch, ...(await __readBatchCall(base, {...options, expand: false}, max, true, 0).then(({expand, wait, ...rest}) => rest))};
-  return __readFinish(base, target, options, {batch, more, max, deadline, timedOut, readKey});
+    batch = {...batch, ...(await __withReadDeadline(__readBatchCall(base, {...options, expand: false}, max, true, 0), left(6000), 'feed reread')
+      .then(({expand, wait, ...rest}) => rest).catch(function () { return {}; }))};
+  return __readFinish(base, target, options, {batch, more, max, deadline, timedOut, left, readKey});
 }
 
 // A short page (an old portal laid out with tables or frames) has little but its menus and side
@@ -99,14 +160,15 @@ async function __keepShortPage(base, options, batch, max, timedOut) {
 }
 
 async function __readFinish(base, target, options, run) {
-  var {batch, more, max, deadline, timedOut, readKey} = run;
-  var markdown = batch.markdown, fallbackNote;
-  var whole = await __keepShortPage(base, options, batch, max, timedOut);
+  var {batch, more, max, deadline, timedOut, left, readKey} = run;
+  var probe = batch.probe || {};
+  var markdown = batch.markdown || {markdown: '', notes: []}, fallbackNote;
+  var whole = await __withReadDeadline(__keepShortPage(base, options, batch, max, timedOut), left(4000), 'short page').catch(function () { return null; });
   if (whole) { markdown = whole; fallbackNote = 'short page: kept its navigation and side text'; }
   var mdBody = String(markdown.markdown || '').replace(/^#\\s+.*$/m, '').replace(/\\s+/g, ' ').trim();
   // Near-empty Markdown on a page with more text: fall back to the accessibility summary.
-  if (mdBody.length < 40 && batch.probe.bodyChars > mdBody.length + 40 && !timedOut()) {
-    var axState = await (base.summary || base.state)().catch(() => '');
+  if (mdBody.length < 40 && probe.bodyChars > mdBody.length + 40 && !timedOut()) {
+    var axState = await __withReadDeadline((base.summary || base.state)(), left(3000), 'accessibility fallback').catch(function () { return ''; });
     var axText = typeof axState === 'string' ? axState.trim() : '';
     if (axText.length > Math.max(40, String(markdown.markdown || '').trim().length)) {
       markdown = {...markdown, markdown: axText.slice(0, max), chars: Math.min(axText.length, max)};
@@ -117,24 +179,26 @@ async function __readFinish(base, target, options, run) {
   if (throttled) throw Error(throttled);
   // The one scroll panel a complete list was collected from is already read.
   var listPanel = more.list && more.list.complete && more.list.scroller === 'inner' ? 1 : 0;
-  var scrollers = options.scrollers === false || timedOut() || more.wall || batch.probe.scrollers <= listPanel
+  var scrollers = options.scrollers === false || timedOut() || more.wall || probe.scrollers <= listPanel
     ? []
-    : await __readScrollers(base, {deadline, maxChars: Math.floor(max / 2)}).catch(() => []);
-  var embedded = await __readEmbeddedText(target, batch.probe, {deadline, maxChars: Math.floor(max / 4), frames: options.frames !== false});
+    : await __withReadDeadline(__readScrollers(base, {deadline, maxChars: Math.floor(max / 2)}), left(Math.max(0, deadline - Date.now())), 'scrollers').catch(function () { return []; });
+  var embedded = await __withReadDeadline(__readEmbeddedText(target, probe, {deadline, maxChars: Math.floor(max / 4), frames: options.frames !== false}), left(Math.max(0, deadline - Date.now())), 'frames').catch(function () { return []; });
   // A panel whose text did not grow while scrolling is already in the Markdown.
   var panels = scrollers.filter((panel) => panel.grew).map(({grew, height, view, ...panel}) => panel);
-  var waited = batch.wait, list = more.list;
+  var waited = batch.wait || {settled: false, partial: true, note: 'time budget spent'}, list = more.list;
+  var expand = batch.expand || {clicked: [], skipped: []};
   var notes = [
-    ...(batch.expand.clicked.length ? ['expanded ' + batch.expand.clicked.length + ' control(s): ' + batch.expand.clicked.join(', ')] : []),
+    ...(expand.clicked.length ? ['expanded ' + expand.clicked.length + ' control(s): ' + expand.clicked.join(', ')] : []),
     ...(fallbackNote ? [fallbackNote] : []),
     ...(markdown.notes || []),
     ...((batch.data && batch.data.notes) || []),
     ...(waited.note ? [waited.note] : []),
     ...(more.listNote ? [more.listNote] : []),
+    ...(more.note ? [more.note] : []),
     ...(more.wall && more.wall.length ? ['auto-scroll skipped: a ' + more.wall.map((c) => c.kind + ' (' + c.provider + ')').join(', ') + ' is on this page; handing off or waiting it out reads more than scrolling into it'] : []),
     ...(more.feed && !more.feed.complete ? ['the feed was still loading more when the time budget ran out'] : []),
   ].map(__cleanNote);
-  var partial = !!(markdown.partial || (batch.data && batch.data.partial) || (list && list.partial) || waited.partial || panels.some((panel) => !panel.complete) || (more.feed && !more.feed.complete));
+  var partial = !!(markdown.partial || (batch.data && batch.data.partial) || (list && list.partial) || waited.partial || more.partial || panels.some((panel) => !panel.complete) || (more.feed && !more.feed.complete));
   var redactUrl = (value) =>
     value && typeof __redactSecretQueryParams === 'function' ? __redactSecretQueryParams(value) : value;
   var metadata = batch.data && batch.data.metadata;
@@ -155,12 +219,12 @@ async function __readFinish(base, target, options, run) {
     ...(panels.length ? {scrollers: panels} : {}),
     ...(embedded.length ? {embedded} : {}),
     wait: waited,
-    expand: batch.expand,
+    expand,
     partial,
     notes,
   };
   await __readCap(result, max);
-  var guard = await __call({guard: {kind: 'read', text: String(result.markdown || '').slice(0, 4000), title: String(result.title || ''), count: result.list && result.list.items ? result.list.items.length : 0, shown: result.list && result.list.count != null ? result.list.count : (result.list && result.list.items ? result.list.items.length : undefined), total: result.list ? result.list.total : undefined}}).catch(function () { return null; });
+  var guard = await __withReadDeadline(__call({guard: {kind: 'read', text: String(result.markdown || '').slice(0, 4000), title: String(result.title || ''), count: result.list && result.list.items ? result.list.items.length : 0, shown: result.list && result.list.count != null ? result.list.count : (result.list && result.list.items ? result.list.items.length : undefined), total: result.list ? result.list.total : undefined}}), left(3000), 'read guard').catch(function () { return null; });
   if (guard && guard.rateLimited) throw Error(String(guard.rateLimited));
   if (guard && guard.contradiction) result.contradiction = guard.contradiction;
   if (guard && guard.location) result.location = guard.location;
@@ -203,7 +267,7 @@ async function __readCap(result, max) {
     return;
   }
   var saved = 'page-read-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-  var file = await artifact(saved, JSON.stringify(result, null, 2)).catch(() => null);
+  var file = await __withReadDeadline(artifact(saved, JSON.stringify(result, null, 2)), 2500, 'artifact save').catch(() => null);
   var where = (file && file.path) || saved;
   result.artifact = where;
   result.notes.push('the full read (' + original.length + ' characters) is saved as ' + where);
