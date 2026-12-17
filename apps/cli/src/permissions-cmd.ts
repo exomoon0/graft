@@ -10,7 +10,6 @@ import {
   resolveGrantUser,
   revokeLocalReadGrant,
   revokeMappedReadGrant,
-  userGrantsPath,
   type AnyUserGrant,
   type ParamBound,
   type ParamBounds,
@@ -303,7 +302,7 @@ Without a grant the read is refused with a PERMISSION_NEEDED hint naming this co
 --ttl-seconds expires the grant (0/absent: never); --max-results caps results per call.
 Re-granting the same user+operation (or user+site+operation) replaces the old grant. Revoking
 deletes it at once, in every running process, and the deletion persists across restarts
-(${userGrantsPath()} in the data directory, mode 600).
+(<GRAFT_DATA_DIR>/user-grants.json in the data directory, mode 600).
 
 Enforced by graft mcp --memory (memory_lookup sources, memory_top, memory_saved_sites) and by
 graft mcp --mapped-read (mapped read operations only). Chrome's own optional permissions still
