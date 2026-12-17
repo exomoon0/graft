@@ -13,9 +13,17 @@ import {
   siteName,
 } from "@browserkit/tools/site-to-api";
 import { runMcpServer, startMcpServer, type McpSurface } from "./mcp.js";
-import { serveMcpHttp } from "./mcp-http.js";
+import { serveMcpHttp, type HttpMcpServer } from "./mcp-http.js";
 import { MCP_SERVER_ACTIONS, MCP_SERVERS_HELP, mcpServersCommand } from "./mcp-servers-cmd.js";
 import { createToken, readTokens, revokeToken, verifyToken } from "./mcp-tokens.js";
+import {
+  exposeLines,
+  prepareExposeToken,
+  validateExposeFlags,
+  type ExposeMode,
+} from "./mcp-expose.js";
+import { startCloudflaredTunnel, type StartedTunnel } from "./mcp-tunnel.js";
+import { startTailscaleFunnel, stopTailscaleFunnel } from "./mcp-funnel.js";
 
 // `graft mcp` (stdio, or Streamable HTTP with --http: code, full or read-only memory surface),
 // its per-client tokens for the HTTP and `graft rest` servers, and `graft compile`.
@@ -88,11 +96,12 @@ async function mcpCommand(args: Args): Promise<number> {
   }
   const surface = surfaceOf(args);
   guardSurfaceSite(surface, args);
+  const expose = validateExposeFlags(args);
   if (args.positional[0] === "webmcp")
     throw new Error("WebMCP was removed: graft mcp serves stdio, or Streamable HTTP with --http.");
   const remote = flag(args, "remote") ?? (has(args, "http") ? undefined : flag(args, "host"));
   if (has(args, "remote") && !remote) throw new Error("--remote needs a remote name or ws:// URL.");
-  if (has(args, "http")) return httpCommand(args, surface, remote);
+  if (has(args, "http")) return httpCommand(args, surface, remote, expose);
   await runMcpServer(flag(args, "site") ?? args.positional[0], {
     surface,
     ...(remote ? { host: remote } : {}),
@@ -100,45 +109,201 @@ async function mcpCommand(args: Args): Promise<number> {
   return 0;
 }
 
+interface ShutdownController {
+  signal: AbortSignal;
+  promise: Promise<void>;
+  dispose(): void;
+}
+
+function createShutdownController(): ShutdownController {
+  const controller = new AbortController();
+  let finish: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const onSignal = () => {
+    controller.abort();
+    finish();
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  return {
+    signal: controller.signal,
+    promise,
+    dispose: () => {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+    },
+  };
+}
+
+async function waitForTunnelExit(exited: Promise<void>, timeoutMs = 2_000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    exited,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
+
+interface ExposureContext {
+  mode: ExposeMode;
+  server: HttpMcpServer;
+  shutdown: ShutdownController;
+  token: string;
+  teardown: boolean;
+}
+
+async function startExposure(
+  context: ExposureContext,
+): Promise<{ tunnel?: StartedTunnel; funnelEnabled: boolean }> {
+  const { mode, server, shutdown, token, teardown } = context;
+  if (mode === "tunnel") {
+    try {
+      const tunnel = await startCloudflaredTunnel(new URL(server.url).origin, {
+        signal: shutdown.signal,
+        secret: token,
+      });
+      server.allowHost(tunnel.hostname);
+      for (const line of exposeLines({ mode, mcpUrl: tunnel.mcpUrl, token })) out(line);
+      return { tunnel, funnelEnabled: false };
+    } catch (error) {
+      if (shutdown.signal.aborted) return { funnelEnabled: false };
+      throw error;
+    }
+  }
+  try {
+    const funnel = await startTailscaleFunnel(server.port, {
+      signal: shutdown.signal,
+      secret: token,
+    });
+    server.allowHost(funnel.hostname);
+    for (const line of exposeLines({ mode, mcpUrl: funnel.mcpUrl, token, teardown })) out(line);
+    return { funnelEnabled: true };
+  } catch (error) {
+    if (shutdown.signal.aborted) return { funnelEnabled: false };
+    throw error;
+  }
+}
+
+function printLocalInstructions(server: HttpMcpServer): void {
+  if (server.authMode === "loopback-anon") {
+    process.stderr.write(
+      "Warning: no token is configured, so this server accepts unauthenticated loopback " +
+        "requests only. Never expose it through a tunnel or on a non-loopback address: set " +
+        "GRAFT_MCP_HTTP_TOKEN or run `graft mcp token create --name <client>` first.\n",
+    );
+    return;
+  }
+  out(
+    "Clients send Authorization: Bearer <token> (GRAFT_MCP_HTTP_TOKEN, or a token from " +
+      "`graft mcp token create --name <client>`).",
+  );
+}
+
+async function cleanupHttpServer(options: {
+  mode: ExposeMode | undefined;
+  tunnel: StartedTunnel | undefined;
+  funnelEnabled: boolean;
+  server: HttpMcpServer | undefined;
+  session: Awaited<ReturnType<typeof startMcpServer>>;
+  shutdown: ShutdownController;
+  teardown: boolean;
+}): Promise<void> {
+  if (options.tunnel) {
+    options.tunnel.stop();
+    await waitForTunnelExit(options.tunnel.exited);
+  }
+  if (options.mode === "funnel" && options.funnelEnabled && options.teardown) {
+    const reset = await stopTailscaleFunnel();
+    if (!reset)
+      process.stderr.write(
+        "Warning: `tailscale funnel reset` did not complete; run it manually to remove the Funnel mapping.\n",
+      );
+  }
+  if (options.server) await options.server.close();
+  await options.session.close();
+  options.shutdown.dispose();
+}
+
+function parseHttpPort(args: Args): number | undefined {
+  const portFlag = flag(args, "port");
+  if (portFlag === undefined) return undefined;
+  const port = Number(portFlag);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535)
+    throw new Error(`Invalid --port: ${portFlag}`);
+  return port;
+}
+
+function httpServeOptions(
+  args: Args,
+  port: number | undefined,
+  session: Awaited<ReturnType<typeof startMcpServer>>,
+) {
+  return {
+    ...(port === undefined ? {} : { port }),
+    ...(flag(args, "host") ? { host: flag(args, "host") } : {}),
+    allowedHosts: list(args, "allowed-host"),
+    allowedOrigins: list(args, "allowed-origin"),
+    receive: (message: Record<string, unknown>, send: (reply: Record<string, unknown>) => void) =>
+      session.receive(message, send),
+  };
+}
+
 /** `graft mcp --http`: the same server state as stdio, over one Streamable HTTP endpoint. */
-async function httpCommand(args: Args, surface: McpSurface, remote?: string): Promise<number> {
+async function httpCommand(
+  args: Args,
+  surface: McpSurface,
+  remote?: string,
+  expose?: ExposeMode,
+): Promise<number> {
   if (flag(args, "site") ?? args.positional[0])
     throw new Error("--http serves Graft itself; a site argument is only for the stdio server");
-  const portFlag = flag(args, "port");
-  const port = portFlag === undefined ? undefined : Number(portFlag);
-  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65_535))
-    throw new Error(`Invalid --port: ${portFlag}`);
+  const port = parseHttpPort(args);
+  const mode = expose ?? validateExposeFlags(args);
+  const token = mode ? await prepareExposeToken(mode) : undefined;
   let broadcast: (message: Record<string, unknown>) => void = () => undefined;
   const session = await startMcpServer(
     { surface, ...(remote ? { host: remote } : {}) },
     (message) => broadcast(message),
   );
+  const shutdown = createShutdownController();
+  const teardown = has(args, "teardown");
+  let server: HttpMcpServer | undefined;
+  let tunnel: StartedTunnel | undefined;
+  let funnelEnabled = false;
+  const stopOnExit = () => tunnel?.stop();
   try {
-    const server = await serveMcpHttp({
-      ...(port === undefined ? {} : { port }),
-      ...(flag(args, "host") ? { host: flag(args, "host") } : {}),
-      allowedHosts: list(args, "allowed-host"),
-      allowedOrigins: list(args, "allowed-origin"),
-      receive: (message, send) => session.receive(message, send),
-    });
+    server = await serveMcpHttp(httpServeOptions(args, port, session));
     broadcast = server.broadcast;
     out(`MCP (Streamable HTTP) at ${server.url}`);
-    if (server.authMode === "loopback-anon") {
-      process.stderr.write(
-        "Warning: no token is configured, so this server accepts unauthenticated loopback " +
-          "requests only. Never expose it through a tunnel or on a non-loopback address: set " +
-          "GRAFT_MCP_HTTP_TOKEN or run `graft mcp token create --name <client>` first.\n",
-      );
-    } else {
-      out(
-        "Clients send Authorization: Bearer <token> (GRAFT_MCP_HTTP_TOKEN, or a token from " +
-          "`graft mcp token create --name <client>`).",
-      );
-    }
-    await waitForSignal();
-    await server.close();
+    if (mode) {
+      const exposure = await startExposure({
+        mode,
+        server,
+        shutdown,
+        token: token?.token ?? "",
+        teardown,
+      });
+      tunnel = exposure.tunnel;
+      funnelEnabled = exposure.funnelEnabled;
+      if (tunnel) process.once("exit", stopOnExit);
+    } else printLocalInstructions(server);
+    await shutdown.promise;
   } finally {
-    await session.close();
+    process.removeListener("exit", stopOnExit);
+    await cleanupHttpServer({
+      mode,
+      tunnel,
+      funnelEnabled,
+      server,
+      session,
+      shutdown,
+      teardown,
+    });
   }
   return 0;
 }
@@ -320,10 +485,18 @@ export function mcpCommands(map: Command | undefined): Command[] {
       help: `Usage: graft mcp [site] [--tools code|five|all|memory|mapped]
        graft mcp [--host <remote>] [--remote <name|url>]
        graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--remote <name|url>]
+       graft mcp --http --tunnel [--port 4790] [--remote <name|url>]
+       graft mcp --http --funnel [--teardown] [--port 4790] [--remote <name|url>]
        graft mcp token create|list|revoke --name <client>
 
 Without a site: Graft for another agent, over stdio, or over Streamable HTTP with --http (one
-/mcp endpoint for ChatGPT, Claude and other web clients; see docs/web-mcp.md). The default surface (--tools code) is two
+/mcp endpoint for ChatGPT, Claude and other web clients; see docs/web-mcp.md and
+docs/remote-mcp.md). --tunnel adds a one-command ephemeral public https://<random>.trycloudflare.com/mcp
+URL (cloudflared quick tunnel, no account or domain; stops on exit or Ctrl-C) and prints a
+bearer token. --funnel adds a one-command permanent https://<node>.<tailnet>.ts.net/mcp URL via
+Tailscale Funnel (persistent after exit; --teardown removes it on exit) and prints a bearer
+token. Both require --http, cannot be combined, and always use a bearer token (GRAFT_MCP_HTTP_TOKEN
+or a generated per-client token). The default surface (--tools code) is two
 tools: browser_code, which runs JavaScript in the user's Chrome to completion (a cell that needs
 the user waits in Chrome until they finish), and catalog_search, which finds a mapped operation
 or saved ability to call from code. --tools five is the older surface (browser_code, graft_find,

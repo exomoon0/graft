@@ -69,6 +69,9 @@ const BOOLEAN = new Set([
   "sound",
   "assemble",
   "background",
+  "tunnel",
+  "funnel",
+  "teardown",
 ]);
 
 export function parseArgs(argv: string[]): Args {

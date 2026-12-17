@@ -10,7 +10,10 @@ GRAFT_MCP_HTTP_TOKEN='<a long random secret>' graft mcp --http            # loop
 graft mcp --http --port 4791                                               # another port
 ```
 
-It prints `MCP (Streamable HTTP) at http://127.0.0.1:4790/mcp`. One `/mcp` endpoint handles
+It prints `MCP (Streamable HTTP) at http://127.0.0.1:4790/mcp`. For a one-command public URL,
+`graft mcp --http --tunnel` starts a temporary quick tunnel and `graft mcp --http --funnel`
+uses a permanent Tailscale Funnel URL; see [remote-mcp.md](./remote-mcp.md) for those and
+for custom-domain reverse proxies. One `/mcp` endpoint handles
 everything: `POST` carries JSON-RPC (responses come back as JSON, notifications get `202`), `GET`
 opens the server-sent event stream for notifications and sampling requests, and `DELETE` ends a
 session. The `initialize` response carries a server-generated `Mcp-Session-Id`; clients send it

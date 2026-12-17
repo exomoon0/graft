@@ -9,3 +9,4 @@ export * from "./xray-types.js";
 export * from "./xray-config.js";
 export * from "./xray-overlay.js";
 export * from "./xray-inspector.js";
+export * from "./tunnel.js";
