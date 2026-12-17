@@ -195,14 +195,20 @@ test(
         locked.stdout + locked.stderr,
       );
 
-      const checked = await cell(`await page.goto(${JSON.stringify(siteUrl + "checked-actions")});
-        await page.snapshot({pin: true});
-        const out = await page.actionReceipt({kind: 'click', target: {role: 'button', name: 'Save'}}, {
+      // A fresh tab: the login cell's typed password left this tab's vault candidate pending, and a
+      // button click with one asks the user to save it — the hand-off card can cover the dialog's
+      // field. The checked actions run on their own tab, so the vault never intervenes.
+      const checked =
+        await cell(`const modal = await browser.openTab(${JSON.stringify(siteUrl + "checked-actions")});
+        await modal.snapshot({pin: true});
+        const out = await modal.actionReceipt({kind: 'click', target: {role: 'button', name: 'Save'}}, {
           scope: 'activeDialog', expect: {kind: 'text', selector: '#receipt', contains: 'Saved'}
         });
-        const batch = await page.batch([{action:'chip',target:'#tag',value:'alpha',chipSelector:'#chip',
+        const batch = await modal.batch([{action:'chip',target:'#tag',value:'alpha',chipSelector:'#chip',
           before:{target:'#receipt',text:'Saved'},after:{target:'#chip',text:'alpha'}}]);
-        console.log("CHECKED " + JSON.stringify({out, batch, wrong: await page.peek(() => document.querySelector('#wrong').textContent)}));`);
+        const result = {out, batch, wrong: await modal.peek(() => document.querySelector('#wrong').textContent)};
+        await modal.close();
+        console.log("CHECKED " + JSON.stringify(result));`);
       const checkedResult = JSON.parse(/CHECKED (.*)/.exec(checked.stdout)?.[1] ?? "null");
       assert.equal(checkedResult?.out.verification, "satisfied", checked.stdout + checked.stderr);
       assert.equal(checkedResult?.wrong, "untouched", checked.stdout);
