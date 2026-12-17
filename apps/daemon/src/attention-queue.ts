@@ -34,6 +34,11 @@ export interface AttentionEntry {
   previousTotal?: string;
   /** Browser profile name, when the daemon knows it; the profile id is clientInstanceId. */
   profile?: string;
+  /** Owning host name: another host refuses to drive this live tab. */
+  host?: string;
+  /** Live tab group on the owning host, when the waiting tab belongs to one. */
+  groupId?: number;
+  groupTitle?: string;
   /** Expected page/account state verified again on hand-back. */
   expected?: { url?: string; origin?: string; account?: string };
   /** Request link/request expiry, when the request was created with one. */
@@ -48,6 +53,9 @@ export interface PendingTab {
   tabId: number;
   url: string;
   profile?: string | undefined;
+  host?: string | undefined;
+  groupId?: number | undefined;
+  groupTitle?: string | undefined;
   expected?: { url?: string; origin?: string; account?: string } | undefined;
   handoff: {
     message: string;
@@ -66,6 +74,8 @@ export interface AttentionRoutine {
 
 export interface AttentionDeps {
   directory: string;
+  /** Owning host name stamped on requests so another host refuses to drive its live tab. */
+  host?: string;
   /** The routine whose run uses this chat, if any. */
   routineFor?: (chatId: string) => AttentionRoutine | undefined;
   /** A chat's open cell waiting on the user: the chat a tab row does not name. */
@@ -171,12 +181,9 @@ export class AttentionQueue {
       tabId: tab.tabId,
       url: tab.url.slice(0, 2000),
       clientInstanceId: tab.clientInstanceId,
-      ...(tab.profile ? { profile: tab.profile } : {}),
-      ...(tab.expected ? { expected: tab.expected } : {}),
-      ...(chatId ? { chatId } : {}),
-      ...(routine ? { routineId: routine.routineId, routineTitle: routine.title } : {}),
-      ...(tab.handoff.order ? { order: tab.handoff.order } : {}),
-      ...(tab.handoff.previousTotal ? { previousTotal: tab.handoff.previousTotal } : {}),
+      ...tabBindingFields(tab, this.deps.host),
+      ...chatFields(chatId, routine),
+      ...orderFields(tab),
     };
     entry.request = humanRequestFromEntry(entry);
     return entry;
@@ -197,6 +204,37 @@ export class AttentionQueue {
   flushed(): Promise<unknown> {
     return this.#writing;
   }
+}
+
+function tabBindingFields(
+  tab: PendingTab,
+  defaultHost: string | undefined,
+): Partial<AttentionEntry> {
+  const host = tab.host ?? defaultHost;
+  return {
+    ...(tab.profile ? { profile: tab.profile } : {}),
+    ...(host ? { host } : {}),
+    ...(tab.groupId !== undefined ? { groupId: tab.groupId } : {}),
+    ...(tab.groupTitle ? { groupTitle: tab.groupTitle.slice(0, 120) } : {}),
+    ...(tab.expected ? { expected: tab.expected } : {}),
+  };
+}
+
+function chatFields(
+  chatId: string | undefined,
+  routine: AttentionRoutine | undefined,
+): Partial<AttentionEntry> {
+  return {
+    ...(chatId ? { chatId } : {}),
+    ...(routine ? { routineId: routine.routineId, routineTitle: routine.title } : {}),
+  };
+}
+
+function orderFields(tab: PendingTab): Partial<AttentionEntry> {
+  return {
+    ...(tab.handoff.order ? { order: tab.handoff.order } : {}),
+    ...(tab.handoff.previousTotal ? { previousTotal: tab.handoff.previousTotal } : {}),
+  };
 }
 
 /** The queue as the daemon last wrote it: `graft attention` with no daemon running reads this. */

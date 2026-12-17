@@ -33,3 +33,11 @@ check or an explicitly requested observation.
 
 Measure end-to-end wall time (median and p95), transport calls, observation
 bytes and false confirmations before opting existing flows into receipts.
+
+## Remote continuation journal
+
+Remote tab handoffs reuse this receipt shape in the existing task journal and daemon receipt
+ledger: `effect`, `outcome`, `verification`, `documentEpoch` and `next` are kept, page-text
+deltas are dropped, and the last verified step plus any uncertain outcome are preserved after a
+disconnect. A write with an uncertain outcome is never replayed blindly; inspect the
+postcondition or ask the human first. See `docs/remote-continuation.md`.

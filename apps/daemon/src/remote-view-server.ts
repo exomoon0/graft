@@ -33,9 +33,12 @@ import {
 } from "./remote-view-preview-server.js";
 import { loadRemoteSessionSecret, verifyViewerSessionToken } from "./remote-session-token.js";
 import { RemoteViewStore } from "./remote-view-store.js";
+import { hostIdentity } from "./host-identity.js";
 
 export interface RemoteViewRouteOptions {
   cdp: HandoffCdpChannel;
+  /** Owning host name; requests bound to another host fail closed. */
+  hostName?: string;
   resolveTarget(tabId: number, browser?: string): Promise<ResolvedHandoffTab>;
   listTabs(browser?: string): RemoteViewTab[];
   gate: HandoffPauseGate;
@@ -270,8 +273,10 @@ class RemoteViewRouter implements RemoteViewRoute {
       new RemoteViewLeaseStore(
         options.directory ? join(options.directory, "remote-view-leases.json") : undefined,
       );
+    const hostName = options.hostName ?? hostIdentity(options.env ?? process.env);
     this.hub = new RemoteViewHub({
       cdp: options.cdp,
+      hostName,
       resolveTarget: options.resolveTarget,
       listTabs: options.listTabs,
       gate: options.gate,

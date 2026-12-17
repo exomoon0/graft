@@ -29,6 +29,14 @@ export const HumanRequestStateSchema = z.enum([
   "expired",
 ]);
 
+/** The live tab group on the owning host, when the waiting tab belongs to one. */
+export const HumanRequestGroupSchema = z
+  .object({
+    id: z.number().int().nonnegative(),
+    title: z.string().min(1).max(120).optional(),
+  })
+  .strict();
+
 export const HumanRequestSchema = z
   .object({
     version: z.literal(1),
@@ -41,6 +49,9 @@ export const HumanRequestSchema = z
     since: z.string().max(60),
     tabId: z.number().int().min(0).max(2_147_483_647),
     profile: HumanRequestProfileSchema,
+    /** Owning host name: another host refuses to drive this live tab. */
+    host: z.string().min(1).max(120).optional(),
+    group: HumanRequestGroupSchema.optional(),
     expected: HumanRequestExpectedSchema.optional(),
     expiresAt: z.string().max(60).optional(),
     previewPath: z.string().max(200).optional(),
@@ -51,3 +62,4 @@ export type HumanRequest = z.infer<typeof HumanRequestSchema>;
 export type HumanRequestState = z.infer<typeof HumanRequestStateSchema>;
 export type HumanRequestExpected = z.infer<typeof HumanRequestExpectedSchema>;
 export type HumanRequestProfile = z.infer<typeof HumanRequestProfileSchema>;
+export type HumanRequestGroup = z.infer<typeof HumanRequestGroupSchema>;

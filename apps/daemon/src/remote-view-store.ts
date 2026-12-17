@@ -34,6 +34,10 @@ export interface RemoteViewRecord {
   /** Exact browser profile id and tab the request is bound to. */
   profile: string;
   profileName?: string;
+  /** Owning host name: another host refuses to open or hand back this live tab. */
+  host?: string;
+  groupId?: number;
+  groupTitle?: string;
   tabId: number;
   /** Expected page state verified before opening and on hand-back. */
   expectedUrl?: string;
@@ -52,6 +56,9 @@ export interface RemoteViewPreview {
   status: RemoteViewStatus;
   profile: string;
   profileName?: string;
+  host?: string;
+  groupId?: number;
+  groupTitle?: string;
   tabId: number;
 }
 
@@ -114,6 +121,9 @@ function toPreview(record: RemoteViewRecord): RemoteViewPreview {
     status: record.status,
     profile: record.profile,
     ...(record.profileName ? { profileName: record.profileName } : {}),
+    ...(record.host ? { host: record.host } : {}),
+    ...(record.groupId !== undefined ? { groupId: record.groupId } : {}),
+    ...(record.groupTitle ? { groupTitle: record.groupTitle } : {}),
     tabId: record.tabId,
   };
 }
@@ -282,6 +292,37 @@ function textOr(value: Record<string, unknown>, key: string, fallback: string): 
   return recordText(value, key) ?? fallback;
 }
 
+function recordBinding(entry: AttentionEntry): {
+  profile: string;
+  profileName?: string;
+  host?: string;
+  groupId?: number;
+  groupTitle?: string;
+} {
+  return {
+    profile: cleanText(entry.clientInstanceId, 100),
+    ...(entry.profile ? { profileName: cleanText(entry.profile, 80) } : {}),
+    ...(entry.host ? { host: cleanText(entry.host, 120) } : {}),
+    ...(entry.groupId !== undefined ? { groupId: entry.groupId } : {}),
+    ...(entry.groupTitle ? { groupTitle: cleanText(entry.groupTitle, 120) } : {}),
+  };
+}
+
+function recordExpected(
+  entry: AttentionEntry,
+  url: string,
+): {
+  expectedUrl?: string;
+  expectedOrigin?: string;
+} {
+  const expectedUrl = entry.expected?.url ? safeUrl(entry.expected.url) : url;
+  const expectedOrigin = entry.expected?.origin ?? originOf(entry.url);
+  return {
+    ...(expectedUrl ? { expectedUrl } : {}),
+    ...(expectedOrigin ? { expectedOrigin } : {}),
+  };
+}
+
 function buildRecord(
   entry: AttentionEntry,
   requestId: string,
@@ -289,9 +330,6 @@ function buildRecord(
   expires: Date,
 ): RemoteViewRecord {
   const url = safeUrl(entry.url);
-  const origin = originOf(entry.url);
-  const expectedUrl = entry.expected?.url ? safeUrl(entry.expected.url) : url;
-  const expectedOrigin = entry.expected?.origin ?? origin;
   return {
     requestId,
     entryId: cleanText(entry.id, 80),
@@ -304,11 +342,9 @@ function buildRecord(
     createdAt: at.toISOString(),
     expiresAt: expires.toISOString(),
     status: "pending",
-    profile: cleanText(entry.clientInstanceId, 100),
-    ...(entry.profile ? { profileName: cleanText(entry.profile, 80) } : {}),
     tabId: entry.tabId,
-    ...(expectedUrl ? { expectedUrl } : {}),
-    ...(expectedOrigin ? { expectedOrigin } : {}),
+    ...recordBinding(entry),
+    ...recordExpected(entry, url),
   };
 }
 
@@ -322,7 +358,17 @@ function parseRequiredRecord(
   id: string,
   raw: unknown,
 ):
-  | Omit<RemoteViewRecord, "profile" | "profileName" | "tabId" | "expectedUrl" | "expectedOrigin">
+  | Omit<
+      RemoteViewRecord,
+      | "profile"
+      | "profileName"
+      | "host"
+      | "groupId"
+      | "groupTitle"
+      | "tabId"
+      | "expectedUrl"
+      | "expectedOrigin"
+    >
   | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
@@ -351,18 +397,30 @@ function parseRequiredRecord(
 function parseOptionalRecordFields(value: Record<string, unknown>): {
   profile: string;
   profileName?: string;
+  host?: string;
+  groupId?: number;
+  groupTitle?: string;
   tabId: number;
   expectedUrl?: string;
   expectedOrigin?: string;
 } {
   const profileName = recordText(value, "profileName");
+  const host = recordText(value, "host");
+  const groupTitle = recordText(value, "groupTitle");
   const expectedUrl = recordText(value, "expectedUrl");
   const expectedOrigin = recordText(value, "expectedOrigin");
+  const groupId =
+    typeof value.groupId === "number" && Number.isSafeInteger(value.groupId) && value.groupId >= 0
+      ? value.groupId
+      : undefined;
   const tabId =
     typeof value.tabId === "number" && Number.isSafeInteger(value.tabId) ? value.tabId : 0;
   return {
     profile: textOr(value, "profile", ""),
     ...(profileName ? { profileName } : {}),
+    ...(host ? { host } : {}),
+    ...(groupId !== undefined ? { groupId } : {}),
+    ...(groupTitle ? { groupTitle } : {}),
     tabId,
     ...(expectedUrl ? { expectedUrl } : {}),
     ...(expectedOrigin ? { expectedOrigin } : {}),

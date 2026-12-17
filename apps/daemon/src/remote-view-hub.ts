@@ -191,6 +191,7 @@ export class RemoteViewHub {
       | "tabId"
       | "profile"
       | "profileName"
+      | "host"
       | "expectedUrl"
       | "expectedOrigin"
       | "expiresAt"
@@ -199,7 +200,6 @@ export class RemoteViewHub {
     const principal = await requestPrincipalFor(this.deps, this.config, record);
     return this.createSession({ principal, tabId: record.tabId, browser: record.profile });
   }
-
   private assertCreateAllowed(principal: RemoteViewPrincipal): void {
     if (principal.kind !== "bearer" || !hasRemoteViewScope(principal, "view"))
       throw new RemoteViewError(403, "view scope required");
@@ -256,7 +256,6 @@ export class RemoteViewHub {
       fire: (target, method, params) => this.deps.cdp.fire(target, method, params),
     });
   }
-
   stateForSession(sessionId: string): RemoteViewStateMessage | undefined {
     const session = this.sessions.get(sessionId);
     return session ? this.stateMessage(session) : undefined;
@@ -528,6 +527,7 @@ export class RemoteViewHub {
     const expectedOrigin = originOf(session.url);
     this.leases.set(key, {
       targetKey: key,
+      ...(this.deps.hostName ? { host: this.deps.hostName } : {}),
       clientInstanceId: session.target.clientInstanceId,
       tabId: session.target.tabId,
       title: session.title,

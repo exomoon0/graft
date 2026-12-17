@@ -34,6 +34,7 @@ import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
 import { sessionChatId } from "./site-browser.js";
 import { handleBrowserRun } from "./core-browser.js";
 import { handleCoreTabReceive } from "./remote-tab-send.js";
+import { hostIdentity } from "./host-identity.js";
 import { coreIngressRefusal } from "./trusted-proxy.js";
 import { handleCdpRequest } from "./core-cdp.js";
 import { handleCoreHealth, handleCorePing } from "./core-health.js";
@@ -134,7 +135,8 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
-  const remoteView = await startRemoteViewMount(directory, browser);
+  const hostName = hostIdentity();
+  const remoteView = await startRemoteViewMount(directory, browser, hostName);
   const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
   wireRequestRecords(directory, deps.waiting);
   const viewer: ApprovalsViewer | undefined = remoteView
@@ -145,7 +147,7 @@ export async function startCoreTransport(
             : undefined,
       }
     : undefined;
-  const approvals = await startApprovalsInbox(directory, browser, deps.waiting, viewer);
+  const approvals = await startApprovalsInbox(directory, browser, deps.waiting, viewer, hostName);
   registerApprovalsUrl(approvals?.url);
   const patches = await startPatchesMount(directory);
   return {
@@ -271,6 +273,7 @@ function wireRemoteView(remoteView: RemoteViewServer, browser: BrowserControlSer
 async function startRemoteViewMount(
   directory: string,
   browser: BrowserControlService,
+  hostName: string,
 ): Promise<RemoteViewServer | undefined> {
   const link = browser.remoteViewLink();
   const remoteView = await startRemoteViewServer({
@@ -279,6 +282,7 @@ async function startRemoteViewMount(
     listTabs: (browserId) => link.remoteViewTabs(browserId),
     gate: browser.tabHandoffs().gate,
     directory,
+    hostName,
   }).catch(() => undefined);
   if (!remoteView) return undefined;
   const connectionPath = join(directory, "remote-view-connection.json");

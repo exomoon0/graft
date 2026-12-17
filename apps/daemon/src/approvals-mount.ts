@@ -12,11 +12,13 @@ export async function startApprovalsInbox(
   browser: BrowserControlService,
   waiting: AttentionRuntime | undefined,
   viewer?: ApprovalsViewer,
+  hostName?: string,
 ): Promise<ApprovalsServer | undefined> {
   if (!waiting) return undefined;
   const approvals = await startApprovalsServer({
     waiting,
     ...(viewer ? { viewer } : {}),
+    ...(hostName ? { hostName } : {}),
     focus: (entry) => {
       const socket = browser.executorSocket(entry.clientInstanceId);
       if (socket?.readyState !== WebSocket.OPEN) return false;

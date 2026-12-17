@@ -79,13 +79,18 @@ export function safePageUrl(raw: string): string {
 }
 
 export async function requestPrincipalFor(
-  deps: Pick<RemoteViewHubDeps, "resolveTarget" | "listTabs">,
+  deps: Pick<RemoteViewHubDeps, "resolveTarget" | "listTabs" | "hostName">,
   config: Pick<RemoteViewConfig, "allowedProfiles">,
   record: Pick<
     RemoteViewRecord,
-    "requestId" | "tabId" | "profile" | "profileName" | "expectedUrl" | "expectedOrigin"
+    "requestId" | "tabId" | "profile" | "profileName" | "host" | "expectedUrl" | "expectedOrigin"
   >,
 ): Promise<RemoteViewPrincipal> {
+  if (record.host && deps.hostName && record.host !== deps.hostName)
+    throw new RemoteViewError(
+      403,
+      `HOST_MISMATCH: request belongs to host ${record.host}, not ${deps.hostName}`,
+    );
   if (
     config.allowedProfiles.length &&
     !profileAllowed(config.allowedProfiles, record.profile, record.profileName)

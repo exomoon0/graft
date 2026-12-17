@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { mkdir, writeFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError, readJsonBody, sendJson } from "./http-util.js";
+import { hostIdentity } from "./host-identity.js";
 import {
   REMOTE_SESSION_DEFAULT_TTL_SECONDS,
   loadRemoteSessionSecret,
@@ -42,6 +43,8 @@ export interface RemoteViewInteractiveBridge {
 
 export interface RemoteViewServerOptions {
   directory: string;
+  /** Owning host name; requests bound to another host fail closed. */
+  hostName?: string;
   env?: NodeJS.ProcessEnv;
   now?: () => Date;
   port?: number;
@@ -244,6 +247,13 @@ async function exchangeRequest(
   const requested = body.action;
   if (requested !== "open" && requested !== "dismiss")
     throw new HttpError(400, 'Expected JSON {action: "open"|"dismiss"}');
+  const existing = await ctx.store.lookup(requestId, ctx.now());
+  const hostName = ctx.options.hostName ?? hostIdentity(ctx.env);
+  if (existing.host && existing.host !== hostName)
+    throw new HttpError(
+      403,
+      `HOST_MISMATCH: request belongs to host ${existing.host}, not ${hostName}`,
+    );
   const record = await ctx.store.exchange(requestId, requested, ctx.now());
   if (requested === "dismiss") {
     // Dismissing never mints a viewer session token.

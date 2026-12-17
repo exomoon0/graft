@@ -11,6 +11,7 @@ import type { RemoteViewHubDeps, Session } from "./remote-view-types.js";
 
 export interface RemoteViewLease {
   readonly targetKey: string;
+  readonly host?: string;
   readonly clientInstanceId: string;
   readonly tabId: number;
   readonly title: string;
@@ -25,6 +26,7 @@ export interface RemoteViewLease {
 
 export interface RemoteViewLeaseSnapshot {
   readonly targetKey: string;
+  readonly host?: string;
   readonly clientInstanceId: string;
   readonly tabId: number;
   readonly title: string;
@@ -45,6 +47,7 @@ function validLease(value: unknown): value is RemoteViewLease {
 function validLeaseIdentity(record: Record<string, unknown>): boolean {
   return (
     isBoundedText(record.targetKey, 500) &&
+    (record.host === undefined || isBoundedText(record.host, 120)) &&
     isBoundedText(record.clientInstanceId, 500) &&
     isSafeTabId(record.tabId) &&
     typeof record.title === "string" &&
@@ -86,6 +89,7 @@ export class RemoteViewLeaseStore {
       if (!Array.isArray(parsed)) return [];
       return parsed.filter(validLease).map((lease) => ({
         targetKey: lease.targetKey,
+        ...(lease.host ? { host: lease.host } : {}),
         clientInstanceId: lease.clientInstanceId,
         tabId: lease.tabId,
         title: lease.title,
@@ -111,6 +115,7 @@ export class RemoteViewLeaseStore {
         JSON.stringify(
           leases.map((lease) => ({
             targetKey: lease.targetKey,
+            ...(lease.host ? { host: lease.host } : {}),
             clientInstanceId: lease.clientInstanceId,
             tabId: lease.tabId,
             title: lease.title,
@@ -183,10 +188,12 @@ export async function recheckLeaseTarget(
     resolveTarget: RemoteViewHubDeps["resolveTarget"];
     listTabs: RemoteViewHubDeps["listTabs"];
     gate: RemoteViewHubDeps["gate"];
+    hostName?: string | undefined;
   },
 ): Promise<boolean> {
   const key = targetIdentity(session.target);
   if (lease.targetKey !== key || lease.tabId !== session.target.tabId) return false;
+  if (lease.host && deps.hostName && lease.host !== deps.hostName) return false;
   if (!deps.gate.isPaused(key)) return false;
   const resolved = await resolveLeaseTarget(session, deps);
   if (!resolved) return false;

@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  CheckedActionReceiptSchema,
+  ContinuationStepSchema,
+  ContinuationUncertainSchema,
+  RemoteActionRequestSchema,
+  RemoteContinuationSchema,
+} from "./continuation.js";
 import { ProtocolVersionSchema } from "./handshake.js";
 
 export const CoreDiscoverySchema = z
@@ -331,6 +338,10 @@ export const CoreTabReceiveRequestSchema = z
     from: z.string().min(1).max(120).optional(),
     tabs: z.array(CoreTabReceiveTabSchema).max(50),
     sites: z.array(CoreTabReceiveSiteSchema).max(50),
+    /** Optional checked write metadata: step id, idempotency and postcondition to inspect. */
+    action: RemoteActionRequestSchema.optional(),
+    /** Optional source continuation reference (owning host live tab refs, last verified step). */
+    continuation: RemoteContinuationSchema.optional(),
   })
   .strict();
 
@@ -344,6 +355,9 @@ export const CoreTabReceiveResultSchema = z
     abilities: z.number().int().nonnegative(),
     notes: z.number().int().nonnegative(),
     error: z.string().max(2000).optional(),
+    actionReceipt: CheckedActionReceiptSchema.optional(),
+    lastVerifiedStep: ContinuationStepSchema.optional(),
+    uncertain: ContinuationUncertainSchema.optional(),
   })
   .strict();
 
