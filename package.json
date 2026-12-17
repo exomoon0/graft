@@ -9,9 +9,9 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "build:core": "pnpm exec tsc -b packages/domain packages/location --pretty false && pnpm build:browser && pnpm exec tsc -b packages/protocol packages/store apps/daemon apps/cli --pretty false && node apps/cli/dist/help-write.js && pnpm --filter @graft/native-host build",
+    "build:core": "pnpm exec tsc -b packages/domain packages/location packages/utilities --pretty false && pnpm build:browser && pnpm exec tsc -b packages/protocol packages/store apps/daemon apps/cli --pretty false && node apps/cli/dist/help-write.js && pnpm --filter @graft/native-host build",
     "build:native-host": "pnpm --filter @graft/native-host build",
-    "typecheck": "pnpm exec tsc -b packages/domain packages/location packages/protocol apps/daemon packages/store apps/cli --pretty false && pnpm exec tsc --noEmit -p apps/chrome-extension/tsconfig.json",
+    "typecheck": "pnpm exec tsc -b packages/domain packages/location packages/utilities packages/protocol apps/daemon packages/store apps/cli --pretty false && pnpm exec tsc --noEmit -p apps/chrome-extension/tsconfig.json",
     "lint": "eslint apps packages scripts --max-warnings=0 && eslint -c browser/packages/engine/eslint.config.mjs browser/packages/engine/src --max-warnings=0 && node scripts/check-boundaries.mjs && node scripts/check-source-limits.mjs && node scripts/check-raw-color.mjs",
     "format": "prettier --write \"apps/**/*.{ts,tsx,mjs,json,html,css}\" \"packages/**/*.{ts,tsx,mjs,json,css}\" \"scripts/**/*.{mjs,json}\" \".github/**/*.yml\" \"*.{json,mjs,yaml}\"",
     "format:check": "prettier --check \"apps/**/*.{ts,tsx,mjs,json,html,css}\" \"packages/**/*.{ts,tsx,mjs,json,css}\" \"scripts/**/*.{mjs,json}\" \".github/**/*.yml\" \"*.{json,mjs,yaml}\"",

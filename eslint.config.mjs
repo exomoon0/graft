@@ -40,7 +40,7 @@ export default tseslint.config(
     // The daemon, CLI, native host and their packages (from core) keep their own function limit.
     files: [
       "apps/{daemon,cli,native-host}/**/*.{ts,tsx,mjs}",
-      "packages/{domain,protocol,store}/**/*.{ts,tsx,mjs}",
+      "packages/{domain,protocol,store,utilities}/**/*.{ts,tsx,mjs}",
     ],
     rules: {
       "max-lines-per-function": ["error", { max: 100, skipBlankLines: true, skipComments: true }],

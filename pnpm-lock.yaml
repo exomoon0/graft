@@ -68,6 +68,9 @@ importers:
       "@graft/protocol":
         specifier: workspace:*
         version: link:../../packages/protocol
+      "@graft/utilities":
+        specifier: workspace:*
+        version: link:../../packages/utilities
       browserkit:
         specifier: workspace:*
         version: link:../../browser/apps/bridge
@@ -439,6 +442,25 @@ importers:
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3
+    devDependencies:
+      "@types/better-sqlite3":
+        specifier: 9.6.0
+        version: 9.6.0
+      "@types/node":
+        specifier: 26.6.3
+        version: 26.6.3
+
+  packages/utilities:
+    dependencies:
+      "@graft/location":
+        specifier: workspace:*
+        version: link:../location
+      better-sqlite3:
+        specifier: 13.0.3
+        version: 13.0.3
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
     devDependencies:
       "@types/better-sqlite3":
         specifier: 9.6.0
@@ -3102,6 +3124,14 @@ packages:
         integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==,
       }
 
+  yaml@2.9.1:
+    resolution:
+      {
+        integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==,
+      }
+    engines: { node: ">= 14.6" }
+    hasBin: true
+
   yocto-queue@0.1.0:
     resolution:
       {
@@ -4826,6 +4856,8 @@ snapshots:
   xmlbuilder@10.1.1: {}
 
   xmlchars@2.2.0: {}
+
+  yaml@2.9.1: {}
 
   yocto-queue@0.1.0: {}
 
