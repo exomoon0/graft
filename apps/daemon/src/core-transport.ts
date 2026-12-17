@@ -23,6 +23,7 @@ import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
 import { handleCoreHandoff } from "./tab-handoff.js";
+import { startRemoteViewServer, type RemoteViewServer } from "./remote-view-server.js";
 import { useChangeSets, useLiveViews } from "./host-requests.js";
 import { handleBlockedSites } from "./core-blocked-sites.js";
 import { handleWaitingMessage } from "./core-waiting.js";
@@ -67,6 +68,8 @@ export interface CoreTransport {
   close(): Promise<void>;
   approvalsUrl?: string;
   patchesUrl?: string;
+  /** Present when the interactive remote-view route started. */
+  remoteViewUrl?: string;
   /** Present only when the operator opted into a remote listener. */
   remote?: { endpoint: string; host: string; port: number };
 }
@@ -116,27 +119,15 @@ export async function startCoreTransport(
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Core endpoint unavailable");
   const path = join(directory, "core-connection.json");
-  await mkdir(directory, { recursive: true });
   try {
-    await writeFile(
-      path + ".tmp",
-      JSON.stringify({
-        protocolVersion: SUPPORTED_PROTOCOL_VERSION,
-        endpoint: `ws://127.0.0.1:${address.port}/core/v1`,
-        token,
-        pid: process.pid,
-      }),
-      { mode: 0o600 },
-    );
-    await rename(path + ".tmp", path);
+    await writeCoreConnection(path, token, address.port);
   } catch (error) {
     server.close();
     throw error;
   }
   let remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
   try {
-    if (options.remote)
-      remote = await startRemoteListener(options.remote, deps, directory, activity);
+    remote = await startRemoteIfConfigured(options.remote, deps, directory, activity);
   } catch (error) {
     await unlink(path).catch(() => undefined);
     server.close();
@@ -145,36 +136,110 @@ export async function startCoreTransport(
   const approvals = await startApprovalsInbox(directory, browser, deps.waiting);
   registerApprovalsUrl(approvals?.url);
   const patches = await startPatchesMount(directory);
+  const remoteView = await startRemoteViewMount(directory, browser);
+  const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
+  return {
+    ...coreTransportLinks(approvals, patches, remote, remoteView),
+    close: () =>
+      closeCoreTransport({
+        directory,
+        path,
+        server,
+        browser,
+        hygiene,
+        record,
+        changeSets,
+        events,
+        remote,
+        approvals,
+        patches,
+        remoteView,
+        offRemotePresence,
+      }),
+  };
+}
+async function startRemoteIfConfigured(
+  config: RemoteListenConfig | undefined,
+  deps: CoreDeps,
+  directory: string,
+  activity: () => ActivityCounts,
+): Promise<Awaited<ReturnType<typeof startRemoteListener>> | undefined> {
+  if (!config) return undefined;
+  return startRemoteListener(config, deps, directory, activity);
+}
+
+function coreTransportLinks(
+  approvals: ApprovalsServer | undefined,
+  patches: PatchesServer | undefined,
+  remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined,
+  remoteView: RemoteViewServer | undefined,
+): Pick<CoreTransport, "approvalsUrl" | "patchesUrl" | "remote" | "remoteViewUrl"> {
   return {
     ...(approvals ? { approvalsUrl: approvals.url } : {}),
     ...(patches ? { patchesUrl: patches.url } : {}),
     ...(remote
       ? { remote: { endpoint: remote.endpoint, host: remote.host, port: remote.port } }
       : {}),
-    close: async () => {
-      registerApprovalsUrl(undefined);
-      await remote?.close().catch(() => undefined);
-      await unlink(join(directory, "remote-connection.json")).catch(() => undefined);
-      await unlink(path).catch(() => undefined);
-      await unlink(join(directory, "approvals-connection.json")).catch(() => undefined);
-      await unlink(join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`)).catch(
-        () => undefined,
-      );
-      await approvals?.close().catch(() => undefined);
-      await patches?.close().catch(() => undefined);
-      // Viewers belong to this daemon: they close with it.
-      await liveViews.closeAll();
-      await browser.tabHandoffs().closeAll();
-      useChangeSets(undefined);
-      clearInterval(hygiene);
-      record("core.stop", { pid: process.pid });
-      changeSets.close();
-      events.close();
-      for (const socket of server.clients) socket.terminate();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
+    ...(remoteView ? { remoteViewUrl: remoteView.url } : {}),
   };
 }
+
+async function writeCoreConnection(path: string, token: string, port: number): Promise<void> {
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(
+    path + ".tmp",
+    JSON.stringify({
+      protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+      endpoint: `ws://127.0.0.1:${port}/core/v1`,
+      token,
+      pid: process.pid,
+    }),
+    { mode: 0o600 },
+  );
+  await rename(path + ".tmp", path);
+}
+
+interface CoreCleanup {
+  directory: string;
+  path: string;
+  server: WebSocketServer;
+  browser: BrowserControlService;
+  hygiene: NodeJS.Timeout;
+  record: (kind: string, body: unknown) => void;
+  changeSets: SqliteChangeSetsStore;
+  events: SqliteEventLog;
+  remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
+  approvals: ApprovalsServer | undefined;
+  patches: PatchesServer | undefined;
+  remoteView: RemoteViewServer | undefined;
+  offRemotePresence: (() => void) | undefined;
+}
+
+async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
+  const { directory, path, server, browser, remoteView, offRemotePresence } = cleanup;
+  registerApprovalsUrl(undefined);
+  await cleanup.remote?.close().catch(() => undefined);
+  await unlink(join(directory, "remote-connection.json")).catch(() => undefined);
+  await unlink(path).catch(() => undefined);
+  await unlink(join(directory, "approvals-connection.json")).catch(() => undefined);
+  await unlink(join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`)).catch(() => undefined);
+  await unlink(join(directory, "remote-view-connection.json")).catch(() => undefined);
+  offRemotePresence?.();
+  await remoteView?.close().catch(() => undefined);
+  await cleanup.approvals?.close().catch(() => undefined);
+  await cleanup.patches?.close().catch(() => undefined);
+  // Viewers belong to this daemon: they close with it.
+  await liveViews.closeAll();
+  await browser.tabHandoffs().closeAll();
+  useChangeSets(undefined);
+  clearInterval(cleanup.hygiene);
+  cleanup.record("core.stop", { pid: process.pid });
+  cleanup.changeSets.close();
+  cleanup.events.close();
+  for (const socket of server.clients) socket.terminate();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
 /**
  * The approvals inbox rides this daemon: it reads the waiting runtime the production runtime
  * installs, and its link is left beside the core connection file (mode 0600, like that file).
@@ -210,6 +275,48 @@ async function startApprovalsInbox(
     .then(() => rename(approvalsPath + ".tmp", approvalsPath))
     .catch(() => undefined);
   return approvals;
+}
+
+function wireRemoteView(remoteView: RemoteViewServer, browser: BrowserControlService): () => void {
+  return browser.remoteViewLink().onBrowserPresence((clientId, connected) => {
+    if (connected) remoteView.hub.browserReconnected(clientId);
+    else remoteView.hub.browserDisconnected(clientId);
+  });
+}
+
+/**
+ * The interactive remote-view route: loopback-only by default, gated by a scoped bearer token
+ * (from the remote config environment or generated per daemon) exchanged for short-lived signed
+ * session tokens. Its link and primary token are left in an owner-only connection file.
+ */
+async function startRemoteViewMount(
+  directory: string,
+  browser: BrowserControlService,
+): Promise<RemoteViewServer | undefined> {
+  const link = browser.remoteViewLink();
+  const remoteView = await startRemoteViewServer({
+    cdp: link.remoteViewChannel(),
+    resolveTarget: (tabId, browserId) => link.resolveRemoteViewTab(tabId, browserId),
+    listTabs: (browserId) => link.remoteViewTabs(browserId),
+    gate: browser.tabHandoffs().gate,
+    directory,
+  }).catch(() => undefined);
+  if (!remoteView) return undefined;
+  const connectionPath = join(directory, "remote-view-connection.json");
+  await writeFile(
+    connectionPath + ".tmp",
+    JSON.stringify({
+      url: remoteView.url,
+      origin: remoteView.origin,
+      port: remoteView.port,
+      token: remoteView.bearerTokens[0] ?? "",
+      pid: process.pid,
+    }),
+    { mode: 0o600 },
+  )
+    .then(() => rename(connectionPath + ".tmp", connectionPath))
+    .catch(() => undefined);
+  return remoteView;
 }
 
 /**

@@ -464,6 +464,7 @@ export class BrowserControlService {
   tabHandoffs(): TabHandoffHub {
     return this.cdpLink.handoffs;
   }
+  remoteViewLink = (): BrowserCdpLink => this.cdpLink;
   private clientIdOf(socket: WebSocket): string | undefined {
     return [...this.executors].find(([, item]) => item === socket)?.[0];
   }
