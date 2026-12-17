@@ -18,7 +18,13 @@ const chromePath =
 const extension = resolve("apps/extension/build");
 const cli = resolve("apps/bridge/dist/cli.js");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+// A repl cell that throws prints its error on stdout and exits 1; keep that output in the failure.
+const run = (...args) =>
+  execFileAsync(...args).catch((error) => {
+    error.message += `\nstdout:\n${error.stdout ?? ""}\nstderr:\n${error.stderr ?? ""}`;
+    throw error;
+  });
 
 test(
   "overlays.dismiss rejects a cookie notice and closes a promotion; emulate serves the phone page",
