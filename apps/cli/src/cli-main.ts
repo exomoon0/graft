@@ -7,6 +7,7 @@ import { out, printError } from "browserkit/dist/output.js";
 import { commandHelp, usageText, type Command } from "browserkit/dist/usage.js";
 import { graftCommands } from "./commands.js";
 import { DaemonHost, installGraftCliHost } from "./host.js";
+import { applyCliTarget } from "./remote-cli.js";
 import { unknownCommandLine } from "./suggest.js";
 import { exitCodeFor } from "./exit-codes.js";
 import { runBlack } from "./black.js";
@@ -29,6 +30,25 @@ function printVersion(): number {
   return 0;
 }
 const host = new DaemonHost();
+
+/** Commands that parse `--host` themselves and never use the shared remote-target flags. */
+const OWNS_TARGET_FLAGS = new Set(["mcp", "remote"]);
+
+async function applyCommandTarget(name: string, args: ReturnType<typeof parseArgs>): Promise<void> {
+  // `--browser <name>` works on every command that reaches Chrome (boosts, map, cookies, record
+  // and browserkit's own), not only the ones that read it: with two Chromes connected, a command
+  // without it used to fail as ambiguous or land in the wrong profile. `--host` and
+  // `--browser <profile>@<remote>` choose the daemon; `mcp --http` keeps --host as its bind
+  // address and handles its own remote target, and `remote` manages the config itself.
+  if (!OWNS_TARGET_FLAGS.has(name)) {
+    await applyCliTarget(host, args);
+    return;
+  }
+  if (name === "mcp") {
+    const browser = args.flags.browser;
+    if (typeof browser === "string") host.pinBrowser(browser);
+  }
+}
 
 async function main(argv: string[]): Promise<number> {
   // `black` forwards its raw argv to graft-black: intercept before parsing, help handling and
@@ -59,11 +79,7 @@ async function main(argv: string[]): Promise<number> {
     out(commandHelp(command, "graft"));
     return 0;
   }
-  // `--browser <name>` works on every command that reaches Chrome (boosts, map, cookies, record
-  // and browserkit's own), not only the ones that read it: with two Chromes connected, a command
-  // without it used to fail as ambiguous or land in the wrong profile.
-  const browser = args.flags.browser;
-  if (typeof browser === "string") host.pinBrowser(browser);
+  await applyCommandTarget(name, args);
   return command.run({ ...args, positional: rest });
 }
 

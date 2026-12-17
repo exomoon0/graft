@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { runMcpServer as runSiteMcpServer, siteName } from "@browserkit/tools/site-to-api";
-import { GraftClient } from "./client.js";
+import { GraftClient, type CoreConnectionOptions } from "./client.js";
+import { resolveHostTarget } from "./remotes.js";
 import {
   browserActionCode,
   browserActionDescription,
@@ -220,12 +221,18 @@ export interface McpServerOptions {
   surface?: McpSurface;
   /** Grant-store data dir for the mapped-read surface (default: GRAFT_DATA_DIR / the app dir). */
   dataDir?: string | undefined;
+  /** Remote daemon target: a name from `graft remote add` or a `ws://` / `wss://` URL. */
+  host?: string | undefined;
+  /** Token override for a remote daemon; never logged. Default: the remote's token/env. */
+  token?: string | undefined;
 }
 
 let mappedDataDir: string | undefined;
+/** Connection overrides for the current MCP server: empty means the local core-connection.json. */
+let mcpConnection: CoreConnectionOptions = {};
 
 async function listConnectedBrowsers(): Promise<ConnectedBrowser[]> {
-  const client = await GraftClient.connect();
+  const client = await GraftClient.connect(mcpConnection);
   try {
     const reply = await client.browsers();
     if (reply.error) throw new Error(String(reply.error));
@@ -290,6 +297,16 @@ export async function startMcpServer(options: McpServerOptions, notify: Send): P
   mappedDataDir = options.dataDir;
   notifySend = notify;
   let client: GraftClient | undefined;
+  const connection: CoreConnectionOptions = {};
+  if (options.host !== undefined) {
+    const target = await resolveHostTarget(options.host, {
+      ...(options.token !== undefined ? { token: options.token } : {}),
+    });
+    connection.endpoint = target.endpoint;
+    connection.token = target.token;
+    connection.invite = target.invite;
+  }
+  mcpConnection = connection;
   bindCatalog(
     () => surface,
     (message) => notifySend(message),
@@ -298,7 +315,7 @@ export async function startMcpServer(options: McpServerOptions, notify: Send): P
   void catalogReady();
   const stopSkills = watchSkills((message) => notifySend(message));
   const deps: McpDeps = {
-    graft: async () => (client ??= await GraftClient.connect()),
+    graft: async () => (client ??= await GraftClient.connect(mcpConnection)),
     pending: new Map<string, AbortController>(),
     conn: { modern: false },
   };

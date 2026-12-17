@@ -30,6 +30,11 @@ export interface CoreConnectionOptions {
   endpoint?: string | undefined;
   /** Daemon token. Default: the token in core-connection.json. */
   token?: string | undefined;
+  /**
+   * Remote listener: the bearer token at the upgrade only authenticates the device; the daemon
+   * sends a one-time `core.invite` token that the hello must use instead. Never the same token.
+   */
+  invite?: boolean | undefined;
 }
 
 function textValue(value: unknown): string | undefined {
@@ -114,7 +119,45 @@ export class GraftClient {
 
   static async connect(options: CoreConnectionOptions = {}): Promise<GraftClient> {
     const state = await resolveConnection(options);
-    const socket = new WebSocket(state.endpoint);
+    // Remote daemons check this bearer header at the upgrade and fail closed with 401; the local
+    // loopback daemon ignores it and keeps its hello-token handshake.
+    const socket = new WebSocket(state.endpoint, {
+      headers: { authorization: `Bearer ${state.token}` },
+    });
+    // Attached before waiting for open: a remote listener sends core.invite in the same breath
+    // as the upgrade response, and the listener must be in place so it is never missed.
+    const invite: Promise<string> | undefined = options.invite
+      ? new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            socket.terminate();
+            reject(noReply("the connection handshake"));
+          }, CONNECT_TIMEOUT_MS);
+          const onMessage = (raw: unknown) => {
+            cleanup();
+            try {
+              const message = JSON.parse(String(raw)) as Json;
+              const token = typeof message.token === "string" ? message.token : "";
+              if (message.kind === "core.invite" && token) resolve(token);
+              else reject(new Error("Graft refused the connection."));
+            } catch {
+              reject(new Error("Graft refused the connection."));
+            }
+          };
+          const onClose = (code: number, reason: Buffer) => {
+            cleanup();
+            reject(new Error(connectionCloseMessage(code, String(reason))));
+          };
+          const cleanup = () => {
+            clearTimeout(timer);
+            socket.off("message", onMessage);
+            socket.off("close", onClose);
+          };
+          socket.once("message", onMessage);
+          socket.once("close", onClose);
+        })
+      : undefined;
+    // A failed upgrade is reported by the open wait below; keep the invite wait quiet until then.
+    invite?.catch(() => undefined);
     await new Promise<void>((resolve, reject) => {
       // A stale endpoint whose port accepts but never upgrades must not hang the command.
       const timer = setTimeout(() => {
@@ -125,11 +168,24 @@ export class GraftClient {
         clearTimeout(timer);
         resolve();
       });
+      socket.once("unexpected-response", (_request, response) => {
+        clearTimeout(timer);
+        const status = response.statusCode ?? 0;
+        socket.terminate();
+        reject(
+          new Error(
+            status === 401
+              ? "Graft refused the connection: invalid or missing token."
+              : `Graft refused the connection (HTTP ${status}).`,
+          ),
+        );
+      });
       socket.once("error", () => {
         clearTimeout(timer);
         reject(new Error("Could not reach the Graft daemon."));
       });
     });
+    const sessionToken = invite ? await invite : state.token;
     const ready = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(
         () => reject(noReply("the connection handshake")),
@@ -153,7 +209,7 @@ export class GraftClient {
         clientId: randomUUID(),
         surface: "cli",
         clientPid: process.pid,
-        token: state.token,
+        token: sessionToken,
       }),
     );
     await ready;
