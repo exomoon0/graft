@@ -75,6 +75,25 @@ export function classifySiteFailure(evidence: FailureEvidence): FailureVerdict {
   return verdict("ok", "the call answered");
 }
 
+/** Health probes classify stale mappings, not every runtime 410 (which may name a single item). */
+export function mappedRouteHealth(
+  recordedUrl: string | undefined,
+  finalUrl: string | undefined,
+  status: number,
+): "stale" | "origin-changed" | undefined {
+  if (!recordedUrl || !finalUrl) return undefined;
+  try {
+    const recorded = new URL(recordedUrl);
+    const final = new URL(finalUrl);
+    if (![recorded.protocol, final.protocol].every((protocol) => /^https?:$/.test(protocol)))
+      return undefined;
+    if (recorded.origin !== final.origin) return "origin-changed";
+    return status === 410 && recorded.pathname === final.pathname ? "stale" : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface OutputBaseline {
   /** Row counts of recent healthy runs. */
   rowCounts: number[];
