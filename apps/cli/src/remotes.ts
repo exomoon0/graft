@@ -13,6 +13,10 @@ export interface RemoteEntry {
   url: string;
   tokenEnv?: string;
   token?: string;
+  /** Browser profiles the owner authorized on this remote (names or client ids). */
+  profiles?: string[];
+  /** Default profile to route browser steps to when --browser is omitted. */
+  profile?: string;
   createdAt: string;
 }
 
@@ -22,6 +26,8 @@ export interface RemoteSummary {
   tokenEnv?: string;
   tokenSource: string;
   createdAt: string;
+  profiles?: string[];
+  profile?: string;
 }
 
 export interface ResolvedRemoteTarget {
@@ -30,6 +36,10 @@ export interface ResolvedRemoteTarget {
   token: string;
   /** Remote daemons invite the session after the upgrade; hello uses the invite, never the bearer. */
   invite: true;
+  /** Authorized browser profiles from remotes.json (named remotes only). */
+  profiles?: string[];
+  /** Default pinned browser profile from remotes.json (named remotes only). */
+  profile?: string;
 }
 
 export interface AddRemoteInput {
@@ -37,6 +47,14 @@ export interface AddRemoteInput {
   url: string;
   tokenEnv?: string | undefined;
   token?: string | undefined;
+  profile?: string | undefined;
+  profiles?: string[] | undefined;
+}
+
+export interface AuthorizeRemoteInput {
+  profiles?: string[] | undefined;
+  profile?: string | undefined;
+  clearProfile?: boolean | undefined;
 }
 
 export interface ResolveTargetOptions {
@@ -110,6 +128,74 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
 }
 
+function hasControlOrComma(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code < 32 || code === 127 || char === ",") return true;
+  }
+  return false;
+}
+
+export function validateRemoteProfile(value: string | undefined): string {
+  const profile = String(value ?? "").trim();
+  if (!profile || profile.length > 80 || hasControlOrComma(profile))
+    throw new Error(
+      "Remote profile must be 1-80 printable characters without commas (a Chrome profile name or client id).",
+    );
+  return profile;
+}
+
+function normalizeProfiles(raw: readonly string[] | undefined): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const profiles: string[] = [];
+  for (const item of raw) {
+    const profile = validateRemoteProfile(item);
+    if (!profiles.includes(profile)) profiles.push(profile);
+  }
+  if (!profiles.length) throw new Error("At least one authorized profile is required.");
+  return profiles;
+}
+
+function requireAuthorizedDefault(
+  profile: string | undefined,
+  profiles: string[] | undefined,
+): void {
+  if (profile && profiles && !profiles.includes(profile))
+    throw new Error(`Default profile "${profile}" must be one of the authorized profiles.`);
+}
+
+function profileFields(
+  profilesRaw: readonly string[] | undefined,
+  profileRaw: string | undefined,
+): { profiles?: string[]; profile?: string } {
+  const profiles = normalizeProfiles(profilesRaw);
+  const profile = profileRaw !== undefined ? validateRemoteProfile(profileRaw) : undefined;
+  requireAuthorizedDefault(profile, profiles);
+  if (profile && !profiles) return { profiles: [profile], profile };
+  const only = profiles?.length === 1 ? profiles[0] : undefined;
+  const chosen = profile ?? only;
+  return {
+    ...(profiles ? { profiles } : {}),
+    ...(chosen ? { profile: chosen } : {}),
+  };
+}
+
+function parseProfileFields(row: Record<string, unknown>): {
+  profiles?: string[];
+  profile?: string;
+} {
+  let profilesRaw: string[] | undefined;
+  if (row.profiles !== undefined) {
+    if (!Array.isArray(row.profiles) || !row.profiles.every((item) => typeof item === "string"))
+      throw new Error("Invalid remote entry in remotes.json: profiles must be a list of names.");
+    profilesRaw = row.profiles as string[];
+  }
+  const profileRaw = row.profile !== undefined ? optionalString(row.profile) : undefined;
+  if (row.profile !== undefined && !profileRaw)
+    throw new Error("Invalid remote entry in remotes.json: profile must be a non-empty string.");
+  return profileFields(profilesRaw, profileRaw);
+}
+
 function parseEntry(value: unknown): RemoteEntry {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid remote entry in remotes.json.");
@@ -121,7 +207,14 @@ function parseEntry(value: unknown): RemoteEntry {
   const tokenRaw = optionalString(row.token);
   const token = tokenRaw ? validateTokenValue(tokenRaw) : undefined;
   const createdAt = optionalString(row.createdAt) ?? new Date(0).toISOString();
-  return { name, url, ...(tokenEnv ? { tokenEnv } : {}), ...(token ? { token } : {}), createdAt };
+  return {
+    name,
+    url,
+    ...(tokenEnv ? { tokenEnv } : {}),
+    ...(token ? { token } : {}),
+    ...parseProfileFields(row),
+    createdAt,
+  };
 }
 
 async function assertPrivateConfigFile(path: string): Promise<boolean> {
@@ -195,6 +288,7 @@ export async function addRemote(
     throw new Error("Pass either --token-env or --token, not both.");
   const tokenEnv = input.tokenEnv !== undefined ? validateTokenEnv(input.tokenEnv) : undefined;
   const token = input.token !== undefined ? validateTokenValue(input.token) : undefined;
+  const scoped = profileFields(input.profiles, input.profile);
   const entries = await readRemotes(dataDir);
   if (entries.some((entry) => entry.name === name))
     throw new Error(`Remote ${name} already exists. Remove it first: graft remote remove ${name}.`);
@@ -203,6 +297,7 @@ export async function addRemote(
     url,
     ...(tokenEnv ? { tokenEnv } : {}),
     ...(token ? { token } : {}),
+    ...scoped,
     createdAt: new Date().toISOString(),
   };
   entries.push(entry);
@@ -220,6 +315,45 @@ export async function removeRemote(
   if (remaining.length === entries.length) return false;
   await writeRemotes(remaining, dataDir);
   return true;
+}
+
+function updatedProfileScope(
+  entry: RemoteEntry,
+  input: AuthorizeRemoteInput,
+): { profiles?: string[]; profile?: string } {
+  const profiles =
+    input.profiles !== undefined ? normalizeProfiles(input.profiles) : entry.profiles;
+  const requested =
+    input.profile !== undefined ? validateRemoteProfile(input.profile) : entry.profile;
+  const profile = input.clearProfile ? undefined : requested;
+  if (!profile) return profiles ? { profiles } : {};
+  if (!profiles) return { profiles: [profile], profile };
+  requireAuthorizedDefault(profile, profiles);
+  return { profiles, profile };
+}
+
+export async function authorizeRemote(
+  name: string,
+  input: AuthorizeRemoteInput,
+  dataDir: string = graftDataDirectory(),
+): Promise<RemoteEntry> {
+  const target = validateRemoteName(name);
+  const entries = await readRemotes(dataDir);
+  const entry = entries.find((candidate) => candidate.name === target);
+  if (!entry)
+    throw new Error(`Unknown remote "${target}". Add it: graft remote add ${target} <url>.`);
+  const scoped = updatedProfileScope(entry, input);
+  const updated: RemoteEntry = {
+    name: entry.name,
+    url: entry.url,
+    ...(entry.tokenEnv ? { tokenEnv: entry.tokenEnv } : {}),
+    ...(entry.token ? { token: entry.token } : {}),
+    ...scoped,
+    createdAt: entry.createdAt,
+  };
+  const next = entries.map((candidate) => (candidate.name === target ? updated : candidate));
+  await writeRemotes(next, dataDir);
+  return updated;
 }
 
 export function tokenSourceOf(entry: RemoteEntry, env: NodeJS.ProcessEnv = process.env): string {
@@ -241,6 +375,8 @@ export async function listRemotes(
       ...(entry.tokenEnv ? { tokenEnv: entry.tokenEnv } : {}),
       tokenSource: tokenSourceOf(entry, env),
       createdAt: entry.createdAt,
+      ...(entry.profiles ? { profiles: [...entry.profiles] } : {}),
+      ...(entry.profile ? { profile: entry.profile } : {}),
     }));
 }
 
@@ -291,7 +427,42 @@ async function namedTarget(
       `Unknown remote "${name}". Add it: graft remote add ${name} <url> [--token-env ENV] (see graft remote list).`,
     );
   const token = explicitToken ?? resolveRemoteToken(entry, env);
-  return { name: entry.name, endpoint: entry.url, token, invite: true };
+  return {
+    name: entry.name,
+    endpoint: entry.url,
+    token,
+    invite: true,
+    ...(entry.profiles ? { profiles: [...entry.profiles] } : {}),
+    ...(entry.profile ? { profile: entry.profile } : {}),
+  };
+}
+
+/**
+ * Applies the remote's owner-authorized profile list to a requested browser profile. Once a
+ * named remote authorizes profiles, an unauthorized or missing multi-profile choice fails closed;
+ * it never falls back to another connected profile.
+ */
+export function resolveRemoteProfile(
+  target: ResolvedRemoteTarget,
+  requested: string | undefined,
+): string | undefined {
+  const authorized = target.profiles ?? (target.profile ? [target.profile] : []);
+  if (requested !== undefined) {
+    const profile = validateRemoteProfile(requested);
+    if (authorized.length && !authorized.includes(profile))
+      throw new Error(
+        `REMOTE_PROFILE_DENIED: profile "${profile}" is not authorized for remote "${target.name ?? "remote"}" ` +
+          `(authorized: ${authorized.join(", ")}).`,
+      );
+    return profile;
+  }
+  if (!target.name || !authorized.length) return undefined;
+  if (target.profile) return target.profile;
+  if (authorized.length === 1) return authorized[0];
+  throw new Error(
+    `REMOTE_PROFILE_REQUIRED: remote "${target.name}" authorizes multiple profiles (${authorized.join(", ")}) ` +
+      `and has no default; pass --browser <profile> or pin one with graft remote authorize ${target.name} --profile <profile>.`,
+  );
 }
 
 /** Resolves a remote name or ws:// URL to an endpoint and token without logging the token. */
@@ -337,9 +508,10 @@ export async function resolveCliTarget(
     );
   const spec = input.host ?? parsed.remote;
   const target = spec ? await resolveHostTarget(spec, options) : undefined;
+  const browser = target ? resolveRemoteProfile(target, parsed.browser) : parsed.browser;
   return {
     ...(target ? { target } : {}),
-    ...(parsed.browser !== undefined ? { browser: parsed.browser } : {}),
+    ...(browser !== undefined ? { browser } : {}),
   };
 }
 

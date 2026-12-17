@@ -82,6 +82,7 @@ Copy `scripts/remote-host/remote-host.env.example` as a starting point. The impo
 | `GRAFT_REMOTE_VIEW_SERVER` | `1` starts the loopback preview/POST-exchange server. |
 | `GRAFT_REMOTE_VIEW_BASE_URL` | Public base URL used for one-tap links, e.g. `https://graft.example.test`. |
 | `GRAFT_REMOTE_VIEW_PORT` | Loopback port for the remote-view server (`0` = random; read `remote-view-connection.json`). |
+| `GRAFT_REMOTE_VIEW_PROFILES` | Optional comma-separated browser-profile allowlist for viewer tokens and one-tap request opening (names or client ids); empty keeps all profiles allowed. |
 | `GRAFT_PUBLIC_URL`, `GRAFT_ALLOWED_HOSTS` | Public origin and accepted Host values for viewer and core ingress checks. |
 | `GRAFT_TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs whose forwarded headers are trusted. |
 | `GRAFT_HANDOFF_NOTIFY` | JSON notification config (or put `handoff-notify.json` in the data directory). |
@@ -186,6 +187,28 @@ The config stores `{ "remotes": [ { "name": "laptop", "url": "...", "tokenEnv": 
 `--token TOKEN` or set `GRAFT_REMOTE_TOKEN` if you are not using an environment variable. The same
 named remote also works with `--host laptop` on other commands.
 
+### Agent-led setup: authorize hosts and exact profiles
+
+Once the owner authorizes a remote, pin the exact browser profiles that hold the usable sessions:
+
+```sh
+graft remote add laptop wss://graft.example.test/core/v1 --token-env GRAFT_LAPTOP_TOKEN \
+  --profiles work,personal --profile work
+graft remote authorize laptop --profiles work,personal --profile work
+graft remote doctor laptop --profile work
+graft repl "return await browser.activeTab()" --host laptop --browser work@laptop
+graft mcp --remote laptop --browser work
+```
+
+The config stores `profiles` (authorized names or client ids) and an optional default `profile`.
+Routing applies to CLI (`--host` / `--browser <profile>@<remote>`), SDK `connect({ host, browser })`
+and MCP (`--remote` / `--host` plus `--browser`). Once profiles are authorized, an unauthorized
+profile fails with `REMOTE_PROFILE_DENIED`, a multi-profile remote without a default and no
+`--browser` fails with `REMOTE_PROFILE_REQUIRED`, and an offline pinned profile fails closed
+(`BROWSER_OFFLINE` / doctor browser check) instead of silently using another account or profile.
+`graft remote doctor <name>` reports the authorized profiles and pinned profile and never prints
+tokens. Tailscale is reachability only; it is never profile consent.
+
 From the local machine, preview the sanitized payload without connecting:
 
 ```sh
@@ -211,15 +234,33 @@ re-validates the strict schema, refuses secret/forbidden fields and unsanitized 
 tabs in its Chrome, and saves the ability/note bundle under `remote-inbox/`. The local source tab
 stays open; success is reported only after the remote receipt arrives.
 
-## 6. Health and troubleshooting
+## 6. One cross-device request lifecycle
+
+Every login, captcha, approval or plain hand-off is ONE typed request (`HumanRequest` in
+`@graft/protocol`) with ONE stable id emitted by `graft attention`, `graft approvals watch` NDJSON,
+the MCP `graft/handoff.requested` event, push notifications and `/remote-view/requests/<id>`.
+The preview GET stays redacted; confirming `open` is one-shot and bridges directly to an
+interactive `rv1` viewer session for that exact tab and browser profile (setting the HttpOnly
+session cookie and returning `viewerUrl: "/remote-view"`). A signed `v1` preview token is also
+accepted by the interactive `/api/session` for the same opened request, so both token schemes work.
+
+Taking over pauses only the affected tab (other tabs in the profile stay runnable), drains the
+agent, and keeps a durable human lease. On Hand Back the target, profile, expected URL/origin and
+page state are rechecked; a wrong profile, offline tab, changed page, dismissed/expired request or
+denied profile fails closed and keeps the agent paused. Screen streaming is only how `/remote-view`
+renders the tab, not a separate workflow. `graft approvals handback <id>` returns the request's
+live tab link without resolving it.
+
+## 7. Health and troubleshooting
 
 - `graft doctor --json` reports whether the daemon, extension and browser pieces are healthy;
   the Docker health check and host watchdog run it.
 - `graft remote doctor <name> [--profile <name|clientId>] [--json]` checks one named remote from
   the controller machine: identity/token source (redacted), route security and reachability,
-  connected browser profile, extension/engine health, local storage/config permissions, and warm
-  input round-trip latency (p50/p95, target 350 ms). It never prints tokens and exits non-zero if
-  any check fails.
+  authorized/pinned/connected browser profile, extension/engine health, local storage/config
+  permissions, and warm input round-trip latency (p50/p95, target 350 ms). It never prints tokens
+  and exits non-zero if any check fails, including an unauthorized profile or an offline pinned
+  profile (it refuses to fall back to another profile).
 - `tab send` writes an owner-only task journal (`remote-task-journal.jsonl`) with `intent`,
   `result` and `outcome-unknown` phases (no tokens, URLs or titles). The remote daemon keeps a
   durable per-request receipt under `remote-inbox/<request-id>.receipt.json`; replaying the same

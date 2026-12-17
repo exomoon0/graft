@@ -1,12 +1,9 @@
-// Remote-view session hub: owns authenticated interactive sessions, one writer per tab,
-// relays fenced input to the bound browser target through the existing CDP channel, streams
-// frames through the adaptive screencast controller, and manages a durable exclusive human
-// lease. Taking over pauses agent dispatch for the tab and the rest of its browser profile,
-// drains in-flight work, and persists the lease; disconnects, idle locks, revocation, and
-// daemon restarts keep it held until an explicit handback rechecks the target. No secrets logged.
+// Remote-view session hub: authenticated sessions, one writer per tab, fenced input, adaptive
+// screencast, and a durable human lease. Takeover pauses only the affected tab; disconnect, idle
+// lock, revocation and restart keep it held until handback rechecks target/profile/state. No secrets logged.
 import { randomUUID } from "node:crypto";
 import { targetIdentity } from "./browser-control-values.js";
-import { cssViewportByMetrics, frameGeometry, type HandoffViewport } from "./tab-handoff-input.js";
+import { cssViewportByMetrics, frameGeometry } from "./tab-handoff-input.js";
 import type { ResolvedHandoffTab } from "./tab-handoff.js";
 import type { RemoteViewConfig } from "./remote-view-config.js";
 import {
@@ -18,6 +15,13 @@ import {
   type RemoteViewSessionPayload,
 } from "./remote-view-auth.js";
 import { parseRemoteViewMessage, type RemoteViewFence } from "./remote-view-input.js";
+import type { RemoteViewRecord } from "./remote-view-store.js";
+import {
+  assertTokenProfileAllowed,
+  originOf,
+  profileAllowed,
+  requestPrincipalFor,
+} from "./remote-view-profile.js";
 import { createHubScreencast, type RemoteViewScreencast } from "./remote-view-screencast.js";
 import {
   RemoteViewLeaseStore,
@@ -46,6 +50,13 @@ import {
   switchRemoteTab,
   type RemoteViewNavigationHost,
 } from "./remote-view-navigation.js";
+import {
+  drainingError,
+  positiveNumber,
+  sameViewport,
+  sessionStateMessage,
+  sessionSummary,
+} from "./remote-view-state.js";
 
 export class RemoteViewHub {
   readonly bearerAuth: RemoteViewBearerAuth;
@@ -92,7 +103,7 @@ export class RemoteViewHub {
       this.lockSession(session.id, "idle");
       return undefined;
     }
-    return { session: this.summaryOf(session), payload };
+    return { session: sessionSummary(session), payload };
   }
 
   async createSession(input: {
@@ -110,6 +121,7 @@ export class RemoteViewHub {
       subject: principal.subject,
       scopes,
       ...(principal.tabs ? { tabs: principal.tabs } : {}),
+      ...(principal.profiles ? { profiles: principal.profiles } : {}),
       ttlMs: this.config.sessionTtlMs,
     });
     const holder: { session?: Session } = {};
@@ -120,6 +132,7 @@ export class RemoteViewHub {
       subject: principal.subject,
       scopes: new Set(scopes),
       ...(principal.tabs ? { allowedTabs: [...principal.tabs] } : {}),
+      ...(principal.profiles ? { allowedProfiles: [...principal.profiles] } : {}),
       tokenJti: issued.payload.jti,
       browserClientId: context.resolved.target.clientInstanceId,
       target: context.resolved.target,
@@ -167,6 +180,26 @@ export class RemoteViewHub {
     };
   }
 
+  /**
+   * Opens one interactive viewer session for a typed human request: the exact tab and browser
+   * profile bound in the request record, never a fallback to another profile or tab.
+   */
+  async openRequestSession(
+    record: Pick<
+      RemoteViewRecord,
+      | "requestId"
+      | "tabId"
+      | "profile"
+      | "profileName"
+      | "expectedUrl"
+      | "expectedOrigin"
+      | "expiresAt"
+    >,
+  ): Promise<RemoteViewCreated> {
+    const principal = await requestPrincipalFor(this.deps, this.config, record);
+    return this.createSession({ principal, tabId: record.tabId, browser: record.profile });
+  }
+
   private assertCreateAllowed(principal: RemoteViewPrincipal): void {
     if (principal.kind !== "bearer" || !hasRemoteViewScope(principal, "view"))
       throw new RemoteViewError(403, "view scope required");
@@ -183,17 +216,14 @@ export class RemoteViewHub {
     key: string;
     lease: RemoteViewLease | undefined;
   }> {
+    const allTabs = this.deps.listTabs(input.browser);
     const tabs = this.tabsForPrincipal(principal, input.browser);
     const selected = this.selectTab(tabs, input.tabId);
+    assertTokenProfileAllowed(principal, input, allTabs, tabs, selected);
     if (!selected) throw new RemoteViewError(404, "no drivable tab available");
-    if (principal.tabs && !principal.tabs.includes(selected.tabId))
-      throw new RemoteViewError(403, "tab is not allowed for this token");
-    let resolved: ResolvedHandoffTab;
-    try {
-      resolved = await this.deps.resolveTarget(selected.tabId, selected.browser ?? input.browser);
-    } catch {
-      throw new RemoteViewError(404, "tab unavailable");
-    }
+    const resolved = await this.resolveSelected(selected, input.browser);
+    if (principal.profiles && !profileAllowed(principal.profiles, resolved.target.clientInstanceId))
+      throw new RemoteViewError(403, "profile is not allowed for this token");
     const key = targetIdentity(resolved.target);
     if ([...this.sessions.values()].some((session) => targetIdentity(session.target) === key))
       throw new RemoteViewError(409, "tab already has a remote-view session");
@@ -203,6 +233,17 @@ export class RemoteViewHub {
     if (lease && lease.targetKey !== key)
       throw new RemoteViewError(409, "tab has a different human lease");
     return { selected, resolved, key, lease };
+  }
+
+  private async resolveSelected(
+    selected: RemoteViewTab,
+    browser: string | undefined,
+  ): Promise<ResolvedHandoffTab> {
+    try {
+      return await this.deps.resolveTarget(selected.tabId, selected.browser ?? browser);
+    } catch {
+      throw new RemoteViewError(404, "tab unavailable");
+    }
   }
 
   private createScreencast(holder: { session?: Session }): RemoteViewScreencast {
@@ -222,7 +263,7 @@ export class RemoteViewHub {
   }
 
   listSessions(): RemoteViewSessionSummary[] {
-    return [...this.sessions.values()].map((session) => this.summaryOf(session));
+    return [...this.sessions.values()].map((session) => sessionSummary(session));
   }
 
   listTabsForPrincipal(principal: RemoteViewPrincipal, browser?: string): RemoteViewTab[] {
@@ -291,7 +332,7 @@ export class RemoteViewHub {
       return this.sendState(session);
     }
     if (!this.acceptFence(session, action.fence, false)) return;
-    if (session.draining) return this.sendError(session, "agent work is draining");
+    if (session.draining) return this.sendError(session, drainingError(action));
     if (action.kind === "input") return this.dispatchInput(session, action.commands);
     if (!hasRemoteViewScope(session, "control")) return this.sendError(session, "control required");
     this.dispatchControl(session, action);
@@ -471,11 +512,12 @@ export class RemoteViewHub {
 
   private async takeover(session: Session): Promise<void> {
     if (session.mode === "user" && session.pausedBySession) return this.sendState(session);
-    if (session.draining) return this.sendError(session, "agent work is draining");
+    if (session.draining) return this.sendError(session, "tab is busy");
     const key = targetIdentity(session.target);
     if (this.leases.has(key)) return this.sendError(session, "tab is busy");
     if (!this.deps.gate.begin(key)) return this.sendError(session, "tab is busy");
-    const pausedKeys = await this.pauseProfile(session, key);
+    // Pause only the affected tab; other tabs in the same profile stay runnable.
+    const pausedKeys = [key];
     if (session.locked) {
       for (const paused of pausedKeys) this.deps.gate.resume(paused);
       return;
@@ -483,13 +525,15 @@ export class RemoteViewHub {
     session.mode = "user";
     session.pausedBySession = true;
     session.draining = true;
-    session.targetGen += 1;
+    const expectedOrigin = originOf(session.url);
     this.leases.set(key, {
       targetKey: key,
       clientInstanceId: session.target.clientInstanceId,
       tabId: session.target.tabId,
       title: session.title,
       url: session.url,
+      expectedUrl: session.url,
+      ...(expectedOrigin ? { expectedOrigin } : {}),
       acquiredAt: this.now(),
       sessionId: session.id,
       pausedKeys,
@@ -499,6 +543,7 @@ export class RemoteViewHub {
     await this.drainTakeover(key);
     if (session.locked || session.mode !== "user") return;
     session.draining = false;
+    session.targetGen += 1;
     this.deps.gate.viewerConnected(key);
     this.sendState(session);
   }
@@ -511,24 +556,6 @@ export class RemoteViewHub {
     } catch {
       // The gate is already paused; a drain hook failure still leaves the human in control.
     }
-  }
-
-  private async pauseProfile(session: Session, key: string): Promise<string[]> {
-    const pausedKeys = [key];
-    for (const sibling of this.deps.listTabs(session.browserClientId)) {
-      if (sibling.tabId === session.target.tabId) continue;
-      try {
-        const resolved = await this.deps.resolveTarget(sibling.tabId, session.browserClientId);
-        if (resolved.target.clientInstanceId !== session.browserClientId) continue;
-        const siblingKey = targetIdentity(resolved.target);
-        if (siblingKey === key || this.leases.has(siblingKey)) continue;
-        if (!this.deps.gate.isPaused(siblingKey) && this.deps.gate.begin(siblingKey))
-          pausedKeys.push(siblingKey);
-      } catch {
-        // A tab that disappeared mid-takeover is not paused.
-      }
-    }
-    return pausedKeys;
   }
 
   private async handback(session: Session): Promise<void> {
@@ -715,28 +742,22 @@ export class RemoteViewHub {
   }
 
   private stateMessage(session: Session, override?: StateOverride): RemoteViewStateMessage {
-    return {
-      type: "state",
-      state: override ?? (session.viewer?.isOpen() ? "live" : "waiting"),
-      mode: session.mode,
-      paused: session.pausedBySession,
-      tabId: session.target.tabId,
-      title: session.title,
-      url: session.url,
-      tabs: this.tabsForSession(session),
-      expiresAt: session.expiresAt,
-      idleTimeoutMs: this.config.idleTimeoutMs,
+    return sessionStateMessage(session, {
       epoch: this.epoch,
-      targetGen: session.targetGen,
-      viewportGen: session.viewportGen,
-      draining: session.draining,
-    };
+      idleTimeoutMs: this.config.idleTimeoutMs,
+      tabs: this.tabsForSession(session),
+      ...(override ? { override } : {}),
+    });
   }
 
   private tabsForPrincipal(principal: RemoteViewPrincipal, browser?: string): RemoteViewTab[] {
     const tabs = this.deps.listTabs(browser);
-    if (!principal.tabs) return tabs;
-    return tabs.filter((tab) => principal.tabs?.includes(tab.tabId));
+    return tabs.filter((tab) => {
+      if (principal.tabs && !principal.tabs.includes(tab.tabId)) return false;
+      if (principal.profiles && !profileAllowed(principal.profiles, tab.browser ?? "", tab.profile))
+        return false;
+      return true;
+    });
   }
 
   private tabsForSession(session: Session): RemoteViewTab[] {
@@ -747,6 +768,11 @@ export class RemoteViewHub {
 
   private tabAllowed(session: Session, tabId: number): boolean {
     if (session.allowedTabs && !session.allowedTabs.includes(tabId)) return false;
+    if (
+      session.allowedProfiles &&
+      !profileAllowed(session.allowedProfiles, session.browserClientId)
+    )
+      return false;
     return this.deps.listTabs(session.browserClientId).some((tab) => tab.tabId === tabId);
   }
 
@@ -761,19 +787,6 @@ export class RemoteViewHub {
     return tabs.find((tab) => tab.active) ?? tabs[0];
   }
 
-  private summaryOf(session: Session): RemoteViewSessionSummary {
-    return {
-      sessionId: session.id,
-      tabId: session.target.tabId,
-      mode: session.mode,
-      paused: session.pausedBySession,
-      viewerConnected: Boolean(session.viewer?.isOpen()),
-      createdAt: session.createdAt,
-      lastActivityAt: session.lastActivityAt,
-      expiresAt: session.expiresAt,
-    };
-  }
-
   private ensureSweeper(): void {
     this.sweeper ??= setInterval(() => this.sweep(), this.config.idleSweepMs);
     this.sweeper.unref?.();
@@ -783,17 +796,4 @@ export class RemoteViewHub {
     if (!this.deps.log) return;
     this.deps.log(redactSecrets(line, this.bearerAuth.secretValues));
   }
-}
-
-const positiveNumber = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
-
-function sameViewport(left: HandoffViewport, right: HandoffViewport): boolean {
-  const leftScale = left.deviceScaleFactor ?? 1;
-  const rightScale = right.deviceScaleFactor ?? 1;
-  return (
-    Math.abs(left.width - right.width) < 1 &&
-    Math.abs(left.height - right.height) < 1 &&
-    Math.abs(leftScale - rightScale) < 0.01
-  );
 }

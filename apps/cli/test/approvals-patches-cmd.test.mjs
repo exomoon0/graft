@@ -142,3 +142,68 @@ test("patches list/url/open print links from patches-connection.json", async () 
   assert.equal(await runPatches(args(["list"]), missing.deps), 1);
   assert.match(missing.io.stderr, /not running/);
 });
+
+test("approvals watch NDJSON and handback carry the same typed request id", async () => {
+  const request = {
+    version: 1,
+    id: "w0123456789abcdef0123",
+    state: "waiting",
+    kind: "auth",
+    message: "Please sign in",
+    site: "github.com",
+    url: "https://github.com/login",
+    since: "2026-01-01T00:00:00Z",
+    tabId: 12,
+    profile: { id: "browser-a", name: "eval" },
+  };
+  const calls = [];
+  const fetchImpl = fakeFetch(calls, (url) => {
+    if (String(url).endsWith("/approvals/state"))
+      return {
+        status: 200,
+        json: {
+          entries: [
+            {
+              id: request.id,
+              requestId: request.id,
+              profile: "browser-a",
+              request,
+              site: "github.com",
+              message: "Please sign in",
+              kindLabel: "Sign-in",
+              since: request.since,
+            },
+          ],
+        },
+      };
+    return {
+      status: 200,
+      json: {
+        ok: true,
+        action: "handback",
+        viewerUrl: "http://127.0.0.1:9/remote-view/requests/w0123456789abcdef0123",
+      },
+    };
+  });
+  const loadConnection = async () => approvalsConnection;
+  const watch = harness({
+    fetchImpl,
+    loadConnection,
+    maxPolls: 1,
+    sleep: async () => undefined,
+  });
+  assert.equal(await runApprovals(args(["watch"]), watch.deps), 0);
+  const line = JSON.parse(watch.io.stdout.trim());
+  assert.equal(line.event, "waiting");
+  assert.equal(line.id, request.id);
+  assert.equal(line.requestId, request.id);
+  assert.equal(line.profile, "browser-a");
+  assert.equal(line.request.id, request.id);
+
+  const handback = harness({ fetchImpl, loadConnection });
+  assert.equal(await runApprovals(args(["handback", request.id]), handback.deps), 0);
+  assert.match(handback.io.stdout, /Handed back w0123456789abcdef0123/);
+  assert.match(handback.io.stdout, /remote-view\/requests\/w0123456789abcdef0123/);
+  const actionCall = calls.find((call) => String(call.url).endsWith("/approvals/action"));
+  assert.deepEqual(JSON.parse(actionCall.init.body), { id: request.id, action: "handback" });
+});

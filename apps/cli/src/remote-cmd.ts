@@ -4,6 +4,7 @@ import type { Command } from "browserkit/dist/usage.js";
 import { GraftClient } from "./client.js";
 import {
   addRemote,
+  authorizeRemote,
   listRemotes,
   redactSecrets,
   removeRemote,
@@ -13,8 +14,9 @@ import {
 } from "./remotes.js";
 import { runRemoteDoctor } from "./remote-doctor.js";
 
-const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token TOKEN]
+const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token TOKEN] [--profile <name> | --profiles <a,b>]
        graft remote list [--json]
+       graft remote authorize <name> [--profiles <a,b>] [--profile <name>] [--clear-profile]
        graft remote remove <name>
        graft remote test <name> [--json]
        graft remote doctor <name> [--profile <name|clientId>] [--json]
@@ -23,7 +25,10 @@ Remotes are named Graft daemons reached over a private network (for example Tail
 <url> is ws://host:port/core/v1 or wss://... . Tokens come from --token-env <ENV> at connect
 time (preferred) or from the config file, which is kept mode 0600. Tokens are never printed.
 Use a remote from any command with --host <name|url>, or pin a profile with
---browser <profile>@<remote>. The daemon opts in with --listen-tailnet (or --listen-host
+--browser <profile>@<remote>. Authorize the exact profiles the owner allows with
+--profile/--profiles (or graft remote authorize): once a remote authorizes profiles, an
+unauthorized or missing multi-profile choice fails closed and never falls back to another
+profile. The daemon opts in with --listen-tailnet (or --listen-host
 <tailnet-ip>), --remote-port, --remote-token and an optional read-only --remote-read-token.
 It stays on its default 127.0.0.1-only listener unless you ask for the remote one; all-interface
 binds are refused, and Tailscale Serve can front a loopback listener for HTTPS/WSS.
@@ -36,10 +41,53 @@ export async function remoteCommand(args: Args): Promise<number> {
   const [action, first, second] = args.positional;
   if (action === "add") return addAction(args, first, second);
   if (action === "list") return listAction(args);
+  if (action === "authorize") return authorizeAction(args, first);
   if (action === "remove") return removeAction(args, first);
   if (action === "test") return testAction(args, first);
   if (action === "doctor") return doctorAction(args, first);
   throw new Error(USAGE);
+}
+
+function addInput(args: Args, name: string, url: string) {
+  const tokenEnv = flag(args, "token-env");
+  if (has(args, "token-env") && tokenEnv === undefined)
+    throw new Error("--token-env needs an environment variable name.");
+  const token = flag(args, "token");
+  if (has(args, "token") && token === undefined) throw new Error("--token needs a token value.");
+  const profile = profileFlag(args, "profile");
+  const profiles = profilesFlag(args, "profiles");
+  return {
+    name,
+    url,
+    tokenEnv,
+    token,
+    ...(profile !== undefined ? { profile } : {}),
+    ...(profiles !== undefined ? { profiles } : {}),
+  };
+}
+
+function addedSummary(entry: Awaited<ReturnType<typeof addRemote>>) {
+  return {
+    name: entry.name,
+    url: entry.url,
+    ...(entry.tokenEnv ? { tokenEnv: entry.tokenEnv } : {}),
+    tokenSource: tokenSourceOf(entry),
+    createdAt: entry.createdAt,
+    ...(entry.profiles ? { profiles: entry.profiles } : {}),
+    ...(entry.profile ? { profile: entry.profile } : {}),
+  };
+}
+
+function addedLine(entry: Awaited<ReturnType<typeof addRemote>>): string {
+  const source = entry.tokenEnv
+    ? `environment variable ${entry.tokenEnv}`
+    : entry.token
+      ? "the 0600 config file"
+      : "GRAFT_REMOTE_TOKEN at connect time";
+  const scope = entry.profiles?.length
+    ? ` Authorized profile(s): ${entry.profiles.join(", ")}${entry.profile ? ` (default ${entry.profile})` : ""}.`
+    : "";
+  return `Added remote ${entry.name} (${entry.url}). Token: ${source}.${scope}`;
 }
 
 async function addAction(
@@ -48,28 +96,52 @@ async function addAction(
   rawUrl: string | undefined,
 ): Promise<number> {
   if (!rawName || !rawUrl) throw new Error(USAGE);
-  const tokenEnv = flag(args, "token-env");
-  if (has(args, "token-env") && tokenEnv === undefined)
-    throw new Error("--token-env needs an environment variable name.");
-  const token = flag(args, "token");
-  if (has(args, "token") && token === undefined) throw new Error("--token needs a token value.");
-  const entry = await addRemote({ name: rawName, url: rawUrl, tokenEnv, token });
-  const summary = {
-    name: entry.name,
-    url: entry.url,
-    ...(entry.tokenEnv ? { tokenEnv: entry.tokenEnv } : {}),
-    tokenSource: tokenSourceOf(entry),
-    createdAt: entry.createdAt,
-  };
-  if (has(args, "json")) printJson(summary);
-  else {
-    const source = entry.tokenEnv
-      ? `environment variable ${entry.tokenEnv}`
-      : entry.token
-        ? "the 0600 config file"
-        : "GRAFT_REMOTE_TOKEN at connect time";
-    out(`Added remote ${entry.name} (${entry.url}). Token: ${source}.`);
+  const entry = await addRemote(addInput(args, rawName, rawUrl));
+  if (has(args, "json")) printJson(addedSummary(entry));
+  else out(addedLine(entry));
+  return 0;
+}
+
+function profileFlag(args: Args, name: string): string | undefined {
+  const value = flag(args, name);
+  if (has(args, name) && !value) throw new Error(`--${name} needs a profile name or client id.`);
+  return value;
+}
+
+function profilesFlag(args: Args, name: string): string[] | undefined {
+  if (!has(args, name)) return undefined;
+  const value = flag(args, name);
+  if (!value) throw new Error(`--${name} needs a comma-separated list of profiles.`);
+  const profiles = value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!profiles.length) throw new Error(`--${name} needs at least one profile.`);
+  return profiles;
+}
+
+async function authorizeAction(args: Args, rawName: string | undefined): Promise<number> {
+  if (!rawName) throw new Error(USAGE);
+  const profiles = profilesFlag(args, "profiles");
+  const profile = profileFlag(args, "profile");
+  const clearProfile = has(args, "clear-profile");
+  const entry = await authorizeRemote(rawName, {
+    ...(profiles !== undefined ? { profiles } : {}),
+    ...(profile !== undefined ? { profile } : {}),
+    ...(clearProfile ? { clearProfile: true } : {}),
+  });
+  if (has(args, "json")) {
+    printJson({
+      name: entry.name,
+      ...(entry.profiles ? { profiles: entry.profiles } : {}),
+      ...(entry.profile ? { profile: entry.profile } : {}),
+    });
+    return 0;
   }
+  const list = entry.profiles?.length ? entry.profiles.join(", ") : "(none)";
+  out(
+    `Remote ${entry.name} authorized profiles: ${list}${entry.profile ? `; default ${entry.profile}` : ""}.`,
+  );
   return 0;
 }
 
@@ -83,7 +155,12 @@ async function listAction(args: Args): Promise<number> {
     out("No remotes. Add one: graft remote add <name> <url> [--token-env ENV]");
     return 0;
   }
-  for (const remote of remotes) out(`${remote.name}\t${remote.url}\t${remote.tokenSource}`);
+  for (const remote of remotes) {
+    const scope = remote.profiles?.length
+      ? `\tprofiles=${remote.profiles.join(",")}${remote.profile ? ` default=${remote.profile}` : ""}`
+      : "";
+    out(`${remote.name}\t${remote.url}\t${remote.tokenSource}${scope}`);
+  }
   return 0;
 }
 

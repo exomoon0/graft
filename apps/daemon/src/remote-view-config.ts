@@ -12,6 +12,8 @@ export interface RemoteViewBearerToken {
   readonly scopes: readonly RemoteViewScope[];
   /** Optional tab allowlist for this token; absent means every drivable tab. */
   readonly tabs?: readonly number[];
+  /** Optional browser-profile allowlist (client ids/prefixes); absent means every profile. */
+  readonly profiles?: readonly string[];
   readonly label?: string;
 }
 
@@ -39,6 +41,8 @@ export interface RemoteViewConfig {
   readonly allowedOrigins: readonly string[];
   /** Extra Host header values a trusted reverse proxy may present. */
   readonly allowedHosts: readonly string[];
+  /** Host-wide browser-profile allowlist; empty means profiles are not restricted by config. */
+  readonly allowedProfiles: readonly string[];
 }
 
 export interface ResolvedRemoteViewConfig {
@@ -130,35 +134,72 @@ function listEnv(raw: string | undefined): string[] {
  * (or `..._READ_TOKEN`) a random control token is generated and returned as `generatedToken`
  * so the daemon can write it to its owner-only connection file. Tokens are never logged.
  */
-function resolveTokens(env: NodeJS.ProcessEnv): {
+function hasControl(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function parseProfiles(raw: string | undefined): string[] | undefined {
+  if (!raw?.trim()) return undefined;
+  const profiles: string[] = [];
+  for (const part of raw.split(",")) {
+    const value = part.trim();
+    if (!value || value.length > 80 || hasControl(value))
+      throw new Error("REMOTE_VIEW_CONFIG_INVALID: profiles must be browser profile names or ids");
+    if (!profiles.includes(value)) profiles.push(value);
+  }
+  return profiles;
+}
+
+function resolveTokens(
+  env: NodeJS.ProcessEnv,
+  allowedProfiles: readonly string[],
+): {
   tokens: RemoteViewBearerToken[];
   generatedToken?: string;
 } {
   const tokens: RemoteViewBearerToken[] = [];
   const tabs = parseTabs(env.GRAFT_REMOTE_VIEW_TABS);
+  const profiles = allowedProfiles.length ? allowedProfiles : undefined;
   const control = env.GRAFT_REMOTE_VIEW_TOKEN?.trim();
   if (control) {
     tokens.push({
       token: control,
       scopes: parseScopes(env.GRAFT_REMOTE_VIEW_SCOPES),
       ...(tabs ? { tabs } : {}),
+      ...(profiles ? { profiles } : {}),
       label: "primary",
     });
   }
   const read = env.GRAFT_REMOTE_VIEW_READ_TOKEN?.trim();
   if (read) {
-    tokens.push({ token: read, scopes: ["view"], ...(tabs ? { tabs } : {}), label: "read" });
+    tokens.push({
+      token: read,
+      scopes: ["view"],
+      ...(tabs ? { tabs } : {}),
+      ...(profiles ? { profiles } : {}),
+      label: "read",
+    });
   }
   if (tokens.length) return { tokens };
   const generatedToken = randomBytes(32).toString("base64url");
-  tokens.push({ token: generatedToken, scopes: ["view", "control"], label: "daemon" });
+  tokens.push({
+    token: generatedToken,
+    scopes: ["view", "control"],
+    ...(profiles ? { profiles } : {}),
+    label: "daemon",
+  });
   return { tokens, generatedToken };
 }
 
 export function resolveRemoteViewConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedRemoteViewConfig {
-  const { tokens, generatedToken } = resolveTokens(env);
+  const allowedProfiles = parseProfiles(env.GRAFT_REMOTE_VIEW_PROFILES) ?? [];
+  const { tokens, generatedToken } = resolveTokens(env, allowedProfiles);
   const signingSecret = env.GRAFT_REMOTE_VIEW_SIGNING_KEY;
   const signingKey = signingSecret ? remoteViewSigningKey(signingSecret) : randomBytes(32);
   const formatRaw = (env.GRAFT_REMOTE_VIEW_FORMAT ?? DEFAULTS.format).trim().toLowerCase();
@@ -234,6 +275,7 @@ export function resolveRemoteViewConfig(
     ),
     allowedOrigins: listEnv(env.GRAFT_REMOTE_VIEW_ORIGINS),
     allowedHosts: listEnv(env.GRAFT_REMOTE_VIEW_HOSTS).map((host) => host.toLowerCase()),
+    allowedProfiles,
   };
   return { config, ...(generatedToken ? { generatedToken } : {}) };
 }

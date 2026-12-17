@@ -31,6 +31,13 @@ export interface RemoteViewRecord {
   createdAt: string;
   expiresAt: string;
   status: RemoteViewStatus;
+  /** Exact browser profile id and tab the request is bound to. */
+  profile: string;
+  profileName?: string;
+  tabId: number;
+  /** Expected page state verified before opening and on hand-back. */
+  expectedUrl?: string;
+  expectedOrigin?: string;
 }
 
 export interface RemoteViewPreview {
@@ -43,11 +50,14 @@ export interface RemoteViewPreview {
   since: string;
   expiresAt: string;
   status: RemoteViewStatus;
+  profile: string;
+  profileName?: string;
+  tabId: number;
 }
 
 export class RemoteViewStoreError extends Error {
   constructor(
-    readonly code: "not_found" | "expired" | "dismissed" | "invalid",
+    readonly code: "not_found" | "expired" | "dismissed" | "opened" | "invalid",
     message: string,
   ) {
     super(message);
@@ -82,6 +92,15 @@ function siteOf(raw: string): string {
   }
 }
 
+function originOf(raw: string): string | undefined {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function toPreview(record: RemoteViewRecord): RemoteViewPreview {
   return {
     requestId: record.requestId,
@@ -93,6 +112,9 @@ function toPreview(record: RemoteViewRecord): RemoteViewPreview {
     since: record.since,
     expiresAt: record.expiresAt,
     status: record.status,
+    profile: record.profile,
+    ...(record.profileName ? { profileName: record.profileName } : {}),
+    tabId: record.tabId,
   };
 }
 
@@ -111,15 +133,18 @@ export class RemoteViewStore {
   }
 
   private async load(): Promise<void> {
-    if (this.loaded) return;
+    // Re-read on each access so a record created by another store instance (attention,
+    // notifier, request route) is visible without a daemon restart.
     this.loaded = true;
     try {
       const raw = JSON.parse(await readFile(this.path, "utf8")) as { requests?: unknown };
       if (raw && typeof raw.requests === "object" && !Array.isArray(raw.requests)) {
+        const next = new Map<string, RemoteViewRecord>();
         for (const [id, value] of Object.entries(raw.requests as Record<string, unknown>)) {
           const record = parseRecord(id, value);
-          if (record) this.records.set(id, record);
+          if (record) next.set(id, record);
         }
+        this.records = next;
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -176,19 +201,12 @@ export class RemoteViewStore {
     this.prune(at.getTime());
     const existing = this.activeForEntry(entry.id, at.getTime());
     if (existing) return existing;
-    const record: RemoteViewRecord = {
+    const record = buildRecord(
+      entry,
       requestId,
-      entryId: cleanText(entry.id, 80),
-      kind: cleanText(entry.kind || "handoff", 40),
-      site: siteOf(entry.url),
-      title: cleanText(entry.routineTitle ?? entry.message, 120) || "Graft needs you",
-      message: cleanText(entry.message, 500),
-      url: safeUrl(entry.url),
-      since: cleanText(entry.since, 60),
-      createdAt: at.toISOString(),
-      expiresAt: this.resolveExpiry(at, ttlSeconds, explicitExpiry).toISOString(),
-      status: "pending",
-    };
+      at,
+      this.resolveExpiry(at, ttlSeconds, explicitExpiry),
+    );
     this.records.set(requestId, record);
     if (this.records.size > MAX_RECORDS) this.prune(at.getTime(), MAX_RECORDS);
     await this.save();
@@ -199,6 +217,11 @@ export class RemoteViewStore {
   async preview(requestId: string, at: Date = new Date(this.now())): Promise<RemoteViewPreview> {
     const record = await this.record(requestId, at);
     return toPreview(record);
+  }
+
+  /** The full record (internal: exact profile/tab/expected state) for the interactive bridge. */
+  async lookup(requestId: string, at: Date = new Date(this.now())): Promise<RemoteViewRecord> {
+    return { ...(await this.record(requestId, at)) };
   }
 
   /** POST exchange: marks the request and returns the record (caller signs a viewer session). */
@@ -212,6 +235,10 @@ export class RemoteViewStore {
     const record = await this.record(requestId, at);
     if (record.status === "dismissed")
       throw new RemoteViewStoreError("dismissed", "this request was dismissed.");
+    if (action === "open" && record.status === "opened")
+      throw new RemoteViewStoreError("opened", "this request was already opened.");
+    if (action === "dismiss" && record.status === "opened")
+      throw new RemoteViewStoreError("invalid", "this request was already opened.");
     record.status = action === "dismiss" ? "dismissed" : "opened";
     await this.save();
     return record;
@@ -255,19 +282,57 @@ function textOr(value: Record<string, unknown>, key: string, fallback: string): 
   return recordText(value, key) ?? fallback;
 }
 
+function buildRecord(
+  entry: AttentionEntry,
+  requestId: string,
+  at: Date,
+  expires: Date,
+): RemoteViewRecord {
+  const url = safeUrl(entry.url);
+  const origin = originOf(entry.url);
+  const expectedUrl = entry.expected?.url ? safeUrl(entry.expected.url) : url;
+  const expectedOrigin = entry.expected?.origin ?? origin;
+  return {
+    requestId,
+    entryId: cleanText(entry.id, 80),
+    kind: cleanText(entry.kind || "handoff", 40),
+    site: siteOf(entry.url),
+    title: cleanText(entry.routineTitle ?? entry.message, 120) || "Graft needs you",
+    message: cleanText(entry.message, 500),
+    url,
+    since: cleanText(entry.since, 60),
+    createdAt: at.toISOString(),
+    expiresAt: expires.toISOString(),
+    status: "pending",
+    profile: cleanText(entry.clientInstanceId, 100),
+    ...(entry.profile ? { profileName: cleanText(entry.profile, 80) } : {}),
+    tabId: entry.tabId,
+    ...(expectedUrl ? { expectedUrl } : {}),
+    ...(expectedOrigin ? { expectedOrigin } : {}),
+  };
+}
+
 function parseRecord(id: string, raw: unknown): RemoteViewRecord | undefined {
+  const required = parseRequiredRecord(id, raw);
+  if (!required) return undefined;
+  return { ...required, ...parseOptionalRecordFields(raw as Record<string, unknown>) };
+}
+
+function parseRequiredRecord(
+  id: string,
+  raw: unknown,
+):
+  | Omit<RemoteViewRecord, "profile" | "profileName" | "tabId" | "expectedUrl" | "expectedOrigin">
+  | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
   const requestId = recordText(value, "requestId");
-  if (requestId !== id) return undefined;
   const entryId = recordText(value, "entryId");
-  if (!entryId) return undefined;
   const createdAt = recordText(value, "createdAt");
-  if (!createdAt) return undefined;
   const expiresAt = recordText(value, "expiresAt");
-  if (!expiresAt) return undefined;
   const status = recordText(value, "status");
-  if (!validStatus(status)) return undefined;
+  if (requestId !== id || !entryId || !createdAt || !expiresAt || !validStatus(status))
+    return undefined;
   return {
     requestId,
     entryId,
@@ -280,5 +345,26 @@ function parseRecord(id: string, raw: unknown): RemoteViewRecord | undefined {
     createdAt,
     expiresAt,
     status,
+  };
+}
+
+function parseOptionalRecordFields(value: Record<string, unknown>): {
+  profile: string;
+  profileName?: string;
+  tabId: number;
+  expectedUrl?: string;
+  expectedOrigin?: string;
+} {
+  const profileName = recordText(value, "profileName");
+  const expectedUrl = recordText(value, "expectedUrl");
+  const expectedOrigin = recordText(value, "expectedOrigin");
+  const tabId =
+    typeof value.tabId === "number" && Number.isSafeInteger(value.tabId) ? value.tabId : 0;
+  return {
+    profile: textOr(value, "profile", ""),
+    ...(profileName ? { profileName } : {}),
+    tabId,
+    ...(expectedUrl ? { expectedUrl } : {}),
+    ...(expectedOrigin ? { expectedOrigin } : {}),
   };
 }

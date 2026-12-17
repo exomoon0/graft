@@ -3,6 +3,7 @@ import { WaitRegistry, type RoutineRecord } from "@graft/domain";
 import { appendEventLog } from "@graft/location";
 import { scrubSecretText, scrubSecrets } from "@graft/protocol";
 import { AttentionQueue, type AttentionEntry, type PendingTab } from "./attention-queue.js";
+import { humanRequestFromEntry } from "./human-request.js";
 import { sharedQueue } from "./routine-webhook.js";
 import type { WebhookQueue } from "./webhook-queue.js";
 
@@ -34,9 +35,12 @@ export interface AttentionRuntimeDeps {
 
 /** The `handoff.requested` body a routine's webhook receives. */
 export function handoffEvent(entry: AttentionEntry, at: Date): Record<string, unknown> {
+  const request = entry.request ?? humanRequestFromEntry(entry);
   return scrubSecrets({
     event: "handoff.requested",
     id: entry.id,
+    requestId: entry.id,
+    request,
     routineId: entry.routineId ?? null,
     title: entry.routineTitle ?? null,
     chatId: entry.chatId ?? null,

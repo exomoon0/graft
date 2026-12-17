@@ -554,7 +554,7 @@ test("server: idle lock holds the durable lease across a restart; explicit handb
       "takeover",
     );
     assert.equal(first.gate.isPaused(targetKey(11)), true);
-    assert.equal(first.gate.isPaused(targetKey(12)), true);
+    assert.equal(first.gate.isPaused(targetKey(12)), false);
     assert.equal(readFileSync(leaseFile, "utf8").includes("targetKey"), true);
 
     // Idle lock closes the socket, holds the lease, and never resumes the agent.
@@ -563,7 +563,7 @@ test("server: idle lock holds the durable lease across a restart; explicit handb
     const closeCode = await new Promise((resolve) => socket.on("close", (code) => resolve(code)));
     assert.equal(closeCode, 4001);
     assert.equal(first.gate.isPaused(targetKey(11)), true);
-    assert.equal(first.gate.isPaused(targetKey(12)), true);
+    assert.equal(first.gate.isPaused(targetKey(12)), false);
     assert.equal(JSON.parse(readFileSync(leaseFile, "utf8")).length, 1);
     assert.equal(taken.paused, true);
     await first.server.close();
@@ -572,7 +572,7 @@ test("server: idle lock holds the durable lease across a restart; explicit handb
     const secondGate = new HandoffPauseGate();
     const second = await startServer({ directory, gate: secondGate, clock });
     assert.equal(secondGate.isPaused(targetKey(11)), true, "restart restores the human lease");
-    assert.equal(secondGate.isPaused(targetKey(12)), true);
+    assert.equal(secondGate.isPaused(targetKey(12)), false);
     const restored = await establish(second.server, BEARER, 11);
     assert.equal(restored.created.mode, "user");
     assert.equal(restored.created.leaseHeld, true);

@@ -8,6 +8,15 @@ import type { HandoffPauseGate } from "./tab-handoff-state.js";
 import type { RemoteViewLease } from "./remote-view-lease.js";
 import type { RemoteViewTab, Session } from "./remote-view-types.js";
 
+function originOf(raw: string): string | undefined {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface RemoteViewNavigationHost {
   readonly cdp: HandoffCdpChannel;
   readonly gate: HandoffPauseGate;
@@ -163,6 +172,31 @@ function moveSessionToTarget(
   host.cdp.bind(session.target);
 }
 
+function leaseForSwitch(
+  host: RemoteViewNavigationHost,
+  session: Session,
+  tabId: number,
+  oldLease: RemoteViewLease | undefined,
+  nextLease: RemoteViewLease | undefined,
+  nextKey: string,
+): RemoteViewLease {
+  const expectedOrigin = originOf(session.url);
+  return {
+    targetKey: nextKey,
+    clientInstanceId: session.target.clientInstanceId,
+    tabId,
+    title: session.title,
+    url: session.url,
+    expectedUrl: session.url,
+    ...(expectedOrigin ? { expectedOrigin } : {}),
+    acquiredAt: oldLease?.acquiredAt ?? host.now(),
+    sessionId: session.id,
+    pausedKeys: [
+      ...new Set([...(oldLease?.pausedKeys ?? []), ...(nextLease?.pausedKeys ?? []), nextKey]),
+    ],
+  };
+}
+
 async function attachLeaseOnSwitch(
   host: RemoteViewNavigationHost,
   session: Session,
@@ -172,26 +206,12 @@ async function attachLeaseOnSwitch(
 ): Promise<boolean> {
   if (session.mode !== "user" && !nextLease) return true;
   const nextKey = targetIdentity(session.target);
-  const pausedKeys = new Set<string>([
-    ...(oldLease?.pausedKeys ?? []),
-    ...(nextLease?.pausedKeys ?? []),
-    nextKey,
-  ]);
   if (!host.gate.isPaused(nextKey) && !host.gate.begin(nextKey)) {
     host.sendError(session, "tab is busy");
     return false;
   }
   if (oldLease) host.deleteLease(oldLease.targetKey);
-  host.setLease(nextKey, {
-    targetKey: nextKey,
-    clientInstanceId: session.target.clientInstanceId,
-    tabId,
-    title: session.title,
-    url: session.url,
-    acquiredAt: oldLease?.acquiredAt ?? host.now(),
-    sessionId: session.id,
-    pausedKeys: [...pausedKeys],
-  });
+  host.setLease(nextKey, leaseForSwitch(host, session, tabId, oldLease, nextLease, nextKey));
   host.persistLeases();
   session.mode = "user";
   session.pausedBySession = true;

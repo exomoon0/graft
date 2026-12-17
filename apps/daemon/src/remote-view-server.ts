@@ -31,6 +31,8 @@ import {
   createRemoteViewRequestRoute,
   type RemoteViewRequestRoute,
 } from "./remote-view-preview-server.js";
+import { loadRemoteSessionSecret, verifyViewerSessionToken } from "./remote-session-token.js";
+import { RemoteViewStore } from "./remote-view-store.js";
 
 export interface RemoteViewRouteOptions {
   cdp: HandoffCdpChannel;
@@ -255,6 +257,7 @@ class RemoteViewRouter implements RemoteViewRoute {
   private readonly wss: WebSocketServer;
   private readonly log: ((line: string) => void) | undefined;
   private readonly requestRoute: RemoteViewRequestRoute | undefined;
+  private readonly requestStore: RemoteViewStore | undefined;
   private hosts: Set<string>;
 
   constructor(
@@ -282,11 +285,17 @@ class RemoteViewRouter implements RemoteViewRoute {
     this.clock = options.now ?? (() => Date.now());
     this.wss = new WebSocketServer({ noServer: true, maxPayload: config.maxMessageBytes });
     this.log = options.log;
+    this.requestStore = options.directory
+      ? new RemoteViewStore(options.directory, () => this.clock())
+      : undefined;
     this.requestRoute = options.directory
       ? createRemoteViewRequestRoute({
           directory: options.directory,
           ...(options.env ? { env: options.env } : {}),
-          now: () => new Date((options.now ?? (() => Date.now()))()),
+          now: () => new Date(this.clock()),
+          interactive: {
+            openRequest: (record) => this.hub.openRequestSession(record),
+          },
         })
       : undefined;
     this.hosts = hostsFor(config.bind, config.port, config.allowedHosts);
@@ -419,30 +428,114 @@ class RemoteViewRouter implements RemoteViewRoute {
   private async createSession(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
     if (!this.csrfValid(req)) return sendJson(res, 403, { error: "csrf check failed" });
+    const bearer = parseBearerHeader(req.headers.authorization);
+    if (bearer.startsWith("v1.") || bearer.startsWith("rv1.")) {
+      return this.createSessionFromToken(req, res, bearer);
+    }
     const principal = this.bearerPrincipal(req, res);
     if (!principal) return;
     try {
       const input = parseCreateBody(await readJsonBody(req));
       this.tickets.sweep();
       const created = await this.hub.createSession({ principal, ...input });
-      const ticket = this.tickets.issue(created.sessionId, created.token, this.config.ticketTtlMs);
-      sendJson(res, 200, {
-        ticket: ticket.ticket,
-        ticketExpiresAt: ticket.expiresAt,
-        sessionId: created.sessionId,
-        expiresAt: created.expiresAt,
-        idleTimeoutMs: created.idleTimeoutMs,
-        tabId: created.tabId,
-        tabs: created.tabs,
-        mode: created.mode,
-        epoch: created.epoch,
-        targetGen: created.targetGen,
-        viewportGen: created.viewportGen,
-        leaseHeld: created.leaseHeld,
-      });
+      this.sendCreated(res, created);
     } catch (error) {
       this.respondError(res, error);
     }
+  }
+
+  private sendCreated(
+    res: ServerResponse,
+    created: {
+      sessionId: string;
+      token: string;
+      expiresAt: number;
+      idleTimeoutMs: number;
+      tabId: number;
+      tabs: RemoteViewTab[];
+      mode: "agent" | "user";
+      epoch: string;
+      targetGen: number;
+      viewportGen: number;
+      leaseHeld: boolean;
+    },
+  ): void {
+    const ticket = this.tickets.issue(created.sessionId, created.token, this.config.ticketTtlMs);
+    sendJson(res, 200, {
+      ticket: ticket.ticket,
+      ticketExpiresAt: ticket.expiresAt,
+      sessionId: created.sessionId,
+      expiresAt: created.expiresAt,
+      idleTimeoutMs: created.idleTimeoutMs,
+      tabId: created.tabId,
+      tabs: created.tabs,
+      mode: created.mode,
+      epoch: created.epoch,
+      targetGen: created.targetGen,
+      viewportGen: created.viewportGen,
+      leaseHeld: created.leaseHeld,
+    });
+  }
+
+  /** Bridges the two viewer token schemes: v1 one-tap preview exchange and rv1 session tokens. */
+  private async createSessionFromToken(
+    req: IncomingMessage,
+    res: ServerResponse,
+    bearer: string,
+  ): Promise<void> {
+    try {
+      const input = parseCreateBody(await readJsonBody(req));
+      if (bearer.startsWith("rv1.")) return this.reuseRv1Session(res, bearer);
+      return await this.openV1PreviewRequest(res, bearer, input);
+    } catch (error) {
+      this.respondError(res, error);
+    }
+  }
+
+  private reuseRv1Session(res: ServerResponse, bearer: string): void {
+    const verified = this.hub.verifySessionToken(bearer);
+    const state = verified ? this.hub.stateForSession(verified.session.sessionId) : undefined;
+    if (!verified || !state) return sendJson(res, 401, { error: "unauthorized" });
+    this.tickets.sweep();
+    this.sendCreated(res, {
+      sessionId: verified.session.sessionId,
+      token: bearer,
+      expiresAt: verified.session.expiresAt,
+      idleTimeoutMs: this.config.idleTimeoutMs,
+      tabId: state.tabId,
+      tabs: state.tabs,
+      mode: state.mode,
+      epoch: state.epoch,
+      targetGen: state.targetGen,
+      viewportGen: state.viewportGen,
+      leaseHeld: state.paused,
+    });
+  }
+
+  private async openV1PreviewRequest(
+    res: ServerResponse,
+    bearer: string,
+    input: { tabId?: number; browser?: string },
+  ): Promise<void> {
+    const directory = this.options.directory;
+    if (!directory || !this.requestStore) return sendJson(res, 401, { error: "unauthorized" });
+    const secret = await loadRemoteSessionSecret(directory, this.options.env);
+    let payload;
+    try {
+      payload = verifyViewerSessionToken(bearer, secret, new Date(this.clock()));
+    } catch {
+      return sendJson(res, 401, { error: "unauthorized" });
+    }
+    const record = await this.requestStore
+      .lookup(payload.sub, new Date(this.clock()))
+      .catch(() => undefined);
+    if (!record || record.status !== "opened") return sendJson(res, 401, { error: "unauthorized" });
+    if (input.browser && input.browser !== record.profile)
+      return sendJson(res, 403, { error: "profile mismatch for this request" });
+    if (input.tabId !== undefined && input.tabId !== record.tabId)
+      return sendJson(res, 403, { error: "tab mismatch for this request" });
+    this.tickets.sweep();
+    this.sendCreated(res, await this.hub.openRequestSession(record));
   }
 
   private async exchange(req: IncomingMessage, res: ServerResponse): Promise<void> {

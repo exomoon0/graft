@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { scrubSecretText } from "@graft/protocol";
 import type { AttentionEntry } from "./attention-queue.js";
 import {
+  REMOTE_REQUEST_ID,
   REMOTE_SESSION_DEFAULT_TTL_SECONDS,
   REMOTE_SESSION_MAX_TTL_SECONDS,
   REMOTE_SESSION_MIN_TTL_SECONDS,
@@ -683,7 +684,9 @@ async function queueEntry(
       nextAttemptAt: existing.nextAttemptAt,
     };
   }
-  const requestId = createRemoteViewRequestId();
+  // The unified request id is the attention entry id when it fits the opaque path format, so
+  // approvals/NDJSON, MCP events and the one-tap link all name the same request.
+  const requestId = REMOTE_REQUEST_ID.test(entry.id) ? entry.id : createRemoteViewRequestId();
   const quietEnd = quietHoursEnd(at, config.quietHours);
   // A quiet-hours deferral must not leave a link that expires before it is delivered:
   // the link's TTL starts when quiet hours end (or now when not quiet).

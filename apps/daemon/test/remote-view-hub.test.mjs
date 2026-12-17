@@ -254,18 +254,18 @@ async function runFrames({ hub, cdp, viewer, created, tabs }) {
 }
 
 async function runTakeover({ hub, gate, logs, tabs, drainCalls, viewer, created }) {
-  // Takeover pauses the tab and its profile siblings, drains in-flight work, persists the lease.
+  // Takeover pauses only the affected tab, drains in-flight work, persists the lease.
   hub.handleViewerMessage(created.sessionId, fenced(hub, viewer, 11, { type: "takeover" }));
   await waitFor(
     () => lastState(viewer)?.mode === "user" && !lastState(viewer).draining,
     "takeover",
   );
   assert.equal(gate.isPaused(targetKey(13)), true);
-  assert.equal(gate.isPaused(targetKey(11)), true, "sibling tab in the profile is paused too");
-  assert.equal(gate.isPaused(targetKey(12)), true);
+  assert.equal(gate.isPaused(targetKey(11)), false, "sibling tab in the profile stays runnable");
+  assert.equal(gate.isPaused(targetKey(12)), false);
   assert.equal(drainCalls.length, 1);
   assert.equal(hub.listLeases().length, 1);
-  assert.equal(hub.listLeases()[0].pausedKeys.length, 3);
+  assert.equal(hub.listLeases()[0].pausedKeys.length, 1);
 
   // Handback rechecks the target and state; a changed URL refuses handback and keeps the lease.
   tabs.find((tab) => tab.tabId === 13).url = "https://evil.example/phish";
@@ -302,7 +302,7 @@ async function runLeaseRestart({ leaseFile, first, principal, created, viewer })
   assert.equal(viewer.state.closed?.code, 4001);
   assert.equal(first.hub.verifySessionToken(created.token), undefined);
   assert.equal(first.gate.isPaused(targetKey(11)), true, "disconnect does not resume the agent");
-  assert.equal(first.gate.isPaused(targetKey(12)), true);
+  assert.equal(first.gate.isPaused(targetKey(12)), false);
   assert.equal(first.hub.listLeases().length, 1);
   assert.equal(JSON.parse(readFileSync(leaseFile, "utf8")).length, 1);
 
@@ -327,7 +327,7 @@ async function runLeaseRestart({ leaseFile, first, principal, created, viewer })
     },
   });
   assert.equal(secondGate.isPaused(targetKey(11)), true, "restart keeps the tab paused");
-  assert.equal(secondGate.isPaused(targetKey(12)), true);
+  assert.equal(secondGate.isPaused(targetKey(12)), false);
   const restored = await second.hub.createSession({ principal, tabId: 11 });
   assert.equal(restored.mode, "user", "reconnecting to a leased tab starts in user mode");
   assert.equal(restored.leaseHeld, true);

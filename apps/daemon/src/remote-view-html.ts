@@ -464,7 +464,16 @@ const SCRIPT = `
   });
 
   handbackBtn.disabled = true;
-  showAuth("");
+  function resume() {
+    fetch("/remote-view/api/state", { credentials: "same-origin" })
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (data) {
+        if (data && data.authenticated) { applyState(data); connect(); }
+        else showAuth("");
+      })
+      .catch(function () { showAuth(""); });
+  }
+  resume();
 })();
 `;
 

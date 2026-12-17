@@ -20,7 +20,7 @@ const TS_HEADER =
 const outputs = [];
 const CORE_CAP = 5000;
 const PACK_CAP = 2000;
-const SKILL_CAP = 12000;
+const SKILL_CAP = 13500;
 const sections = await readSections(join(repo, "docs", "agent", "sections"));
 const guidanceText = await read(join(repo, "docs", "agent", "guidance.md"));
 const packDir = join(repo, "docs", "agent", "packs");
@@ -39,6 +39,7 @@ if (existsSync(join(graftRepo, "skills", "graft"))) {
     parts.get("10-handoff"),
     parts.get("30-abilities"),
     parts.get("20-routines"),
+    parts.get("45-remote"),
     parts.get("35-video"),
     parts.get("40-review"),
   ]);

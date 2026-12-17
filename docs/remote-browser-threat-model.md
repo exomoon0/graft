@@ -45,12 +45,13 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
    authenticate Core and a Core token cannot mint or drive a viewer session. Read-only viewer
    tokens may list/view but never dispatch input or control. Read-only Core tokens allow only
    health, ping, activity, browsers and tool list.
-5. **Durable exclusive human lease and explicit handback.** Taking over a tab pauses agent
-   dispatch for the tab and sibling tabs in that browser profile, drains in-flight work, and
-   persists the lease (`remote-view-leases.json`, mode 0600, atomic writes) before human input.
-   Disconnect, idle lock, expiry, revocation, browser drop and daemon restart keep the lease
-   paused. Only an explicit handback after re-resolving the same target, client instance and URL
-   resumes the agent. Lease files contain no tokens, input or frames.
+5. **Durable exclusive human lease and explicit handback.** Taking over a request pauses agent
+   dispatch ONLY for the affected tab (other tabs in the same profile stay runnable), drains
+   in-flight work, and persists the lease (`remote-view-leases.json`, mode 0600, atomic writes)
+   before human input. Disconnect, idle lock, expiry, revocation, browser drop and daemon restart
+   keep the lease paused. Only an explicit handback after re-resolving the same target, client
+   instance/profile and expected URL/origin/page state resumes the agent. Lease files contain no
+   tokens, input or frames.
 6. **No query-string tokens; one-shot exchange to HttpOnly cookie.** The interactive viewer serves
    a page with an opaque CSRF cookie, requires a bearer header plus CSRF header on the session
    POST, issues a short-lived single-use ticket, exchanges it once on a second explicit POST for
@@ -84,9 +85,17 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
     or times out after the request may have arrived. A retried request id must not repeat a write:
     the remote keeps a durable per-request receipt ledger (`state=complete` replay; pending or
     corrupt receipt returns `OUTCOME_UNKNOWN` without opening tabs).
-13. **Remote doctor.** `graft remote doctor <name>` checks identity/token source, route security
-    and reachability, connected browser profile, extension/engine health, local storage/config
-    hygiene, and warm round-trip latency with redacted output and explicit pass/fail per check.
+13. **Remote doctor and authorized profile routing.** `graft remote doctor <name>` checks
+    identity/token source, route security and reachability, authorized/pinned/connected browser
+    profile, extension/engine health, local storage/config hygiene, and warm round-trip latency
+    with redacted output and explicit pass/fail per check. Named remotes may authorize exact
+    profiles (`profiles`/`profile` in remotes.json, CLI/SDK/MCP routing); unauthorized, ambiguous
+    or offline profiles fail closed and never fall back to another profile.
+14. **One typed request lifecycle.** Login/captcha/approval/hand-off is one `HumanRequest` with
+    one stable id emitted across attention, approvals NDJSON, MCP events, push and remote-view.
+    Preview exchange is one-shot and bridges `v1`/`rv1` viewer sessions for the exact bound
+    profile+tab; viewer bearer tokens and config can be profile-scoped; wrong-profile/offline/
+    denied/changed-state opens and handbacks fail closed.
 
 ## 3. Audit of merged A/B/C/D/E code
 
@@ -95,10 +104,10 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
 | Loopback default, no wildcard | Verified | `remote-bind.ts` `validateBindHost`/`parseRemoteFlags`; `tab-handoff-bind.ts`; tests `remote-bind.test.mjs`. |
 | Tailscale/private route + trusted proxy | Verified (documented nuance) | Remote Core binds only loopback/100.64/10 and rejects `Origin`; preview/request route uses `trusted-proxy.ts` (`GRAFT_TRUSTED_PROXIES`, Host, Origin, JSON). Core listener does not consume `Forwarded` headers; it relies on its loopback/tailnet bind and bearer, so keep it behind Tailscale Serve rather than exposing the port. |
 | Host / Origin / auth | Verified for Core and preview; **partial** for interactive viewer | Core refuses any `Origin`; preview route requires exact Origin+JSON and fails closed on untrusted forwarded headers. Interactive viewer POSTs use loopback Host + CSRF double-submit cookie/header and reject cross-site fetch metadata, but do not require a missing `Origin` header to fail; preview route ignores query parameters rather than rejecting them (it never authenticates from them). |
-| Separate Core vs viewer principals/scopes | Verified; **two gaps** | Core bearer → one-time invite; viewer scopes `view`/`control`; viewer cookie not accepted by Core and vice versa. Gap 1: the one-tap preview exchange signs a `remote-session-token` (`v1`, `GRAFT_REMOTE_SESSION_SECRET`) that is only accepted by the preview `/session` endpoint, not by the interactive hub's `rv1` cookie sessions — the two viewer token schemes are not bridged. Gap 2: bearer tokens can restrict tab ids (`GRAFT_REMOTE_VIEW_TABS` / `tabs`) but cannot be bound to a browser profile; revocation takes effect on restart/rotation (no live admin revoke route). |
+| Separate Core vs viewer principals/scopes | Verified; **both gaps closed** | Core bearer → one-time invite; viewer scopes `view`/`control`; viewer cookie not accepted by Core and vice versa. Preview exchange now bridges to an interactive `rv1` session for the exact bound profile+tab (cookie + `viewerUrl`), interactive `/api/session` accepts both opened `v1` preview tokens and `rv1` session tokens, and bearer tokens/config can be profile-scoped (`GRAFT_REMOTE_VIEW_PROFILES` / `profiles`). Live bearer revocation still takes effect on restart/rotation (no live admin revoke route). |
 | Fail-closed missing remote | Verified | `remotes.ts` resolves only named/config/env targets; CLI tests cover unreachable remote with a live local daemon present; `graft remote doctor` also resolves strictly by name. |
 | Durable exclusive lease + handback | Verified | `remote-view-lease.ts`, `remote-view-hub.ts`; fault suite covers takeover, disconnect, crash/restart, 30 s drop, URL-changed handback refusal. |
-| No query-string tokens, one-shot ticket → HttpOnly cookie | Verified for interactive route; **partial** for preview exchange | Interactive route rejects `?token`/`?t`, single-use ticket, HttpOnly SameSite cookie, cookie-only WS. Preview POST exchange returns the signed token in JSON (never a URL), but a request already marked `opened` can be exchanged again until expiry; only the interactive ticket store enforces one-shot consumption. |
+| No query-string tokens, one-shot ticket → HttpOnly cookie | Verified | Interactive route rejects `?token`/`?t`, single-use ticket, HttpOnly SameSite cookie, cookie-only WS. Preview exchange is one-shot (a second `open` returns 409) and mints an interactive `rv1` session cookie in the integrated daemon while standalone preview keeps the signed `v1` token in JSON, never in a URL. |
 | One-writer epoch/seq/target/viewport fencing | Verified | `remote-view-hub.ts` `acceptFence`; takeover/handback/switch bump generations; rotation bumps `viewportGen`; restart rotates `epoch`; fault suite verifies stale viewport and old-epoch replay refusal. |
 | No secrets in URLs/logs/push | Verified | `remotes.ts`, `remote-session-token.ts`, `handoff-notify.ts`, `remote-view-auth.ts`, `secret-scrub.ts`; preview redaction and push payload tests/fault suite. |
 | Redacted notifications | Verified | `handoff-notify.ts` allowlist, opaque payload, outbox dedupe/retry/quiet hours; provider secret redaction in errors. |
@@ -109,13 +118,6 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
 
 ### Remaining gaps (not silently fixed in this wave)
 
-- **Preview-to-interactive token bridge:** the one-tap push exchange token cannot yet open the
-  interactive remote-view WebSocket; wiring it requires one signed-principal format shared by the
-  preview route and hub (or having preview exchange mint an interactive one-shot ticket) and an
-  explicit product decision on one-shot reuse.
-- **Profile-scoped viewer credentials:** tokens can limit tab ids but not a browser profile id.
-  Session-level fencing prevents a session from switching profiles, and a tab allowlist blocks
-  cross-profile creation, but a single token allowed on two profiles can open a session in either.
 - **Live bearer revocation:** bearer rotation is enforced when the daemon restarts with a new
   token list; there is no admin route to revoke a bearer and its live sessions without restart.
 - **Interactive viewer Origin strictness:** interactive POSTs remain CSRF double-submit + loopback
