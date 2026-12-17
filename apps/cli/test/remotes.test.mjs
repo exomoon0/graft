@@ -28,6 +28,7 @@ import {
   resolveCliTarget,
   resolveHostTarget,
 } from "../dist/remotes.js";
+import { remoteRouteCheck } from "../dist/remote-doctor.js";
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -58,7 +59,7 @@ function banSubprocesses(t) {
   });
 }
 
-async function startRemoteDaemon(t, { token, browsers = [], onRun } = {}) {
+async function startRemoteDaemon(t, { token, browsers = [], onRun, health = {} } = {}) {
   const connections = [];
   const invites = [];
   const hellos = [];
@@ -109,6 +110,7 @@ async function startRemoteDaemon(t, { token, browsers = [], onRun } = {}) {
             engine: true,
             protocolVersion: SUPPORTED_PROTOCOL_VERSION,
             ms: 1,
+            ...health,
           }),
         );
       } else if (message.kind === "core.browsers") {
@@ -136,7 +138,7 @@ async function startRemoteDaemon(t, { token, browsers = [], onRun } = {}) {
             tools: [],
           }),
         );
-      } else if (message.kind === "ping") {
+      } else if (message.kind === "ping" || message.kind === "core.ping") {
         socket.send(
           JSON.stringify({ kind: "core.ping.result", requestId: message.requestId, ok: true }),
         );
@@ -561,4 +563,108 @@ test("MCP server host option targets the remote daemon and keeps the token out o
     () => startMcpServer({ surface: "code", host: "missing" }, () => undefined),
     /Unknown remote/,
   );
+});
+
+test("graft remote doctor reports all six redacted checks and profile/latency metrics", async (t) => {
+  const home = await tempDir(t, "graft-remote-doctor-");
+  const token = "doctor-secret-token-value";
+  const browsers = [
+    { clientInstanceId: "11111111-aaaa-4111-8111-111111111111", name: "eval", tabs: 1, sites: [] },
+    { clientInstanceId: "22222222-bbbb-4222-8222-222222222222", name: "work", tabs: 0, sites: [] },
+  ];
+  const daemon = await startRemoteDaemon(t, { token, browsers });
+  const env = { BOX_TOKEN: token };
+  assert.equal(
+    (await graft(home, ["remote", "add", "box", daemon.url, "--token-env", "BOX_TOKEN"])).code,
+    0,
+  );
+
+  const result = await graft(home, ["remote", "doctor", "box", "--profile", "eval", "--json"], env);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.equal(result.stdout.includes(token), false);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.remote.name, "box");
+  assert.equal(report.remote.tokenSource, "env:BOX_TOKEN");
+  assert.deepEqual(
+    report.checks.map((check) => [check.name, check.status]),
+    [
+      ["identity", "ok"],
+      ["route", "ok"],
+      ["browser", "ok"],
+      ["extension", "ok"],
+      ["storage", "ok"],
+      ["latency", "ok"],
+    ],
+  );
+  assert.match(report.checks.find((check) => check.name === "browser").detail, /eval/);
+  assert.equal(report.latency.samplesMs.length, 5);
+  assert.equal(report.latency.targetMs, 350);
+  assert.ok(report.latency.p95Ms >= report.latency.p50Ms);
+  assertInvited(daemon, token);
+
+  const missing = await graft(
+    home,
+    ["remote", "doctor", "box", "--profile", "nope", "--json"],
+    env,
+  );
+  assert.equal(missing.code, 1);
+  const missingReport = JSON.parse(missing.stdout);
+  assert.equal(missingReport.checks.find((check) => check.name === "browser").status, "fail");
+  assert.match(
+    missingReport.checks.find((check) => check.name === "browser").detail,
+    /not connected/,
+  );
+
+  const text = await graft(home, ["remote", "doctor", "box"], env);
+  assert.equal(text.code, 0, text.stdout + text.stderr);
+  assert.match(text.stdout, /ok remote box/);
+  assert.match(text.stdout, /latency\s+ok/);
+  assert.equal(text.stdout.includes(token), false);
+});
+
+test("graft remote doctor fails closed on bad tokens, unhealthy extension, weak config and unsafe routes", async (t) => {
+  const home = await tempDir(t, "graft-remote-doctor-bad-");
+  const token = "doctor-bad-secret-token";
+  const daemon = await startRemoteDaemon(t, { token, health: { extension: false, engine: false } });
+  const env = { BOX_TOKEN: token };
+  const configPath = join(home, "data", "remotes.json");
+  assert.equal(
+    (await graft(home, ["remote", "add", "box", daemon.url, "--token-env", "BOX_TOKEN"])).code,
+    0,
+  );
+
+  const unhealthy = await graft(home, ["remote", "doctor", "box", "--json"], env);
+  assert.equal(unhealthy.code, 1);
+  const unhealthyReport = JSON.parse(unhealthy.stdout);
+  assert.equal(unhealthyReport.checks.find((check) => check.name === "extension").status, "fail");
+  assert.equal(unhealthy.stdout.includes(token), false);
+
+  const wrongSecret = "doctor-wrong-secret";
+  const badToken = await graft(home, ["remote", "doctor", "box", "--json"], {
+    BOX_TOKEN: wrongSecret,
+  });
+  assert.equal(badToken.code, 1);
+  assert.equal(badToken.stdout.includes(token), false);
+  assert.equal(badToken.stdout.includes(wrongSecret), false);
+  assert.equal(
+    JSON.parse(badToken.stdout).checks.find((check) => check.name === "identity").status,
+    "fail",
+  );
+
+  if (process.platform !== "win32") {
+    await chmod(configPath, 0o644);
+    const weak = await graft(home, ["remote", "doctor", "box", "--json"], env);
+    assert.equal(weak.code, 1);
+    const weakReport = JSON.parse(weak.stdout);
+    assert.equal(weakReport.checks.find((check) => check.name === "storage").status, "fail");
+    assert.match(weakReport.checks.find((check) => check.name === "storage").detail, /0644|644/);
+    await chmod(configPath, 0o600);
+  }
+
+  assert.equal(remoteRouteCheck("wss://graft.example.test/core/v1").ok, true);
+  assert.equal(remoteRouteCheck("ws://100.100.1.2:4781/core/v1").ok, true);
+  assert.equal(remoteRouteCheck("ws://127.0.0.1:4781/core/v1").ok, true);
+  assert.equal(remoteRouteCheck("ws://public.example.test:4781/core/v1").ok, false);
+  assert.equal(remoteRouteCheck("ws://10.0.0.5:4781/core/v1").ok, false);
 });

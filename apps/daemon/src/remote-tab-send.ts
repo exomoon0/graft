@@ -1,7 +1,7 @@
 // `graft tab send --to <remote>` lands here on the remote daemon: the request is validated against
 // a strict schema, secret-named fields and credential-looking values are refused, http(s) tabs are
 // opened in the remote Chrome, and the public ability/note bundle is saved to remote-inbox/.
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CoreTabReceiveRequestSchema,
@@ -61,11 +61,35 @@ export function handleCoreTabReceive(
     directory,
     ...(mcpBridge ? { mcpBridge } : {}),
   };
-  void receiveTabs(context, parsed.data).then(
+  const key = `${directory}\u0000${requestId}`;
+  let pending = inFlightReceive.get(key);
+  if (!pending) {
+    pending = receiveOnce(context, parsed.data);
+    inFlightReceive.set(key, pending);
+    void pending.then(
+      () => {
+        if (inFlightReceive.get(key) === pending) inFlightReceive.delete(key);
+      },
+      () => {
+        if (inFlightReceive.get(key) === pending) inFlightReceive.delete(key);
+      },
+    );
+  }
+  void pending.then(
     (result) => sendResult(socket, result),
     (error: unknown) => sendResult(socket, failure(requestId, errorText(error))),
   );
   return true;
+}
+
+async function receiveOnce(
+  context: ReceiveContext,
+  request: CoreTabReceiveRequest,
+): Promise<CoreTabReceiveResult> {
+  const prior = await readReceipt(context.directory, request.requestId);
+  if (prior?.state === "complete") return prior.result;
+  if (prior) return outcomeUnknown(request.requestId);
+  return receiveTabs(context, request);
 }
 
 function schemaMessage(issues: readonly { path: PropertyKey[]; message: string }[]): string {
@@ -153,6 +177,66 @@ function sendResult(socket: WebSocket, result: CoreTabReceiveResult): void {
   }
 }
 
+/**
+ * Durable per-request receipt ledger in remote-inbox/. A request id is executed at most once:
+ * a completed receipt is replayed without touching the browser, and a pending receipt (the
+ * daemon crashed mid-open) returns OUTCOME_UNKNOWN instead of blindly opening duplicate tabs.
+ */
+type ReceiptState =
+  { state: "complete"; result: CoreTabReceiveResult } | { state: "pending" } | { state: "unknown" };
+
+const inFlightReceive = new Map<string, Promise<CoreTabReceiveResult>>();
+
+function receiptPath(directory: string, requestId: string): string {
+  return join(directory, "remote-inbox", `${requestId}.receipt.json`);
+}
+
+async function readReceipt(
+  directory: string,
+  requestId: string,
+): Promise<ReceiptState | undefined> {
+  let text: string;
+  try {
+    text = await readFile(receiptPath(directory, requestId), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return { state: "unknown" };
+  }
+  try {
+    const parsed = JSON.parse(text) as { state?: unknown; result?: unknown };
+    if (parsed.state === "pending") return { state: "pending" };
+    if (parsed.state === "complete") {
+      const result = CoreTabReceiveResultSchema.safeParse(parsed.result);
+      if (result.success && result.data.requestId === requestId)
+        return { state: "complete", result: result.data };
+    }
+  } catch {
+    // Fall through to fail closed: a corrupt receipt must not open the same tabs again.
+  }
+  return { state: "unknown" };
+}
+
+async function writeReceipt(
+  directory: string,
+  requestId: string,
+  payload: { state: "pending" } | { state: "complete"; result: CoreTabReceiveResult },
+): Promise<void> {
+  const inbox = join(directory, "remote-inbox");
+  await mkdir(inbox, { recursive: true, mode: 0o700 });
+  const target = receiptPath(directory, requestId);
+  const temporary = `${target}.${process.pid}.tmp`;
+  await writeFile(temporary, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
+  await rename(temporary, target);
+}
+
+function outcomeUnknown(requestId: string): CoreTabReceiveResult {
+  return failure(
+    requestId,
+    "OUTCOME_UNKNOWN: a previous attempt with this request id may already have opened tabs; " +
+      "inspect the remote browser before retrying with a new request.",
+  );
+}
+
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return scrubSecretText(message).slice(0, 2000);
@@ -164,6 +248,7 @@ async function receiveTabs(
 ): Promise<CoreTabReceiveResult> {
   const clean = scrubSecrets(request);
   await saveInbox(context.directory, clean);
+  await writeReceipt(context.directory, clean.requestId, { state: "pending" });
   const outcome = await openTabs(
     context,
     clean.tabs.map((tab) => tab.url),
@@ -171,7 +256,7 @@ async function receiveTabs(
   const abilities = clean.sites.reduce((total, site) => total + site.abilities.length, 0);
   const notes = clean.sites.reduce((total, site) => total + site.notes.length, 0);
   const failed = outcome.errors.length > 0;
-  return {
+  const result: CoreTabReceiveResult = {
     kind: "core.tab.receive.result",
     requestId: clean.requestId,
     ok: !failed && outcome.opened === clean.tabs.length,
@@ -181,6 +266,8 @@ async function receiveTabs(
     notes,
     ...(failed ? { error: outcome.errors.join("; ").slice(0, 2000) } : {}),
   };
+  await writeReceipt(context.directory, clean.requestId, { state: "complete", result });
+  return result;
 }
 
 async function saveInbox(directory: string, request: CoreTabReceiveRequest): Promise<void> {

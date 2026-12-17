@@ -23,7 +23,7 @@ export async function startFakeDaemon(dataDir, options = {}) {
     socket.on("message", (raw) => {
       const message = JSON.parse(String(raw));
       messages.push(message);
-      if (options.onMessage) options.onMessage(message);
+      if (options.onMessage) options.onMessage(message, socket);
       if (message.kind === "core.hello") {
         if (options.invite && message.token !== inviteToken) {
           socket.send(JSON.stringify({ kind: "core.refused" }));

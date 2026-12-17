@@ -93,6 +93,9 @@ export function connectionCloseMessage(code: number, reason: string): string {
   return `Graft closed the connection (${code} ${reason}).`;
 }
 
+/** The remote daemon answered and explicitly refused a tab handoff (nothing was opened). */
+export class RemoteRefusalError extends Error {}
+
 export class GraftClient {
   private readonly waiting = new Map<string, (message: Json) => void>();
   private pinger: Heartbeat | undefined;
@@ -356,19 +359,27 @@ export class GraftClient {
 
   /** One request with its own reply kind (core.browsers, core.chat.pin). */
   private ask(kind: string, body: Json, replyKind: string, timeoutMs = 15_000): Promise<Json> {
-    const requestId = randomUUID();
+    const requestId = typeof body.requestId === "string" ? body.requestId : randomUUID();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.waiting.delete(requestId);
-        reject(new Error("Graft did not answer in time. Update Graft if this keeps happening."));
-      }, timeoutMs);
-      this.waiting.set(requestId, (message) => {
-        if (message.kind !== replyKind) return;
+      const finish = () => {
         clearTimeout(timer);
         this.waiting.delete(requestId);
+        this.failers.delete(requestId);
+      };
+      const timer = setTimeout(() => {
+        finish();
+        reject(new Error("Graft did not answer in time. Update Graft if this keeps happening."));
+      }, timeoutMs);
+      this.failers.set(requestId, (error) => {
+        finish();
+        reject(error);
+      });
+      this.waiting.set(requestId, (message) => {
+        if (message.kind !== replyKind) return;
+        finish();
         resolve(message);
       });
-      this.socket.send(JSON.stringify({ kind, requestId, ...body }));
+      this.socket.send(JSON.stringify({ ...body, kind, requestId }));
     });
   }
 
@@ -404,6 +415,25 @@ export class GraftClient {
     return this.ask("core.health", {}, "core.health.result", timeoutMs);
   }
 
+  /** One event-loop round trip answered by the daemon itself (remote doctor latency probe). */
+  ping(timeoutMs = 5000): Promise<void> {
+    const requestId = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(requestId);
+        reject(new Error("Graft did not answer the ping in time."));
+      }, timeoutMs);
+      this.waiting.set(requestId, (message) => {
+        if (message.kind !== "core.ping.result") return;
+        clearTimeout(timer);
+        this.waiting.delete(requestId);
+        if (message.ok === true) resolve();
+        else reject(new Error("Graft refused the ping."));
+      });
+      this.socket.send(JSON.stringify({ kind: "core.ping", requestId }));
+    });
+  }
+
   /** Routines, cells and abilities still running. Older daemons never answer this. */
   activity(timeoutMs = 1500): Promise<{ idle: boolean; busy: string[] }> {
     return this.ask("core.activity", {}, "core.activity.result", timeoutMs).then((message) => ({
@@ -428,8 +458,9 @@ export class GraftClient {
   /** Sends tabs and public site capabilities to another Graft daemon (`graft tab send`). */
   async tabReceive(body: Json, timeoutMs = 120_000): Promise<Json> {
     const reply = await this.ask("core.tab.receive", body, "core.tab.receive.result", timeoutMs);
-    if (typeof reply.error === "string" && reply.error) throw new Error(reply.error);
-    if (reply.ok !== true) throw new Error("The remote Graft did not confirm the tab handoff.");
+    if (typeof reply.error === "string" && reply.error) throw new RemoteRefusalError(reply.error);
+    if (reply.ok !== true)
+      throw new RemoteRefusalError("The remote Graft did not confirm the tab handoff.");
     return reply;
   }
 

@@ -215,6 +215,18 @@ stays open; success is reported only after the remote receipt arrives.
 
 - `graft doctor --json` reports whether the daemon, extension and browser pieces are healthy;
   the Docker health check and host watchdog run it.
+- `graft remote doctor <name> [--profile <name|clientId>] [--json]` checks one named remote from
+  the controller machine: identity/token source (redacted), route security and reachability,
+  connected browser profile, extension/engine health, local storage/config permissions, and warm
+  input round-trip latency (p50/p95, target 350 ms). It never prints tokens and exits non-zero if
+  any check fails.
+- `tab send` writes an owner-only task journal (`remote-task-journal.jsonl`) with `intent`,
+  `result` and `outcome-unknown` phases (no tokens, URLs or titles). The remote daemon keeps a
+  durable per-request receipt under `remote-inbox/<request-id>.receipt.json`; replaying the same
+  request id returns the stored receipt instead of opening duplicate tabs, and an unresolved
+  pending receipt returns `OUTCOME_UNKNOWN` rather than retrying blindly.
+- See `docs/remote-browser-threat-model.md` for the frozen security contract and the independent
+  fault suite (`pnpm build && node scripts/fault-suite/remote-fault-suite.mjs`).
 - Logs from the host script and daemon supervisor go to stderr (systemd journal or
   `docker compose logs`). Notification errors are scrubbed; tokens and provider secrets are
   never logged.
