@@ -6,6 +6,7 @@
 // page.media.inspect (what is playing) and page.challenges (bot checks, captchas, blocks and
 // sign-in walls, also noted in bu.state). Page-side functions are self-contained: they run
 // through page.inspect or a frame's evaluate, so they cannot call anything outside themselves.
+import { browserOverlayControlsApi } from "./code-api-overlay-controls.js";
 import { affirmativeIndex, classifyGate } from "./gates.js";
 import { optionPickSource } from "./option-match.js";
 
@@ -330,8 +331,8 @@ async function __controlsList(target, options = {}) {
 }
 
 var __tagSeq = 0;
-var __BATCH_ACTIONS = ['click','fill','type','select','check','uncheck','press','read','readUrl','wait'];
-var __BATCH_WRITES = ['click','fill','type','select','check','uncheck','press'];
+var __BATCH_ACTIONS = ['click','fill','type','select','check','uncheck','press','read','readUrl','wait','chip'];
+var __BATCH_WRITES = ['click','fill','type','select','check','uncheck','press','chip'];
 var __TARGET_KEYS = ['label','role','name','text','placeholder','css'];
 // Every step is checked before the first one runs, so a typo in step 6 cannot leave half a form.
 function __batchStep(op, index) {
@@ -346,9 +347,23 @@ function __batchStep(op, index) {
   if ((action === 'fill' || action === 'type') && typeof op.value !== 'string' && typeof op.value !== 'number' && !(op.field && typeof op.value === 'boolean'))
     throw Error(where + ': fill needs a string value');
   if (action === 'select' && op.value == null) throw Error(where + ': select needs a value (option text or value, or a list)');
+  if (action === 'chip' && (target.frame || typeof op.value !== 'string' || !op.value.trim() ||
+      typeof op.chipSelector !== 'string' || !op.chipSelector.trim()))
+    throw Error(where + ': chip needs a top-level input, a value and a chipSelector');
   if (action === 'press' && !op.value && !op.key) throw Error(where + ': press needs a key');
   if (action === 'readUrl' && op.expect == null) throw Error(where + ': readUrl needs expect (part of the URL)');
-  return {...op, id: String(op.id || index + 1), action, target};
+  const check = (spec, phase) => {
+    if (spec == null) return undefined;
+    if (typeof spec !== 'object' || Array.isArray(spec)) throw Error(where + ': ' + phase + ' needs a check object');
+    var checkTarget = typeof spec.target === 'string' ? {css: spec.target} : spec.target;
+    if (spec.url == null && (!checkTarget || typeof checkTarget !== 'object' || !__TARGET_KEYS.some(key => checkTarget[key] != null)))
+      throw Error(where + ': ' + phase + ' needs target or url');
+    if (spec.timeout != null && (!Number.isFinite(spec.timeout) || spec.timeout < 100 || spec.timeout > 30000))
+      throw Error(where + ': ' + phase + ' timeout must be 100 to 30000');
+    return {...spec, target:checkTarget};
+  };
+  return {...op, id: String(op.id || index + 1), action, target,
+    before: check(op.before, 'before'), after: check(op.after, 'after')};
 }
 function __expected(text, expect) {
   if (expect instanceof RegExp) return expect.test(String(text));
@@ -462,8 +477,11 @@ async function __typeAndPick(target, scope, found, value) {
   if (!hit.already) await __batchAct(target, {...found, selector: hit.selector}, 'click');
   var after = await scope(__pageControls, {mode: 'popup', token: found.token}).catch(() => ({}));
   var norm = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-  var verified = after.value === undefined || norm(after.value) === norm(hit.name) || norm(after.value).includes(norm(value));
-  return {selected: [hit.name], value: after.value, verified};
+  // The input already contained the search text before the click. It is not proof
+  // that the widget committed the option. Refuse to claim a selection without readback.
+  var verified = after.value !== undefined && norm(after.value) !== norm(value) && norm(after.value) === norm(hit.name);
+  return {selected: verified ? [hit.name] : [], attempted: hit.name, value: after.value, verified,
+    effect: verified ? 'confirmed' : 'unverifiable'};
 }
 // selectOption tags the locator's element, then uses the same select path as page.batch.
 async function __locatorSelect(target, element, index, value) {
@@ -520,6 +538,20 @@ async function __batchRun(target, op) {
   var found = await __batchFind(target, op);
   if (op.action === 'wait') return {found: found.control.label || found.control.text};
   if (op.action === 'select') return __batchSelect(target, op, found);
+  if (op.action === 'chip') {
+    var page = browser.page(target), spec = {kind:'text', selector:op.chipSelector, contains:op.value, exact:true};
+    if (await page.peek(__checkedPageFact, spec)) return {effect:'confirmed', unchanged:true};
+    var field = page.locator(found.selector);
+    var filled = await field.fill(op.value);
+    if (filled.effect !== 'confirmed') throw Error('INPUT_NOT_APPLIED: chip text was not verified; Enter was not sent');
+    await field.press('Enter');
+    var deadline = Date.now() + Math.min(30000, op.timeout ?? 2500);
+    do {
+      if (await page.peek(__checkedPageFact, spec)) return {effect:'confirmed', committed:true};
+      await __sleep(80);
+    } while (Date.now() < deadline);
+    throw Error('EXPECTATION_FAILED: the chip was not observed after Enter; inspect before retrying');
+  }
   if (op.action === 'check' || op.action === 'uncheck') return __batchCheck(target, op, found);
   if (op.action === 'press') {
     if (found.frame) { await found.frame.click(found.selector); await browser.page(target).keyboard(String(op.key || op.value)); }
@@ -565,22 +597,36 @@ function __worstEffect(effects) {
   }
   return seen ? best : 'unverifiable';
 }
+async function __batchCheckSpec(target, spec) {
+  if (spec.url != null) return __batchUrl(target, {expect: spec.url, timeout: spec.timeout});
+  return __batchRead(target, {target:spec.target, expect:spec.text, timeout:spec.timeout});
+}
 async function __batch(target, ops, options = {}) {
   if (!Array.isArray(ops) || !ops.length) throw Error('page.batch takes a list of steps: [{action, target, value}]');
   if (ops.length > 40) throw Error('page.batch takes at most 40 steps; split it');
   ops = ops.map(__batchStep);
   var last = ops[ops.length - 1], changes = ops.some((op) => __BATCH_WRITES.includes(op.action));
-  if (changes && !options.observe && !options.__checked && !(['read', 'readUrl'].includes(last.action) && last.expect != null))
+  if (changes && !options.observe && !options.__checked && !(last.after && (last.after.url != null || last.after.text != null)) && !(['read', 'readUrl'].includes(last.action) && last.expect != null))
     throw Error('A page.batch that changes the page ends with a check of the result: {action: "read", target, expect: "text you should now see"} or {action: "readUrl", expect: "/done"}; or pass {observe: true} to get what changed instead');
   var started = Date.now(), steps = [];
   try {
     for (var op of ops) {
       var at = Date.now();
-      try { steps.push({id: op.id, action: op.action, ...(await __batchRun(target, op)), ms: Date.now() - at}); }
-      catch (error) {
+      var phase = 'before', attempted = false;
+      try {
+        if (op.before) await __batchCheckSpec(target, op.before);
+        phase = 'action';
+        var done = await __batchRun(target, op);
+        attempted = true;
+        phase = 'after';
+        if (op.after) await __batchCheckSpec(target, op.after);
+        steps.push({id: op.id, action: op.action, ...done, ms: Date.now() - at});
+      } catch (error) {
         var message = String(error && error.message || error), code = /^([A-Z_]+): /.exec(message);
-        throw Error((code ? code[0] : '') + 'page.batch step ' + op.id + ' (' + op.action + ') failed: ' + (code ? message.slice(code[0].length) : message) +
-          '. Done before it: ' + (steps.map((step) => step.id).join(', ') || 'nothing') + ' (those changes stay). Look at the page before retrying.');
+        var issue = Error((code ? code[0] : '') + 'page.batch step ' + op.id + ' (' + op.action + ') failed: ' + (code ? message.slice(code[0].length) : message) +
+          '. Phase: ' + phase + '. Done before it: ' + (steps.map((step) => step.id).join(', ') || 'nothing') + ' (those changes stay). Look at the page before retrying.');
+        issue.batch = {failedStep:op.id, phase, actionReturned:attempted, completed:steps.map(step => step.id)};
+        throw issue;
       }
       if (options.pace) await __sleep(Math.min(1000, options.pace));
     }
@@ -589,196 +635,10 @@ async function __batch(target, ops, options = {}) {
   }
   for (var step of steps) if (!step.effect) step.effect = 'unverifiable';
   var result = {ok: true, effect: __worstEffect(steps.map((step) => step.effect)), ms: Date.now() - started, steps};
-  if (options.observe) result.changed = await bu.state({target, final: true});
+  if (options.observe) result.changed = await bu.state({target, final: true, delta: true});
   return result;
 }
 
-// Page-side: a cookie notice or a promotion covering the page, and the button that closes it
-// (reject or close first), tagged for a real click. Dialogs that read as neither are left alone.
-function __pageOverlay(arg) {
-  var clean = (s) => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
-  var shown = (el) => { var r = el.getBoundingClientRect(); if (!r.width || !r.height) return false; var s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05; };
-  var deep = (selector, start) => {
-    var roots = [start || document], out = [];
-    while (roots.length) {
-      var root = roots.shift();
-      if (root.matches && root.matches(selector)) out.push(root);
-      out.push(...root.querySelectorAll(selector));
-      for (var el of root.querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
-    }
-    return out;
-  };
-  var labelOf = (el) => clean(el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('title') || '').slice(0, 60);
-  var tag = (el, kind) => {
-    for (var old of deep('[data-v-a41c7e20]')) old.removeAttribute('data-v-a41c7e20');
-    el.setAttribute('data-v-a41c7e20', arg.token);
-    return {kind, label: labelOf(el) || el.id || el.className};
-  };
-  var REJECT = ['#onetrust-reject-all-handler', '.ot-pc-refuse-all-handler', '#CybotCookiebotDialogBodyButtonDecline', '#CybotCookiebotDialogBodyLevelButtonLevelOptinDeclineAll',
-    '#didomi-notice-disagree-button', '[data-testid="uc-deny-all-button"]', '.qc-cmp2-summary-buttons button[mode="secondary"]', '.osano-cm-denyAll', '.cky-btn-reject',
-    '#cookiescript_reject', '.cmplz-deny', '.fc-cta-do-not-consent', 'button[data-cookiebanner="accept_only_essential_button"]', '#W0wltc', '.sp_choice_type_REJECT_ALL', '#truste-consent-required'];
-  var ACCEPT = ['#onetrust-accept-btn-handler', '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll', '#didomi-notice-agree-button', '[data-testid="uc-accept-all-button"]',
-    '.qc-cmp2-summary-buttons button[mode="primary"]', '.osano-cm-accept-all', '.cky-btn-accept', '.cmplz-accept', '.fc-cta-consent', '#L2AGLb', '#truste-consent-button', '.sp_choice_type_11'];
-  for (var selector of arg.accept ? ACCEPT.concat(REJECT) : REJECT) {
-    var known = deep(selector).find(shown);
-    if (known) return tag(known, 'cookie');
-  }
-  var COOKIE = /cookie|consent|gdpr|privacy (settings|choices|preferences)|we and our partners|personal data|tracking technologies/i;
-  var PROMO = /newsletter|subscribe|sign up (for|to get|and get)|join (our|the) (list|club|community)|% off|discount|coupon|special offer|limited time|download (our|the) app|get the app|open in (the )?app|(turn on|enable|allow) notifications|free shipping|don.t miss/i;
-  var REJECTS = /^(reject|decline|deny|refuse|disagree)\\b|reject all|decline all|(necessary|essential|required) (cookies )?only|only (necessary|essential|required)|continue without (accepting|agreeing)|use necessary/i;
-  var NEUTRAL = /^(ok|okay|got it|i understand|understood|dismiss|close|\\u00d7|\\u2715|x)$/i;
-  var CLOSE = /^(\\u00d7|\\u2715|x|close|no,? thanks.*|not now|maybe later|later|skip|dismiss|cancel|continue to (the )?(site|website)|stay on (the )?(website|site|web))$/i;
-  var ACCEPTS = /accept|agree|allow( all)?|got it|^ok(ay)?$|i understand|continue/i;
-  var area = innerWidth * innerHeight;
-  var layers = deep('*').filter((el) => {
-    if (el.matches('html,head,body,header,nav,[role=banner],[role=navigation]') || !shown(el)) return false;
-    var modal = el.matches('[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open]');
-    var r = el.getBoundingClientRect(), position = getComputedStyle(el).position;
-    return modal || ((position === 'fixed' || position === 'sticky') && r.width * r.height > area * 0.04);
-  });
-  layers = layers.filter((el) => !layers.some((other) => other !== el && other.contains(el)));
-  for (var layer of layers) {
-    var text = clean(layer.innerText).slice(0, 1500);
-    var kind = COOKIE.test(text) ? 'cookie' : PROMO.test(text) ? 'promo' : '';
-    // Never close a dialog the agent is typing into.
-    if (!kind || (kind === 'promo' && layer.contains(document.activeElement) && document.activeElement.matches('input,textarea'))) continue;
-    var buttons = deep('button,[role=button],a,input[type=button],input[type=submit]', layer).filter(shown);
-    var named = (pattern) => buttons.find((b) => pattern.test(labelOf(b)) || pattern.test(clean(b.getAttribute('title') || '')));
-    var closer = buttons.find((b) => /close|dismiss/i.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''));
-    if (kind === 'cookie') {
-      var pick = arg.accept ? named(ACCEPTS) || named(NEUTRAL) || closer : named(REJECTS) || named(NEUTRAL) || closer;
-      if (pick) return tag(pick, 'cookie');
-      return {kind, blocked: 'the cookie notice only offers to accept; page.overlays.dismiss({accept: true}) accepts it', text: text.slice(0, 120)};
-    }
-    var close = closer || named(CLOSE);
-    if (close) return tag(close, 'promo');
-    return {kind, blocked: 'no close button; try page.keyboard.press("Escape")', text: text.slice(0, 120)};
-  }
-  return null;
-}
-var __CONSENT_FRAMES = /consent|cmp|sourcepoint|privacy-mgmt|cookie|trustarc|didomi|usercentrics/i;
-// A click only takes effect once the page's renderer has run the handler it registered. Reading the
-// page after a fixed nap is a race: on a slow runner the click has landed but the banner is still
-// in the DOM, so the same control is mistaken for one that "did not close it". Wait for the tagged
-// control to actually leave the DOM instead, bounded so a genuinely dead click still settles.
-// Named, and read with page.peek, so the vault-fill lock knows it as Graft's own read (it says
-// only whether the tagged control is still there).
-function __overlayPresent(t) {
-  return !!document.querySelector('[data-v-a41c7e20="' + t + '"]');
-}
-async function __overlayCleared(evaluate, token, timeoutMs = 3000) {
-  var deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    var present = await evaluate(__overlayPresent, token).catch(() => false);
-    if (!present) return true;
-    await __sleep(100);
-  }
-  return false;
-}
-async function __overlayRound(target, accept) {
-  var token = 'o' + (++__tagSeq), page = browser.page(target);
-  // peek, not inspect: the same read in Graft's own world, which the vault-fill lock trusts, so
-  // bu.clear() still closes a banner while a vault password sits in a sign-up field (Chess.com).
-  var hit = await page.peek(__pageOverlay, {token, accept});
-  if (hit) return hit.blocked ? hit : {
-    ...hit,
-    act: () => page.locator('[data-v-a41c7e20="' + token + '"]').click(),
-    cleared: () => __overlayCleared((fn, arg) => page.peek(fn, arg), token),
-  };
-  // Consent tools that live in their own iframe.
-  for (var frame of await __otherFrames(target, __CONSENT_FRAMES)) {
-    var inFrame = await frame.evaluate(__pageOverlay, {token, accept}).catch(() => null);
-    if (inFrame && !inFrame.blocked) return {
-      ...inFrame,
-      act: () => frame.click('[data-v-a41c7e20="' + token + '"]'),
-      cleared: () => __overlayCleared((fn, arg) => frame.evaluate(fn, arg), token),
-    };
-  }
-  return null;
-}
-async function __dismissOverlays(target, options = {}) {
-  var dismissed = [], left, previous = '';
-  for (var round = 0; round < 4; round++) {
-    var hit = await __overlayRound(target, !!options.accept);
-    if (!hit) break;
-    if (hit.blocked) { left = {kind: hit.kind, why: hit.blocked, text: hit.text}; break; }
-    var key = hit.kind + ':' + hit.label;
-    if (key === previous) { left = {kind: hit.kind, why: 'clicking ' + JSON.stringify(hit.label) + ' did not close it'}; break; }
-    previous = key;
-    await hit.act();
-    dismissed.push({kind: hit.kind, clicked: hit.label});
-    // Wait for this click's own effect, not a wall-clock nap, before looking for the next overlay.
-    await hit.cleared();
-  }
-  return {dismissed, ...(left ? {left} : {})};
-}
-
-// Page-side: a gate layer (age, terms, region, enter) and its affirmative control, tagged like
-// the cookie overlay so the engine can click it in the frame it was found in.
-function __pageGate(arg) {
-  var clean = (value) => String(value ?? '').replace(/\\s+/g, ' ').trim();
-  var shown = (el) => { var r = el.getBoundingClientRect(); var style = getComputedStyle(el); return r.width > 40 && r.height > 40 && style.visibility !== 'hidden' && style.display !== 'none'; };
-  var tag = (el, kind) => {
-    for (var old of document.querySelectorAll('[data-v-a41c7e20]')) old.removeAttribute('data-v-a41c7e20');
-    el.setAttribute('data-v-a41c7e20', arg.token);
-    return {gate: kind, label: clean(el.innerText || el.value || el.getAttribute('aria-label') || '').slice(0, 80)};
-  };
-  var area = innerWidth * innerHeight;
-  var roots = [document];
-  var layers = [];
-  while (roots.length) {
-    var root = roots.shift();
-    layers.push(...root.querySelectorAll('*'));
-    for (var node of root.querySelectorAll('*')) if (node.shadowRoot) roots.push(node.shadowRoot);
-  }
-  layers = layers.filter((el) => {
-    if (el.matches('html,head,body,header,nav,[role=banner],[role=navigation]') || !shown(el)) return false;
-    var modal = el.matches('[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open]');
-    var r = el.getBoundingClientRect(), position = getComputedStyle(el).position;
-    return modal || ((position === 'fixed' || position === 'sticky') && r.width * r.height > area * 0.04);
-  });
-  layers = layers.filter((el) => !layers.some((other) => other !== el && other.contains(el)));
-  for (var layer of layers) {
-    var text = clean(layer.innerText).slice(0, 1500);
-    var kind = __classifyGate(text);
-    if (kind === 'none') continue;
-    var buttons = [...layer.querySelectorAll('button,[role=button],a,input[type=button],input[type=submit]')].filter(shown);
-    var labels = buttons.map((button) => clean(button.innerText || button.value || button.getAttribute('aria-label') || button.getAttribute('title') || ''));
-    var index = __pickAffirmative(labels);
-    if (index < 0) return {gate: kind, blocked: 'no affirmative control (labels: ' + labels.slice(0, 6).join(' | ') + ')', text: text.slice(0, 140)};
-    return tag(buttons[index], kind);
-  }
-  return null;
-}
-var __GATE_FRAMES = /age|gate|consent|cmp|privacy|region|country|enter|intro|splash|welcome/i;
-async function __gateRound(target) {
-  var token = 'g' + (++__tagSeq), page = browser.page(target);
-  var hit = await page.inspect(__pageGate, {token});
-  if (hit) return hit.blocked ? hit : {...hit, act: () => page.locator('[data-v-a41c7e20="' + token + '"]').click()};
-  for (var frame of await __otherFrames(target, __GATE_FRAMES)) {
-    var inFrame = await frame.evaluate(__pageGate, {token}).catch(() => null);
-    if (inFrame) return inFrame.blocked ? inFrame : {...inFrame, act: () => frame.click('[data-v-a41c7e20="' + token + '"]')};
-  }
-  return null;
-}
-// Detects the gate, clicks the affirmative control (never sign-in, paid or leave), and says what
-// it clicked. What was clicked is recorded in the site's pack, so the next session starts knowing.
-async function __enterSite(target, options = {}) {
-  var handled = [], left;
-  for (var round = 0; round < 3; round++) {
-    var hit = await __gateRound(target);
-    if (!hit) break;
-    if (hit.blocked) { left = {gate: hit.gate, why: hit.blocked, text: hit.text}; break; }
-    await hit.act();
-    handled.push({gate: hit.gate, clicked: hit.label});
-    await __sleep(400);
-  }
-  var last = handled[handled.length - 1];
-  var result = {gate: last ? last.gate : 'none', clicked: last ? last.clicked : null, handled, ...(left ? {left} : {})};
-  if (last) {
-    try { await __call({learn: {url: await browser.page(target).url(), gate: last.gate, clicked: last.clicked}}); } catch {}
-  }
-  return result;
-}
+${browserOverlayControlsApi}
 
 `;

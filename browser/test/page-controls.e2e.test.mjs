@@ -18,7 +18,13 @@ const chromePath =
 const extension = resolve("apps/extension/build");
 const cli = resolve("apps/bridge/dist/cli.js");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+// A repl cell that throws prints its error on stdout and exits 1; keep that output in the failure.
+const run = (...args) =>
+  execFileAsync(...args).catch((error) => {
+    error.message += `\nstdout:\n${error.stdout ?? ""}\nstderr:\n${error.stderr ?? ""}`;
+    throw error;
+  });
 
 test(
   "overlays.dismiss rejects a cookie notice and closes a promotion; emulate serves the phone page",
@@ -41,6 +47,17 @@ test(
       if (request.url === "/missing") {
         response.statusCode = 404;
         response.end("<title>Not found</title>404 Not Found");
+        return;
+      }
+      if (request.url === "/checked-actions") {
+        response.end(`<title>Checked actions</title>
+          <button onclick="document.querySelector('#wrong').textContent='clicked outside'">Save</button>
+          <p id="wrong">untouched</p><p id="receipt">Pending</p>
+          <dialog open aria-modal="true" role="dialog">
+            <button onclick="setTimeout(() => {document.querySelector('#receipt').textContent='Saved';}, 220)">Save</button>
+            <label>Tag <input id="tag" onkeydown="if(event.key==='Enter'){document.querySelector('#chip').textContent=this.value;this.value='';}"></label>
+            <p id="chip"></p>
+          </dialog>`);
         return;
       }
       if (request.url === "/form") {
@@ -177,6 +194,25 @@ test(
         },
         locked.stdout + locked.stderr,
       );
+
+      // A fresh tab: the login cell's typed password left this tab's vault candidate pending, and a
+      // button click with one asks the user to save it — the hand-off card can cover the dialog's
+      // field. The checked actions run on their own tab, so the vault never intervenes.
+      const checked =
+        await cell(`const modal = await browser.openTab(${JSON.stringify(siteUrl + "checked-actions")});
+        await modal.snapshot({pin: true});
+        const out = await modal.actionReceipt({kind: 'click', target: {role: 'button', name: 'Save'}}, {
+          scope: 'activeDialog', expect: {kind: 'text', selector: '#receipt', contains: 'Saved'}
+        });
+        const batch = await modal.batch([{action:'chip',target:'#tag',value:'alpha',chipSelector:'#chip',
+          before:{target:'#receipt',text:'Saved'},after:{target:'#chip',text:'alpha'}}]);
+        const result = {out, batch, wrong: await modal.peek(() => document.querySelector('#wrong').textContent)};
+        await modal.close();
+        console.log("CHECKED " + JSON.stringify(result));`);
+      const checkedResult = JSON.parse(/CHECKED (.*)/.exec(checked.stdout)?.[1] ?? "null");
+      assert.equal(checkedResult?.out.verification, "satisfied", checked.stdout + checked.stderr);
+      assert.equal(checkedResult?.wrong, "untouched", checked.stdout);
+      assert.equal(checkedResult?.batch.steps[0].committed, true, checked.stdout);
       // A sweep names each URL's outcome: a real page is ok, a 404 is dead.
       const swept =
         await cell(`const s = await browser.sweep([${JSON.stringify(siteUrl + "item")}, ${JSON.stringify(siteUrl + "missing")}], {wait: true});

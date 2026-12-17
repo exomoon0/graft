@@ -122,13 +122,14 @@ export async function observeSemantic(
   request: BrowserExecutorRequest,
   tab: chrome.tabs.Tab,
   revalidateTarget: RevalidateTarget,
+  options: { alreadySettled?: boolean } = {},
 ): Promise<BrowserExecutorResult> {
   const target = targetForRequest(request);
   const current = currentInventoryTabs().find((item) => sameTarget(item.target, target));
   if (!current || current.documentEpoch !== request.expectedDocumentEpoch)
     throw new Error("TARGET_LOST");
   const captured = await withDebugger(target.tabId, (debuggee) =>
-    collectPage(debuggee, request, target.tabId, revalidateTarget),
+    collectPage(debuggee, request, target.tabId, revalidateTarget, options.alreadySettled),
   );
   const scoped = await scopeAx(captured.ax, request, target);
   await revalidateTarget(request, target.tabId);
@@ -140,9 +141,10 @@ async function collectPage(
   request: BrowserExecutorRequest,
   tabId: number,
   revalidateTarget: RevalidateTarget,
+  alreadySettled = false,
 ): Promise<PageCapture> {
   await revalidateTarget(request, tabId);
-  await settleBrowserPage(debuggee, 3000, 0);
+  if (!alreadySettled) await settleBrowserPage(debuggee, 3000, 0);
   await revalidateTarget(request, tabId);
   const [all, scan, overlay, marked] = await Promise.all([
     getAxTree(debuggee),

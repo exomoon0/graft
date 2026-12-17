@@ -3,11 +3,13 @@ import {
   browserEmulationShims,
   browserFetchCompat,
   browserInputFieldHelpers,
+  browserNavigationHelpers,
   browserOverlayApi,
   browserTabIdHelper,
 } from "./code-api-helpers.js";
 import { SOFT_BLOCK_SOURCE } from "./portal-challenge.js";
 import { browserConsoleApi } from "./code-api-console.js";
+import { browserActionReceiptApi } from "./code-api-action-receipt.js";
 
 export { browserFetchCompat };
 // The browser_code page API, evaluated once in each chat's realm. Browser steps go through __call.
@@ -16,6 +18,7 @@ ${browserEmulationShims}
 ${browserDragHelper}
 ${SOFT_BLOCK_SOURCE}
 ${browserConsoleApi}
+${browserActionReceiptApi}
 ${browserOverlayApi}
 ${browserTabIdHelper}
 // What the engine's strict step schema accepts of a locator; filters and regexes resolve in the page.
@@ -98,49 +101,7 @@ function __withOptions(element, options = {}) {
   return Object.keys(filter).length ? {...element, filters: [...(element.filters || []), filter]} : element;
 }
 function __withFilter(element, filter) { return {...element, filters: [...(element.filters || []), filter]}; }
-// Waits in 8 s steps (the engine's cap per wait) until the download leaves in_progress.
-async function __downloadDone(target, started, timeoutMs) {
-  var until = Date.now() + timeoutMs, item = started;
-  while (item && item.state === 'in_progress' && Date.now() < until)
-    item = (await __step({op:'downloads',target,action:'wait',downloadId:started.downloadId,timeoutMs:Math.min(8000, Math.max(0, until - Date.now()))})).data;
-  if (!item || item.state !== 'complete') throw Error('DOWNLOAD_FAILED: ' + (item && item.state === 'in_progress' ? 'still downloading after ' + timeoutMs + ' ms' : (item && item.error) || 'the download did not finish'));
-  return {path: item.filename, state: 'complete', downloadId: item.downloadId, url: item.url, bytes: item.bytesReceived};
-}
-// Caught before the step's own checks, which would only say the URL is invalid.
-function __refuseFileUrl(url) {
-  if (/^\\s*file:/i.test(String(url))) throw Error("URL_NOT_ALLOWED: file URLs can't be opened; put the file in the workspace (artifact(name, data)) and use page.upload");
-}
-function __originOf(url) { try { return new URL(url).origin; } catch { return ''; } }
-// The same page for openTab's reuse: the URL without its fragment or a trailing slash.
-function __sameOpenUrl(a, b) { var bare = (u) => String(u || '').split('#')[0].replace(/[/]$/, ''); return bare(a) === bare(b); }
-// The tab this chat already has on that page. A different page on the site is its own tab:
-// navigating the working tab would drop the page it held (and keep its per-tab session).
-function __openedFor(url) {
-  var direct = __opened.get(url);
-  if (direct) return direct;
-  for (const [key, target] of __opened) if (__sameOpenUrl(key, url)) return target;
-  return undefined;
-}
-var __openingOrigin = new Map();
-// Host-wide calls (cookies, network store, scheduler): the working tab, else a usable listed one (active first, never made working).
-async function __hostTarget() {
-  if (__lastTarget) return __lastTarget;
-  var listed = (await browser.tabs().catch(() => [])).filter((tab) => tab?.target && !tab.heldByOther);
-  var tab = listed.find((item) => item.active) || listed[0];
-  if (tab) return tab.target; else throw Error('NO_TAB: open or attach a tab first (browser.openTab / bu.use)');
-}
-function __netFilter(value) {
-  if (value === undefined || value === null) return {};
-  return typeof value === 'string' ? {match: value} : value;
-}
-// Several profiles and no tab named: the profile whose window the user last focused (its active tab).
-// Throws only when no connected profile has the focused window.
-async function __focusedProfile(clients) {
-  var tabs = await browser.tabs();
-  var focused = tabs.find(tab => tab.active && tab.windowId === __focusedWindowId && clients.includes(tab.target && tab.target.clientInstanceId));
-  if (!focused) throw Error('Multiple browser profiles are connected; choose clientInstanceId from browser.tabs()');
-  return focused.target.clientInstanceId;
-}
+${browserNavigationHelpers}
 var browser = Object.freeze({
   waitFor: (event, options = {}) => __event(options.target || __lastTarget,event,options),
   // Listed tabs work as pages too (agents call tab.locator(...) or use tab.id); attach a tab
@@ -606,6 +567,7 @@ var browser = Object.freeze({
     screenshot: (options = {}) => options.labels ? __labeledScreenshot(target, options) : __step({op:'observe', target, kind:'screenshot', ...(options.format === 'png' || options.format === 'jpeg' ? {format: options.format} : {}), ...(options.fullSize === true ? {fullSize: true} : {})}),
     diffScreenshot: (baseline, options = {}) => __diffScreenshot(target, baseline, options),
     recordDemonstration: (options = {}) => __recordDemonstration(target, options),
+    actionReceipt: (action, options = {}) => __actionReceipt(target, action, options),
     // One resolver for ids, frame and tab refs, exact visible names and CSS (code-api-target.ts).
     click: async (element, options) => __clickResolved(target, await __resolveTarget(target, element), options),
     fill: async (element, value, options) => __fillResolved(target, await __resolveTarget(target, element), value, options),

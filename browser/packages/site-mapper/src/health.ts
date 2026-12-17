@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { classifySiteFailure } from "./drift-guard.js";
+import { classifySiteFailure, mappedRouteHealth } from "./drift-guard.js";
 import { detectChallenge, pageSnapshot } from "./challenge.js";
 import { isRateLimited } from "./runtime/limits.js";
 import { breakingChanges, responseChanges } from "./diff.js";
@@ -24,8 +24,18 @@ import { rebuild, saveRecording } from "./workflow.js";
 export interface HealthResult {
   id: string;
   /** `challenged` is a bot wall, not a change: there is nothing to repair, the site refused the caller. */
-  status: "ok" | "drift" | "broken" | "signed-out" | "challenged" | "site_unavailable" | "skipped";
+  status:
+    | "ok"
+    | "drift"
+    | "broken"
+    | "signed-out"
+    | "challenged"
+    | "site_unavailable"
+    | "stale"
+    | "origin-changed"
+    | "skipped";
   httpStatus?: number;
+  requiresRouteReview?: boolean;
   changes?: string[];
   error?: string;
 }
@@ -33,6 +43,7 @@ export interface HealthResult {
 export interface HealthReport {
   site: string;
   checkedAt: string;
+  modelGeneratedAt?: string;
   results: HealthResult[];
 }
 
@@ -84,9 +95,42 @@ function unavailable(
   return { id, status: "site_unavailable", httpStatus: status, error: verdict.reason };
 }
 
+function summarizeProbe(
+  client: SiteClient,
+  operation: Operation,
+  response: Awaited<ReturnType<SiteClient["request"]>>,
+): HealthResult {
+  const status = response.status;
+  const outage = unavailable(operation.id, status, response);
+  if (outage) return outage;
+  const route =
+    operation.role === "read"
+      ? mappedRouteHealth(
+          operation.samples.at(-1)?.url,
+          "url" in response && typeof response.url === "string" ? response.url : undefined,
+          status,
+        )
+      : undefined;
+  if (route)
+    return {
+      id: operation.id,
+      status: route,
+      httpStatus: status,
+      error:
+        route === "stale"
+          ? "The recorded read returned 410; revalidate the mapping before reusing it"
+          : "The recorded read moved to a different origin; review or remap it explicitly",
+    };
+  if (status === 401 || status === 403)
+    return { id: operation.id, status: "signed-out", httpStatus: status };
+  if (status >= 400 || status === 0)
+    return { id: operation.id, status: "broken", httpStatus: status };
+  return compare(client, operation, status, response.json);
+}
+
 async function probe(client: SiteClient, operation: Operation): Promise<HealthResult> {
   try {
-    const response = await client.request(operation.id, sampleParams(operation));
+    const response = await client.request(operation.id, sampleParams(operation), 0, true);
     const status = response.status;
     const challenge = detectChallenge(
       response,
@@ -106,13 +150,7 @@ async function probe(client: SiteClient, operation: Operation): Promise<HealthRe
         httpStatus: status,
         error: "rate limited; not a site change",
       };
-    const outage = unavailable(operation.id, status, response);
-    if (outage) return outage;
-    if (status === 401 || status === 403)
-      return { id: operation.id, status: "signed-out", httpStatus: status };
-    if (status >= 400 || status === 0)
-      return { id: operation.id, status: "broken", httpStatus: status };
-    return compare(client, operation, status, response.json);
+    return summarizeProbe(client, operation, response);
   } catch (error) {
     if (error instanceof WriteThroughApi)
       return { id: operation.id, status: "skipped", error: error.message };
@@ -140,12 +178,37 @@ export async function checkHealth(site: string, options: CheckOptions = {}): Pro
     }
     results.push(await probe(client, operation));
   }
-  const report: HealthReport = { site: client.site, checkedAt: new Date().toISOString(), results };
+  const sameModel = await readHealth(client.site);
+  // A check of one operation must not quietly re-enable other stale mappings.
+  const checked = new Set(results.map((result) => result.id));
+  const sameRevision =
+    sameModel?.modelGeneratedAt === client.model.generatedAt ? sameModel.results : [];
+  const prior = sameRevision.filter((result) => !checked.has(result.id));
+  const persisted = results.map((result) => {
+    const last = sameRevision.find((row) => row.id === result.id);
+    const review =
+      last?.requiresRouteReview || last?.status === "stale" || last?.status === "origin-changed";
+    return review && result.status !== "ok" ? { ...result, requiresRouteReview: true } : result;
+  });
+  const report: HealthReport = {
+    site: client.site,
+    checkedAt: new Date().toISOString(),
+    modelGeneratedAt: client.model.generatedAt,
+    results: [...prior, ...persisted],
+  };
   await writeFile(join(siteDir(client.site), "health.json"), JSON.stringify(report, null, 2));
   const counts = Object.fromEntries(
-    ["ok", "drift", "broken", "signed-out", "challenged", "site_unavailable", "skipped"].map(
-      (status) => [status, results.filter((r) => r.status === status).length],
-    ),
+    [
+      "ok",
+      "drift",
+      "broken",
+      "signed-out",
+      "challenged",
+      "site_unavailable",
+      "stale",
+      "origin-changed",
+      "skipped",
+    ].map((status) => [status, results.filter((r) => r.status === status).length]),
   );
   await appendEvent(client.site, {
     type: "health",
@@ -153,8 +216,11 @@ export async function checkHealth(site: string, options: CheckOptions = {}): Pro
     failing: results.filter((r) => r.status === "drift" || r.status === "broken").map((r) => r.id),
     challenged: results.filter((r) => r.status === "challenged").map((r) => r.id),
     unavailable: results.filter((r) => r.status === "site_unavailable").map((r) => r.id),
+    review: results
+      .filter((r) => r.status === "stale" || r.status === "origin-changed")
+      .map((r) => r.id),
   });
-  return report;
+  return { ...report, results };
 }
 
 export async function readHealth(site: string): Promise<HealthReport | undefined> {
@@ -225,6 +291,23 @@ export async function repair(
 ): Promise<{ rerecorded: string[]; after: HealthReport }> {
   const name = siteName(site);
   const client = await siteMapper(name, options);
+  const previous = await readHealth(name);
+  const needsReview = new Set(
+    previous?.modelGeneratedAt === client.model.generatedAt
+      ? previous.results
+          .filter(
+            (result) =>
+              result.requiresRouteReview ||
+              result.status === "stale" ||
+              result.status === "origin-changed",
+          )
+          .map((result) => result.id)
+      : [],
+  );
+  if (failing.some((id) => needsReview.has(id)))
+    throw new Error(
+      "MAPPED_ROUTE_REVIEW: explicitly revalidate retired or moved routes before repair",
+    );
   const rerecorded: string[] = [];
   for (const target of await repairTargets(client, failing))
     rerecorded.push(await rerecord(name, target, options));
