@@ -160,6 +160,8 @@ test("page.read redacts its url, metadata urls, markdown links and text", async 
   const context = vm.createContext({
     URL,
     Map,
+    setTimeout,
+    clearTimeout,
     __key: () => "t1",
     __tabs: new Map([["t1", { url: "https://hn.example.test/news" }]]),
     __noteRead: () => undefined,

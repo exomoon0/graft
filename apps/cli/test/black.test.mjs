@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { graftDataDirectory } from "@graft/location";
 import {
   BLACK_NOT_FOUND_EXIT,
   blackChildEnvironment,
@@ -226,7 +227,7 @@ test("runBlack environment adds GRAFT_BIN and GRAFT_DATA_DIR only when unset", a
   const env = { GRAFT_BLACK_BIN: fake, HOME: home };
   const filled = blackChildEnvironment({ env, cliEntry: cli });
   assert.equal(filled.GRAFT_BIN, cli);
-  assert.equal(filled.GRAFT_DATA_DIR, join(home, ".local", "share", "graft", "data"));
+  assert.equal(filled.GRAFT_DATA_DIR, graftDataDirectory({ env, home }));
   const kept = blackChildEnvironment({
     env: { ...env, GRAFT_BIN: "/custom/graft", GRAFT_DATA_DIR: "/custom/data" },
     cliEntry: cli,

@@ -1,5 +1,6 @@
 import { resolveNodeIsolated } from "./cdp/isolated-world.js";
 import { send } from "./cdp/send.js";
+import { BrowserActionError } from "./native-browser-common.js";
 
 // A press sent to a renderer that has not produced a frame since the page loaded, or that is busy
 // committing one, can be dropped: CDP acknowledges the mousePressed, the page never sees a
@@ -19,9 +20,14 @@ const ARM = `function (key, button) {
   var on = function (e) {
     if (e.button !== button) return;
     var path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
-    // A control with pointer-events:none (a checkbox behind a styled label or overlay) receives
-    // the click through its ancestor, so the mousedown arrives on an ancestor that contains el.
+    // A control with pointer-events:none (a checkbox behind a styled label or overlay, or a text
+    // span inside a Radix/HeadlessUI trigger) receives the click through its interactive ancestor,
+    // so the mousedown arrives on that ancestor or a sibling inside it.
     var owned = e.target && typeof e.target.contains === "function" && (e.target.contains(el) || el.contains(e.target));
+    if (!owned && e.target && typeof e.target.closest === "function") {
+      var control = e.target.closest("a[href],button,[role=button],[role=link],[role=combobox],[role=menuitem],[role=option],[role=treeitem],[role=tab],[role=checkbox],[role=switch],[role=radio],[aria-haspopup],[onclick]");
+      if (control && control.contains(el)) owned = true;
+    }
     if (path.indexOf(el) >= 0 || owned) rec.seen = true;
   };
   listen.addEventListener("mousedown", on, true);
@@ -42,6 +48,51 @@ const READ = `function (key, keep) {
   if (!keep || seen) { probe.off(); delete this[key]; }
   return seen;
 }`;
+
+// Why a press never reached the target while the tab is still alive: an open dialog or an
+// inert/aria-hidden ancestor made the target unreachable mid-step. Told apart from a gone tab so
+// the caller re-resolves against the active dialog instead of being told TARGET_LOST.
+const MISS_STATE = `function () {
+  var el = this, inert = false;
+  for (var n = el; n; ) {
+    if (n.hasAttribute && (n.hasAttribute("inert") || n.getAttribute("aria-hidden") === "true")) { inert = true; break; }
+    var parent = n.parentElement || n.parentNode;
+    if (parent && parent.host) parent = parent.host;
+    n = parent && parent.nodeType === 1 ? parent : null;
+  }
+  var doc = el.ownerDocument || document;
+  var dialog = !!(doc && doc.querySelector && doc.querySelector('dialog[open],[role=dialog],[role=alertdialog],[aria-modal="true"]'));
+  return { inert: inert, dialog: dialog };
+}`;
+
+async function missCause(
+  debuggee: chrome.debugger.Debuggee,
+  backendNodeId: number,
+): Promise<"inert" | "dialog" | undefined> {
+  const node = await resolveNodeIsolated(
+    debuggee,
+    { backendNodeId },
+    { label: "pressProbe" },
+  ).catch(() => undefined);
+  const objectId = node?.object?.objectId;
+  if (!objectId) return undefined;
+  try {
+    const answer = await send<{ result?: { value?: { inert?: boolean; dialog?: boolean } } }>(
+      debuggee,
+      "Runtime.callFunctionOn",
+      { objectId, functionDeclaration: MISS_STATE, returnByValue: true },
+      { label: "pressProbe", ms: 2_000 },
+    ).catch(() => undefined);
+    const value = answer?.result?.value;
+    if (value?.inert) return "inert";
+    if (value?.dialog) return "dialog";
+    return undefined;
+  } finally {
+    await send(debuggee, "Runtime.releaseObject", { objectId }, { label: "pressProbe" }).catch(
+      () => undefined,
+    );
+  }
+}
 
 export interface PressProbe {
   /** True when the page saw the press, false when it did not, undefined when unreadable. */
@@ -167,9 +218,18 @@ export async function pressConfirmed(
     // saw that mousedown, so the release goes off the page: released on the target, it reached
     // the control as a stray mouseup (one press, two releases) once the renderer caught up.
     await press("mouseReleased", OFF_PAGE);
-    if (last)
+    if (last) {
+      const cause = target ? await missCause(target.debuggee, target.backendNodeId) : undefined;
+      if (cause)
+        throw new BrowserActionError(
+          "TARGET_BLOCKED",
+          cause === "inert"
+            ? "A dialog opened or this part of the page became inert while the press was going out; the tab is still open. Re-read the active page/dialog with bu.state() and act inside it."
+            : "A dialog opened while the press was going out; the tab is still open. Re-read the active dialog with bu.state() and act inside it.",
+        );
       throw new Error(
         "TARGET_LOST: the page never received the press; the press was not delivered",
       );
+    }
   }
 }
