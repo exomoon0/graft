@@ -43,6 +43,17 @@ test(
         response.end("<title>Not found</title>404 Not Found");
         return;
       }
+      if (request.url === "/checked-actions") {
+        response.end(`<title>Checked actions</title>
+          <button onclick="document.querySelector('#wrong').textContent='clicked outside'">Save</button>
+          <p id="wrong">untouched</p><p id="receipt">Pending</p>
+          <dialog open aria-modal="true" role="dialog">
+            <button onclick="setTimeout(() => {document.querySelector('#receipt').textContent='Saved';}, 220)">Save</button>
+            <label>Tag <input id="tag" onkeydown="if(event.key==='Enter'){document.querySelector('#chip').textContent=this.value;this.value='';}"></label>
+            <p id="chip"></p>
+          </dialog>`);
+        return;
+      }
       if (request.url === "/form") {
         response.end(`<title>Apply</title><form onsubmit="event.preventDefault();document.body.innerHTML='Thanks, '+this.email.value+' from '+this.country.value+(this.agree.checked?' (agreed)':'')+(this.news.checked?' (news)':'')">
           <label>Email <input name="email"></label>
@@ -177,6 +188,19 @@ test(
         },
         locked.stdout + locked.stderr,
       );
+
+      const checked = await cell(`await page.goto(${JSON.stringify(siteUrl + "checked-actions")});
+        await page.snapshot({pin: true});
+        const out = await page.actionReceipt({kind: 'click', target: {role: 'button', name: 'Save'}}, {
+          scope: 'activeDialog', expect: {kind: 'text', selector: '#receipt', contains: 'Saved'}
+        });
+        const batch = await page.batch([{action:'chip',target:'#tag',value:'alpha',chipSelector:'#chip',
+          before:{target:'#receipt',text:'Saved'},after:{target:'#chip',text:'alpha'}}]);
+        console.log("CHECKED " + JSON.stringify({out, batch, wrong: await page.peek(() => document.querySelector('#wrong').textContent)}));`);
+      const checkedResult = JSON.parse(/CHECKED (.*)/.exec(checked.stdout)?.[1] ?? "null");
+      assert.equal(checkedResult?.out.verification, "satisfied", checked.stdout + checked.stderr);
+      assert.equal(checkedResult?.wrong, "untouched", checked.stdout);
+      assert.equal(checkedResult?.batch.steps[0].committed, true, checked.stdout);
       // A sweep names each URL's outcome: a real page is ok, a 404 is dead.
       const swept =
         await cell(`const s = await browser.sweep([${JSON.stringify(siteUrl + "item")}, ${JSON.stringify(siteUrl + "missing")}], {wait: true});
