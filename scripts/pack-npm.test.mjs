@@ -183,6 +183,12 @@ async function unpackProject(root, projectDir, tarball) {
     encoding: "utf8",
   });
   assert.equal(extracted.status, 0, extracted.stderr);
+  const packedHelp = readFileSync(join(packageDir, "apps/cli/dist/help.json"), "utf8");
+  assert.doesNotMatch(
+    packedHelp,
+    /\/(?:home|Users)\/[^/\s"'`<>]+(?:\/|$)/,
+    "packed help.json leaks an absolute home path",
+  );
   const installed = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
   assert.deepEqual(installed.exports, {
     ".": {
