@@ -134,6 +134,12 @@ function nativeMessagingFolders() {
 
 /** Installs the login service, and says so when this machine has none to install into. */
 async function installService() {
+  if (process.env.GRAFT_INSTALL_SKIP_SERVICE === "1") {
+    say(
+      "Skipping the login service because GRAFT_INSTALL_SKIP_SERVICE=1 (host supervisor owns the daemon).",
+    );
+    return false;
+  }
   if (process.platform === "darwin") {
     await installLaunchAgent();
     return true;

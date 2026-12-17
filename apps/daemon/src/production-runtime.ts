@@ -5,6 +5,7 @@ import type { TriggerEvent, TriggerRecord } from "@graft/location";
 import { migrateAllAbilities } from "@browserkit/site-mapper";
 import { openChatStore } from "@graft/store";
 import { installAttention, type AttentionRuntime } from "./attention-runtime.js";
+import { createHandoffNotifier } from "./handoff-notify.js";
 import { type ActivityCounts } from "./daemon-activity.js";
 import { recordRoutineEvent } from "./routine-events.js";
 import { installNotificationEvents } from "./web-notifications.js";
@@ -104,12 +105,23 @@ function installWaiting(
   browserControl: BrowserControlService,
   store: ReturnType<typeof openChatStore>,
 ): AttentionRuntime {
-  return installAttention({
+  const notifier = createHandoffNotifier({ directory: dataRoot });
+  const attention = installAttention({
     directory: dataRoot,
     browser: browserControl,
     routines: () => store.listRoutines(),
     waitingChats: () => browserControl.waitingChats(),
+    notify: async (entry, at) => {
+      await notifier.notify(entry, at);
+    },
   });
+  return {
+    ...attention,
+    close: () => {
+      attention.close();
+      notifier.close();
+    },
+  };
 }
 
 /**

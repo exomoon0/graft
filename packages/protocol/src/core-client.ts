@@ -269,6 +269,87 @@ export const CoreBrowserRunResultSchema = z
 export type CoreBrowserRunRequest = z.infer<typeof CoreBrowserRunRequestSchema>;
 export type CoreBrowserRunResult = z.infer<typeof CoreBrowserRunResultSchema>;
 
+const HttpUrlSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }, "url must be an http(s) URL");
+
+const CoreTabReceiveTabSchema = z
+  .object({
+    url: HttpUrlSchema,
+    title: z.string().max(300).optional(),
+    active: z.boolean().optional(),
+    groupId: z.number().int().nonnegative().optional(),
+    groupTitle: z.string().max(120).optional(),
+  })
+  .strict();
+
+const CoreTabReceiveAbilitySchema = z
+  .object({
+    name: z.string().min(1).max(160),
+    site: z.string().min(1).max(200),
+    description: z.string().max(2000).optional(),
+    effect: z.enum(["read", "write", "irreversible"]),
+    inputs: z.record(z.string(), z.unknown()),
+    outputs: z.record(z.string(), z.unknown()).optional(),
+    preconditions: z.unknown().optional(),
+    writes: z.array(z.unknown()).max(100).optional(),
+    ways: z.array(z.string().max(40)).max(20),
+    digest: z.string().min(1).max(200),
+  })
+  .strict();
+
+const CoreTabReceiveNoteSchema = z
+  .object({
+    kind: z.enum(["selector", "url", "pace", "quirk", "page", "control"]),
+    key: z.string().min(1).max(40),
+    value: z.string().min(1).max(240),
+  })
+  .strict();
+
+const CoreTabReceiveSiteSchema = z
+  .object({
+    site: z.string().min(1).max(200),
+    abilities: z.array(CoreTabReceiveAbilitySchema).max(100),
+    notes: z.array(CoreTabReceiveNoteSchema).max(240),
+  })
+  .strict();
+
+/** A local client hands tabs and public site capabilities to another Graft daemon. */
+export const CoreTabReceiveRequestSchema = z
+  .object({
+    kind: z.literal("core.tab.receive"),
+    requestId: z.string().uuid(),
+    from: z.string().min(1).max(120).optional(),
+    tabs: z.array(CoreTabReceiveTabSchema).max(50),
+    sites: z.array(CoreTabReceiveSiteSchema).max(50),
+  })
+  .strict();
+
+export const CoreTabReceiveResultSchema = z
+  .object({
+    kind: z.literal("core.tab.receive.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    opened: z.number().int().nonnegative(),
+    tabs: z.number().int().nonnegative(),
+    abilities: z.number().int().nonnegative(),
+    notes: z.number().int().nonnegative(),
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+
+export type CoreTabReceiveRequest = z.infer<typeof CoreTabReceiveRequestSchema>;
+export type CoreTabReceiveResult = z.infer<typeof CoreTabReceiveResultSchema>;
+
 /** A local client (the Graft CLI) uses the user's default model for a tool-calling completion. */
 export const CoreModelCompleteRequestSchema = z
   .object({

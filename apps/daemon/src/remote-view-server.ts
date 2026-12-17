@@ -27,6 +27,10 @@ import { RemoteViewHub } from "./remote-view-hub.js";
 import { RemoteViewError, type RemoteViewTab } from "./remote-view-types.js";
 import { RemoteViewLeaseStore } from "./remote-view-lease.js";
 import { remoteViewHtml } from "./remote-view-html.js";
+import {
+  createRemoteViewRequestRoute,
+  type RemoteViewRequestRoute,
+} from "./remote-view-preview-server.js";
 
 export interface RemoteViewRouteOptions {
   cdp: HandoffCdpChannel;
@@ -250,6 +254,7 @@ class RemoteViewRouter implements RemoteViewRoute {
   private readonly clock: () => number;
   private readonly wss: WebSocketServer;
   private readonly log: ((line: string) => void) | undefined;
+  private readonly requestRoute: RemoteViewRequestRoute | undefined;
   private hosts: Set<string>;
 
   constructor(
@@ -277,6 +282,13 @@ class RemoteViewRouter implements RemoteViewRoute {
     this.clock = options.now ?? (() => Date.now());
     this.wss = new WebSocketServer({ noServer: true, maxPayload: config.maxMessageBytes });
     this.log = options.log;
+    this.requestRoute = options.directory
+      ? createRemoteViewRequestRoute({
+          directory: options.directory,
+          ...(options.env ? { env: options.env } : {}),
+          now: () => new Date((options.now ?? (() => Date.now()))()),
+        })
+      : undefined;
     this.hosts = hostsFor(config.bind, config.port, config.allowedHosts);
   }
 
@@ -289,6 +301,10 @@ class RemoteViewRouter implements RemoteViewRoute {
       return true;
     }
     if (!url.pathname.startsWith("/remote-view")) return false;
+    if (url.pathname.startsWith("/remote-view/requests/") && this.requestRoute) {
+      void this.requestRoute.handle(req, res);
+      return true;
+    }
     void this.route(req, res, url).catch(() => {
       this.safeLog("remote-view: request failed");
       sendJson(res, 500, { error: "internal error" });
@@ -318,6 +334,7 @@ class RemoteViewRouter implements RemoteViewRoute {
 
   setPort(port: number): void {
     this.hosts = hostsFor(this.config.bind, port, this.config.allowedHosts);
+    this.requestRoute?.setPort(port);
   }
 
   async close(): Promise<void> {

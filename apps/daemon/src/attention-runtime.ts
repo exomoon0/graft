@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { WaitRegistry, type RoutineRecord } from "@graft/domain";
 import { appendEventLog } from "@graft/location";
-import { scrubSecrets } from "@graft/protocol";
+import { scrubSecretText, scrubSecrets } from "@graft/protocol";
 import { AttentionQueue, type AttentionEntry, type PendingTab } from "./attention-queue.js";
 import { sharedQueue } from "./routine-webhook.js";
 import type { WebhookQueue } from "./webhook-queue.js";
@@ -26,6 +26,8 @@ export interface AttentionRuntimeDeps {
   routines: () => readonly Pick<RoutineRecord, "routineId" | "title" | "chatId" | "webhook">[];
   waitingChats?: () => ReadonlyMap<string, { message: string }>;
   queue?: WebhookQueue;
+  /** Optional out-of-band notifier (webhook, ntfy, Pushover) called once per new hand-off. */
+  notify?: (entry: AttentionEntry, at: Date) => Promise<void> | void;
   log?: (line: string) => void;
   now?: () => Date;
 }
@@ -49,34 +51,66 @@ export function handoffEvent(entry: AttentionEntry, at: Date): Record<string, un
   }) as Record<string, unknown>;
 }
 
-/** Pings one new hand-off: the routine's webhook (if set), the event log and the daemon log. */
-export async function pingHandoff(
+type PingDeps = Pick<
+  AttentionRuntimeDeps,
+  "directory" | "routines" | "queue" | "notify" | "log" | "now"
+>;
+
+function enqueueRoutineWebhook(
   entry: AttentionEntry,
-  deps: Pick<AttentionRuntimeDeps, "directory" | "routines" | "queue" | "log" | "now">,
-): Promise<void> {
-  const at = (deps.now ?? (() => new Date()))();
-  const body = handoffEvent(entry, at);
+  deps: PingDeps,
+  body: Record<string, unknown>,
+): void {
   const routine = entry.routineId
     ? deps.routines().find((item) => item.routineId === entry.routineId)
     : undefined;
-  if (routine?.webhook?.url)
-    (deps.queue ?? sharedQueue()).add({
-      id: randomUUID(),
-      url: routine.webhook.url,
-      secret: routine.webhook.secret ?? null,
-      body: JSON.stringify(body),
-    });
-  (deps.log ?? ((line) => console.error(line)))(
-    `[graft] handoff.requested ${entry.id}${entry.routineId ? ` routine ${entry.routineId}` : ""}: ${entry.message.slice(0, 120)} (${entry.url.slice(0, 200)})`,
-  );
+  if (!routine?.webhook?.url) return;
+  (deps.queue ?? sharedQueue()).add({
+    id: randomUUID(),
+    url: routine.webhook.url,
+    secret: routine.webhook.secret ?? null,
+    body: JSON.stringify(body),
+  });
+}
+
+function handoffLogLine(entry: AttentionEntry): string {
+  // Logs and titles are scrubbed too: a waiting tab's URL/message can carry a token or OTP.
+  const safeMessage = scrubSecretText(entry.message).slice(0, 120);
+  const routine = entry.routineId ? ` routine ${entry.routineId}` : "";
+  return `[graft] handoff.requested ${entry.id}${routine}: ${safeMessage} (${safeLogUrl(entry.url)})`;
+}
+
+async function notifyHandoff(
+  entry: AttentionEntry,
+  at: Date,
+  deps: PingDeps,
+  log: (line: string) => void,
+): Promise<void> {
+  if (!deps.notify) return;
+  try {
+    await Promise.resolve(deps.notify(entry, at));
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    log(`[graft] handoff notify failed: ${scrubSecretText(message).slice(0, 300)}`);
+  }
+}
+
+/** Pings one new hand-off: the routine's webhook (if set), the event log and the daemon log. */
+export async function pingHandoff(entry: AttentionEntry, deps: PingDeps): Promise<void> {
+  const at = (deps.now ?? (() => new Date()))();
+  const body = handoffEvent(entry, at);
+  enqueueRoutineWebhook(entry, deps, body);
+  const log = deps.log ?? ((line: string) => console.error(line));
+  log(handoffLogLine(entry));
   await appendEventLog(deps.directory, {
     kind: "handoff",
     routineId: entry.routineId ?? "",
     site: siteOf(entry.url),
-    title: entry.routineTitle ?? entry.message.slice(0, 120),
+    title: scrubSecretText(entry.routineTitle ?? entry.message).slice(0, 120),
     value: body,
     firedAt: at.toISOString(),
   }).catch(() => undefined);
+  await notifyHandoff(entry, at, deps, log);
 }
 
 function siteOf(url: string): string {
@@ -84,6 +118,20 @@ function siteOf(url: string): string {
     return new URL(url).hostname.replace(/^www\./, "");
   } catch {
     return "";
+  }
+}
+
+function safeLogUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString().slice(0, 200);
+  } catch {
+    return scrubSecretText(raw).slice(0, 200);
   }
 }
 

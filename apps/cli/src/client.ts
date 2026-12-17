@@ -425,6 +425,14 @@ export class GraftClient {
     if (reply.ok !== true) throw new Error(String(reply.error ?? `Could not use ${browser}.`));
   }
 
+  /** Sends tabs and public site capabilities to another Graft daemon (`graft tab send`). */
+  async tabReceive(body: Json, timeoutMs = 120_000): Promise<Json> {
+    const reply = await this.ask("core.tab.receive", body, "core.tab.receive.result", timeoutMs);
+    if (typeof reply.error === "string" && reply.error) throw new Error(reply.error);
+    if (reply.ok !== true) throw new Error("The remote Graft did not confirm the tab handoff.");
+    return reply;
+  }
+
   /** `graft attention`: the hand-offs waiting on the user, or answer one by id. */
   attentionQueue(body: {
     action: "list" | "resolve";

@@ -30,6 +30,8 @@ import { handleWaitingMessage } from "./core-waiting.js";
 import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
 import { sessionChatId } from "./site-browser.js";
 import { handleBrowserRun } from "./core-browser.js";
+import { handleCoreTabReceive } from "./remote-tab-send.js";
+import { coreIngressRefusal } from "./trusted-proxy.js";
 import { handleCdpRequest } from "./core-cdp.js";
 import { handleCoreHealth, handleCorePing } from "./core-health.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
@@ -68,7 +70,7 @@ export interface CoreTransport {
   close(): Promise<void>;
   approvalsUrl?: string;
   patchesUrl?: string;
-  /** Present when the interactive remote-view route started. */
+  /** Loopback remote-view URL (interactive view + one-tap request links). */
   remoteViewUrl?: string;
   /** Present only when the operator opted into a remote listener. */
   remote?: { endpoint: string; host: string; port: number };
@@ -88,14 +90,7 @@ export async function startCoreTransport(
   useChangeSets(changeSets);
   // The append-only event log: this daemon's epoch fences out any older owner's late writes.
   const events = new SqliteEventLog(directory);
-  const record = (kind: string, body: unknown) => {
-    try {
-      events.append(kind, body);
-    } catch {
-      // A fenced (replaced) daemon stops logging; its work is ending anyway.
-    }
-  };
-  record("core.start", { pid: process.pid, epoch: events.epoch });
+  appendCoreEvent(events, "core.start", { pid: process.pid, epoch: events.epoch });
   // SQLite upkeep every 6 h: checkpoint, optimize, prune, vacuum when a quarter is free.
   const hygiene = setInterval(
     () => {
@@ -111,8 +106,11 @@ export async function startCoreTransport(
     path: "/core/v1",
     maxPayload: 4 * 1024 * 1024,
     perMessageDeflate: false,
-    verifyClient: (info, callback) =>
-      callback(!info.req.headers.origin, 403, "NATIVE_CLIENT_REQUIRED"),
+    verifyClient: (info, callback) => {
+      const refused = coreIngressRefusal(info.req);
+      if (refused) callback(false, refused.status, refused.error);
+      else callback(true);
+    },
   });
   server.on("connection", (socket) => authenticate(socket, token, deps, directory, activity));
   await once(server, "listening");
@@ -147,7 +145,6 @@ export async function startCoreTransport(
         server,
         browser,
         hygiene,
-        record,
         changeSets,
         events,
         remote,
@@ -184,6 +181,14 @@ function coreTransportLinks(
   };
 }
 
+function appendCoreEvent(events: SqliteEventLog, kind: string, body: unknown): void {
+  try {
+    events.append(kind, body);
+  } catch {
+    // A fenced (replaced) daemon stops logging; its work is ending anyway.
+  }
+}
+
 async function writeCoreConnection(path: string, token: string, port: number): Promise<void> {
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(
@@ -205,7 +210,6 @@ interface CoreCleanup {
   server: WebSocketServer;
   browser: BrowserControlService;
   hygiene: NodeJS.Timeout;
-  record: (kind: string, body: unknown) => void;
   changeSets: SqliteChangeSetsStore;
   events: SqliteEventLog;
   remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
@@ -233,7 +237,7 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   await browser.tabHandoffs().closeAll();
   useChangeSets(undefined);
   clearInterval(cleanup.hygiene);
-  cleanup.record("core.stop", { pid: process.pid });
+  appendCoreEvent(cleanup.events, "core.stop", { pid: process.pid });
   cleanup.changeSets.close();
   cleanup.events.close();
   for (const socket of server.clients) socket.terminate();
@@ -634,6 +638,7 @@ function routeAuthenticated(
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
     () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),
+    () => handleCoreTabReceive(socket, candidate, browser, directory, deps.mcpBridge),
     () => handleBrowserRun(socket, candidate, browser, directory, deps.mcpBridge),
     () => handleCdpRequest(socket, candidate, browser, directory),
     () => handleBlockedSites(socket, candidate, browser),

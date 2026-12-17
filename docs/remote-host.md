@@ -1,0 +1,224 @@
+# Always-on Graft remote host
+
+Run Graft on a small always-on Linux machine (VPS, home server, Oracle ARM64 instance) so tabs
+can keep waiting for you while your laptop is off. The host runs a private Xvfb display, a real
+Chrome/Chromium with the Graft extension auto-loaded, the daemon supervisor (restart-on-crash),
+a watchdog and a single-writer lock. Two optional features build on it:
+
+- **Hand-off push notifications** tell you when a tab needs a sign-in, 2FA or checkout approval.
+- **Tab send** hands a local tab or tab group to the remote browser: `graft tab send --to <remote>`
+  sends only sanitized URLs, titles/group names and public site abilities/notes.
+
+Nothing here exposes a Chrome debugging port. The daemon talks to its extension through Chrome
+native messaging; the only optional listener is the loopback remote-view server for preview and
+POST exchange links.
+
+## 1. Install with systemd (Linux host)
+
+Prerequisites: Node.js 22.19 or newer, pnpm, Xvfb, xauth, Chrome or Chromium, and a non-root
+user that owns the Graft data directory. Build Graft first:
+
+```sh
+pnpm install && pnpm build
+```
+
+Then run the installer as root from the checkout:
+
+```sh
+sudo ./scripts/remote-host/install-systemd.sh
+```
+
+The installer renders `scripts/remote-host/graft-remote-host.service.in` with this checkout's
+paths, creates `/etc/graft-remote-host.env` (mode 600, with a generated
+`GRAFT_REMOTE_SESSION_SECRET`) if missing, installs `graft-remote-host.service`, enables it and
+starts it. Edit the env file to add notifications, remote-view public URLs and proxy settings,
+then restart the unit:
+
+```sh
+sudo systemctl restart graft-remote-host
+```
+
+The unit runs as the service user (not root), keeps Chrome's sandbox enabled, uses a dedicated
+persistent profile at `<XDG_DATA_HOME>/graft/profiles/<GRAFT_PROFILE>/chrome`, and restarts on
+failure (`Restart=always`, `RestartSec=3`). The host script holds
+`<dataDir>/remote-host.lock` so a second process cannot write the same data/profile. It checks
+free disk space (`GRAFT_MIN_FREE_MB`, default 512) and runs a watchdog that relaunches Chrome if
+it exits and restarts Chrome after repeated `graft doctor --json` failures.
+
+## 2. Install with Docker Compose
+
+```sh
+cd scripts/remote-host
+cp remote-host.env.example .env
+# edit .env: set GRAFT_REMOTE_SESSION_SECRET and public URLs/proxy settings
+docker compose up -d --build
+```
+
+The image builds from the repository root with `scripts/remote-host/Dockerfile`. It runs as the
+non-root `graft` user with Chrome's sandbox enabled by default (no `--no-sandbox`), mounts a
+persistent volume at `/home/graft` (including the dedicated Chrome profile and Graft data), and
+has a Docker health check running `graft doctor --json`. Compose uses `init: true` and
+`stop_grace_period: 30s` so shutdown is graceful.
+
+### CPU architecture (including Oracle ARM64)
+
+`scripts/remote-host/detect-arch.sh` maps the host CPU to `amd64` or `arm64`; unsupported CPUs
+fail clearly instead of receiving an x86-only package. The Dockerfile is architecture-aware:
+`amd64` installs Google Chrome stable, while `arm64` tries the arm64 Chrome package and falls
+back to Debian Chromium (override with `GRAFT_CHROME_DEB_URL`, or set `GRAFT_CHROME_BIN` on a
+host install). Do not assume an x86-only Chrome download works on an ARM64 instance; test the
+build on the target architecture. On a host install, point `GRAFT_CHROME_BIN` at the installed
+Chrome/Chromium binary.
+
+## 3. Environment and tokens
+
+Copy `scripts/remote-host/remote-host.env.example` as a starting point. The important variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `GRAFT_DATA_DIR` | Daemon data directory (default `$XDG_DATA_HOME/graft/data`). |
+| `GRAFT_PROFILE` | Profile name; its Chrome user-data-dir is persistent and dedicated. |
+| `GRAFT_REMOTE_SESSION_SECRET` | Secret for short-lived viewer session tokens (>= 16 chars). If unset, Graft creates `<dataDir>/remote-session.key` (0600). |
+| `GRAFT_REMOTE_VIEW_SERVER` | `1` starts the loopback preview/POST-exchange server. |
+| `GRAFT_REMOTE_VIEW_BASE_URL` | Public base URL used for one-tap links, e.g. `https://graft.example.test`. |
+| `GRAFT_REMOTE_VIEW_PORT` | Loopback port for the remote-view server (`0` = random; read `remote-view-connection.json`). |
+| `GRAFT_PUBLIC_URL`, `GRAFT_ALLOWED_HOSTS` | Public origin and accepted Host values for viewer and core ingress checks. |
+| `GRAFT_TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs whose forwarded headers are trusted. |
+| `GRAFT_HANDOFF_NOTIFY` | JSON notification config (or put `handoff-notify.json` in the data directory). |
+| `GRAFT_CHROME_BIN`, `GRAFT_DISPLAY`, `GRAFT_SCREEN` | Browser and private Xvfb settings. |
+| `GRAFT_MIN_FREE_MB` | Disk-health minimum free space (default 512 MiB). |
+
+Never commit the env file, `remote-session.key`, `core-connection.json` or `remotes.json`.
+`core-connection.json` contains the local core token; the viewer session secret and push
+provider tokens are separate credentials.
+
+## 4. Hand-off push notifications
+
+Notifications are opt-in and fail safe: absent config is a silent no-op, unknown config keys are
+rejected, failed sends are logged with credentials redacted, and the daemon keeps working.
+Configure one provider (`webhook`, `ntfy` or `pushover`) plus:
+
+- `remoteViewBaseUrl`: public base URL for this host's `/remote-view/requests/<opaque-id>` page.
+- `allowedSites`: required non-empty allowlist of site hostnames (for example `["example.com"]`).
+  A hand-off on any other site is never notified.
+- `quietHours` (optional): `{ "start": "22:00", "end": "07:00", "timezone": "UTC" }`. Delivery is
+  deferred until quiet hours end; the request stays queued.
+- `linkTtlSeconds` (30..3600, default 600), `timeoutMs` (500..30000, default 5000),
+  `maxAttempts` (1..10, default 5), `retryBaseMs` (500..60000, default 5000).
+
+Example (`GRAFT_HANDOFF_NOTIFY` or `<dataDir>/handoff-notify.json`):
+
+```json
+{
+  "provider": "ntfy",
+  "url": "https://ntfy.sh",
+  "topic": "graft-handoffs",
+  "token": "tk_optional",
+  "remoteViewBaseUrl": "https://graft.example.test",
+  "allowedSites": ["example.com"],
+  "quietHours": { "start": "22:00", "end": "07:00", "timezone": "UTC" },
+  "linkTtlSeconds": 600,
+  "maxAttempts": 5
+}
+```
+
+Provider URLs must not contain a user name/password, query string or fragment, and must resolve
+to a public address (Graft uses the same SSRF-guarded webhook sender as routine webhooks).
+Provider credentials stay in headers (ntfy `Authorization: Bearer`) or the form body (Pushover
+token/user), never in a URL.
+
+### Payload, preview and POST exchange
+
+The push payload contains only an opaque request id, generic redacted lock-screen text and a
+one-tap link:
+
+```json
+{
+  "event": "handoff.requested",
+  "requestId": "opaque-request-id",
+  "title": "Graft needs you",
+  "message": "Open Graft to review this request.",
+  "link": "https://graft.example.test/remote-view/requests/opaque-request-id",
+  "expiresAt": "2026-12-17T12:10:00.000Z"
+}
+```
+
+It never contains the tab URL, page title, hand-off message, cookies, tokens, provider
+credentials or signed session tokens. The link is a path with the opaque request id (no
+query-string bearer token). Opening it shows a redacted preview stored in
+`remote-view-requests.json` (URL reduced to origin+path, text scrubbed, no form values or
+storage). Confirming sends a same-origin `POST` with JSON (`{"action":"open"}` or
+`{"action":"dismiss"}`) to `/remote-view/requests/<id>/exchange`; the response carries a
+short-lived signed viewer session token in JSON (`Authorization: Bearer` for viewer requests),
+never in a URL. Viewer session tokens use the `remote-view` scope and are separate from the core
+WebSocket token.
+
+The outbox in `handoff-outbox.json` dedupes by attention entry id, survives restarts, retries
+failed deliveries with exponential backoff up to `maxAttempts`, and prunes old records.
+
+### Reverse proxy and ingress security
+
+Put a TLS reverse proxy in front of the loopback ports. The viewer routes and the core WebSocket
+enforce separate principals and fail closed:
+
+- `GRAFT_TRUSTED_PROXIES` lists the proxy addresses (IP or CIDR) allowed to send
+  `Forwarded`/`X-Forwarded-*` headers. Forwarded headers from any other peer are refused.
+- `GRAFT_ALLOWED_HOSTS` and `GRAFT_PUBLIC_URL` define the accepted Host and Origin. Mutating
+  viewer requests require `Content-Type: application/json` and an exact matching `Origin`;
+  missing or foreign origins are refused.
+- Core WebSocket connections still require the random core token and reject any browser
+  `Origin`; a viewer session token is not accepted by the core route, and the core token is not
+  accepted as a viewer session. Never expose the core port directly to the internet; proxy it
+  only with TLS and authentication appropriate to a core principal.
+- The remote-view server binds `127.0.0.1` only; it does not expose a debugging port or a public
+  listener by itself.
+
+## 5. Tab send
+
+Configure named remotes on the machine that sends tabs with `graft remote add` (stored in
+`<dataDir>/remotes.json` with mode 0600; `--token-env ENV` keeps the token out of the file):
+
+```sh
+graft remote add laptop wss://graft.example.test/core/v1 --token-env GRAFT_LAPTOP_TOKEN
+```
+
+The config stores `{ "remotes": [ { "name": "laptop", "url": "...", "tokenEnv": "..." } ] }`; add
+`--token TOKEN` or set `GRAFT_REMOTE_TOKEN` if you are not using an environment variable. The same
+named remote also works with `--host laptop` on other commands.
+
+From the local machine, preview the sanitized payload without connecting:
+
+```sh
+graft tab send --to laptop --preview
+```
+
+Send the active tab (default), a specific tab id, or every tab in a group:
+
+```sh
+graft tab send --to laptop
+graft tab send --to laptop --tab 42
+graft tab send --to laptop --group "Research"
+graft tab send --to laptop --group 3 --json
+```
+
+Before anything leaves the machine, URLs are reduced to http(s), stripped of user name/password,
+fragments, auth params and signed-URL query params. Only the active tab or selected group is
+read; forms, browser storage, permissions and auto-run scripts are never read or sent. Public
+abilities and site notes for those domains are passed through an allowlist sanitizer: secret-named
+or forbidden keys (forms, storage, permissions, scripts, code, cookies, tokens, sessions,
+keychain, credentials) are dropped and credential-looking text is redacted. The remote daemon
+re-validates the strict schema, refuses secret/forbidden fields and unsanitized URLs, opens the
+tabs in its Chrome, and saves the ability/note bundle under `remote-inbox/`. The local source tab
+stays open; success is reported only after the remote receipt arrives.
+
+## 6. Health and troubleshooting
+
+- `graft doctor --json` reports whether the daemon, extension and browser pieces are healthy;
+  the Docker health check and host watchdog run it.
+- Logs from the host script and daemon supervisor go to stderr (systemd journal or
+  `docker compose logs`). Notification errors are scrubbed; tokens and provider secrets are
+  never logged.
+- Check `remote-view-connection.json` for the loopback port, `core-connection.json` for the core
+  endpoint/token, and free space with `df -Pk "$GRAFT_DATA_DIR"`.
+- If the lock error says another host holds `remote-host.lock`, stop that process first; the
+  script removes stale locks only when the recorded pid is gone.
