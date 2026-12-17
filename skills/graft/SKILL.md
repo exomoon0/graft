@@ -101,9 +101,8 @@ A remote daemon is reached with `--host <name>`; the owner authorizes exact prof
 `graft remote add <name> <url> --profile <name>` / `--profiles a,b` or `graft remote authorize`.
 Check setup with `graft remote doctor <name> [--profile <p>]`; route each step to the exact
 authorized host+profile (`--browser <p>@<remote>`, `graft mcp --remote <name> --browser <p>`,
-SDK `connect({host, browser})`). An offline, unauthorized or mismatched profile fails closed
-(`REMOTE_PROFILE_DENIED` / `REMOTE_PROFILE_REQUIRED` / `BROWSER_OFFLINE`); never fall back to
-another account or profile. Tailscale is reachability only, not profile consent.
+SDK `connect({host, browser})`). An offline, unauthorized or mismatched profile fails closed (a profile-denied or
+profile-required error, or `BROWSER_OFFLINE`); never fall back to another account or profile. Tailscale is reachability only, not profile consent.
 
 A login, check or go-ahead is ONE typed request with ONE stable id across `graft attention`,
 `graft approvals watch` NDJSON, MCP `graft/handoff.requested`, and `/remote-view/requests/<id>`.
