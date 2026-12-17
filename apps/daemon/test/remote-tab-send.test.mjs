@@ -1,0 +1,272 @@
+// The receiving half of `graft tab send`: strict schema, forbidden/secret field refusal,
+// sanitized URL checks, inbox persistence and opening tabs through browser_code. A fake browser
+// records the code cells; no real Chrome is involved.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { WebSocket } from "ws";
+import { handleCoreTabReceive } from "../dist/remote-tab-send.js";
+
+function socket() {
+  return {
+    readyState: WebSocket.OPEN,
+    sent: [],
+    send(text) {
+      this.sent.push(JSON.parse(text));
+    },
+  };
+}
+
+function fakeBrowser(respond) {
+  const cells = [];
+  return {
+    cells,
+    browser: {
+      async execute(_chatId, _toolCallId, input) {
+        const code = input?.codeCell?.code ?? "";
+        cells.push(code);
+        const urls = JSON.parse(/const urls = (\[.*?\]);\n/s.exec(code)?.[1] ?? "[]");
+        const value = respond ? respond(urls, cells.length) : { opened: urls, errors: [] };
+        return JSON.stringify({ value });
+      },
+    },
+  };
+}
+
+async function waitFor(predicate, label = "reply") {
+  for (let i = 0; i < 200; i++) {
+    if (predicate()) return;
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+function tempDir(t) {
+  return mkdtemp(join(tmpdir(), "graft-tab-receive-")).then((dir) => {
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    return dir;
+  });
+}
+
+function request(overrides = {}) {
+  return {
+    kind: "core.tab.receive",
+    requestId: randomUUID(),
+    from: "laptop",
+    tabs: [
+      {
+        url: "https://www.example.com/login?tab=1",
+        title: "Sign in",
+        active: true,
+        groupId: 2,
+        groupTitle: "Work",
+      },
+    ],
+    sites: [
+      {
+        site: "example.com",
+        abilities: [
+          {
+            name: "read-inbox",
+            site: "example.com",
+            description: "Read messages",
+            effect: "read",
+            inputs: { type: "object", properties: { folder: { type: "string" } } },
+            ways: ["api"],
+            digest: "sha256:abc123",
+          },
+        ],
+        notes: [{ kind: "quirk", key: "polling", value: "Checkout refreshes slowly" }],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+async function send(browser, dir, body) {
+  const ws = socket();
+  const handled = handleCoreTabReceive(ws, body, browser, dir);
+  if (handled) await waitFor(() => ws.sent.length > 0);
+  return { handled, ws, result: ws.sent[0] };
+}
+
+test("valid handoff opens tabs, saves a private inbox bundle and reports counts", async (t) => {
+  const dir = await tempDir(t);
+  const { browser, cells } = fakeBrowser();
+  const body = request();
+  const { handled, result } = await send(browser, dir, body);
+  assert.equal(handled, true);
+  assert.equal(result.kind, "core.tab.receive.result");
+  assert.equal(result.requestId, body.requestId);
+  assert.equal(result.ok, true);
+  assert.equal(result.opened, 1);
+  assert.equal(result.tabs, 1);
+  assert.equal(result.abilities, 1);
+  assert.equal(result.notes, 1);
+  assert.equal(result.error, undefined);
+  assert.equal(cells.length, 1);
+  assert.ok(cells[0].includes("await browser.openTab(url"));
+  assert.ok(cells[0].includes("https://www.example.com/login?tab=1"));
+  assert.ok(!cells[0].includes("closeTab"));
+
+  const inbox = join(dir, "remote-inbox", `${body.requestId}.json`);
+  const bundle = JSON.parse(await readFile(inbox, "utf8"));
+  assert.equal(bundle.version, 1);
+  assert.equal(bundle.from, "laptop");
+  assert.equal(bundle.tabs[0].url, "https://www.example.com/login?tab=1");
+  assert.equal(bundle.sites[0].abilities[0].name, "read-inbox");
+  assert.equal(bundle.sites[0].notes[0].key, "polling");
+  assert.equal((await stat(inbox)).mode & 0o777, 0o600);
+});
+
+test("unknown kinds are ignored and invalid ids get no reply", async (t) => {
+  const dir = await tempDir(t);
+  const { browser } = fakeBrowser();
+  const ws = socket();
+  assert.equal(handleCoreTabReceive(ws, { kind: "other" }, browser, dir), false);
+  assert.equal(
+    handleCoreTabReceive(ws, { ...request(), requestId: "not-a-uuid" }, browser, dir),
+    true,
+  );
+  await new Promise((done) => setTimeout(done, 20));
+  assert.equal(ws.sent.length, 0);
+});
+
+test("strict schema and forbidden/secret fields are refused without opening or saving", async (t) => {
+  const dir = await tempDir(t);
+  const { browser, cells } = fakeBrowser();
+  const cases = [
+    [{ ...request(), extra: true }, /INVALID_INPUT/],
+    [
+      request({ tabs: [{ url: "https://example.com/", cookies: [{ name: "sid" }] }] }),
+      /INVALID_INPUT/,
+    ],
+    [
+      request({
+        sites: [
+          {
+            site: "example.com",
+            abilities: [
+              {
+                name: "bad",
+                site: "example.com",
+                effect: "read",
+                inputs: { type: "object", properties: { password: { type: "string" } } },
+                ways: ["api"],
+                digest: "d",
+              },
+            ],
+            notes: [],
+          },
+        ],
+      }),
+      /forbidden field/,
+    ],
+    [
+      request({
+        sites: [
+          {
+            site: "example.com",
+            abilities: [],
+            notes: [{ kind: "quirk", key: "token", value: "abc" }],
+          },
+        ],
+      }),
+      /forbidden field|secret-named key/,
+    ],
+    [
+      request({ tabs: [{ url: "https://example.com/", title: "Bearer abcdefghijklmnop" }] }),
+      /credential/,
+    ],
+    [
+      request({
+        sites: [
+          {
+            site: "example.com",
+            abilities: [],
+            notes: [
+              {
+                kind: "quirk",
+                key: "hint",
+                value: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456",
+              },
+            ],
+          },
+        ],
+      }),
+      /credential/,
+    ],
+  ];
+  for (const [body, pattern] of cases) {
+    const { result } = await send(browser, dir, body);
+    assert.equal(result.ok, false);
+    assert.match(result.error, pattern);
+    assert.equal(result.opened, 0);
+  }
+  assert.equal(cells.length, 0, "refused payloads never reach browser_code");
+  await assert.rejects(
+    readFile(join(dir, "remote-inbox", `${cases[0][0].requestId}.json`), "utf8"),
+    /ENOENT/,
+  );
+});
+
+test("unsanitized tab URLs are refused", async (t) => {
+  const dir = await tempDir(t);
+  const { browser, cells } = fakeBrowser();
+  const badUrls = [
+    ["https://example.com/page#frag", /fragment/],
+    ["https://user:pass@example.com/page", /user name or password/],
+    ["https://example.com/page?token=secret", /auth or signed/],
+    ["https://example.com/page?X-Amz-Signature=abc&X-Amz-Credential=x", /auth or signed/],
+    ["https://example.com/page?session=abc", /auth or signed/],
+    ["javascript:alert(1)", /INVALID_INPUT/],
+    ["file:///etc/passwd", /INVALID_INPUT/],
+  ];
+  for (const [url, pattern] of badUrls) {
+    const { result } = await send(browser, dir, request({ tabs: [{ url }], sites: [] }));
+    assert.equal(result.ok, false, url);
+    assert.match(result.error, pattern, url);
+  }
+  assert.equal(cells.length, 0);
+});
+
+test("credential-looking note text is scrubbed before saving and opening failures are reported", async (t) => {
+  const dir = await tempDir(t);
+  const ok = fakeBrowser();
+  const body = request({
+    tabs: [{ url: "https://example.com/checkout", title: "Checkout" }],
+    sites: [
+      {
+        site: "example.com",
+        abilities: [],
+        notes: [{ kind: "quirk", key: "hint", value: "use token=topsecretvalue here" }],
+      },
+    ],
+  });
+  const { result } = await send(ok.browser, dir, body);
+  assert.equal(result.ok, true);
+  const saved = await readFile(join(dir, "remote-inbox", `${body.requestId}.json`), "utf8");
+  assert.ok(!saved.includes("topsecretvalue"));
+  assert.match(saved, /<redacted>/);
+
+  const failing = fakeBrowser(() => ({ opened: [], errors: ["remote tab failed"] }));
+  const failed = await send(failing.browser, dir, request());
+  assert.equal(failed.result.ok, false);
+  assert.match(failed.result.error, /remote tab failed/);
+});
+
+test("large handoffs are chunked under the code-cell limit", async (t) => {
+  const dir = await tempDir(t);
+  const { browser, cells } = fakeBrowser();
+  const tabs = Array.from({ length: 50 }, (_, index) => ({
+    url: `https://example.com/${"a".repeat(300)}/${index}`,
+  }));
+  const { result } = await send(browser, dir, request({ tabs, sites: [] }));
+  assert.equal(result.ok, true);
+  assert.equal(result.opened, 50);
+  assert.ok(cells.length > 1, "large handoffs split into several browser_code cells");
+  for (const code of cells) assert.ok(code.length <= 14_000 + 500);
+});

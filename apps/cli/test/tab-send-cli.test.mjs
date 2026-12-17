@@ -1,0 +1,278 @@
+// End-to-end `graft tab send --to <remote>` against fake local and remote daemons: preview and
+// send sanitized tabs/public abilities/notes, require the remote receipt, never close the local
+// source tab, and fail cleanly on remote refusal or an unknown target.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import test from "node:test";
+import { startFakeDaemon } from "./fake-daemon.mjs";
+
+const run = promisify(execFile);
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const TABS = [
+  {
+    id: 1,
+    title: "Sign in",
+    url: "https://www.example.com/login?token=urlsecret&utm_source=mail#frag",
+    active: true,
+    graftUi: false,
+    groupId: 5,
+  },
+  {
+    id: 2,
+    title: "Graft",
+    url: "https://graft.example.com/ui",
+    active: false,
+    graftUi: true,
+    groupId: 5,
+  },
+  {
+    id: 3,
+    title: "Paper",
+    url: "https://www.example.com/paper?X-Amz-Signature=abc&session=xyz&keep=1",
+    active: false,
+    graftUi: false,
+    groupId: 5,
+  },
+  {
+    id: 4,
+    title: "Other",
+    url: "https://other.example.org/x?token=othersecret",
+    active: false,
+    graftUi: false,
+    groupId: null,
+  },
+];
+const GROUPS = [{ groupId: 5, title: "Research" }];
+
+function countHandoff(message) {
+  const abilities = (message.sites ?? []).reduce(
+    (total, site) => total + (site.abilities?.length ?? 0),
+    0,
+  );
+  const notes = (message.sites ?? []).reduce((total, site) => total + (site.notes?.length ?? 0), 0);
+  return {
+    kind: "core.tab.receive.result",
+    ok: true,
+    opened: message.tabs?.length ?? 0,
+    tabs: message.tabs?.length ?? 0,
+    abilities,
+    notes,
+  };
+}
+
+async function setup(t, options = {}) {
+  const home = await mkdtemp(join(tmpdir(), "graft-tab-send-cli-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const siteHome = join(home, "site-home");
+  const siteDir = join(siteHome, "sites", "example.com");
+  await mkdir(join(siteDir, "abilities"), { recursive: true });
+  await writeFile(
+    join(siteDir, "abilities", "read-inbox.json"),
+    JSON.stringify({
+      name: "read-inbox",
+      site: "example.com",
+      description: "Read messages",
+      effect: "read",
+      inputs: {
+        type: "object",
+        properties: {
+          folder: { type: "string" },
+          token: { type: "string" },
+          format: { type: "string" },
+        },
+      },
+      ways: [{ kind: "api", operation: "listMessages" }],
+    }),
+  );
+  await writeFile(
+    join(siteDir, "notes.json"),
+    JSON.stringify({
+      facts: [
+        { kind: "quirk", key: "polling", value: "Checkout refreshes slowly" },
+        { kind: "selector", key: "login", value: "form.login" },
+        { kind: "quirk", key: "token", value: "abc" },
+        { kind: "quirk", key: "hint", value: "use token=topsecretvalue here" },
+      ],
+    }),
+  );
+  const remote = await startFakeDaemon(join(home, "remote-data"), {
+    invite: true,
+    results: { "core.tab.receive": options.remoteResult ?? countHandoff },
+  });
+  const data = join(home, "data");
+  mkdirSync(data, { recursive: true });
+  const remotesPath = join(data, "remotes.json");
+  writeFileSync(
+    remotesPath,
+    JSON.stringify({
+      remotes: [
+        {
+          name: "laptop",
+          url: remote.endpoint,
+          token: "remote-token-secret",
+          createdAt: new Date(0).toISOString(),
+        },
+      ],
+    }),
+  );
+  chmodSync(remotesPath, 0o600);
+  const local = await startFakeDaemon(data, {
+    results: {
+      "core.browser.run": () => ({
+        kind: "core.browser.result",
+        value: { tabs: TABS, groups: GROUPS },
+      }),
+    },
+  });
+  t.after(async () => {
+    await local.close();
+    await remote.close();
+  });
+  const env = { GRAFT_DATA_DIR: data, SITE_TO_API_HOME: siteHome };
+  return { home, data, local, remote, env };
+}
+
+async function graft(env, args) {
+  try {
+    const { stdout, stderr } = await run(process.execPath, [cli, ...args], {
+      env: {
+        ...process.env,
+        GRAFT_DATA_DIR: env.GRAFT_DATA_DIR,
+        SITE_TO_API_HOME: env.SITE_TO_API_HOME,
+      },
+    });
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    return { code: error.code, stdout: error.stdout ?? "", stderr: error.stderr ?? "" };
+  }
+}
+
+function assertNoSecret(text, label) {
+  for (const secret of [
+    "urlsecret",
+    "othersecret",
+    "topsecretvalue",
+    "remote-token-secret",
+    "X-Amz-Signature",
+    "session=xyz",
+  ])
+    assert.ok(!text.includes(secret), `${label} leaked ${secret}`);
+}
+
+function assertNoSourceClose(local) {
+  const cells = local.messages.filter((message) => message.kind === "core.browser.run");
+  assert.equal(cells.length, 1);
+  assert.match(cells[0].code, /browser\.tabs\(\)/);
+  assert.ok(!/closeTab|browser\.close|tabs\.remove|close\(/.test(cells[0].code));
+}
+
+test("preview shows sanitized tabs, public abilities/notes and never contacts the remote", async (t) => {
+  const { local, remote, env } = await setup(t);
+  const preview = await graft(env, ["tab", "send", "--to", "laptop", "--preview", "--json"]);
+  assert.equal(preview.code, 0, preview.stderr);
+  assertNoSecret(preview.stdout + preview.stderr, "preview");
+  const body = JSON.parse(preview.stdout);
+  assert.deepEqual(body.summary, { tabs: 1, abilities: 1, notes: 3 });
+  assert.equal(body.tabs.length, 1);
+  assert.equal(body.tabs[0].url, "https://www.example.com/login?utm_source=mail");
+  assert.equal(body.tabs[0].groupTitle, "Research");
+  assert.equal(body.sites[0].site, "example.com");
+  assert.equal(body.sites[0].abilities[0].name, "read-inbox");
+  assert.deepEqual(body.sites[0].abilities[0].inputs.properties, {
+    folder: { type: "string" },
+    format: { type: "string" },
+  });
+  assert.ok(!body.sites[0].notes.some((note) => note.key === "token"));
+  assert.match(body.sites[0].notes.find((note) => note.key === "hint").value, /<redacted>/);
+  assert.equal(remote.messages.filter((message) => message.kind === "core.tab.receive").length, 0);
+  assertNoSourceClose(local);
+
+  const text = await graft(env, ["tab", "send", "--to", "laptop", "--tab", "4", "--preview"]);
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, /Preview for laptop: 1 tab\(s\), 0 abilities, 0 notes\./);
+  assert.match(text.stdout, /- https:\/\/other\.example\.org\/x\n/);
+  assertNoSecret(text.stdout + text.stderr, "text preview");
+});
+
+test("send waits for the remote receipt, opens sanitized tabs and keeps the source tab", async (t) => {
+  const { local, remote, env } = await setup(t);
+  const sent = await graft(env, ["tab", "send", "--to", "laptop", "--json"]);
+  assert.equal(sent.code, 0, sent.stderr);
+  assertNoSecret(sent.stdout + sent.stderr, "send output");
+  const result = JSON.parse(sent.stdout);
+  assert.equal(result.remote, "laptop");
+  assert.equal(result.ok, true);
+  assert.equal(result.opened, 1);
+  assert.equal(result.tabs, 1);
+  assert.equal(result.abilities, 1);
+  assert.equal(result.notes, 3);
+  const requests = remote.messages.filter((message) => message.kind === "core.tab.receive");
+  assert.equal(requests.length, 1);
+  const message = requests[0];
+  assert.equal(result.requestId, message.requestId);
+  const hello = remote.messages.find((entry) => entry.kind === "core.hello");
+  assert.equal(hello.token, "invite-test-token");
+  assert.equal(remote.authorizations[0], "Bearer remote-token-secret");
+  assert.equal(message.from, process.env.HOSTNAME || "graft-cli");
+  assert.equal(message.tabs[0].url, "https://www.example.com/login?utm_source=mail");
+  assert.equal(message.sites[0].abilities[0].name, "read-inbox");
+  assertNoSecret(JSON.stringify(message), "remote request");
+  assertNoSourceClose(local);
+});
+
+test("--group sends every sanitized http tab in the group", async (t) => {
+  const { local, remote, env } = await setup(t);
+  const sent = await graft(env, ["tab", "send", "--to", "laptop", "--group", "Research", "--json"]);
+  assert.equal(sent.code, 0, sent.stderr);
+  assertNoSecret(sent.stdout + sent.stderr, "group output");
+  const requests = remote.messages.filter((message) => message.kind === "core.tab.receive");
+  assert.equal(requests.length, 1);
+  const message = requests[0];
+  assert.deepEqual(
+    message.tabs.map((tab) => tab.url),
+    ["https://www.example.com/login?utm_source=mail", "https://www.example.com/paper?keep=1"],
+  );
+  assert.ok(message.tabs.every((tab) => tab.groupTitle === "Research"));
+  assert.equal(JSON.parse(sent.stdout).opened, 2);
+  assertNoSourceClose(local);
+});
+
+test("a remote refusal fails the command and never closes the source tab", async (t) => {
+  const { local, remote, env } = await setup(t, {
+    remoteResult: () => ({
+      kind: "core.tab.receive.result",
+      ok: false,
+      opened: 0,
+      tabs: 0,
+      abilities: 0,
+      notes: 0,
+      error: "refused: forbidden field at payload.sites[0]",
+    }),
+  });
+  const sent = await graft(env, ["tab", "send", "--to", "laptop"]);
+  assert.notEqual(sent.code, 0);
+  assert.match(sent.stderr, /refused: forbidden field/);
+  assert.ok(!sent.stdout.includes("Sent "));
+  assert.equal(remote.messages.filter((message) => message.kind === "core.tab.receive").length, 1);
+  assertNoSourceClose(local);
+});
+
+test("missing --to prints usage and unknown remotes never leak configured tokens", async (t) => {
+  const { local, remote, env } = await setup(t);
+  const missing = await graft(env, ["tab", "send"]);
+  assert.equal(missing.code, 2);
+  assert.match(missing.stderr, /Usage: graft tab send --to <remote>/);
+  const unknown = await graft(env, ["tab", "send", "--to", "missing"]);
+  assert.notEqual(unknown.code, 0);
+  assert.match(unknown.stderr, /Unknown remote "missing"/);
+  assert.match(unknown.stderr, /graft remote add/);
+  assert.ok(!unknown.stderr.includes("remote-token-secret"));
+  assert.equal(remote.messages.filter((message) => message.kind === "core.tab.receive").length, 0);
+  assertNoSourceClose(local);
+});

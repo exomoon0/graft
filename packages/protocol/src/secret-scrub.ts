@@ -106,6 +106,106 @@ function luhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+/** Whether an object key names a secret (cookie, token, password, session, ...). */
+export function isSecretKeyName(key: string): boolean {
+  return SECRET_KEY.test(key);
+}
+
+/** Key words that must never travel with a tab hand-off (forms, storage, permissions, scripts). */
+const FORBIDDEN_HANDOFF_TOKENS = new Set([
+  "form",
+  "forms",
+  "storage",
+  "permission",
+  "permissions",
+  "script",
+  "scripts",
+  "autorun",
+  "execute",
+  "exec",
+  "handler",
+  "handlers",
+  "function",
+  "functions",
+  "code",
+  "codecell",
+  "recorded",
+  "cookie",
+  "cookies",
+  "keychain",
+  "keyring",
+]);
+
+function keyTokens(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** Whether a key names a form, storage, permission, script or other forbidden hand-off data. */
+export function isForbiddenHandoffKey(key: string): boolean {
+  if (isSecretKeyName(key)) return true;
+  const tokens = keyTokens(key);
+  if (tokens.some((token) => FORBIDDEN_HANDOFF_TOKENS.has(token))) return true;
+  for (let index = 0; index < tokens.length - 1; index++)
+    if (tokens[index] === "auto" && tokens[index + 1] === "run") return true;
+  return false;
+}
+
+/** The first object path carrying a secret-named or forbidden hand-off key. */
+export function findForbiddenHandoffKeyPath(
+  value: unknown,
+  path = "payload",
+  depth = 0,
+): string | undefined {
+  if (depth > 40 || !value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      const found = findForbiddenHandoffKeyPath(value[index], `${path}[${index}]`, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    const here = `${path}.${key}`;
+    if (isForbiddenHandoffKey(key)) return here;
+    const found = findForbiddenHandoffKeyPath(item, here, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** The first object path whose key names a secret; values are never inspected or returned. */
+export function findSecretKeyPath(value: unknown, path = "payload", depth = 0): string | undefined {
+  if (depth > 40 || !value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      const found = findSecretKeyPath(value[index], `${path}[${index}]`, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    const here = `${path}.${key}`;
+    if (isSecretKeyName(key)) return here;
+    const found = findSecretKeyPath(item, here, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Query parameter names that carry auth, session or signed-URL credentials. */
+const SENSITIVE_URL_PARAM =
+  /^(?:x-amz-|x-goog-|x-oss-)|token|auth|key|sig|signature|credential|session|password|passwd|secret|expires?|expiry|policy|saml|assertion|jwt|bearer|access|refresh|id_token|client_secret|api[-_]?key|awsaccesskeyid|googleaccessid|^(?:se|sp|sv|st|spr|sr|skoid|sktid|skt|ske|sks|skv)$/i;
+
+/** Whether a URL query parameter is auth/session/signed-URL material and must be stripped. */
+export function isSensitiveUrlParam(key: string): boolean {
+  return SENSITIVE_URL_PARAM.test(key);
+}
+
 /** A sealed-secret handle as the browser engine hands it to agent code. */
 export const SEALED_HANDLE = /graft-sealed:[a-z0-9]{12}/;
 

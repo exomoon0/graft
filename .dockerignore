@@ -1,0 +1,22 @@
+.git
+node_modules
+**/node_modules
+**/dist
+**/native-dist
+**/dev-dist
+*.sqlite
+*.sqlite-*
+*.log
+.env
+.env.*
+# Local daemon state and credentials never belong in an image build context.
+core-connection.json
+approvals-connection.json
+core-attention.json*
+remote-session.key
+remotes.json
+handoff-notify.json
+handoff-outbox.json
+remote-view-requests.json
+remote-view-connection.json
+remote-inbox/

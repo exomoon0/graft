@@ -10,22 +10,40 @@ const RESULTS = {
   "core.browser.run": { kind: "core.browser.result", value: [] },
 };
 
-export async function startFakeDaemon(dataDir) {
+export async function startFakeDaemon(dataDir, options = {}) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise((done) => server.once("listening", done));
-  server.on("connection", (socket) => {
+  const results = { ...RESULTS, ...(options.results ?? {}) };
+  const messages = [];
+  const inviteToken = "invite-test-token";
+  const authorizations = [];
+  server.on("connection", (socket, request) => {
+    authorizations.push(request.headers.authorization);
+    if (options.invite) socket.send(JSON.stringify({ kind: "core.invite", token: inviteToken }));
     socket.on("message", (raw) => {
       const message = JSON.parse(String(raw));
-      if (message.kind === "core.hello") return socket.send(JSON.stringify({ kind: "core.ready" }));
-      const reply = RESULTS[message.kind];
+      messages.push(message);
+      if (options.onMessage) options.onMessage(message);
+      if (message.kind === "core.hello") {
+        if (options.invite && message.token !== inviteToken) {
+          socket.send(JSON.stringify({ kind: "core.refused" }));
+          return;
+        }
+        return socket.send(JSON.stringify({ kind: "core.ready" }));
+      }
+      const configured = results[message.kind];
+      const reply = typeof configured === "function" ? configured(message) : configured;
       if (reply && message.requestId)
         socket.send(JSON.stringify({ ...reply, requestId: message.requestId }));
     });
   });
   mkdirSync(dataDir, { recursive: true });
-  writeFileSync(
-    join(dataDir, "core-connection.json"),
-    JSON.stringify({ endpoint: `ws://127.0.0.1:${server.address().port}`, token: "test" }),
-  );
-  return { close: () => new Promise((done) => server.close(done)) };
+  const endpoint = `ws://127.0.0.1:${server.address().port}`;
+  writeFileSync(join(dataDir, "core-connection.json"), JSON.stringify({ endpoint, token: "test" }));
+  return {
+    close: () => new Promise((done) => server.close(done)),
+    endpoint,
+    messages,
+    authorizations,
+  };
 }

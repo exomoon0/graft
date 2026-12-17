@@ -11,6 +11,7 @@ import { fetchCommand } from "./fetch-cmd.js";
 import { readCommand } from "./read-cmd.js";
 import { liveCommand } from "./live-cmd.js";
 import { tabHandoffCommand } from "./tab-handoff-cmd.js";
+import { tabCommand } from "./tab-cmd.js";
 import type { DaemonHost } from "./host.js";
 import { install } from "./install.js";
 import { skillCommand } from "./skill-cmd.js";
@@ -291,6 +292,7 @@ restart.`,
     readCommand(host),
     liveCommand(host),
     tabHandoffCommand(host),
+    tabCommand(host),
     eventsCommand(),
     streamCommand(host),
     sqlCommand(host),
@@ -341,6 +343,7 @@ export const CORE: ReadonlySet<string> = new Set([
   "trigger",
   "trace",
   "handoff",
+  "tab",
   "approvals",
   "patches",
   "boosts",

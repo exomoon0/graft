@@ -29,6 +29,9 @@ import { handleWaitingMessage } from "./core-waiting.js";
 import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
 import { sessionChatId } from "./site-browser.js";
 import { handleBrowserRun } from "./core-browser.js";
+import { handleCoreTabReceive } from "./remote-tab-send.js";
+import { startRemoteViewServer, type RemoteViewServer } from "./remote-view-server.js";
+import { coreIngressRefusal } from "./trusted-proxy.js";
 import { handleCdpRequest } from "./core-cdp.js";
 import { handleCoreHealth, handleCorePing } from "./core-health.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
@@ -67,6 +70,8 @@ export interface CoreTransport {
   close(): Promise<void>;
   approvalsUrl?: string;
   patchesUrl?: string;
+  /** Loopback remote-view preview/exchange URL when GRAFT_REMOTE_VIEW_SERVER is enabled. */
+  remoteViewUrl?: string;
   /** Present only when the operator opted into a remote listener. */
   remote?: { endpoint: string; host: string; port: number };
 }
@@ -85,14 +90,7 @@ export async function startCoreTransport(
   useChangeSets(changeSets);
   // The append-only event log: this daemon's epoch fences out any older owner's late writes.
   const events = new SqliteEventLog(directory);
-  const record = (kind: string, body: unknown) => {
-    try {
-      events.append(kind, body);
-    } catch {
-      // A fenced (replaced) daemon stops logging; its work is ending anyway.
-    }
-  };
-  record("core.start", { pid: process.pid, epoch: events.epoch });
+  appendCoreEvent(events, "core.start", { pid: process.pid, epoch: events.epoch });
   // SQLite upkeep every 6 h: checkpoint, optimize, prune, vacuum when a quarter is free.
   const hygiene = setInterval(
     () => {
@@ -108,8 +106,11 @@ export async function startCoreTransport(
     path: "/core/v1",
     maxPayload: 4 * 1024 * 1024,
     perMessageDeflate: false,
-    verifyClient: (info, callback) =>
-      callback(!info.req.headers.origin, 403, "NATIVE_CLIENT_REQUIRED"),
+    verifyClient: (info, callback) => {
+      const refused = coreIngressRefusal(info.req);
+      if (refused) callback(false, refused.status, refused.error);
+      else callback(true);
+    },
   });
   server.on("connection", (socket) => authenticate(socket, token, deps, directory, activity));
   await once(server, "listening");
@@ -133,24 +134,25 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
-  let remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
-  try {
-    if (options.remote)
-      remote = await startRemoteListener(options.remote, deps, directory, activity);
-  } catch (error) {
-    await unlink(path).catch(() => undefined);
-    server.close();
-    throw error;
-  }
+  const remote = await startConfiguredRemoteListener(
+    options.remote,
+    deps,
+    directory,
+    activity,
+    () => unlink(path).catch(() => undefined),
+    server,
+  );
   const approvals = await startApprovalsInbox(directory, browser, deps.waiting);
   registerApprovalsUrl(approvals?.url);
   const patches = await startPatchesMount(directory);
+  const remoteView = await startConfiguredRemoteView(directory);
   return {
     ...(approvals ? { approvalsUrl: approvals.url } : {}),
     ...(patches ? { patchesUrl: patches.url } : {}),
     ...(remote
       ? { remote: { endpoint: remote.endpoint, host: remote.host, port: remote.port } }
       : {}),
+    ...(remoteView ? { remoteViewUrl: remoteView.url } : {}),
     close: async () => {
       registerApprovalsUrl(undefined);
       await remote?.close().catch(() => undefined);
@@ -162,12 +164,13 @@ export async function startCoreTransport(
       );
       await approvals?.close().catch(() => undefined);
       await patches?.close().catch(() => undefined);
+      await remoteView?.close().catch(() => undefined);
       // Viewers belong to this daemon: they close with it.
       await liveViews.closeAll();
       await browser.tabHandoffs().closeAll();
       useChangeSets(undefined);
       clearInterval(hygiene);
-      record("core.stop", { pid: process.pid });
+      appendCoreEvent(events, "core.stop", { pid: process.pid });
       changeSets.close();
       events.close();
       for (const socket of server.clients) socket.terminate();
@@ -175,6 +178,38 @@ export async function startCoreTransport(
     },
   };
 }
+function appendCoreEvent(events: SqliteEventLog, kind: string, body: unknown): void {
+  try {
+    events.append(kind, body);
+  } catch {
+    // A fenced (replaced) daemon stops logging; its work is ending anyway.
+  }
+}
+
+async function startConfiguredRemoteListener(
+  config: CoreTransportOptions["remote"],
+  deps: CoreDeps,
+  directory: string,
+  activity: () => ActivityCounts,
+  cleanup: () => Promise<void>,
+  server: WebSocketServer,
+): Promise<Awaited<ReturnType<typeof startRemoteListener>> | undefined> {
+  if (!config) return undefined;
+  try {
+    return await startRemoteListener(config, deps, directory, activity);
+  } catch (error) {
+    await cleanup();
+    server.close();
+    throw error;
+  }
+}
+
+async function startConfiguredRemoteView(directory: string): Promise<RemoteViewServer | undefined> {
+  if (process.env.GRAFT_REMOTE_VIEW_SERVER !== "1" && !process.env.GRAFT_REMOTE_VIEW_BASE_URL)
+    return undefined;
+  return startRemoteViewServer({ directory });
+}
+
 /**
  * The approvals inbox rides this daemon: it reads the waiting runtime the production runtime
  * installs, and its link is left beside the core connection file (mode 0600, like that file).
@@ -527,6 +562,7 @@ function routeAuthenticated(
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
     () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),
+    () => handleCoreTabReceive(socket, candidate, browser, directory, deps.mcpBridge),
     () => handleBrowserRun(socket, candidate, browser, directory, deps.mcpBridge),
     () => handleCdpRequest(socket, candidate, browser, directory),
     () => handleBlockedSites(socket, candidate, browser),
