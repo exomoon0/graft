@@ -278,6 +278,15 @@ export class GraftClient {
 
   /** Reads (no `set`) or changes the agent settings; one entry per connected Chrome. */
   settings(set: Json | undefined, timeoutMs = 15_000): Promise<Json[]> {
+    return this.settingsResult(set, undefined, timeoutMs).then((result) => result.browsers);
+  }
+
+  /** The full settings reply: agent settings per connected Chrome plus daemon-owned settings. */
+  settingsResult(
+    set: Json | undefined,
+    daemon?: Json,
+    timeoutMs = 15_000,
+  ): Promise<{ browsers: Json[]; daemon?: Json }> {
     const requestId = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -288,10 +297,24 @@ export class GraftClient {
         if (message.kind !== "core.settings.result") return;
         clearTimeout(timer);
         this.waiting.delete(requestId);
-        resolve((message.browsers as Json[] | undefined) ?? []);
+        if (typeof message.error === "string" && message.error)
+          return reject(new Error(message.error));
+        const daemonSettings =
+          message.daemon && typeof message.daemon === "object"
+            ? (message.daemon as Json)
+            : undefined;
+        resolve({
+          browsers: (message.browsers as Json[] | undefined) ?? [],
+          ...(daemonSettings ? { daemon: daemonSettings } : {}),
+        });
       });
       this.socket.send(
-        JSON.stringify({ kind: "core.settings", requestId, ...(set ? { set } : {}) }),
+        JSON.stringify({
+          kind: "core.settings",
+          requestId,
+          ...(set ? { set } : {}),
+          ...(daemon ? { daemon } : {}),
+        }),
       );
     });
   }

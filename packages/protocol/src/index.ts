@@ -107,6 +107,7 @@ export {
 export * from "./rewind.js";
 export * from "./model-pricing.js";
 export * from "./permission-mode.js";
+export * from "./settings.js";
 export * from "./secret-scrub.js";
 export * from "./optimistic.js";
 export * from "./confirmation-card.js";

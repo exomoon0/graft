@@ -1,10 +1,17 @@
 import { mkdir, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { CoreSettingsRequestSchema, SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
+import {
+  CoreSettingsRequestSchema,
+  SUPPORTED_PROTOCOL_VERSION,
+  type AgentSettingsUpdate,
+  type DaemonSettingsUpdate,
+} from "@graft/protocol";
 import type { SqliteChangeSetsStore, SqliteEventLog } from "@graft/store";
 import { WebSocket } from "ws";
 import type { BrowserControlService } from "./browser-control-service.js";
 import { relayAgentSettings } from "./agent-settings.js";
+import { readDaemonCarryoverPolicy, writeDaemonCarryoverPolicy } from "./carryover-policy.js";
+import { writeDaemonSettingsFile } from "./daemon-settings.js";
 import type { ApprovalsServer, ApprovalsViewer } from "./approvals.js";
 import type { AttentionRuntime } from "./attention-runtime.js";
 import type { CoreApprovalDeps } from "./core-targets.js";
@@ -116,17 +123,67 @@ export async function writeCoreConnection(
   await rename(path + ".tmp", path);
 }
 
-/** `graft settings`: read or change the agent settings in every connected Chrome. */
+/** `graft settings`: read or change the agent settings in every connected Chrome plus daemon settings. */
 export function handleSettings(
   socket: WebSocket,
   candidate: unknown,
   browser: BrowserControlService,
+  directory: string,
 ): boolean {
   const request = CoreSettingsRequestSchema.safeParse(candidate);
   if (!request.success) return false;
-  const { requestId, set } = request.data;
-  void relayAgentSettings(browser.executorSockets(), set).then((browsers) =>
-    socket.send(JSON.stringify({ kind: "core.settings.result", requestId, browsers })),
+  const { requestId, set, daemon } = request.data;
+  void finishSettings(socket, requestId, set, daemon, browser, directory).catch(
+    (error: unknown) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      socket.send(
+        JSON.stringify({
+          kind: "core.settings.result",
+          requestId,
+          browsers: [],
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    },
   );
   return true;
+}
+
+async function finishSettings(
+  socket: WebSocket,
+  requestId: string,
+  set: AgentSettingsUpdate | undefined,
+  daemon: DaemonSettingsUpdate | undefined,
+  browser: BrowserControlService,
+  directory: string,
+): Promise<void> {
+  if (daemon?.domainPaceMs !== undefined) {
+    const applied = browser.setDomainPaceMs(daemon.domainPaceMs);
+    await writeDaemonSettingsFile(directory, { domainPaceMs: applied });
+  }
+  if (daemon?.carryoverPolicy !== undefined || daemon?.carryoverExcludeSites !== undefined) {
+    await writeDaemonCarryoverPolicy(directory, {
+      ...(daemon.carryoverPolicy !== undefined ? { policy: daemon.carryoverPolicy } : {}),
+      ...(daemon.carryoverExcludeSites !== undefined
+        ? { excludedSites: daemon.carryoverExcludeSites }
+        : {}),
+    });
+  }
+  const [browsers, policy] = await Promise.all([
+    relayAgentSettings(browser.executorSockets(), set),
+    readDaemonCarryoverPolicy(directory),
+  ]);
+  if (socket.readyState !== WebSocket.OPEN) return;
+  socket.send(
+    JSON.stringify({
+      kind: "core.settings.result",
+      requestId,
+      browsers,
+      daemon: {
+        carryoverPolicy: policy.policy,
+        carryoverExcludeSites: policy.excludedSites,
+        domainPaceMs: browser.domainPaceMs(),
+      },
+    }),
+  );
 }

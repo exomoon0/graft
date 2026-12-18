@@ -42,6 +42,7 @@ import {
   handleCoreTriggers,
 } from "./core-targets.js";
 import { guardCoreProfile } from "./core-profile-guard.js";
+import { readDaemonSettingsFile } from "./daemon-settings.js";
 import { hostIdentity } from "./host-identity.js";
 import {
   appendCoreEvent,
@@ -116,6 +117,8 @@ export async function startCoreTransport(
   const browser = deps.browserControl;
   const hostName = hostIdentity();
   const extras: CoreRouteExtras = { hostName };
+  const savedDaemonSettings = await readDaemonSettingsFile(directory).catch(() => undefined);
+  if (savedDaemonSettings) browser.setDomainPaceMs(savedDaemonSettings.domainPaceMs);
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
   browser
@@ -636,7 +639,7 @@ function routeAuthenticated(
     () => handleCoreSites(socket, candidate),
     () => handleCoreActivity(socket, candidate, activity),
     () => handleWaitingMessage(socket, candidate, deps.waiting),
-    () => handleSettings(socket, candidate, browser),
+    () => handleSettings(socket, candidate, browser, directory),
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
     () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),

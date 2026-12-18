@@ -10,7 +10,7 @@ type Json = Record<string, unknown>;
 export const GRAFT_REMOTE_CARRYOVER_TOOL = {
   name: "graft_remote_carryover",
   description:
-    "Scoped on-demand per-site session carryover for one explicitly approved HumanRequest on a remote host: export only the approved site's cookies and DOMStorage from a local profile (never a full profile dump), transfer them in an ephemeral AES-256-GCM envelope over the authenticated daemon link, import/reload/verify the remote account, and automatically fall back to a live hand-off view on DBSC/rejection/2FA. Requires approve:true; receipts are redacted and never contain cookie/storage values.",
+    "Scoped on-demand per-site session carryover for one explicitly approved HumanRequest on a remote host: export only the approved site's cookies and DOMStorage from a local profile (never a full profile dump), transfer them in an ephemeral AES-256-GCM envelope over the authenticated daemon link, import/reload/verify the remote account, and automatically fall back to a live hand-off view on DBSC/rejection/2FA. Requires approve:true unless carryoverPolicy=allow in graft settings; receipts are redacted and never contain cookie/storage values.",
   inputSchema: {
     type: "object",
     properties: {
@@ -23,7 +23,7 @@ export const GRAFT_REMOTE_CARRYOVER_TOOL = {
       approve: { type: "boolean" },
       tabId: { type: "integer", minimum: 0, maximum: 2147483647 },
     },
-    required: ["remote", "requestId", "site", "account", "profile", "approve"],
+    required: ["remote", "requestId", "site", "account", "profile"],
     additionalProperties: false,
   },
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -37,14 +37,13 @@ interface CarryoverArgs {
   profile: string;
   targetProfile?: string;
   tabId?: number;
+  approve: boolean;
 }
 
 function requiredText(args: Json, key: string): string {
   const value = typeof args[key] === "string" ? args[key].trim() : "";
   if (!value)
-    throw new Error(
-      `graft_remote_carryover needs {remote, requestId, site, account, profile, approve}.`,
-    );
+    throw new Error(`graft_remote_carryover needs {remote, requestId, site, account, profile}.`);
   return value;
 }
 
@@ -53,10 +52,6 @@ function optionalText(args: Json, key: string): string | undefined {
 }
 
 function carryoverArgs(args: Json): CarryoverArgs {
-  if (args.approve !== true)
-    throw new Error(
-      "CARRYOVER_APPROVAL_REQUIRED: explicit approve:true is required for scoped carryover.",
-    );
   const targetProfile = optionalText(args, "targetProfile");
   return {
     remote: requiredText(args, "remote"),
@@ -66,6 +61,7 @@ function carryoverArgs(args: Json): CarryoverArgs {
     profile: requiredText(args, "profile"),
     ...(targetProfile ? { targetProfile } : {}),
     ...(typeof args.tabId === "number" ? { tabId: args.tabId } : {}),
+    approve: args.approve === true,
   };
 }
 
@@ -91,7 +87,7 @@ export async function remoteCarryoverCall(args: Json): Promise<unknown> {
       profile: input.profile,
       ...(input.targetProfile ? { targetProfile: input.targetProfile } : {}),
       ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
-      approve: true,
+      approve: input.approve,
       dataDir,
     });
   } finally {

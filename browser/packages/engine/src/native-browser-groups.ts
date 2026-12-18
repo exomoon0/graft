@@ -2,7 +2,7 @@ import { engineConfig } from "./engine-config.js";
 import { ownerTitle as storedOwnerTitle } from "./native-browser-owner.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { settleAgentGroups } from "./native-browser-group-placement.js";
-import { TAB_GROUP_MODE_KEY, tabMode } from "./native-browser-tab-mode.js";
+import { TAB_GROUPS_ENABLED_KEY, TAB_GROUP_MODE_KEY, tabMode } from "./native-browser-tab-mode.js";
 import { activeRunChats, onBrowserRunChange, waitingChats } from "./native-browser-session.js";
 import { pendingHandoffs } from "./native-browser-handoff-state.js";
 
@@ -37,7 +37,7 @@ interface GroupRecord {
   color: Color;
 }
 const STORAGE_KEY = "browserkit-agent-groups";
-const SETTING_KEY = "browserkit-agent-tab-groups";
+const SETTING_KEY = TAB_GROUPS_ENABLED_KEY;
 export const GROUP_MODE_KEY = TAB_GROUP_MODE_KEY;
 /** The owner key of the one group every agent shares. */
 const SHARED = "shared--";

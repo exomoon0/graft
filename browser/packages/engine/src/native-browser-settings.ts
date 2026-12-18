@@ -4,6 +4,7 @@ import {
   groupMode,
   setAgentTabGrouping,
 } from "./native-browser-groups.js";
+import { writeTabMode } from "./native-browser-tab-mode.js";
 import {
   HUMAN_LIKE_INPUT_KEY,
   applyHumanLikeInput,
@@ -72,16 +73,22 @@ registerSetting("tabGroups", {
   about:
     "How agents' tabs are grouped at the start of the tab strip, collapsed unless in use: one shared group for every agent, one per chat, or off",
   values: ["shared", "chat", "off"],
-  read: async () => ((await agentTabGroupingEnabled()) ? await groupMode() : "off"),
+  read: async () =>
+    (await agentTabGroupingEnabled()) ? ((await groupMode()) === "chat" ? "chat" : "shared") : "off",
   write: async (value) => {
-    await setAgentTabGrouping(value !== "off");
-    if (value !== "off") await chrome.storage.local.set({ [GROUP_MODE_KEY]: value });
+    const enabled = value !== "off";
+    await setAgentTabGrouping(enabled);
+    if (!enabled) await writeTabMode("ungrouped");
+    else {
+      await chrome.storage.local.set({ [GROUP_MODE_KEY]: value });
+      await writeTabMode(value === "chat" ? "per-agent-group" : "shared-group");
+    }
   },
 });
 registerSetting("idleTabMinutes", {
   about:
     "Close agent tabs nobody touched for this many minutes (0: never). Tabs you already had open are never closed, only let go",
-  values: [15, 30, 60, 0, 10],
+  values: [0, 10, 15, 30, 60],
   read: stored(IDLE_TAB_MINUTES_KEY, 15),
   write: store(IDLE_TAB_MINUTES_KEY),
 });
