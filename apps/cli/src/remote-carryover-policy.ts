@@ -14,6 +14,14 @@ export const CARRYOVER_MODES = [
 ] as const;
 export type CarryoverMode = (typeof CARRYOVER_MODES)[number];
 
+export const CARRYOVER_POLICY_VALUES = ["ask", "allow", "off"] as const;
+export type CarryoverApprovalPolicy = (typeof CARRYOVER_POLICY_VALUES)[number];
+
+export interface CarryoverPolicyDocument {
+  policy: CarryoverApprovalPolicy;
+  excludedSites: string[];
+}
+
 export interface CarryoverPolicy {
   site: string;
   account: string;
@@ -159,10 +167,22 @@ function parsePolicyExcludedSites(value: unknown, path: string): string[] {
   return out;
 }
 
+function parsePolicySetting(value: unknown, path: string): CarryoverApprovalPolicy {
+  if (value === undefined) return "ask";
+  if (
+    typeof value !== "string" ||
+    !CARRYOVER_POLICY_VALUES.includes(value as CarryoverApprovalPolicy)
+  )
+    throw new Error(
+      `Invalid carryover policy in ${path}: policy must be one of ${CARRYOVER_POLICY_VALUES.join(", ")}.`,
+    );
+  return value as CarryoverApprovalPolicy;
+}
+
 function parsePolicyRoot(
   text: string,
   path: string,
-): { scopes: unknown[]; excludedSites: string[] } {
+): { scopes: unknown[]; excludedSites: string[]; policy: CarryoverApprovalPolicy } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
@@ -175,17 +195,21 @@ function parsePolicyRoot(
   if (root.version !== 1 || !Array.isArray(root.scopes))
     throw new Error(`Invalid carryover policy in ${path}: expected version 1 and scopes[].`);
   for (const key of Object.keys(root))
-    if (!["version", "scopes", "excludedSites"].includes(key))
+    if (!["version", "scopes", "excludedSites", "policy"].includes(key))
       throw new Error(`Invalid carryover policy in ${path}: unknown field "${key}".`);
   return {
     scopes: root.scopes as unknown[],
     excludedSites: parsePolicyExcludedSites(root.excludedSites, path),
+    policy: parsePolicySetting(root.policy, path),
   };
 }
 
 /** Normalizes one site-exclusion entry to a bare lowercase hostname (no port). */
 export function normalizeCarryoverExclusionSite(raw: string | undefined): string {
-  const site = normalizeCarryoverSite(raw);
+  const value = String(raw ?? "")
+    .trim()
+    .replace(/^\*\./, "");
+  const site = normalizeCarryoverSite(value);
   return site.replace(/:\d+$/, "");
 }
 
@@ -205,16 +229,18 @@ function assertUniquePolicies(policies: CarryoverPolicy[], path: string): void {
   }
 }
 
-async function readPolicyDocument(
-  dataDir: string,
-): Promise<{ scopes: CarryoverPolicy[]; excludedSites: string[] }> {
+async function readPolicyDocument(dataDir: string): Promise<{
+  scopes: CarryoverPolicy[];
+  excludedSites: string[];
+  policy: CarryoverApprovalPolicy;
+}> {
   const path = carryoverPolicyPath(dataDir);
   const text = await readPolicyFile(path);
-  if (text === undefined) return { scopes: [], excludedSites: [] };
+  if (text === undefined) return { scopes: [], excludedSites: [], policy: "ask" };
   const parsed = parsePolicyRoot(text, path);
   const scopes = parsed.scopes.map(parsePolicyRow);
   assertUniquePolicies(scopes, path);
-  return { scopes, excludedSites: parsed.excludedSites };
+  return { scopes, excludedSites: parsed.excludedSites, policy: parsed.policy };
 }
 
 export async function readCarryoverPolicies(
@@ -230,10 +256,18 @@ export async function readCarryoverExclusions(
   return (await readPolicyDocument(dataDir)).excludedSites;
 }
 
+export async function readCarryoverPolicyDocument(
+  dataDir: string = dataDirectory(),
+): Promise<CarryoverPolicyDocument> {
+  const document = await readPolicyDocument(dataDir);
+  return { policy: document.policy, excludedSites: document.excludedSites };
+}
+
 async function writePolicyDocument(
   scopes: readonly CarryoverPolicy[],
   excludedSites: readonly string[],
   dataDir: string,
+  policy: CarryoverApprovalPolicy = "ask",
 ): Promise<string> {
   const validated = scopes.map((policy, index) => parsePolicyRow(policy, index));
   assertUniquePolicies(validated, carryoverPolicyPath(dataDir));
@@ -245,6 +279,7 @@ async function writePolicyDocument(
     version: 1,
     scopes: validated,
     ...(excluded.length ? { excludedSites: excluded } : {}),
+    ...(policy !== "ask" ? { policy } : {}),
   };
   await writeFile(temporary, JSON.stringify(body, null, 2) + "\n", { mode: 0o600 });
   if (process.platform !== "win32") await chmod(temporary, 0o600);
@@ -258,8 +293,12 @@ export async function writeCarryoverPolicies(
   policies: readonly CarryoverPolicy[],
   dataDir: string = dataDirectory(),
 ): Promise<string> {
-  const existing = await readCarryoverExclusions(dataDir).catch(() => []);
-  return writePolicyDocument(policies, existing, dataDir);
+  const existing = await readPolicyDocument(dataDir).catch(() => ({
+    scopes: [],
+    excludedSites: [],
+    policy: "ask" as const,
+  }));
+  return writePolicyDocument(policies, existing.excludedSites, dataDir, existing.policy);
 }
 
 /** Writes the explicit site-exclusion list while preserving declarations. */
@@ -267,12 +306,40 @@ export async function writeCarryoverExclusions(
   excludedSites: readonly string[],
   dataDir: string = dataDirectory(),
 ): Promise<string[]> {
-  const existing = await readCarryoverPolicies(dataDir);
+  const existing = await readPolicyDocument(dataDir).catch(() => ({
+    scopes: [],
+    excludedSites: [],
+    policy: "ask" as const,
+  }));
   const normalized = [
     ...new Set(excludedSites.map((site) => normalizeCarryoverExclusionSite(site))),
   ];
-  await writePolicyDocument(existing, normalized, dataDir);
+  await writePolicyDocument(existing.scopes, normalized, dataDir, existing.policy);
   return normalized;
+}
+
+/** Writes the carryover policy and/or exclusion list, preserving declarations. */
+export async function writeCarryoverPolicyDocument(
+  patch: { policy?: CarryoverApprovalPolicy; excludedSites?: readonly string[] },
+  dataDir: string = dataDirectory(),
+): Promise<CarryoverPolicyDocument> {
+  const existing = await readPolicyDocument(dataDir).catch(() => ({
+    scopes: [],
+    excludedSites: [],
+    policy: "ask" as const,
+  }));
+  const policy = patch.policy ?? existing.policy;
+  if (!CARRYOVER_POLICY_VALUES.includes(policy))
+    throw new Error(`policy must be one of ${CARRYOVER_POLICY_VALUES.join(", ")}.`);
+  const normalized = [
+    ...new Set(
+      (patch.excludedSites ?? existing.excludedSites).map((site) =>
+        normalizeCarryoverExclusionSite(site),
+      ),
+    ),
+  ];
+  await writePolicyDocument(existing.scopes, normalized, dataDir, policy);
+  return { policy, excludedSites: normalized };
 }
 
 export async function excludeCarryoverSite(

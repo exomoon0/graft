@@ -6,9 +6,11 @@ import { healthTurn } from "./engine-health.js";
 import { giveBack, controlOf } from "./native-browser-control.js";
 import { claimSpace, finishSpace, listSpaces, touchSpace } from "./native-browser-spaces.js";
 import { vaultNeverSaveSites } from "./native-browser-vault.js";
-
-const PRIVATE_NETWORK = "private-network";
-const PRIVATE_PORTS = "private-network-ports";
+import {
+  DEFAULT_PRIVATE_NETWORK_PORTS,
+  PRIVATE_NETWORK_KEY as PRIVATE_NETWORK,
+  PRIVATE_NETWORK_PORTS_KEY as PRIVATE_PORTS,
+} from "./engine-config.js";
 const NEVER_SAVE = "vault-never-save";
 
 export function handlesHostPlumbing(candidate: unknown): boolean {
@@ -90,7 +92,7 @@ async function privacy(): Promise<{
     privateNetwork: saved[PRIVATE_NETWORK] === true,
     ports: Array.isArray(saved[PRIVATE_PORTS])
       ? (saved[PRIVATE_PORTS] as unknown[]).map(Number).filter((port) => port > 0)
-      : [3000, 5173, 8080],
+      : [...DEFAULT_PRIVATE_NETWORK_PORTS],
     neverSave: await vaultNeverSaveSites(),
   };
 }

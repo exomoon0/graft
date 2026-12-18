@@ -2,7 +2,7 @@
 // host+profile+site+account declarations plus the explicit site-exclusion list. Missing file
 // means no declarations and no exclusions; symlinks, loose modes, unknown fields/modes and
 // malformed rows fail closed. No cookie or token is ever stored here.
-import { lstat, readFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CarryoverError } from "./carryover-errors.js";
 import { isSiteExcluded, normalizeExclusionSiteSafe } from "./site-carryover-policy-helpers.js";
@@ -24,9 +24,13 @@ export interface DaemonCarryoverRow {
   profile?: string;
 }
 
+export const DAEMON_CARRYOVER_POLICIES = ["ask", "allow", "off"] as const;
+export type DaemonCarryoverPolicySetting = (typeof DAEMON_CARRYOVER_POLICIES)[number];
+
 export interface DaemonCarryoverPolicy {
   scopes: DaemonCarryoverRow[];
   excludedSites: string[];
+  policy: DaemonCarryoverPolicySetting;
 }
 
 export function daemonCarryoverPolicyPath(dataDir: string): string {
@@ -114,6 +118,18 @@ function parseRow(value: unknown, index: number, path: string): DaemonCarryoverR
   };
 }
 
+function parsePolicySetting(value: unknown, path: string): DaemonCarryoverPolicySetting {
+  if (value === undefined) return "ask";
+  if (
+    typeof value !== "string" ||
+    !DAEMON_CARRYOVER_POLICIES.includes(value as DaemonCarryoverPolicySetting)
+  )
+    throw new Error(
+      `Invalid carryover policy in ${path}: policy must be one of ${DAEMON_CARRYOVER_POLICIES.join(", ")}.`,
+    );
+  return value as DaemonCarryoverPolicySetting;
+}
+
 function parsePolicyText(text: string, path: string): DaemonCarryoverPolicy {
   let parsed: unknown;
   try {
@@ -124,13 +140,14 @@ function parsePolicyText(text: string, path: string): DaemonCarryoverPolicy {
   if (!isObject(parsed))
     throw new Error(`Invalid carryover policy in ${path}: expected an object.`);
   for (const key of Object.keys(parsed))
-    if (!["version", "scopes", "excludedSites"].includes(key))
+    if (!["version", "scopes", "excludedSites", "policy"].includes(key))
       throw new Error(`Invalid carryover policy in ${path}: unknown field "${key}".`);
   if (parsed.version !== 1 || !Array.isArray(parsed.scopes))
     throw new Error(`Invalid carryover policy in ${path}: expected version 1 and scopes[].`);
   const scopes = parsed.scopes.map((row, index) => parseRow(row, index, path));
   const excludedSites = parseExcludedSites(parsed.excludedSites, path);
-  return { scopes, excludedSites };
+  const policy = parsePolicySetting(parsed.policy, path);
+  return { scopes, excludedSites, policy };
 }
 
 export function envExcludedSites(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -142,11 +159,7 @@ export function envExcludedSites(env: NodeJS.ProcessEnv = process.env): string[]
     .filter((item): item is string => Boolean(item));
 }
 
-/** Reads the owner policy and merges the environment exclusion list; absent file is empty. */
-export async function readDaemonCarryoverPolicy(
-  dataDir: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<DaemonCarryoverPolicy> {
+async function readStoredPolicy(dataDir: string): Promise<DaemonCarryoverPolicy> {
   const path = daemonCarryoverPolicyPath(dataDir);
   let text: string | undefined;
   try {
@@ -161,11 +174,51 @@ export async function readDaemonCarryoverPolicy(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const policy =
-    text === undefined ? { scopes: [], excludedSites: [] } : parsePolicyText(text, path);
+  return text === undefined
+    ? { scopes: [], excludedSites: [], policy: "ask" }
+    : parsePolicyText(text, path);
+}
+
+/** Reads the owner policy and merges the environment exclusion list; absent file is empty. */
+export async function readDaemonCarryoverPolicy(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<DaemonCarryoverPolicy> {
+  const policy = await readStoredPolicy(dataDir);
   for (const site of envExcludedSites(env))
     if (!policy.excludedSites.includes(site)) policy.excludedSites.push(site);
   return policy;
+}
+
+/** Updates the daemon carryover policy and/or exclusion list atomically at mode 0600. */
+export async function writeDaemonCarryoverPolicy(
+  dataDir: string,
+  patch: { policy?: DaemonCarryoverPolicySetting; excludedSites?: readonly string[] },
+): Promise<DaemonCarryoverPolicy> {
+  const existing = await readStoredPolicy(dataDir);
+  const policy = patch.policy ?? existing.policy;
+  if (!DAEMON_CARRYOVER_POLICIES.includes(policy))
+    throw new Error(`policy must be one of ${DAEMON_CARRYOVER_POLICIES.join(", ")}.`);
+  const excludedSites: string[] = [];
+  for (const raw of patch.excludedSites ?? existing.excludedSites) {
+    const normalized = normalizeExclusionSiteSafe(raw);
+    if (!normalized) throw new Error(`Invalid excluded site "${raw}".`);
+    if (!excludedSites.includes(normalized)) excludedSites.push(normalized);
+  }
+  const path = daemonCarryoverPolicyPath(dataDir);
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const body = {
+    version: 1,
+    scopes: existing.scopes,
+    ...(excludedSites.length ? { excludedSites } : {}),
+    ...(policy !== "ask" ? { policy } : {}),
+  };
+  await writeFile(temporary, JSON.stringify(body, null, 2) + "\n", { mode: 0o600 });
+  if (process.platform !== "win32") await chmod(temporary, 0o600);
+  await rename(temporary, path);
+  if (process.platform !== "win32") await chmod(path, 0o600);
+  return { scopes: existing.scopes, excludedSites, policy };
 }
 
 /** Applies exclusions and declared modes to one exact target scope; fail closed. */
@@ -176,6 +229,8 @@ export function assertCarryoverPolicyAllows(input: {
   profile: string;
 }): void {
   const { policy, scope, host, profile } = input;
+  if (policy.policy === "off")
+    throw new CarryoverError("UNSUPPORTED_CARRYOVER", "carryover is turned off in settings");
   if (isSiteExcluded(scope.host, policy.excludedSites))
     throw new CarryoverError("SITE_EXCLUDED", `${scope.site} is on the carryover exclusion list`);
   const account = scope.account?.trim();
