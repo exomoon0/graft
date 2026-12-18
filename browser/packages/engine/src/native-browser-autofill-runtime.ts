@@ -11,6 +11,7 @@ import {
   AUTOFILL_SCAN,
   CHROME_AUTOFILL_SUPPRESSION_SCRIPT,
   autofillPickPlan,
+  matchAutofillChoice,
   maySuppressChromeAutofill,
   pickAutofillMenu,
   type AutofillBox,
@@ -19,7 +20,8 @@ import {
 import { engineConfig } from "./engine-config.js";
 import { attachBlockHint, attachBlockedByFrame } from "./native-browser-attach-block.js";
 import {
-  clickExtensionOverlayInTab,
+  autofillChoicesInTab,
+  clickAutofillChoiceInTab,
   detectAutofillOverlayInTab,
 } from "./native-browser-extension-overlay-runtime.js";
 import {
@@ -121,9 +123,36 @@ export interface AutofillPickOutcome {
   /** Whether the click was actually delivered or never sent (never a promise). */
   click: "click_delivered" | "click_not_sent";
   outcome?: ExtensionFrameOutcome;
+  /** The suggestion the user or account named, when one was chosen from the menu. */
+  choice?: string;
+  /** Every visible suggestion label, so the caller can ask the person to pick one. */
+  choices?: string[];
+  /** How the click was made: the protocol overlay node, or the menu's own position. */
+  source?: "overlay" | "menu";
 }
 
-export async function pickAutofillSuggestion(tabId: number): Promise<AutofillPickOutcome> {
+export interface PickAutofillOptions {
+  account?: string;
+  /** Asked only when the menu lists several accounts and none matches `account`. */
+  select?: (choices: string[], provider?: string) => Promise<string | undefined>;
+}
+
+/**
+ * Picks a suggestion in the user's password-manager menu. One suggestion is clicked directly; a
+ * menu with several accounts never clicks the first one blindly: an exact account match is used,
+ * otherwise the person is asked (via `select`), and without an answer the pick stops and reports
+ * the choices. The resulting field identity is verified by the caller before anything submits.
+ *
+ * With attach working, the protocol overlay path goes first: it clicks the suggestion node
+ * itself after proving the point hits the overlay, instead of the menu frame's centre. When
+ * Chrome refuses attach because that manager's frame is in the tab, a managed profile's loopback
+ * CDP fallback can still deliver the click; a stock Chrome without one reports the blocked reason
+ * and shows the single hand-off card instead of claiming a click.
+ */
+export async function pickAutofillSuggestion(
+  tabId: number,
+  options: PickAutofillOptions = {},
+): Promise<AutofillPickOutcome> {
   const allowed = await passwordManagerAutofillOn();
   if (!allowed) return { clicked: false, click: "click_not_sent" };
   let attachBlocked = false;
@@ -190,18 +219,72 @@ export async function pickAutofillSuggestion(tabId: number): Promise<AutofillPic
   }
   const plan = autofillPickPlan({ allowed }, menu, false, loopbackActive(tabId));
   if (!plan) return { clicked: false, click: "click_not_sent" };
+  // A generic anchored extension menu (an id not on the known-host list) has no protocol
+  // provider to enumerate; the page-scan geometry click below handles it.
   if (menu.provider !== "extension") {
     const detection = await detectAutofillOverlayInTab(tabId).catch(() => undefined);
     if (detection?.present && detection.provider === menu.provider) {
-      const overlay = await clickExtensionOverlayInTab(tabId, { index: 0 }).catch(() => undefined);
+      const listed = await autofillChoicesInTab(tabId).catch(() => undefined);
+      const choices = listed?.choices ?? [];
+      if (!choices.length)
+        return {
+          clicked: false,
+          click: "click_not_sent",
+          provider: detection.provider ?? menu.provider,
+          reason: "CHOOSE_ACCOUNT",
+          choices: [],
+          detail:
+            "the password manager menu is open but its suggestions could not be read; choose the account manually",
+        };
+      let selected: string | undefined;
+      const matched = matchAutofillChoice(choices, options.account);
+      if (matched !== undefined) selected = choices[matched];
+      else if (choices.length > 1 && options.select) {
+        const answer = await options.select(choices, detection.provider ?? menu.provider);
+        selected = answer && choices.includes(answer) ? answer : undefined;
+      }
+      if (!selected) {
+        return {
+          clicked: false,
+          click: "click_not_sent",
+          provider: detection.provider ?? menu.provider,
+          reason: "CHOOSE_ACCOUNT",
+          choices,
+          detail:
+            "the password manager lists more than one account: choose one of the accounts to fill",
+        };
+      }
+      const overlay = await clickAutofillChoiceInTab(tabId, selected).catch(() => undefined);
       if (overlay?.clicked)
         return {
           clicked: true,
-          provider: overlay.overlay?.provider ?? menu.provider,
           click: "click_delivered",
+          provider: overlay.overlay?.provider ?? detection.provider ?? menu.provider,
+          choice: selected,
+          source: "overlay",
         };
+      return {
+        clicked: false,
+        click: "click_not_sent",
+        provider: detection.provider ?? menu.provider,
+        reason: "CHOICE_NOT_CLICKED",
+        choices,
+        detail: overlay?.detail ?? "the chosen suggestion could not be clicked",
+      };
     }
   }
+  // Without protocol enumeration, clicking the menu centre could select the wrong account on a
+  // multi-account manager. When an account was requested, stop and ask instead of guessing.
+  if (options.account)
+    return {
+      clicked: false,
+      click: "click_not_sent",
+      provider: menu.provider,
+      reason: "CHOOSE_ACCOUNT",
+      choices: [],
+      detail:
+        "the password manager menu could not be read to select the requested account; choose the account manually",
+    };
   try {
     await clickAt(tabId, { x: menu.x, y: menu.y });
   } catch (error) {
@@ -225,5 +308,5 @@ export async function pickAutofillSuggestion(tabId: number): Promise<AutofillPic
       detail: String(error instanceof Error ? error.message : error),
     };
   }
-  return { clicked: true, provider: menu.provider, click: "click_delivered" };
+  return { clicked: true, click: "click_delivered", provider: menu.provider, source: "menu" };
 }

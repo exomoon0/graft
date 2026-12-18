@@ -152,6 +152,12 @@ chooses Graft's own password vault.
 Optional, asked for on first use. Saves the user's clipboard before a paste step and puts it back
 afterwards, so the user's own clipboard is not lost.
 
+### `webAuthenticationProxy`
+
+Optional, off unless the user turns it on. Lets the user's own local Graft client answer a remote
+site's passkey or security-key sign-in request through Chrome's WebAuthn proxy protocol. Graft
+never reads or stores credentials from this API.
+
 ### `http://*/*`
 
 The user can ask Graft to work on any site, so Graft needs access to whichever site the task is

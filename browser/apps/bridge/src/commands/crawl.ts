@@ -145,6 +145,10 @@ async function runFind(target: string, args: Args): Promise<number> {
   }
   const criteria = flag(args, "criteria");
   const model = await cliModel();
+  if (!model)
+    throw new Error(
+      "NEEDS_MODEL: find is an optional legacy command (quarantined) that needs a model provider; Graft has no built-in model. Use browser_code, site_mapper or catalog_search instead.",
+    );
   const report = (await crawlTool.run(
     {
       action: "find",
@@ -153,7 +157,7 @@ async function runFind(target: string, args: Args): Promise<number> {
       ...(criteria ? { criteria } : {}),
       ...namedBrowser(args),
     },
-    model ? { model: async () => model } : {},
+    { model: async () => model },
   )) as {
     rows: { url: string; values: Record<string, unknown> }[];
     why?: string;
@@ -421,14 +425,15 @@ falling back to the other when one finds nothing.`,
 export const findCommand: Command = {
   name: "find",
   group: "Read the web",
-  summary: "build a list from the web that meets criteria (needs a model)",
-  help: `Usage: browserkit find <query> --columns <name=what,...> [--criteria text] [--json]
+  summary: "optional legacy (quarantined): build a list from the web (needs a model provider)",
+  help: `Usage: graft find <query> --columns <name=what,...> [--criteria text] [--json]
 
   --columns name=what,price=what it costs   the fields to fill in for every row
   --criteria "under 500"                    what every row must be
 
-Searches, reads the results, and keeps pages that meet the criteria. Needs a model from the
-caller, which a standalone CLI does not have: call findList() in code for that.`,
+Optional legacy command (quarantined): it needs a model provider, and Graft has no built-in
+model or model keys. Use browser_code, site_mapper or catalog_search instead; call findList() in
+code only when you pass your own model.`,
   run: (args) => {
     const target = args.positional.join(" ");
     if (!target) throw new Error("Usage: browserkit find <query> --columns name=what");

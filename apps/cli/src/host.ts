@@ -9,9 +9,9 @@ import type { ResolvedRemoteTarget } from "./remotes.js";
 
 // What browserkit's commands need from Graft: the browser is the user's Chrome, reached through
 // the daemon's executor (the same runtime browser_code uses). There is no Graft model any more:
-// the model hook answers NEEDS_MODEL, as a plain browserkit cell does. The browser connects only
-// when a command actually needs it, so `graft sites`, `graft call --transport direct` and
-// plain-HTTP reads work with Graft closed, exactly like browserkit's own command line.
+// model() returns undefined, so model-dependent legacy commands refuse clearly. The browser
+// connects only when a command actually needs it, so `graft sites`, `graft call --transport direct`
+// and plain-HTTP reads work with Graft closed, exactly like browserkit's own command line.
 
 type Json = Record<string, unknown>;
 export type { BrowserCell } from "./cell-run.js";
@@ -91,15 +91,9 @@ export class DaemonHost {
     return result;
   }
 
-  /** No embedded model: page.observe / page.act / page.extract answer NEEDS_MODEL. */
-  model(): ModelLike {
-    return {
-      complete: (async () => {
-        throw new Error(
-          "NEEDS_MODEL: Graft has no built-in model. Use your own agent's tools (browser_code, site.*) instead.",
-        );
-      }) as ModelLike["complete"],
-    };
+  /** No embedded model: model-dependent legacy commands are quarantined and refuse clearly. */
+  model(): ModelLike | undefined {
+    return undefined;
   }
 
   async blocked(

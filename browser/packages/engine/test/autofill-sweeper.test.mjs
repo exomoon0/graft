@@ -6,7 +6,9 @@ import {
   AUTOFILL_SUPPRESSED_ATTR,
   CHROME_AUTOFILL_SUPPRESSION_SCRIPT,
   autofillPickPlan,
+  identityMatchesAccount,
   isPasswordManagerFrame,
+  matchAutofillChoice,
   mayClickAutofill,
   maySuppressChromeAutofill,
   passwordManagerOf,
@@ -187,4 +189,30 @@ test("a tried control is never re-planned on the verify re-scan", () => {
     false,
     "then the sweep stops instead of clicking accept",
   );
+});
+
+test("multi-account suggestions are matched explicitly, never by first index", () => {
+  const choices = ["Work account", "Personal account", "ada@example.com"];
+  assert.equal(matchAutofillChoice(["Only account"]), 0, "a single suggestion needs no account");
+  assert.equal(
+    matchAutofillChoice(choices),
+    undefined,
+    "several accounts never pick the first blindly",
+  );
+  assert.equal(matchAutofillChoice(choices, "personal account"), 1, "exact match ignores case");
+  assert.equal(matchAutofillChoice(choices, "ada@example.com"), 2);
+  assert.equal(
+    matchAutofillChoice(choices, "account"),
+    undefined,
+    "an ambiguous partial match asks",
+  );
+  assert.equal(matchAutofillChoice(choices, "work"), 0, "a unique partial match is safe");
+  assert.equal(matchAutofillChoice(choices, "missing"), undefined);
+});
+
+test("the filled username must match the requested account before submitting", () => {
+  assert.equal(identityMatchesAccount(undefined, "ada@example.com"), true);
+  assert.equal(identityMatchesAccount("ada@example.com", "ada@example.com"), true);
+  assert.equal(identityMatchesAccount("ada@example.com", "ADA@example.com"), true);
+  assert.equal(identityMatchesAccount("ada@example.com", "work@example.com"), false);
 });

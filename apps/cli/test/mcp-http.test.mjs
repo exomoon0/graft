@@ -160,7 +160,7 @@ test("Streamable HTTP: 401 without a token, then initialize/tools-list/tools-cal
   assert.equal(listed.status, 200);
   assert.deepEqual(
     listed.body.result.tools.map((tool) => tool.name),
-    ["browser_code", "catalog_search", "send_feedback", "graft_requests"],
+    ["browser_code", "catalog_search"],
   );
 
   // A tools/call with no daemon still answers as a tool result (isError), never a transport error.

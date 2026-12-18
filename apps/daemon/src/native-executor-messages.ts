@@ -18,6 +18,7 @@ import { handleCompanionMessage } from "./companion-requests.js";
 import { handleAgentSettingsReply } from "./agent-settings.js";
 import { handleFilmReply } from "./film-relay.js";
 import { handleBlockedSitesReply } from "./core-blocked-sites.js";
+import { webAuthnRelay } from "./webauthn-proxy-relay.js";
 import {
   installedExtensionBuild,
   noteExecutorIdentity,
@@ -37,22 +38,17 @@ export function attachNativeExecutor(
   process.stderr.write(
     `[graft-native] executor authenticated: instance=${executor.clientInstanceId} run=${executor.browserRunId}\n`,
   );
-  socket.once("close", (code, reason) =>
+  socket.once("close", (code, reason) => {
+    webAuthnRelay.executorClosed(socket);
     process.stderr.write(
       `[graft-native] executor link closed: code=${code} reason=${String(reason)}\n`,
-    ),
-  );
+    );
+  });
   const state = { inventoryReady: false };
   socket.on("message", (data: RawData, binary: boolean) => {
     const candidate = parseJson(data, binary);
     if (candidate === undefined) return socket.close(1008, "Invalid executor message");
-    if (handleExecutorHeartbeat(candidate, socket, executor)) return;
-    if (handleInventory(socket, candidate, executor, inventories, state, browserControl)) return;
-    if (browserControl.handleExecutorResult(candidate, socket)) return;
-    if (handleRelayReply(candidate)) return;
-    if (handleBlockedSitesReply(candidate)) return;
-    if (handleCompanionMessage(socket, candidate)) return;
-    if (browserControl.handleHealthReply(candidate)) return;
+    if (routeExecutorFrame(socket, candidate, executor, inventories, state, browserControl)) return;
     // An extension from before the slim-down still sends removed core.* messages (its first
     // core.attention.watch lands before any heartbeat). Closing 1008 here would kill the link
     // before the reload flow could ever fire, stranding the old extension on a manual Reload
@@ -70,6 +66,28 @@ export function attachNativeExecutor(
     if (!request.success) return socket.close(1008, "Unsupported executor message");
     void issuePageGrant(socket, request.data, executor, endpoint, grants);
   });
+}
+
+/**
+ * The known executor frames in priority order; true when one of them consumed the message.
+ * Kept as its own function so the socket handler above stays a simple read-then-route.
+ */
+function routeExecutorFrame(
+  socket: WebSocket,
+  candidate: unknown,
+  executor: GrantContext,
+  inventories: BrowserInventoryRegistry,
+  state: { inventoryReady: boolean },
+  browserControl: BrowserControlService,
+): boolean {
+  if (webAuthnRelay.handleExecutorFrame(socket, candidate)) return true;
+  if (handleExecutorHeartbeat(candidate, socket, executor)) return true;
+  if (handleInventory(socket, candidate, executor, inventories, state, browserControl)) return true;
+  if (browserControl.handleExecutorResult(candidate, socket)) return true;
+  if (handleRelayReply(candidate)) return true;
+  if (handleBlockedSitesReply(candidate)) return true;
+  if (handleCompanionMessage(socket, candidate)) return true;
+  return browserControl.handleHealthReply(candidate);
 }
 
 /**
@@ -92,6 +110,7 @@ export function legacyCoreReloadReply(
     reload: true,
   });
 }
+
 
 function handleExecutorHeartbeat(
   candidate: unknown,

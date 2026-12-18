@@ -147,7 +147,7 @@ async function runHandoff(host: DaemonHost, args: Args): Promise<number> {
 export function tabHandoffCommand(host: DaemonHost): Command {
   return {
     name: "handoff",
-    group: "Browser",
+    group: "Control",
     summary: "open a single-use live viewer for one tab and drive it yourself",
     help: HANDOFF_HELP,
     run: (args) => runHandoff(host, args),

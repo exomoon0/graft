@@ -37,9 +37,9 @@ The client may need a restart to see the new tools.
 
 ## 3. Verify with one read-only call
 
-Call `browser_tabs`. It lists the open Chrome tabs and changes nothing. If it fails, run `graft doctor` and follow the one fix it names.
+Call `browser_code` with a read-only cell. It lists the open Chrome tabs and changes nothing. If it fails, run `graft doctor` and follow the one fix it names.
 
-Then prove a real first success in one `browser_code` cell: read the first lines of a page the person already has open, changing nothing:
+Then prove a real first success in the same `browser_code` tool: read the first lines of a page the person already has open, changing nothing:
 
 ```js
 const tabs = await browser.tabs();

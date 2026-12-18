@@ -5,7 +5,7 @@
 // so the older names stay working as hidden aliases.
 const HELP = {
   human:
-    "human.handoff(why, {page?, kind?: 'cliff-edge'|'auth'|'captcha'|'question', target?, actionLabel?, options?, input?}) asks the user to do a step in the tab and returns 'done' or the text they typed; Cancel throws HANDOFF_CANCELLED. Example: await human.handoff('Pay $42.10 to Acme?', {kind: 'cliff-edge', actionLabel: 'Pay $42.10', target: 't7:e12'}). human.signIn({page?, account?}) signs in with the login Chrome saved for the site and a Fast OTP code from the user's webmail; human.fillProfile({page?}) fills a form from the user's profile; human.fillCode({page?}) types the one-time code the site just sent.",
+    "human.handoff(why, {page?, kind?: 'cliff-edge'|'auth'|'captcha'|'question', target?, actionLabel?, options?, input?}) asks the user to do a step in the tab and returns 'done', the chosen option label, or the text they typed; Cancel throws HANDOFF_CANCELLED. Example: await human.handoff('Pay $42.10 to Acme?', {kind: 'cliff-edge', actionLabel: 'Pay $42.10', target: 't7:e12'}). human.signIn({page?, account?}) signs in with the login Chrome saved for the site and a Fast OTP code from the user's webmail; human.fillProfile({page?}) fills a form from the user's profile; human.fillCode({page?}) types the one-time code the site just sent.",
   site: "site.ops(host) lists a mapped site's operations; await site.call('github.com', 'listIssues', {repo}) runs one; site.watch(host, op, params) returns only items new since the last watch; site.write(host, op, params) runs a write; site.run(ability, inputs, {site}) or site(host).run(ability, inputs) runs a saved ability (a one-site routine check already knows its site). siteMapper.* stays available.",
   wire: "page.wire(rules) applies declarative network rules in Chrome and returns {undo}. Rules: {match, abort: true}, {match, headers: {name: value}}, {match, fulfill: {status?, json?, body?}}, {turbo: true}. Example: var w = await page.wire([{match: '||ads.example.com', abort: true}]); ...; await w.undo(). It is not page.route: no per-request callback runs.",
   tap: "page.tap(kind, {match?}) opens a live stream; help('live') lists the kinds (network, ws, sse, notifications, console, downloads, storage).",
@@ -49,8 +49,8 @@ var human = Object.freeze({
     if (options.kind !== undefined && !__HUMAN_KINDS.includes(options.kind))
       throw Error('INVALID_INPUT: human.handoff kind must be one of ' + __HUMAN_KINDS.join(', ') + ', not ' + JSON.stringify(options.kind));
     var message = String(why ?? '');
-    // A question is the plain hand-off: the user answers in the cursor's ask; choices go in the text.
-    if (Array.isArray(options.options) && options.options.length) message += ' (' + options.options.map(String).join(' / ') + ')';
+    // Explicit choices travel as structured hand-off choices; the user picks one in the card.
+    var choices = Array.isArray(options.options) ? options.options.map(String).filter(Boolean) : [];
     if (options.input) message += ' ' + String(options.input);
     var kind = options.kind === 'question' ? undefined : options.kind;
     var target = options.page && options.page.target;
@@ -67,6 +67,7 @@ var human = Object.freeze({
       ...(options.order !== undefined ? {order: options.order} : {}),
       ...(options.expectedAccount ? {expectedAccount: options.expectedAccount} : {}),
       ...(options.confirmation ? {confirmation: options.confirmation} : {}),
+      ...(choices.length ? {choices} : {}),
       ...(options.start === true ? {start: true} : {}), ...(options.wait === true ? {wait: true} : {}),
     });
   },

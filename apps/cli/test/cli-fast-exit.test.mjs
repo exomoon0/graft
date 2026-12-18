@@ -68,6 +68,6 @@ test("graft status exits promptly when the browser never answers the tab listing
   assert.match(result.stdout, /Graft is running; 1 browser\(s\) connected\./);
   assert.ok(result.ms < 2_500, `status took ${result.ms} ms`);
   const json = await timed(cli, ["status", "--json"], { ...process.env, GRAFT_DATA_DIR: home });
-  assert.deepEqual(JSON.parse(json.stdout), { running: true, browsers: 1 });
+  assert.deepEqual(JSON.parse(json.stdout), { running: true, browsers: 1, timeline: [] });
   assert.ok(json.ms < 2_500, `status --json took ${json.ms} ms`);
 });

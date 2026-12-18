@@ -27,6 +27,8 @@ export interface HandoffIslandRequest {
   message?: string;
   /** Names the confirm button after the commitment ("Pay $42.10") instead of "I'm done". */
   confirm?: string;
+  /** Explicit choices rendered as buttons on the same card instead of a typed answer. */
+  choices?: string[];
   point?: { x: number; y: number };
   box?: { x: number; y: number; width: number; height: number };
 }

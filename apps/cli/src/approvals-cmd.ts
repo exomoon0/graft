@@ -545,7 +545,7 @@ export async function runApprovals(args: Args, deps: ApprovalsDeps): Promise<num
 export function approvalsCommand(host?: DaemonHost): Command {
   return {
     name: "approvals",
-    group: "Browser",
+    group: "Control",
     summary: "tabs paused on you: list, open the inbox, approve or deny by id, or watch them",
     help: APPROVALS_HELP,
     run: async (args) => {

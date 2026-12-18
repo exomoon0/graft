@@ -41,7 +41,8 @@
     "contentSettings",
     "privacy",
     "clipboardRead",
-    "topSites"
+    "topSites",
+    "webAuthenticationProxy"
   ],
   "host_permissions": ["http://*/*", "https://*/*"],
   "icons": {

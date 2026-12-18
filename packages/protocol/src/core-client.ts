@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RemoteSigninCapabilitiesSchema } from "@browserkit/protocol";
 import {
   CheckedActionReceiptSchema,
   ContinuationStepSchema,
@@ -450,6 +451,8 @@ export const AgentSettingsSchema = z
     humanLikeInput: z.boolean().default(false),
     /** Click the first suggestion in the user's own password-manager menu on a sign-in form. */
     passwordManagerAutofill: z.boolean().default(false),
+    /** Opt in to relaying remote WebAuthn/passkey requests to a connected local client. */
+    webAuthenticationProxy: z.boolean().default(false),
     /** read-only refuses page writes; guard asks before the unexpected; full-access acts. */
     permissionMode: z.enum(["read-only", "guard", "full-access"]).default("guard"),
     /**
@@ -636,6 +639,24 @@ export const CoreWaitingRequestSchema = z
   })
   .strict();
 export type CoreWaitingRequest = z.infer<typeof CoreWaitingRequestSchema>;
+
+/** Honest remote sign-in capability matrix plus live WebAuthn proxy runtime detection. */
+export const CoreSigninCapabilitiesRequestSchema = z
+  .object({
+    kind: z.literal("core.signin-capabilities"),
+    requestId: z.string().uuid(),
+  })
+  .strict();
+export const CoreSigninCapabilitiesResultSchema = z
+  .object({
+    kind: z.literal("core.signin-capabilities.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    capabilities: RemoteSigninCapabilitiesSchema,
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+export type CoreSigninCapabilitiesRequest = z.infer<typeof CoreSigninCapabilitiesRequestSchema>;
 
 /** Observed site-account facts on one browser profile (no cookies or tokens). */
 export const SiteAccountObservationSchema = z

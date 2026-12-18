@@ -15,7 +15,8 @@ const WAIT_MS = 2000;
 
 /**
  * Polls until the daemon reports idle. A daemon that is not running is idle for this purpose:
- * there is no chat to interrupt. A busy daemon is never stopped; the caller can Ctrl+C the update.
+ * there is no execution to interrupt. A busy daemon is never stopped; the caller can Ctrl+C the
+ * update.
  */
 export async function waitUntilDaemonIdle(
   options: Omit<UpdateIdleOptions, "update">,
@@ -25,7 +26,7 @@ export async function waitUntilDaemonIdle(
   for (;;) {
     const reply = await readProbe(options.probe);
     if (!reply) {
-      options.write("Graft is not running, so this update will not interrupt a chat.\n");
+      options.write("Graft is not running, so this update will not interrupt an execution.\n");
       return "down";
     }
     if (reply.idle) {
@@ -47,7 +48,7 @@ export async function runUpdateWhenIdle(options: UpdateIdleOptions): Promise<num
   return options.update();
 }
 
-/** The daemon's own report wins. An older daemon still blocks on a working or asking chat. */
+/** The daemon's own report wins. An older daemon still blocks on a working execution or a waiting request. */
 export function mergeActivity(
   reported: ActivityReply | undefined,
   chats: { working?: boolean; asking?: unknown }[],
@@ -56,8 +57,9 @@ export function mergeActivity(
   const busy: string[] = [];
   const working = chats.filter((chat) => chat.working).length;
   const asking = chats.filter((chat) => Boolean(chat.asking)).length;
-  if (working) busy.push(working === 1 ? "1 chat working" : `${working} chats working`);
-  if (asking) busy.push(asking === 1 ? "1 chat waiting on you" : `${asking} chats waiting on you`);
+  if (working) busy.push(working === 1 ? "1 execution working" : `${working} executions working`);
+  if (asking)
+    busy.push(asking === 1 ? "1 request waiting on you" : `${asking} requests waiting on you`);
   return { idle: busy.length === 0, busy };
 }
 

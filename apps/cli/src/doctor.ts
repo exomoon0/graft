@@ -10,7 +10,7 @@ import type { DaemonHost } from "./host.js";
 export function doctorCommand(host: DaemonHost): Command {
   return {
     name: "doctor",
-    group: "Graft",
+    group: "Get started",
     summary: "check that Graft can run",
     help: `Usage: graft doctor [--json] [--stealth] [--fix] [--dry-run]
 

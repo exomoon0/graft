@@ -50,6 +50,7 @@ const selectedDaemon = new Set([
   "attention",
   "automation",
   "routine",
+  "watchers",
   "handoff",
   "live",
   "auth-proxy",

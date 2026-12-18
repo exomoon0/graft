@@ -99,5 +99,5 @@ curl -i http://127.0.0.1:4790/mcp -H "Authorization: Bearer $GRAFT_MCP_HTTP_TOKE
 - `404` on later requests — the session expired or the server restarted; reconnect so the client re-initializes.
 - Refused at startup — a non-loopback `--host` (or a non-loopback `--allowed-host`) needs a token configured first.
 
-Prefer `--tools memory` (`graft mcp --http --tools memory`) if a web client only needs read-only
+Prefer `--tools data` (alias `memory`) (`graft mcp --http --tools data`) if a web client only needs read-only
 lookups over tabs, history and bookmarks: it never opens, clicks, types or runs page code.

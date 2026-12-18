@@ -30,8 +30,42 @@ import {
   type BrowserIdentity,
 } from "@browserkit/engine";
 import { listenToCompanions } from "./companion.js";
+import {
+  WebAuthnProxyManager,
+  WEBAUTHN_PROXY_KEY,
+  webAuthnProxyOptIn,
+  type WebAuthnProxySender,
+} from "@browserkit/engine/native-browser-webauthn-proxy";
 
 const NATIVE_HOST = "com.browserkit.bridge";
+
+const webAuthnProxy = new WebAuthnProxyManager();
+let webAuthnSocket: WebSocket | undefined;
+
+async function syncWebAuthnProxy(connection?: Connection): Promise<void> {
+  const enabled = await webAuthnProxyOptIn();
+  const socket = connection?.socket ?? webAuthnSocket;
+  const sender: WebAuthnProxySender | undefined =
+    socket?.readyState === WebSocket.OPEN
+      ? (frame) => {
+          if (socket.readyState !== WebSocket.OPEN) return false;
+          socket.send(JSON.stringify(frame));
+          return true;
+        }
+      : undefined;
+  if (!sender) {
+    webAuthnProxy.disconnect();
+    await webAuthnProxy.setEnabled(enabled);
+    return;
+  }
+  await webAuthnProxy.setEnabled(enabled, sender);
+  await webAuthnProxy.connect(sender);
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || changes[WEBAUTHN_PROXY_KEY] === undefined) return;
+  void syncWebAuthnProxy().catch(() => undefined);
+});
 
 listenToCompanions();
 
@@ -55,24 +89,18 @@ void chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 // Saved boosts (browser.boosts) apply in every tab.
 installBoosts();
 installNativeStartup(ensureConnection, () => scheduleExecutorReconnect(ensureConnection));
-// Status for the toolbar popup and the welcome page. Opening the popup is a user asking for
-// the link, so that path retries immediately instead of waiting out the backoff timer; the
-// welcome page polls quietly and keeps the plain check. Either way the reply carries the
-// disconnect snapshot so the popup can say when the red badge is showing.
+// Status for the welcome page: it polls quietly, and the reply carries the disconnect snapshot
+// so the page can say when the red badge is showing.
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
   if (message?.kind !== "bue.status") return;
-  const fromPopup = sender.url?.endsWith("popup.html") === true;
-  const attempt = fromPopup ? reconnectNow(ensureConnection) : ensureConnection();
-  void attempt.then(
+  void ensureConnection().then(
     () => reply({ connected: true, ...disconnectSnapshot() }),
     (error: unknown) => reply({ connected: false, error: String(error), ...disconnectSnapshot() }),
   );
   return true;
 });
-// With a popup set on the action, a toolbar click opens the popup (and the status ask above
-// retries at once), so this listener is only a fallback if the popup is ever removed. It opens
-// nothing itself: no window or tab appears unless the user clicked.
+// The toolbar button has no popup: clicking it retries the bridge link at once.
 chrome.action.onClicked.addListener(() => {
   void reconnectNow(ensureConnection).catch(() => undefined);
 });
@@ -111,6 +139,8 @@ async function connect(): Promise<Connection> {
   socket.addEventListener("message", (event) => onMessage(current, event.data));
   socket.addEventListener("close", () => drop(current), { once: true });
   connection = current;
+  webAuthnSocket = socket;
+  void syncWebAuthnProxy(current).catch(() => undefined);
   current.heartbeatTimer = startExecutorHeartbeat(socket, identity);
   void synchronizeBrowserInventory(socket, identity)
     .then(() => installBrowserPopupGuard(socket))
@@ -159,6 +189,7 @@ function onMessage(current: Connection, data: unknown): void {
         stage: "received",
       }),
     );
+  if (webAuthnProxy.handleResult(candidate)) return;
   if (BrowserExecutorHeartbeatReplySchema.safeParse(candidate).success) return;
   if (BrowserInventoryReplySchema.safeParse(candidate).success) return;
   if (handleBrowserCodeMessage(current, current.socket, candidate)) return;
@@ -171,6 +202,8 @@ function onMessage(current: Connection, data: unknown): void {
 function drop(current: Connection): void {
   if (current.heartbeatTimer !== undefined) globalThis.clearInterval(current.heartbeatTimer);
   if (connection !== current) return;
+  webAuthnProxy.disconnect();
+  webAuthnSocket = undefined;
   releaseBrowserExecutor();
   connection = undefined;
   scheduleExecutorReconnect(ensureConnection);

@@ -173,7 +173,8 @@ test("human.handoff: a question carries its choices, a ref picks its tab, unknow
   );
   assert.equal(asked.value, "done", asked.error);
   const handoff = named("handoff").at(-1).handoff;
-  assert.equal(handoff.message, "Which size? (S / M)");
+  assert.equal(handoff.message, "Which size?");
+  assert.deepEqual(handoff.choices, ["S", "M"]);
   assert.equal(handoff.kind, undefined);
   assert.equal(handoff.target.tabId, 8);
   const bad = await cell(`await human.handoff('x', {kind: 'pay'})`);

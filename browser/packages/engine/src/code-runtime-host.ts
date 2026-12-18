@@ -621,7 +621,9 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
     }, STARTED_LIMIT_MS);
     void run.then(
       (outcome) =>
-        Object.assign(entry, { disposition: outcome === "done" ? "completed" : "failed" }),
+        Object.assign(entry, {
+          disposition: outcome === "cancelled" ? "failed" : "completed",
+        }),
       (error: unknown) =>
         Object.assign(entry, { disposition: "failed", code: describeCellError(error) }),
     );
@@ -630,7 +632,9 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
   setWaiting(cell, true);
   try {
     const outcome = await handOffToUser(target.tabId, text, () => !cell.done, box, meta);
-    Object.assign(entry, { disposition: outcome === "done" ? "completed" : "failed" });
+    Object.assign(entry, {
+      disposition: outcome === "cancelled" ? "failed" : "completed",
+    });
     // The user already answered: a detached debugger while saving their login never fails it.
     if (outcome === "done") await saveUserLogin(cell, target, vaultHooks).catch(() => undefined);
     return await answeredHandoff(target.tabId, outcome, protect);
@@ -645,9 +649,9 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
 async function waitForStarted(
   cell: Cell,
   tabId: number,
-  run: Promise<"done" | "cancelled">,
+  run: Promise<"done" | "cancelled" | { choice: string }>,
   protect: { meta: HandoffMeta; field?: unknown },
-): Promise<"done" | "cancelled" | { answer: string }> {
+): Promise<"done" | "cancelled" | { choice: string } | { answer: string }> {
   setWaiting(cell, true);
   try {
     const outcome = await run;

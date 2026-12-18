@@ -105,7 +105,7 @@ test("help groups commands, and every command has its own help", async () => {
   try {
     const usage = await graft(home, ["--help"]);
     assert.equal(usage.code, 0, usage.stderr);
-    for (const group of ["Graft", "Browser", "Map a site", "Use a site"])
+    for (const group of ["Get started", "Control", "Program", "Automate", "Connect", "Explore"])
       assert.match(usage.stdout, new RegExp(`^${group}$`, "m"), `${group} in the help`);
     const single = await graft(home, ["call", "--help"]);
     assert.equal(single.code, 0);
@@ -125,6 +125,23 @@ test("help groups commands, and every command has its own help", async () => {
     const unknown = await graft(home, ["nonsense"]);
     assert.equal(unknown.code, 2, "an unknown command is a usage error");
     assert.match(unknown.stderr, /Unknown command 'nonsense'/);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("graft commands and graft help --all list the full catalog, including hidden utilities", async () => {
+  const home = await mkdtemp(join(tmpdir(), "graft-catalog-"));
+  try {
+    const commands = await graft(home, ["commands"]);
+    assert.equal(commands.code, 0, commands.stderr);
+    for (const name of ["watchers", "patches", "tool", "otp", "boosts", "poll", "trigger"])
+      assert.match(commands.stdout, new RegExp(`^${name}\\s`, "m"), `${name} in the catalog`);
+    const all = await graft(home, ["help", "--all"]);
+    assert.equal(all.code, 0, all.stderr);
+    assert.match(all.stdout, /^Automate$/m);
+    assert.match(all.stdout, /^\s+tool\s/m, "hidden commands appear in help --all");
+    assert.match(all.stdout, /^\s+watchers\s/m);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

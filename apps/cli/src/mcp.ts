@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { runMcpServer as runSiteMcpServer, siteName } from "@browserkit/tools/site-to-api";
-import { GraftClient, type CoreConnectionOptions } from "./client.js";
+import { GraftClient, dataDirectory, type CoreConnectionOptions } from "./client.js";
 import { resolveCliTarget, resolveRemoteProfile, type ResolvedRemoteTarget } from "./remotes.js";
 import {
   browserActionCode,
@@ -39,6 +39,7 @@ import { CODE_SURFACE_NAMES, LEGACY_SURFACE_NAMES } from "./mcp-code-mode.js";
 import { codeSurfaceCall } from "./mcp-code-tools.js";
 import { FIXED_SURFACES, memoryCall } from "./mcp-memory.js";
 import { mappedReadCall, mappedReadTools, type MappedReadDeps } from "./mcp-mapped.js";
+import type { McpSurface } from "./mcp-registry.js";
 import type { ConnectedBrowser } from "./browser-selection.js";
 import { assertReadOperation, callMappedOperation } from "./mapped-call.js";
 import { resolveTrustedPrincipal } from "@graft/location";
@@ -46,24 +47,34 @@ import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "
 import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text } from "./mcp-reply.js";
 import { assessRemoteReadiness } from "./remote-readiness.js";
+import { projectTimeline } from "./execution-timeline.js";
 import { GRAFT_REQUESTS_TOOL, graftRequestsCall } from "./mcp-requests.js";
 import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
 
 // The Graft MCP server (stdio and HTTP). Another agent drives the browser itself with Graft's
-// tools (browser_code, browser_tabs, browser_context, crawl, site_mapper), manages watcher
-// routines, searches the mapped-site catalog and reads the browser's own memory. There is no
-// embedded agent behind it: calls run in the daemon and the user's Chrome, and return when done.
+// tools (browser_code and catalog_search by default; browser_tabs, browser_context, crawl,
+// site_mapper on the full surface), manages watchers, searches the mapped-site catalog and reads
+// the browser's data / history. There is no embedded agent behind it: calls run in the daemon and
+// the user's Chrome, and return when done.
 type Json = Record<string, unknown>;
 const tools = [
   {
     name: "graft_routine",
     description:
-      "Create, list, pause or delete a Graft watcher routine. Its check runs on schedule with no model; when it passes, Graft alerts the user and POSTs the webhook if set. Only routines this origin created are listed or changed.",
+      "Create, list, pause, resume, run, delete or read the history of a Graft watcher. Its check runs on schedule with no model; when it passes, Graft alerts the user and POSTs the webhook if set. Only watchers this origin created are listed or changed; run, failing and history see every watcher. history reads SQLite time-series entries by watcher name or id: timestamp, outcome (fired/unmet/failed), extracted values, summary/diff; secrets are redacted and retention is bounded.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["create", "list", "pause", "delete"] },
+        action: {
+          type: "string",
+          enum: ["create", "list", "pause", "resume", "delete", "run", "failing", "history"],
+        },
         routineId: { type: "string", maxLength: 100 },
+        name: {
+          type: "string",
+          maxLength: 200,
+          description: "Watcher name or routine id, for history.",
+        },
         chatId: { type: "string", maxLength: 100 },
         title: { type: "string", maxLength: 120 },
         instruction: { type: "string", maxLength: 20000 },
@@ -78,6 +89,19 @@ const tools = [
         webhookOnly: { type: "boolean" },
         browser: { type: "string", maxLength: 80 },
         effect: { type: "string", enum: ["read", "write", "irreversible"] },
+        since: {
+          anyOf: [{ type: "string", maxLength: 40 }, { type: "number" }],
+          description: "History lower bound (inclusive): ISO time or epoch milliseconds.",
+        },
+        until: {
+          anyOf: [{ type: "string", maxLength: 40 }, { type: "number" }],
+          description: "History upper bound (exclusive): ISO time or epoch milliseconds.",
+        },
+        field: { type: "string", maxLength: 100, description: "History: one extracted field." },
+        limit: { type: "integer", minimum: 1, maximum: 1000 },
+        lastN: { type: "integer", minimum: 1, maximum: 1000 },
+        bucketMs: { type: "integer", minimum: 1 },
+        raw: { type: "boolean", description: "History: raw points instead of grouped entries." },
       },
       required: ["action"],
       additionalProperties: false,
@@ -91,6 +115,20 @@ const tools = [
   },
   SEND_FEEDBACK_TOOL,
   GRAFT_REQUESTS_TOOL,
+  {
+    name: "graft_timeline",
+    description:
+      "Unified execution timeline: recent executions with their kind, status, event count and summary, projected from CLI cell runs, watcher/handoff events and remote task journals. Pass executionId for one execution's full event list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        executionId: { type: "string", maxLength: 200 },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
   {
     name: "graft_remote_readiness",
     description:
@@ -237,10 +275,11 @@ async function callBrowserAction(
 interface McpConnection {
   modern: boolean;
 }
-/** `code` (default): browser_code, catalog_search and send_feedback. `five`: the older five fixed
- * tools. `full`: one per mapped operation too. `memory`: read-only local reads. `mapped`:
- * only the mapped read operations granted to this server's trusted principal. */
-export type McpSurface = "code" | "five" | "full" | "memory" | "mapped";
+/** `code` (default): browser_code and catalog_search. `legacy` (alias five): older three tools.
+ * `full` (alias all): every browser tool and one per mapped operation too. `data` (alias memory):
+ * read-only browser data / history. `mapped`: only the mapped read operations granted to this
+ * server's trusted principal. */
+export type { McpSurface };
 type Send = (message: Json) => void;
 const stdoutSend: Send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 /** Where notifications and our own requests go: stdout, or the HTTP event streams. */
@@ -525,13 +564,13 @@ async function fixedSurfaceCall(
 ): Promise<unknown> {
   const args = clean.arguments ?? {};
   if (surface === "mapped") return mappedReadCall(clean.name, args, mappedDeps());
-  if (surface === "memory")
+  if (surface === "data")
     return memoryCall(clean.name, args, async (code) =>
       callChatTool(await graft(), "browser_code", { code }, "mcp-memory", signal),
     );
   if (surface === "code" && CODE_SURFACE_NAMES.has(clean.name))
     return codeCall(clean, graft, session, signal, context, intent);
-  if (surface === "five" && LEGACY_SURFACE_NAMES.has(clean.name))
+  if (surface === "legacy" && LEGACY_SURFACE_NAMES.has(clean.name))
     return codeCall(clean, graft, session, signal, context, intent);
   return undefined;
 }
@@ -579,7 +618,10 @@ async function handle(
     if (surface === "mapped")
       return mcpListResult({ tools: intentTools(await mappedReadTools(mappedDeps())) }, modern);
     if (surface !== "full")
-      return mcpListResult({ tools: intentTools(FIXED_SURFACES[surface]) }, modern);
+      return mcpListResult(
+        { tools: intentTools(FIXED_SURFACES[surface as keyof typeof FIXED_SURFACES]) },
+        modern,
+      );
     const listed = await refreshCatalog(false);
     const every = [...tools, ...listed.map(catalogMcpTool), ...(await chatTools(graft))];
     return mcpListResult({ tools: intentTools(every) }, modern);
@@ -622,6 +664,19 @@ async function remoteReadinessCall(args: Json): Promise<unknown> {
   });
 }
 
+async function timelineCall(args: Json): Promise<unknown> {
+  const executionId =
+    typeof args.executionId === "string" && args.executionId.trim()
+      ? args.executionId.trim()
+      : undefined;
+  const limit = typeof args.limit === "number" ? args.limit : undefined;
+  return projectTimeline({
+    dataDir: dataDirectory(),
+    ...(executionId ? { executionId } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  });
+}
+
 async function callTool(
   name: string,
   args: Json,
@@ -629,6 +684,7 @@ async function callTool(
   defaultSession?: string,
   signal?: AbortSignal,
 ): Promise<unknown> {
+  if (name === "graft_timeline") return timelineCall(args);
   if (name === "graft_remote_readiness") return remoteReadinessCall(args);
   if (name === "graft_requests") return graftRequestsCall(args, graft);
   if (name === "graft_routine")

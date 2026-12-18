@@ -77,7 +77,9 @@ export function pickAutofillMenu(
     // A real manager is recognised by host; any other anchored chrome-extension:// frame is
     // still another extension's suggestion menu (the generic fixture extension, or a manager
     // whose id is not on the known list), so it is clickable under the same geometry checks.
-    const provider = passwordManagerOf(candidate.url) ?? (isExtensionFrame(candidate.url) ? "extension" : undefined);
+    const provider =
+      passwordManagerOf(candidate.url) ??
+      (isExtensionFrame(candidate.url) ? "extension" : undefined);
     if (!provider || candidate.width < 40 || candidate.height < 24) return [];
     const offset = candidate.top - field.top;
     if (offset < -12 || offset > maxOffset) return [];
@@ -105,6 +107,50 @@ export function mayClickAutofill(
   menu: AutofillPick | undefined,
 ): boolean {
   return settings.allowed === true && Boolean(menu);
+}
+
+/** One visible suggestion in a password manager's menu, named for the user to pick. */
+export interface AutofillChoice {
+  label: string;
+  index: number;
+}
+
+/** Case/space-insensitive form used to match account names against suggestion labels. */
+export function normalizeAutofillText(value: string): string {
+  return value.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * Which suggestion a requested account names. A single suggestion needs no account; several
+ * never fall back to the first one: an exact (or unique containing) account match picks that
+ * row, otherwise undefined asks the person to choose.
+ */
+export function matchAutofillChoice(
+  choices: readonly string[],
+  account?: string,
+): number | undefined {
+  if (choices.length === 1) return 0;
+  const wanted = account ? normalizeAutofillText(account) : "";
+  if (!wanted) return undefined;
+  const labels = choices.map(normalizeAutofillText);
+  const exact = labels.findIndex((label) => label === wanted);
+  if (exact >= 0) return exact;
+  const partial = labels
+    .map((label, index) => ({ label, index }))
+    .filter((entry) => entry.label.includes(wanted))
+    .map((entry) => entry.index);
+  return partial.length === 1 ? partial[0] : undefined;
+}
+
+/** Whether a filled username is the account the user asked for. */
+export function identityMatchesAccount(
+  account: string | undefined,
+  filled: string | undefined,
+): boolean {
+  const wanted = account ? normalizeAutofillText(account) : "";
+  if (!wanted) return true;
+  const got = filled ? normalizeAutofillText(filled) : "";
+  return !got || got === wanted;
 }
 
 /** Why a pick did not happen although the user opted in: an extension frame blocks attach. */

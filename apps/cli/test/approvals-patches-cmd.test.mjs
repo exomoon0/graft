@@ -148,7 +148,66 @@ test("patches list/url/open print links from patches-connection.json", async () 
   assert.match(missing.io.stderr, /not running/);
 });
 
-test("approvals watch NDJSON and takeover carry the same typed request id", async () => {
+test("patches unifies site Boosts and local Patch pages: list, show, open, enable/disable", async () => {
+  const loadConnection = async () => patchesConnection;
+  const listSlugs = async () => ["inbox-digest"];
+  const boosts = [
+    {
+      id: "b1",
+      name: "Hide Shorts",
+      enabled: true,
+      sites: [{ type: "domain", value: "example.com" }],
+    },
+  ];
+  const toggles = [];
+  const deps = () => ({
+    loadConnection,
+    listSlugs,
+    listBoosts: async () => boosts,
+    getBoost: async (id) => boosts.find((boost) => boost.id === id),
+    setBoostEnabled: async (id, enabled) => {
+      toggles.push({ id, enabled });
+      return { id, enabled };
+    },
+  });
+
+  const list = harness(deps());
+  assert.equal(await runPatches(args(["list"]), list.deps), 0);
+  assert.match(
+    list.io.stdout,
+    /page\s+inbox-digest\s+http:\/\/127\.0\.0\.1:4321\/patches\/inbox-digest\//,
+  );
+  assert.match(list.io.stdout, /boost\s+b1\s+Hide Shorts\s+enabled\s+example\.com/);
+
+  const listJson = harness(deps());
+  assert.equal(await runPatches(args(["list", "--json"]), listJson.deps), 0);
+  const parsed = JSON.parse(listJson.io.stdout);
+  assert.equal(parsed.patches[0].slug, "inbox-digest");
+  assert.equal(parsed.boosts[0].id, "b1");
+
+  const showPage = harness(deps());
+  assert.equal(await runPatches(args(["show", "inbox-digest"]), showPage.deps), 0);
+  assert.match(showPage.io.stdout, /page\s+inbox-digest/);
+
+  const showBoost = harness(deps());
+  assert.equal(await runPatches(args(["show", "b1", "--json"]), showBoost.deps), 0);
+  assert.equal(JSON.parse(showBoost.io.stdout).kind, "boost");
+
+  const openBoost = harness(deps());
+  assert.equal(await runPatches(args(["open", "b1"]), openBoost.deps), 0);
+  assert.equal(openBoost.io.stdout.trim(), "https://example.com/");
+
+  const disable = harness(deps());
+  assert.equal(await runPatches(args(["disable", "b1"]), disable.deps), 0);
+  assert.match(disable.io.stdout, /Disabled boost b1/);
+  assert.deepEqual(toggles, [{ id: "b1", enabled: false }]);
+
+  const pageToggle = harness(deps());
+  assert.equal(await runPatches(args(["enable", "inbox-digest"]), pageToggle.deps), 2);
+  assert.match(pageToggle.io.stderr, /always served/);
+});
+
+test("approvals watch NDJSON and takeover/handback carry the same typed request id", async () => {
   const request = {
     version: 1,
     id: "w0123456789abcdef0123",

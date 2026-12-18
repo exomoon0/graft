@@ -53,6 +53,12 @@ import {
 import { extensionBuild } from "./extension-build.js";
 import { mayReloadForBuild, noteWorkerStart, type ReloadStorage } from "./self-reload.js";
 import { reportLink } from "./link-state.js";
+import {
+  WebAuthnProxyManager,
+  WEBAUTHN_PROXY_KEY,
+  webAuthnProxyOptIn,
+  type WebAuthnProxySender,
+} from "@browserkit/engine/native-browser-webauthn-proxy";
 
 const NATIVE_HOST = "com.graft.native_host";
 interface ExecutorConnection extends BrowserIdentity {
@@ -67,6 +73,27 @@ let connecting: Promise<ExecutorConnection> | undefined;
 let linkDownTimer: number | undefined;
 /** Parts of the worker that failed to start; pages that can't connect report them. */
 const startupFailures: string[] = [];
+const webAuthnProxy = new WebAuthnProxyManager();
+
+/** Reads the opt-in flag and attaches/detaches the WebAuthn proxy with the executor link. */
+async function syncWebAuthnProxy(connection = executor): Promise<void> {
+  const enabled = await webAuthnProxyOptIn();
+  const sender: WebAuthnProxySender | undefined =
+    connection?.socket.readyState === WebSocket.OPEN
+      ? (frame) => {
+          if (connection.socket.readyState !== WebSocket.OPEN) return false;
+          connection.socket.send(JSON.stringify(frame));
+          return true;
+        }
+      : undefined;
+  if (!sender) {
+    webAuthnProxy.disconnect();
+    await webAuthnProxy.setEnabled(enabled);
+    return;
+  }
+  await webAuthnProxy.setEnabled(enabled, sender);
+  await webAuthnProxy.connect(sender);
+}
 
 configureEngine({
   controllingTitle: (chatId) => "Graft is controlling this tab · " + chatId,
@@ -139,6 +166,15 @@ attempt("boosts", () =>
 );
 attempt("notification events", () => installWebNotifications());
 attempt("trigger events", () => installTriggerEvents());
+attempt("webAuthn proxy settings", () => {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || changes[WEBAUTHN_PROXY_KEY] === undefined) return;
+    void syncWebAuthnProxy().catch(() => undefined);
+  });
+  chrome.permissions.onAdded.addListener(() => {
+    void syncWebAuthnProxy().catch(() => undefined);
+  });
+});
 attempt("native startup", () =>
   installNativeStartup(ensureExecutor, () => {
     reportLink("reconnecting", "connect failed");
@@ -197,6 +233,7 @@ async function connectExecutor(): Promise<ExecutorConnection> {
   executor = connection;
   noteExecutorConnected();
   rebindBrowserCodeSocket(socket);
+  void syncWebAuthnProxy(connection).catch(() => undefined);
   if (linkDownTimer !== undefined) globalThis.clearTimeout(linkDownTimer);
   linkDownTimer = undefined;
   reportLink("up", "connected");
@@ -239,11 +276,12 @@ async function sendNativeBootstrap(identity: BrowserIdentity) {
   return parsed.data;
 }
 
-
 /** Settings the daemon or CLI sets: agent flags, blocked sites, Chrome's own password saving. */
 function handleNativeSettings(candidate: unknown, socket: WebSocket): boolean {
   return (
-    handleSettingsMessage(candidate, socket) ||
+    handleSettingsMessage(candidate, socket, () => {
+      void syncWebAuthnProxy().catch(() => undefined);
+    }) ||
     handleBlockedSitesMessage(candidate, socket) ||
     handlePasswordSavingMessage(candidate)
   );
@@ -310,6 +348,7 @@ function handleExecutorMessage(connection: ExecutorConnection, data: unknown): v
     return;
   }
   ackBrowserCodeRun(connection.socket, candidate);
+  if (webAuthnProxy.handleResult(candidate)) return;
   if (handleCompanionResult(candidate)) return;
   if (handleNativeSettings(candidate, connection.socket)) return;
   if (handleTriggerSync(candidate)) return;
@@ -336,6 +375,7 @@ function dropExecutor(connection: ExecutorConnection, event?: CloseEvent): void 
   logNativeLink("native link dropped", { ...reason, wasCurrent: executor === connection });
   if (executor === connection) {
     executor = undefined;
+    webAuthnProxy.disconnect();
     // The daemon link is gone: no cell result will rest these tabs, so the extension removes
     // its own cursor and glow now instead of leaving them stranded on the page.
     void clearAgentCursors().catch((error: unknown) =>
@@ -348,10 +388,6 @@ function dropExecutor(connection: ExecutorConnection, event?: CloseEvent): void 
       if (!executor) reportLink("down", "still reconnecting");
     }, 45_000);
     scheduleExecutorReconnect(ensureExecutor);
-  }
-  for (const [requestId, resolve] of approvalsWaiters) {
-    approvalsWaiters.delete(requestId);
-    resolve(null);
   }
 }
 

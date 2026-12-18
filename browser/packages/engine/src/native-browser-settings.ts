@@ -10,6 +10,7 @@ import {
   humanLikeInputOn,
 } from "./native-browser-human-input.js";
 import { AUTOFILL_KEY } from "./native-browser-autofill.js";
+import { WEBAUTHN_PROXY_KEY } from "./native-browser-webauthn-proxy.js";
 import { SWEEPER_KEY } from "./native-browser-sweeper.js";
 import { BACKGROUND_MODE_KEY } from "./native-browser-focus.js";
 import { PARK_IDLE_MINUTES_KEY } from "./native-browser-park.js";
@@ -114,6 +115,13 @@ registerSetting("passwordManagerAutofill", {
   values: [true, false],
   read: stored(AUTOFILL_KEY, false),
   write: store(AUTOFILL_KEY),
+});
+registerSetting("webAuthenticationProxy", {
+  about:
+    "Opt in to Chrome's WebAuthn proxy so passkey/security-key requests in this browser can be relayed to a connected local Graft client. Off unless you turn it on; no credential is read or stored",
+  values: [true, false],
+  read: stored(WEBAUTHN_PROXY_KEY, false),
+  write: store(WEBAUTHN_PROXY_KEY),
 });
 registerSetting("backgroundMode", {
   about:
