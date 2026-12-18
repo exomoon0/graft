@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { type GraftClient, dataDirectory } from "./client.js";
 import { withBrowserHint } from "./hints.js";
 import { appendTrace, traceFieldsOfResult } from "./trace-log.js";
+import { appendExecutionEvent, newExecutionId } from "./execution-timeline.js";
 
 // Running one browser cell through the daemon and keeping it in the CLI journal. Light on purpose:
 // `graft repl` loads only this and the client (see repl-fast.ts).
@@ -35,6 +36,7 @@ export async function runCellOn(
   options: CellOptions = {},
 ): Promise<BrowserCell> {
   const session = options.session ?? "cli";
+  const executionId = newExecutionId();
   const started = Date.now();
   const result = (await client.browserRun({
     code,
@@ -42,7 +44,7 @@ export async function runCellOn(
     ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.browser ? { browser: options.browser } : {}),
   })) as BrowserCell;
-  await record(session, result, Date.now() - started);
+  await record(session, result, Date.now() - started, executionId, options.browser);
   return result;
 }
 
@@ -60,7 +62,49 @@ export function cellErrorMessage(result: BrowserCell): string {
   return withBrowserHint(message);
 }
 
-async function record(session: string, result: BrowserCell, durationMs: number): Promise<void> {
+function cellErrorText(result: BrowserCell): string {
+  if (!result.error) return "";
+  return result.detail ? `${result.error}: ${result.detail}` : result.error;
+}
+
+function cellPreview(result: BrowserCell): string {
+  return (
+    result.error ?? result.detail ?? stringify(result.value) ?? result.output?.slice(0, 200) ?? ""
+  );
+}
+
+function executionEventOf(
+  session: string,
+  result: BrowserCell,
+  durationMs: number,
+  executionId: string,
+  ts: string,
+  traceUrl: unknown,
+  browser?: string,
+) {
+  const error = cellErrorText(result);
+  return {
+    executionId,
+    ts,
+    kind: "execution" as const,
+    phase: result.error ? "failed" : "completed",
+    source: "cli" as const,
+    ok: !result.error,
+    durationMs,
+    session,
+    ...(browser ? { browser } : {}),
+    summary: error || "browser_code completed",
+    ...(typeof traceUrl === "string" && traceUrl ? { url: traceUrl } : {}),
+  };
+}
+
+async function record(
+  session: string,
+  result: BrowserCell,
+  durationMs: number,
+  executionId: string,
+  browser?: string,
+): Promise<void> {
   // One allowlisted trace line per finished cell (graft trace). Never the code or its value:
   // tabId/url/actionsCompleted come from the daemon's envelope derivation (traceFieldsOfResult).
   const trace = traceFieldsOfResult(result);
@@ -73,14 +117,17 @@ async function record(session: string, result: BrowserCell, durationMs: number):
     actionsCompleted: trace.actionsCompleted,
     actions: trace.actions,
   }).catch(() => undefined);
-  const preview =
-    result.error ?? result.detail ?? stringify(result.value) ?? result.output?.slice(0, 200) ?? "";
+  const ts = new Date().toISOString();
+  void appendExecutionEvent(
+    executionEventOf(session, result, durationMs, executionId, ts, trace.url, browser),
+  ).catch(() => undefined);
   const line = JSON.stringify({
-    ts: new Date().toISOString(),
+    ts,
     session,
+    executionId,
     isError: Boolean(result.error),
     durationMs,
-    resultPreview: preview.slice(0, 200),
+    resultPreview: cellPreview(result).slice(0, 200),
   });
   const file = journalPath();
   await mkdir(dirname(file), { recursive: true });

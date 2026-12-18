@@ -188,7 +188,7 @@ If the client supports a custom header, keep using a bearer token instead:
   `graft mcp token create --name <client>`)
 
 Both modes work at the same time on the same server. The default surface (`--tools code`)
-exposes `browser_code` and `catalog_search`; add `--tools memory` for a read-only surface
+exposes `browser_code` and `catalog_search`; add `--tools data` (alias `memory`) for a read-only surface
 that only looks up tabs, history and bookmarks.
 
 ## Tokens, revoke, disconnect and security
@@ -230,7 +230,7 @@ that only looks up tabs, history and bookmarks.
   `tailscale funnel reset`; for path C, remove the proxy or tunnel route.
 - **Security:** treat every token like a password. Anyone holding one can drive your signed-in
   Chrome (`browser_code` runs JavaScript in your real tabs). Approve OAuth consent only for
-  clients you started. Use `--tools memory` when a client only needs read-only lookups. Never
+  clients you started. Use `--tools data` (alias `memory`) when a client only needs read-only lookups. Never
   expose Graft without a token, never put a token in the URL, use `--public-url`/`--allowed-host`
   behind a reverse proxy, and keep `cloudflared`, Tailscale and your reverse proxy updated.
 

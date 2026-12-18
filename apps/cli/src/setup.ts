@@ -100,7 +100,7 @@ export function setupCommands(host: DaemonHost): Command[] {
   return [
     {
       name: "setup",
-      group: "Browser",
+      group: "Get started",
       summary: "finish setup by loading the Graft extension in Chrome",
       help: `Usage: graft setup [--connect-agents] [--again] [--yes] [--no-wait] [--no-smoke] [--quiet-bar] [--undo-flags]
 

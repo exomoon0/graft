@@ -31,7 +31,7 @@ const STREAMS: { name: string; kind?: GraftEventKind; description: string }[] = 
     name: "graft/handoff.requested",
     kind: "handoff",
     description:
-      "A routine or chat is waiting on the user (a sign-in, a check): ping them once; it resumes when solved.",
+      "A watcher or execution is waiting on the user (a sign-in, a check): ping them once; it resumes when solved.",
   },
   {
     name: "graft/notification.received",

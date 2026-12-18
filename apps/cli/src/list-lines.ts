@@ -1,4 +1,4 @@
-/** One line per automation for `graft automation list`, with its last run and error. */
+/** One line per watcher for `graft watchers list`, with its last run and error. */
 export function routineLine(value: unknown): string {
   const routine = value as {
     routineId?: string;
@@ -15,11 +15,14 @@ export function routineLine(value: unknown): string {
   if (routine.runId && routine.queuedAt)
     return `Queued ${routine.routineId}: run ${routine.runId} starts within ~10s (${routine.queuedAt})`;
   const state = routine.enabled === false ? "paused" : "active";
-  const next = routine.nextDueAt ? ` · next ${routine.nextDueAt}` : "";
-  const last = routine.lastRun
-    ? ` · last ${routine.lastRun.state ?? "?"} ${routine.lastRun.at ?? ""}${routine.lastRun.error ? `: ${routine.lastRun.error.slice(0, 160)}` : ""}`
-    : "";
-  return `${routine.routineId}  ${state}  ${routine.title ?? ""}  (chat ${routine.chatId ?? "?"}${next}${last})`;
+  const parts: string[] = [];
+  if (routine.nextDueAt) parts.push(`next ${routine.nextDueAt}`);
+  if (routine.lastRun)
+    parts.push(
+      `last ${routine.lastRun.state ?? "?"} ${routine.lastRun.at ?? ""}${routine.lastRun.error ? `: ${routine.lastRun.error.slice(0, 160)}` : ""}`,
+    );
+  const tail = parts.length ? `  (${parts.join(" · ")})` : "";
+  return `${routine.routineId}  ${state}  ${routine.title ?? ""}${tail}`;
 }
 
 export interface FailingRoutine {
@@ -28,8 +31,8 @@ export interface FailingRoutine {
   lastRun: { state: string; at: string; error?: string };
 }
 
-/** `graft attention` lines for automations whose last run failed. */
+/** `graft attention` lines for watchers whose last run failed. */
 export function failingLine(routine: FailingRoutine): string {
   const error = routine.lastRun.error ? `: ${routine.lastRun.error.slice(0, 160)}` : "";
-  return `${routine.routineId} · automation "${routine.title}" ${routine.lastRun.state}${error} · ${routine.lastRun.at} · graft automation run ${routine.routineId}`;
+  return `${routine.routineId} · watcher "${routine.title}" ${routine.lastRun.state}${error} · ${routine.lastRun.at} · graft watchers run ${routine.routineId}`;
 }

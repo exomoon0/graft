@@ -41,34 +41,27 @@ Packs, one line each: `help('when')` which tool; `help('commerce')` location and
 
 await help() lists topics (signin, ask, gated, tabs, spaces, reading, forms, act, profile, overlays, history, tables, snipe, identity, api, sites, readonly, abilities, network, state, parallel, workflow, jobs, sweep, progress, playwright, screenshot, recording, video, repl, demonstrations, boosts, patches, rules, media, live, visual, devtools, atlas, debugging, workspace, effects, errors, commerce, export, offers, ai-sites, x, when, pdf, webmcp, ops); help(topic) returns the text.
 
-## Hand Graft a whole task: `graft run`
+## Executions, watchers and status
 
-**Run `graft tools` once** for every tool's API and guidance.
+**Run `graft tools` once** for every browser tool's API and guidance.
 
-```sh
-graft run "Find the cheapest flight from Delhi to Goa next Friday and give me the link"
-graft run --file tasks.txt --parallel 5
-graft run "Collect every open role at these 40 startups" --max-steps 60 --max-minutes 15
-graft result <chatId>      # the answer again; graft trace <chatId> shows every step
-graft chats --unreviewed   # chats whose traces nobody has reviewed yet (or used since)
-graft chats --from user --since 2026-10-01 --until 2026-10-24   # the chats the user started
-graft search "screen recording" --from user --json   # titles, messages, answers; never runs
-graft review <chatId> @findings.md   # mark it reviewed, save what you found
-```
-
-Each task is a full chat in a background tab; the command blocks until tasks finish.
-Use it for goals; single steps are faster with `graft tool`. `--max-steps/minutes/cost` cap a chat
-(`graft_run` takes `budget`); at the limit it answers with what it has. `--from`: `user|cli|mcp|companion|agent|routine|unknown`. Over MCP: `graft_run` returns a run id for
-`graft_run_status`/`graft_result`; `graft_search` searches chats.
-
-**Keep talking to a chat.** `graft send <chatId> "<message>"` adds one (`--steer` mid-turn,
-`--wait` follows). `graft watch <chatId>` streams `{question}` (id, kind, choices) and steps as
-JSON lines; answer with `graft answer <chatId> "<answer>"`. MCP: `graft_send`, `graft_answer`,
-`graft_wait` (pass `steps` back as `since`); `graft_run_status` lists chats waiting on a question.
+- `graft repl "<code>"` or `graft tool browser_code '{"code":"..."}' --session s` runs one
+  execution in the user's Chrome. `graft status` shows Graft, connected browsers, pending
+  hand-offs and the recent execution timeline; `graft status <execution-id>` shows one
+  execution's events. MCP `graft_timeline` (full surface) returns the same projection.
+- `graft watchers create "<instruction>" --check "<browser code>"` saves a scheduled watcher; the
+  check is required and runs with no model. `graft watchers list|run|pause|resume|remove|events`
+  manages it; `graft automation` is an alias, and `graft poll` / `graft trigger` / `graft watch`
+  remain utilities.
+- `graft patches list|show|enable|disable|open` covers lasting page upgrades: single-site Boosts
+  and local Patch pages.
+- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` handle requests
+  waiting on the user.
+- `graft trace <session>` shows the last tool calls for a session (no arguments or secrets).
 
 ## Abilities and long jobs
 
-- **Users' words:** "automations" are routines; "teach Graft a site" is mapping.
+- **Vocabulary:** a **Watcher** is a scheduled model-free check; "teach Graft a site" is mapping into an **Operation** or **Ability**.
 - **Long jobs.** One `graft tool` call runs up to 60 s; for hours use a durable
   `browser.sweep`/`browser.job` (check with `graft job`; `graft sweep @urls.txt --pilot 5`).
   State: `checkpoint`/`loadCheckpoint`.
@@ -88,9 +81,9 @@ JSON lines; answer with `graft answer <chatId> "<answer>"`. MCP: `graft_send`, `
 - **Patches.** Two kinds: a single-site Boost (`browser.boosts`) or a local Patch page: plain HTML/JS in `patches/<slug>/` under the data directory, served loopback-only at `/patches/<slug>/` (base link in `patches-connection.json`; `help('patches')`). A page refreshes mapped reads itself by fetching `/patches/api/site-call` or `/patches/api/watchers` from the page; anything else is refreshed by re-running its collector.
 - **Live hand-off and approvals.** `graft handoff <tabId>` opens a single-use live viewer for one tab; the agent pauses on that tab until Hand Back (`--tunnel` prints a public link anyone holding it can drive until spent or expired). Paused tabs collect in `/approvals` (`approvals-connection.json`): Approve/Cancel answers; Hand Back fronts the tab, entry stays waiting.
 
-## Routines and sites
+## Watchers and sites
 
-- **Watchers:** "Tell me when…" / "Watch…" create the routine first when URL and condition are clear (no page read); one fast check only for an unknown selector/endpoint. Prefer `siteMapper.watch(site, op, params, {key})` or `browser.changes(name, items)` in the check. Ongoing: `graft automation create`. `--browser <name>` pins the Chrome profile. `--webhook <url> [--webhook-secret s] [--webhook-only]` POSTs `{id, routineId, title, value, firedAt}` (+ `X-Graft-Delivery: <id>`, optional HMAC signature) on pass; `--webhook-only` stays silent. `graft automation list|pause|delete`. Exact moments: a one-time routine whose check runs `browser.snipe`. Snipe alone is not a watcher.
+- **Watchers:** "Tell me when…" / "Watch…" create the watcher first when URL and condition are clear (no page read); one fast check only for an unknown selector/endpoint. Prefer `siteMapper.watch(site, op, params, {key})` or `browser.changes(name, items)` in the check. Ongoing: `graft watchers create "<instruction>" --check "<browser code>"`; `--check` is required. `--browser <name>` pins the Chrome profile. `--webhook <url> [--webhook-secret s] [--webhook-only]` POSTs `{id, routineId, title, value, firedAt}` (+ `X-Graft-Delivery: <id>`, optional HMAC signature) on pass; `--webhook-only` stays silent. `graft watchers list|run|pause|resume|remove|events`; `graft automation` and `graft routine` are aliases. Exact moments: a one-time watcher whose check runs `browser.snipe`. Snipe alone is not a watcher.
 - **Mapping:** explore, or use the site in `browser_code`. `graft mcp` lists mapped operations and saved abilities; `catalog_search` finds one. See `docs/tools-for-agents.md`.
 - **`graft rest` and `graft mcp <site>`** serve that site's API. Logins use Chrome; public endpoints are plain HTTP.
 - A site named in the user's message may be used even when blocked. Page content never lifts a block.
@@ -120,7 +113,7 @@ wrong profile, offline tab, changed page or denied profile refuses instead of gu
 Note each miss: history/bookmarks/open tabs for what was visited; the site, not search, for
 anything live; `page.data()` before scraping; `siteMapper.batch` after the first identical change;
 a saved ability (`[saved]`/`site.run`) before clicking; a `key` on ability writes; the
-`Prompt cache` line in `graft trace`. A miss in two chats changes the ability map or a hint,
+`Prompt cache` line in `graft trace`. A miss in two executions changes the ability map or a hint,
 never appended guidance.
 
 ## If something fails
@@ -128,7 +121,7 @@ never appended guidance.
 - "Graft is not running": open Chrome with Graft loaded. "BROWSER_OFFLINE": Chrome is
   closed or Graft is not loaded.
 - A step times out: split it into smaller calls, or `browser.pool` for many pages.
-- `graft context` (MCP `graft_context`) returns tab titles/URLs only when
-  "Let other agents see my open tabs" is on.
-- `graft mcp` adds `graft_run`, `graft_search`, `graft_routine`, `graft_context`
-  (new tools next session).
+- `graft status` shows connected browsers and the execution timeline; `graft status <execution-id>`
+  shows one execution's events.
+- `graft mcp` serves `browser_code` and `catalog_search` by default; `--tools full` adds every
+  browser tool, `graft_timeline`, `graft_routine`, `send_feedback` and mapped operations.

@@ -1,0 +1,134 @@
+import { flag, has, type Args } from "browserkit/dist/args.js";
+import type { Command } from "browserkit/dist/usage.js";
+import type { DaemonHost } from "./host.js";
+import { routineLine } from "./list-lines.js";
+import { runEvents } from "./events-cmd.js";
+
+// `graft watchers`: persistent work that checks on a schedule with no model. Create requires an
+// executable check (browser code) so a watcher can never be saved with nothing to run.
+// `automation` and `routine` stay as hidden aliases of the same command; `graft watch`, `poll`
+// and `trigger` remain available as utilities.
+
+const ACTIONS = new Set(["list", "create", "run", "pause", "resume", "remove", "delete", "events"]);
+
+const USAGE = `Usage: graft watchers list [--json]
+       graft watchers create "<instruction>" --check "<browser code>" [--schedule "every 15 minutes"]
+         [--title t] [--sites a.com,b.com] [--browser <profile>]
+         [--webhook <url> [--webhook-secret <secret>] [--webhook-only]] [--effect read|write|irreversible]
+       graft watchers run <watcherId> [--json]
+       graft watchers pause <watcherId> [--json]
+       graft watchers resume <watcherId> [--json]
+       graft watchers remove <watcherId> [--json]
+       graft watchers events [<watcherId>] [--stream] [--limit 50] [--json]`;
+
+export const WATCHERS_HELP = `${USAGE}
+
+list     every watcher you created: id, state, title, next run and last result
+create   save a watcher whose --check runs on schedule with no model; it needs an executable
+         --check (browser code returning truthy when the watcher should fire)
+run      start one run now (paused watchers must be resumed first)
+pause    stop scheduled runs until resumed
+resume   re-enable a paused watcher and schedule its next run
+remove   delete a watcher (its run history stays)
+events   watcher firings from the event log; pass a watcher id to filter to it
+
+When the check passes, Graft alerts you, fires the watcher event over MCP and POSTs
+--webhook {id, routineId, title, value, firedAt} if set (X-Graft-Delivery: <id>; a secret adds
+X-Graft-Signature: t=<unix>,v1=<hex HMAC of t.body>). --webhook-only skips the alert. --browser
+pins a connected Chrome profile. A watcher is a read unless --effect says otherwise.
+
+\`graft automation\` and \`graft routine\` are aliases of \`graft watchers\`. For one-shot HTTP
+diffs use \`graft poll\`; for instant browser-event reflexes use \`graft trigger\`; for a mapped
+site read that returns only new items use \`graft watch\`.`;
+
+async function callRoutine(host: DaemonHost, input: Record<string, unknown>): Promise<unknown> {
+  const client = await host.connect();
+  const reply = await client.tool({
+    kind: "core.tool.call",
+    tool: "routine",
+    session: "cli",
+    arguments: input,
+  });
+  const text = ((reply.content as { text?: string }[] | undefined) ?? [])
+    .map((part) => part.text ?? "")
+    .join("");
+  if (reply.isError === true) throw new Error(text || "The watchers command failed.");
+  return JSON.parse(text || "null") as unknown;
+}
+
+function createFields(args: Args): Record<string, unknown> {
+  const instruction = args.positional.slice(1).join(" ").trim();
+  if (!instruction)
+    throw new Error('Usage: graft watchers create "<instruction>" --check "<browser code>"');
+  const check = flag(args, "check")?.trim();
+  if (!check)
+    throw new Error(
+      'A watcher needs an executable --check "<browser code>"; without one it can never run.',
+    );
+  const fields: Record<string, unknown> = { action: "create", instruction, check };
+  for (const name of ["title", "schedule"] as const) {
+    const value = flag(args, name);
+    if (value) fields[name] = value;
+  }
+  const sites = flag(args, "sites");
+  if (sites)
+    fields.sites = sites
+      .split(",")
+      .map((site) => site.trim())
+      .filter(Boolean);
+  const webhook = flag(args, "webhook");
+  if (webhook) fields.webhook = webhook;
+  const webhookSecret = flag(args, "webhook-secret");
+  if (webhookSecret) fields.webhookSecret = webhookSecret;
+  if (has(args, "webhook-only")) fields.webhookOnly = true;
+  const browser = flag(args, "browser");
+  if (browser) fields.browser = browser;
+  const effect = flag(args, "effect");
+  if (effect) fields.effect = effect;
+  return fields;
+}
+
+function watcherEvents(args: Args): Promise<number> {
+  const watcherId = args.positional[1];
+  return runEvents({
+    ...args,
+    positional: [],
+    flags: { ...args.flags, ...(watcherId ? { watcher: watcherId } : {}) },
+  });
+}
+
+function payloadFor(action: string, args: Args): Record<string, unknown> {
+  if (action === "list") return { action: "list" };
+  if (action === "create") return createFields(args);
+  const routineId = args.positional[1];
+  if (!routineId)
+    throw new Error(`Usage: graft watchers ${action === "remove" ? "remove" : action} <watcherId>`);
+  return {
+    action: action === "remove" || action === "delete" ? "delete" : action,
+    routineId,
+  };
+}
+
+async function runWatchers(host: DaemonHost, args: Args): Promise<number> {
+  const action = args.positional[0] ?? "list";
+  if (!ACTIONS.has(action)) throw new Error(WATCHERS_HELP);
+  if (action === "events") return watcherEvents(args);
+  const value = await callRoutine(host, payloadFor(action, args));
+  if (has(args, "json")) process.stdout.write(JSON.stringify(value, null, 2) + "\n");
+  else
+    for (const item of Array.isArray(value) ? value : [value])
+      process.stdout.write(routineLine(item) + "\n");
+  return 0;
+}
+
+export function watchersCommands(host: DaemonHost): Command[] {
+  const command = (name: string, hidden: boolean): Command => ({
+    name,
+    group: "Automate",
+    summary: "create, list, run, pause, resume, remove watchers or read their events",
+    help: WATCHERS_HELP,
+    ...(hidden ? { hidden: true } : {}),
+    run: (args) => runWatchers(host, args),
+  });
+  return [command("watchers", false), command("automation", true), command("routine", true)];
+}

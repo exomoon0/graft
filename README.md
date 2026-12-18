@@ -4,6 +4,19 @@
 
 It does not run in a sandbox, a cloud VM or a headless copy. It drives the Chrome you already use, signed in to everything, in background tabs you can watch or take over.
 
+## Vocabulary
+
+- **Browser** — a connected Chrome instance running Graft.
+- **Profile** — one named Chrome profile with its own cookies and logins.
+- **Session** — a named browser-code realm whose variables, tabs and files persist between calls.
+- **Execution** — one run of browser code, an operation or a watcher check; `graft status` projects the execution timeline.
+- **Operation** — one mapped site call with typed inputs.
+- **Ability** — a saved, tested way to do something on a site.
+- **Patch** — a lasting page upgrade: a single-site Boost or a local Patch page.
+- **Watcher** — a scheduled model-free check that fires when it passes.
+- **Request** — something waiting on the user (a sign-in, a check, a go-ahead).
+- **Receipt** — structured proof of what actually ran and what was verified.
+
 ## What it does
 
 **1. Sites compile into APIs.** The first run explores a site and records the private API its own page calls. Graft compiles that into a typed ability. Later runs replay it at rung 0: no model call for the replay itself. When the site shifts, the replay notices and heals the mapping instead of failing. Mapped sites export as OpenAPI or MCP.
@@ -22,7 +35,7 @@ graft otp fill          # put the code the site just mailed into the page
 graft otp link          # open the verification link from the site's own domain
 ```
 
-**3. Watchers, Patches and Boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code with no model at all; when it passes, Graft alerts you, fires the watcher event over MCP and POSTs your webhook if you set one. Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed from browser code (`browser.boosts`). Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally.
+**3. Watchers, Patches and Boosts.** "Tell me when it's back in stock" becomes a scheduled check that runs as plain code with no model at all; when it passes, Graft alerts you, fires the watcher event over MCP and POSTs your webhook if you set one. Manage them with `graft watchers list|create|run|pause|resume|remove|events` (create requires an executable `--check`). Boosts are lasting changes to a site ("hide Shorts", "add a price-per-kg column"), managed from browser code (`browser.boosts`). Patches is the family name for those lasting page upgrades: a single-site Boost as above, or a local Patch page — plain HTML/JS in `patches/<slug>/` in Graft's data folder, served loopback-only at `/patches/<slug>/` — for a cross-site dashboard or feed that composes each site's read APIs and refreshes locally. `graft patches list|show|enable|disable|open` covers both kinds; `graft boosts` stays as an alias.
 
 **4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json` with clip timing, any terminal cast and each action's metadata on the clip clock) for demos and bug reports.
 
@@ -52,7 +65,7 @@ graft compile example.com --lang py   # a typed Python client that calls graft a
 graft read https://example.com/story   # a page as clean Markdown, in a hidden background tab
 ```
 
-The MCP server's default surface is two tools: `browser_code` runs JavaScript in the user's Chrome to completion (a cell that needs the user waits in Chrome until they finish, then continues), and `catalog_search` finds a mapped operation or saved ability to call from code. `--tools five` serves the older surface (`browser_code`, `graft_find`, `graft_call`); `--tools all` (same as --surface full) adds every browser tool (`browser_tabs`, `browser_context`, `crawl`, `site_mapper`) and one tool per mapped operation; `--memory` is read-only over tabs, history, bookmarks, downloads and saved sites. Calls with the same `session` share variables, tabs and files.
+The MCP server's default surface is strictly two tools: `browser_code` runs JavaScript in the user's Chrome to completion (a cell that needs the user waits in Chrome until they finish, then continues), and `catalog_search` finds a mapped operation or saved ability to call from code. `--tools legacy` (alias `five`) serves the older three-tool surface (`browser_code`, `graft_find`, `graft_call`); `--tools full` (alias `all`) adds every browser tool (`browser_tabs`, `browser_context`, `crawl`, `site_mapper`), `send_feedback`, `graft_timeline` and one tool per mapped operation; `--tools data` (alias `memory`, or `--memory`) is read-only over browser data / history: tabs, history, bookmarks, downloads, top sites and saved sites. `graft mcp --help` prints the tool list generated from the surface registry. Calls with the same `session` share variables, tabs and files. `graft status` shows the unified execution timeline, and `graft status <execution-id>` shows one execution's events (also MCP `graft_timeline` on the full surface).
 
 ### Add Graft to your agent
 

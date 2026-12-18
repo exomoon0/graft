@@ -93,18 +93,18 @@ test("every error code named in the agent text is one the engine can raise", () 
   // Codes come from errors.ts, sign-in reasons from the engine and the credentials package, and
   // boost save warnings from the boost engine's checks.
   const errors = [
-    ...["protocol/src", "engine/src", "credentials/src", "boosts/src/shared"]
-      .map((dir) => join(browserRoot, "packages", dir))
-      .flatMap((dir) =>
-        readdirSync(dir, { recursive: true })
-          .filter((name) => name.endsWith(".ts") && !name.endsWith("code-api-help.ts"))
-          .map((name) => read(join(dir, name))),
-      ),
-    // Remote readiness statuses and profile refusals are raised by Graft's CLI/daemon layer
-    // (taught by the remote skill parts), not by the browser engine.
-    read(join(repo, "apps", "cli", "src", "remote-readiness.ts")),
-    read(join(repo, "apps", "cli", "src", "remotes.ts")),
-  ].join("\n");
+    ...["protocol/src", "engine/src", "credentials/src", "boosts/src/shared"].map((dir) =>
+      join(browserRoot, "packages", dir),
+    ),
+    join(repo, "apps", "cli", "src"),
+    join(repo, "packages", "protocol", "src"),
+  ]
+    .flatMap((dir) =>
+      readdirSync(dir, { recursive: true })
+        .filter((name) => name.endsWith(".ts") && !name.endsWith("code-api-help.ts"))
+        .map((name) => read(join(dir, name))),
+    )
+    .join("\n");
   const codes = new Set(
     [...agentText().matchAll(/`([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)`|\b([A-Z]+_[A-Z_]{3,})\b/g)].map(
       (match) => match[1] ?? match[2],
@@ -202,7 +202,10 @@ test("help('video') is present and teaches raw recording and its event log", asy
 // shared guidance and the external skill must say it, and both methods must be real runtime calls.
 test("watch requests create the routine first, with one targeted read only for an unknown target", () => {
   const text = agentText();
-  assert.match(text, /create the routine first when URL and condition are clear \(no page read\)/);
+  assert.match(
+    text,
+    /create the (?:routine|watcher) first when URL and condition are clear \(no page read\)/,
+  );
   assert.match(text, /one fast check only for an unknown selector\/endpoint/);
   assert.match(text, /siteMapper\.watch\(/);
   assert.match(text, /browser\.changes\(/);

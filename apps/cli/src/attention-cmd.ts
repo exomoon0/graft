@@ -7,9 +7,9 @@ import { failingLine, type FailingRoutine } from "./list-lines.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// `graft attention`: every chat, routine and scheduled sweep paused on you (a sign-in, a check, a
-// go-ahead), with the tab it waits in. `resolve <id>` finishes one as Done on the tab would (or
-// --dismiss cancels it), and the waiting run resumes. With no daemon running, the list the daemon
+// `graft attention`: every request and watcher paused on you (a sign-in, a check, a go-ahead),
+// with the tab it waits in. `resolve <id>` finishes one as Done on the tab would (or --dismiss
+// cancels it), and the waiting execution resumes. With no daemon running, the list the daemon
 // last wrote is shown.
 
 export const attentionUsage = `Usage: graft attention [list|check [<id>]] [--json]
@@ -20,8 +20,8 @@ export const attentionUsage = `Usage: graft attention [list|check [<id>]] [--jso
        graft attention deny <id>
        graft attention resolve <id> [--dismiss] [--json]
 
-  list      the requests waiting on you: id, what they ask, the page, since when, and failing
-            automations; --json carries each unified HumanRequest
+  list      the requests and watchers waiting on you: id, what they ask, the page, since when,
+            and automations whose last run failed; --json carries each unified HumanRequest
   check     inspect one request (or the list) without changing it
   open      open the request's live-tab link (or the list without an id)
   takeover  take control of the live tab (human takes control; pauses the agent)
@@ -58,9 +58,9 @@ export function describeWaiting(entry: WaitingEntry, now = Date.now()): string {
     // keep the raw address
   }
   const who = entry.routineId
-    ? `routine ${entry.routineTitle ?? entry.routineId}`
+    ? `watcher ${entry.routineTitle ?? entry.routineId}`
     : entry.chatId
-      ? `chat ${entry.chatId}`
+      ? `request ${entry.chatId}`
       : "";
   const kind = entry.kind && entry.kind !== "handoff" ? ` [${entry.kind}]` : "";
   return [
@@ -105,7 +105,7 @@ function print(
   if (offline) out("(Graft is not running: this is the list it last saved.)");
 }
 
-/** Automations whose last run failed: they wait on the user too. */
+/** Watchers whose last run failed: they wait on the user too. */
 async function failing(host: DaemonHost): Promise<FailingRoutine[]> {
   try {
     const client = await host.connect();
@@ -212,7 +212,7 @@ export function attentionCommand(host: DaemonHost): Command {
   return {
     name: "attention",
     group: "Graft",
-    summary: "chats, routines and sweeps waiting on you (sign-ins, checks)",
+    summary: "requests and watchers waiting on you (sign-ins, checks)",
     help: attentionUsage,
     run: (args) => {
       const action = args.positional[0] ?? "list";

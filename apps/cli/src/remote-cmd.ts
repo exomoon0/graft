@@ -328,7 +328,7 @@ export function remoteCommands(): Command[] {
   return [
     {
       name: "remote",
-      group: "Graft",
+      group: "Connect",
       summary: "manage named remote Graft daemons and test their token auth",
       help: USAGE,
       run: (args) => remoteCommand(args),

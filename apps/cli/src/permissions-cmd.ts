@@ -22,7 +22,7 @@ import { assertReadOperation } from "./mapped-call.js";
 // operation, with optional expiry and result cap. They persist in the data directory
 // (user-grants.json, mode 600) and are re-read on every check, so a revoke lands immediately
 // and survives restarts. No daemon is needed: the store lives in @graft/location, shared by
-// every process that enforces it (currently the `graft mcp --memory` surface, plus the
+// every process that enforces it (currently the `graft mcp --tools data` surface, alias --memory, plus the
 // restricted `graft mcp --mapped-read` surface for mapped operations).
 //
 // Mapped-read grants (`grant mapped --site <host> --op <operation>`) name one exact host and
@@ -304,7 +304,7 @@ Re-granting the same user+operation (or user+site+operation) replaces the old gr
 deletes it at once, in every running process, and the deletion persists across restarts
 (<GRAFT_DATA_DIR>/user-grants.json in the data directory, mode 600).
 
-Enforced by graft mcp --memory (memory_lookup sources, memory_top, memory_saved_sites) and by
+Enforced by graft mcp --tools data (alias --memory: memory_lookup sources, memory_top, memory_saved_sites) and by
 graft mcp --mapped-read (mapped read operations only). Chrome's own optional permissions still
 apply on top for local reads: this grant says Graft's caller may ask, Chrome decides.`,
     run: (args) => runPermissions(args),

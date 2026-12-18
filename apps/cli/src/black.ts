@@ -301,7 +301,7 @@ export async function runBlack(
 export function blackCommand(): Command {
   return {
     name: "black",
-    group: "Graft",
+    group: "Connect",
     summary: "pass arguments through to graft-black (private browser/network tools)",
     help: BLACK_HELP,
     // cli.ts and cli-main.ts intercept `black` before any argument parsing, so the raw argv is

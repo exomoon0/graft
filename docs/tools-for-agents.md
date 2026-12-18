@@ -1,10 +1,10 @@
 # Tools for agents
 
-`graft mcp` is a stdio MCP server over the user's own Chrome. Mapped sites and saved abilities are tools with typed inputs. A routine can POST a webhook when its check passes.
+`graft mcp` is a stdio MCP server over the user's own Chrome. The default surface is strictly two tools: `browser_code` and `catalog_search`. `graft mcp --help` prints the surface and tool list generated from the registry. A watcher can POST a webhook when its check passes.
 
 ## Catalog
 
-Besides `browser_code`, `browser_tabs`, `crawl` and `site_mapper`, the server lists each mapped operation and each saved ability as its own tool.
+`--tools full` (alias `all`) lists every browser tool (`browser_code`, `browser_tabs`, `browser_context`, `crawl`, `site_mapper`), `browser_action`, `graft_routine`, `graft_timeline`, `graft_remote_readiness`, `send_feedback`, and each mapped operation and saved ability as its own tool. `--tools legacy` (alias `five`) keeps the older `browser_code`, `graft_find`, `graft_call` surface. `--tools data` (alias `memory`) is read-only over browser data / history.
 
 A name looks like `site__amazon_in__searchProducts`: the site, then the operation or ability. The input schema is that call's parameters. The description says what it returns.
 
@@ -28,20 +28,20 @@ A write runs in the site's visible page tab, not a hidden API: the tool says why
 
 `catalog_search` takes `{query}` and returns the matching tools. When the catalog changes, the server sends `notifications/tools/list_changed`.
 
-Any tool call may carry an optional `intent` string (your purpose, in your words; capped at 200 chars). It is stripped before the call runs, never sent to a site or page, and never logged. To report a bug or friction, call `send_feedback {kind, summary, tool?, repro?}` (on the default and full surfaces): it appends one masked record to `mcp-feedback.jsonl` in Graft's data directory and sends nothing anywhere.
+Any tool call may carry an optional `intent` string (your purpose, in your words; capped at 200 chars). It is stripped before the call runs, never sent to a site or page, and never logged. To report a bug or friction, call `send_feedback {kind, summary, tool?, repro?}` (on the full surface only): it appends one masked record to `mcp-feedback.jsonl` in Graft's data directory and sends nothing anywhere.
 
 `graft mcp <site>` is that one site, with short tool names.
 
 ## Watchers
 
-`graft automation create "<instruction>"` schedules a routine.
+`graft watchers create "<instruction>" --check "<browser code>"` schedules a watcher. `--check` is required: a watcher without an executable check is refused at creation instead of failing later. `graft watchers list|run|pause|resume|remove|events` manages them; `graft automation` and `graft routine` are hidden aliases; `graft poll`, `graft trigger` and `graft watch` remain utilities for HTTP diffs, browser-event reflexes and mapped-site new-item reads.
 
 - `--browser <name>` pins the connected Chrome profile the check and the run use.
 - `--webhook <url>` POSTs `{id, routineId, title, value, firedAt}` as JSON when the check passes, with `X-Graft-Delivery: <id>` so a receiver can drop a repeat. `--webhook-secret` adds `X-Graft-Signature: t=<unix>,v1=<hex>`, where `<hex>` is HMAC-SHA256 of the string `<t>.<body>` keyed by the secret (reject an old `t` and a seen `id`). A first try is immediate, then 10 s, 1 m, 5 m, 30 m and 2 h later before it gives up; a 3xx is not followed. The run records delivered or failed.
 - `--webhook-only` delivers the webhook silently (no attention alert).
 - `--effect read|write|irreversible` overrides the inferred effect.
 
-The webhook fires when the check passes. A routine with no check has nothing to run without an agent and is recorded unavailable. The same fields exist on `create_routine` and `update_routine`.
+The webhook fires when the check passes. A watcher without an executable check is rejected at creation. The same fields exist on the routine tool (`graft_routine` / `graft tool routine`).
 
 Every check, pass or fail, also records its values in a SQLite time series (`watcher_history` in the daemon's `graft.sqlite`, indexed by watcher and time). Each scalar field of a check value is a point under its field name, so `{price: 2499}` answers `field: "price"` long after the check last ran.
 
@@ -91,7 +91,7 @@ The catalog is re-read every five seconds (`GRAFT_CATALOG_POLL_MS`). A new or re
 
 ## Patches
 
-"Patches" is the agent-facing family name for lasting page upgrades. It has two kinds, and only the second is new:
+"Patches" is the family name for lasting page upgrades. `graft patches list|show|enable|disable|open` covers both kinds; `graft boosts` stays as an alias for Boost save/get/remove/enable. It has two kinds, and only the second is new:
 
 - **A single-site Boost** is one kind of Patch: the existing boosts engine (`browser.boosts`, the `GM_*` userscript API, `help('boosts')`). Its internal API, types and file names are unchanged by this naming.
 - **A local Patch page** is the other kind: plain HTML/JS files under `<dataDir>/patches/<slug>/`, served by the daemon at `GET /patches/<slug>/...` on its loopback origin (the base link is written to `patches-connection.json` in the data directory). `GET /patches/<slug>/` serves `index.html`. The page is read-only static content: no writes, no execution by the daemon, no directory listing, no dotfiles, and a symlinked slug or file whose real path escapes the patches root is refused. Because it is served from the same loopback origin the daemon's own pages use, no CORS headers are needed and none are added. See `help('patches')` for the slug rule and the data directory on each platform.
@@ -99,6 +99,10 @@ The catalog is re-read every five seconds (`GRAFT_CATALOG_POLL_MS`). A new or re
 For a custom dashboard, a merged feed or a cross-site tool, reuse each site's read APIs first: call the mapped operation where one exists, and for an unmapped site visit it briefly to capture its reads, then map it. Compose those reads as static plain HTML/JS under `patches/<slug>/`. For mapped reads the page can refresh itself at zero model tokens by fetching `POST /patches/api/site-call` (same-origin page fetches only, behind the loopback guard, read-only by allowlist) or `GET /patches/api/watchers` on its own origin; `help('patches')` gives the shapes. Data with no mapped read is refreshed by re-running the collector that generated it (a saved read, a mapped operation or a browser-code cell) and rewriting the files.
 
 To design such a page, use the packaged `patches-design` skill (`skills/patches-design/SKILL.md`, installed by `graft install` beside the Graft skill, or by hand with `graft skill install skills/patches-design`): slug and file rules, the two api endpoints, layout and accessibility polish, loading/empty/error states, and the read-only security rules (relative same-origin fetches only, render with `textContent`, never fetch arbitrary URLs). Its reference implementation is `examples/patches/watcher-dashboard/` — copy that folder into `<dataDir>/patches/watcher-dashboard/`, point `SITE`/`OPERATION` in its `app.js` at a real mapped read, and open it with `graft patches open watcher-dashboard`.
+
+## Execution timeline
+
+`graft status` shows Graft, connected browsers, pending hand-offs, the Patches link and the recent execution timeline. `graft status <execution-id>` prints every event of one execution; `--json` returns the projection. The timeline projects CLI cell runs (`cli-journal.jsonl` and `execution-events.jsonl`), watcher/handoff events (`mcp-events.jsonl`) and remote task journal entries (`remote-task-journal.jsonl`). On MCP the full surface exposes `graft_timeline {executionId?, limit?}` with the same projection. There is no dashboard.
 
 ## Daemon libraries (not agent-callable)
 
