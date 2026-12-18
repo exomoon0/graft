@@ -6,6 +6,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { scrubSecretText } from "@graft/protocol";
 import type { AttentionEntry } from "./attention-queue.js";
+import { humanRequestFromRecord } from "./human-request.js";
 import {
   REMOTE_REQUEST_ID,
   REMOTE_SESSION_DEFAULT_TTL_SECONDS,
@@ -42,6 +43,12 @@ export interface RemoteViewRecord {
   /** Expected page state verified before opening and on hand-back. */
   expectedUrl?: string;
   expectedOrigin?: string;
+  /** Auth handoffs: the exact account observed on the destination profile. */
+  expectedAccount?: string;
+  /** Destructive handoffs: the observable confirmation text/signal. */
+  confirmation?: string;
+  /** Cliff-edge commitment label ("Pay $42.10"). */
+  actionLabel?: string;
 }
 
 export interface RemoteViewPreview {
@@ -60,6 +67,11 @@ export interface RemoteViewPreview {
   groupId?: number;
   groupTitle?: string;
   tabId: number;
+  expectedAccount?: string;
+  confirmation?: string;
+  actionLabel?: string;
+  /** The one typed HumanRequest shared with attention, approvals, MCP and CLI. */
+  request: import("@graft/protocol").HumanRequest;
 }
 
 export class RemoteViewStoreError extends Error {
@@ -125,6 +137,10 @@ function toPreview(record: RemoteViewRecord): RemoteViewPreview {
     ...(record.groupId !== undefined ? { groupId: record.groupId } : {}),
     ...(record.groupTitle ? { groupTitle: record.groupTitle } : {}),
     tabId: record.tabId,
+    ...(record.expectedAccount ? { expectedAccount: record.expectedAccount } : {}),
+    ...(record.confirmation ? { confirmation: record.confirmation } : {}),
+    ...(record.actionLabel ? { actionLabel: record.actionLabel } : {}),
+    request: humanRequestFromRecord(record),
   };
 }
 
@@ -314,12 +330,21 @@ function recordExpected(
 ): {
   expectedUrl?: string;
   expectedOrigin?: string;
+  expectedAccount?: string;
+  confirmation?: string;
+  actionLabel?: string;
 } {
   const expectedUrl = entry.expected?.url ? safeUrl(entry.expected.url) : url;
   const expectedOrigin = entry.expected?.origin ?? originOf(entry.url);
+  const expectedAccount = entry.expected?.account;
+  const confirmation = entry.expected?.confirmation;
+  const actionLabel = entry.actionLabel;
   return {
     ...(expectedUrl ? { expectedUrl } : {}),
     ...(expectedOrigin ? { expectedOrigin } : {}),
+    ...(expectedAccount ? { expectedAccount: cleanText(expectedAccount, 200) } : {}),
+    ...(confirmation ? { confirmation: cleanText(confirmation, 300) } : {}),
+    ...(actionLabel ? { actionLabel: cleanText(actionLabel, 80) } : {}),
   };
 }
 
@@ -368,6 +393,9 @@ function parseRequiredRecord(
       | "tabId"
       | "expectedUrl"
       | "expectedOrigin"
+      | "expectedAccount"
+      | "confirmation"
+      | "actionLabel"
     >
   | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -394,6 +422,26 @@ function parseRequiredRecord(
   };
 }
 
+const OPTIONAL_RECORD_TEXT = [
+  "profileName",
+  "host",
+  "groupTitle",
+  "expectedUrl",
+  "expectedOrigin",
+  "expectedAccount",
+  "confirmation",
+  "actionLabel",
+] as const;
+
+function optionalRecordTexts(value: Record<string, unknown>): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const key of OPTIONAL_RECORD_TEXT) {
+    const text = recordText(value, key);
+    if (text) fields[key] = text;
+  }
+  return fields;
+}
+
 function parseOptionalRecordFields(value: Record<string, unknown>): {
   profile: string;
   profileName?: string;
@@ -403,12 +451,11 @@ function parseOptionalRecordFields(value: Record<string, unknown>): {
   tabId: number;
   expectedUrl?: string;
   expectedOrigin?: string;
+  expectedAccount?: string;
+  confirmation?: string;
+  actionLabel?: string;
 } {
-  const profileName = recordText(value, "profileName");
-  const host = recordText(value, "host");
-  const groupTitle = recordText(value, "groupTitle");
-  const expectedUrl = recordText(value, "expectedUrl");
-  const expectedOrigin = recordText(value, "expectedOrigin");
+  const texts = optionalRecordTexts(value);
   const groupId =
     typeof value.groupId === "number" && Number.isSafeInteger(value.groupId) && value.groupId >= 0
       ? value.groupId
@@ -417,12 +464,8 @@ function parseOptionalRecordFields(value: Record<string, unknown>): {
     typeof value.tabId === "number" && Number.isSafeInteger(value.tabId) ? value.tabId : 0;
   return {
     profile: textOr(value, "profile", ""),
-    ...(profileName ? { profileName } : {}),
-    ...(host ? { host } : {}),
+    ...texts,
     ...(groupId !== undefined ? { groupId } : {}),
-    ...(groupTitle ? { groupTitle } : {}),
     tabId,
-    ...(expectedUrl ? { expectedUrl } : {}),
-    ...(expectedOrigin ? { expectedOrigin } : {}),
   };
 }

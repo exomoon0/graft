@@ -40,7 +40,9 @@ export interface AttentionEntry {
   groupId?: number;
   groupTitle?: string;
   /** Expected page/account state verified again on hand-back. */
-  expected?: { url?: string; origin?: string; account?: string };
+  expected?: { url?: string; origin?: string; account?: string; confirmation?: string };
+  /** Cliff-edge commitment label ("Pay $42.10"), when the request carries one. */
+  actionLabel?: string;
   /** Request link/request expiry, when the request was created with one. */
   expiresAt?: string;
   /** The one typed request emitted by approvals, NDJSON, MCP and remote-view. */
@@ -56,7 +58,7 @@ export interface PendingTab {
   host?: string | undefined;
   groupId?: number | undefined;
   groupTitle?: string | undefined;
-  expected?: { url?: string; origin?: string; account?: string } | undefined;
+  expected?: { url?: string; origin?: string; account?: string; confirmation?: string } | undefined;
   handoff: {
     message: string;
     startedAt: number;
@@ -64,6 +66,11 @@ export interface PendingTab {
     chatId?: string | undefined;
     order?: CheckoutOrder | undefined;
     previousTotal?: string | undefined;
+    actionLabel?: string | undefined;
+    expectedAccount?: string | undefined;
+    confirmation?: string | undefined;
+    expectedUrl?: string | undefined;
+    expectedOrigin?: string | undefined;
   };
 }
 
@@ -184,6 +191,7 @@ export class AttentionQueue {
       ...tabBindingFields(tab, this.deps.host),
       ...chatFields(chatId, routine),
       ...orderFields(tab),
+      ...handoffExpectationFields(tab),
     };
     entry.request = humanRequestFromEntry(entry);
     return entry;
@@ -211,12 +219,31 @@ function tabBindingFields(
   defaultHost: string | undefined,
 ): Partial<AttentionEntry> {
   const host = tab.host ?? defaultHost;
+  const expected = expectedFieldsOf(tab);
   return {
     ...(tab.profile ? { profile: tab.profile } : {}),
     ...(host ? { host } : {}),
     ...(tab.groupId !== undefined ? { groupId: tab.groupId } : {}),
     ...(tab.groupTitle ? { groupTitle: tab.groupTitle.slice(0, 120) } : {}),
-    ...(tab.expected ? { expected: tab.expected } : {}),
+    ...(expected ? { expected } : {}),
+  };
+}
+
+function expectedFieldsOf(tab: PendingTab): AttentionEntry["expected"] | undefined {
+  const fields: Array<[string, string | undefined]> = [
+    ["url", tab.expected?.url ?? tab.handoff.expectedUrl],
+    ["origin", tab.expected?.origin ?? tab.handoff.expectedOrigin],
+    ["account", tab.expected?.account ?? tab.handoff.expectedAccount],
+    ["confirmation", tab.expected?.confirmation ?? tab.handoff.confirmation],
+  ];
+  const expected: Record<string, string> = {};
+  for (const [key, value] of fields) if (value) expected[key] = value;
+  return Object.keys(expected).length ? expected : undefined;
+}
+
+function handoffExpectationFields(tab: PendingTab): Partial<AttentionEntry> {
+  return {
+    ...(tab.handoff.actionLabel ? { actionLabel: tab.handoff.actionLabel.slice(0, 80) } : {}),
   };
 }
 

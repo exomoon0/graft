@@ -41,6 +41,11 @@ export interface PatchBoost {
   [key: string]: unknown;
 }
 
+export interface PatchesRemote {
+  host: string;
+  request(body: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface PatchesDeps {
   stdout(text: string): void;
   stderr(text: string): void;
@@ -49,6 +54,79 @@ export interface PatchesDeps {
   listBoosts?(): Promise<PatchBoost[]>;
   getBoost?(id: string): Promise<PatchBoost | undefined>;
   setBoostEnabled?(id: string, enabled: boolean): Promise<unknown>;
+  remote?: PatchesRemote;
+}
+
+type RemotePatch = { slug?: unknown; url?: unknown };
+
+async function remotePatchesCall(
+  remote: PatchesRemote,
+  action: string | undefined,
+  slug: string | undefined,
+): Promise<{ reply: Record<string, unknown>; patches: RemotePatch[] }> {
+  const reply = (await remote.request({
+    action: action ?? "list",
+    ...(slug ? { slug } : {}),
+  })) as Record<string, unknown>;
+  if (reply.ok !== true) throw new Error(String(reply.error ?? `patches on ${remote.host} failed`));
+  const patches = Array.isArray(reply.patches) ? (reply.patches as RemotePatch[]) : [];
+  return { reply, patches };
+}
+
+function printRemotePatches(
+  deps: PatchesDeps,
+  host: string,
+  action: string | undefined,
+  slug: string | undefined,
+  json: boolean,
+  reply: Record<string, unknown>,
+  patches: RemotePatch[],
+): void {
+  if (action === "url") {
+    const url = String(reply.url ?? "");
+    deps.stdout(json ? `${JSON.stringify({ host, url })}\n` : `${url}\n`);
+    return;
+  }
+  if (action === "open") {
+    const url = String(patches[0]?.url ?? "");
+    deps.stdout(json ? `${JSON.stringify({ host, slug, url })}\n` : `${url}\n`);
+    return;
+  }
+  if (json) {
+    deps.stdout(
+      `${JSON.stringify(
+        {
+          host,
+          url: reply.url,
+          patches: patches.map((entry) => ({ slug: entry.slug, url: entry.url })),
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return;
+  }
+  if (!patches.length) deps.stdout("No patches yet.\n");
+  else
+    deps.stdout(
+      patches.map((entry) => `${String(entry.slug)}  ${String(entry.url)}`).join("\n") + "\n",
+    );
+}
+
+async function runRemotePatches(
+  deps: PatchesDeps,
+  action: string | undefined,
+  slug: string | undefined,
+  json: boolean,
+): Promise<number> {
+  const remote = deps.remote as PatchesRemote;
+  if (action === "open" && !slug) {
+    deps.stderr("Usage: graft patches open <slug>\n");
+    return 2;
+  }
+  const { reply, patches } = await remotePatchesCall(remote, action, slug);
+  printRemotePatches(deps, remote.host, action, slug, json, reply, patches);
+  return 0;
 }
 
 /** Slugs with an index.html under the patches directory, sorted. */
@@ -137,15 +215,21 @@ async function showPatch(
     const url = pageUrl(connection, target);
     deps.stdout(
       json
-        ? `${JSON.stringify({ kind: "page", slug: target, url }, null, 2)}\n`
-        : `page  ${target}  ${url}\n`,
+        ? `${JSON.stringify({ kind: "page", slug: target, url }, null, 2)}
+`
+        : `page  ${target}  ${url}
+`,
     );
     return 0;
   }
   const boost = deps.getBoost ? await deps.getBoost(target).catch(() => undefined) : undefined;
   if (boost) {
     deps.stdout(
-      json ? `${JSON.stringify({ kind: "boost", ...boost }, null, 2)}\n` : `${boostLine(boost)}\n`,
+      json
+        ? `${JSON.stringify({ kind: "boost", ...boost }, null, 2)}
+`
+        : `${boostLine(boost)}
+`,
     );
     return 0;
   }
@@ -259,6 +343,7 @@ async function connectedAction(
 export async function runPatches(args: Args, deps: PatchesDeps): Promise<number> {
   const [action = "list", target] = args.positional;
   const json = has(args, "json");
+  if (deps.remote) return runRemotePatches(deps, action, target, json);
   if (action === "enable" || action === "disable") return toggleBoost(deps, action, target, json);
   const connection = await (deps.loadConnection ?? (() => readConnection("patches")))();
   return connectedAction(deps, connection, action, target, json);
@@ -296,7 +381,19 @@ export function patchesCommand(host?: DaemonHost): Command {
       runPatches(args, {
         stdout: (text) => process.stdout.write(text),
         stderr: (text) => process.stderr.write(text),
-        ...(host ? hostBoostDeps(host) : {}),
+        ...(host?.hasRemoteTarget()
+          ? {
+              remote: {
+                host: host.remoteLabel ?? "remote",
+                request: async (body) => {
+                  const client = await host.connect();
+                  return client.patches(body as Parameters<typeof client.patches>[0]);
+                },
+              },
+            }
+          : host
+            ? hostBoostDeps(host)
+            : {}),
       }),
   };
 }

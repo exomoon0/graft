@@ -83,7 +83,14 @@ export async function requestPrincipalFor(
   config: Pick<RemoteViewConfig, "allowedProfiles">,
   record: Pick<
     RemoteViewRecord,
-    "requestId" | "tabId" | "profile" | "profileName" | "host" | "expectedUrl" | "expectedOrigin"
+    | "requestId"
+    | "tabId"
+    | "profile"
+    | "profileName"
+    | "host"
+    | "kind"
+    | "expectedUrl"
+    | "expectedOrigin"
   >,
 ): Promise<RemoteViewPrincipal> {
   if (record.host && deps.hostName && record.host !== deps.hostName)
@@ -106,7 +113,7 @@ export async function requestPrincipalFor(
     throw new RemoteViewError(403, "profile mismatch for this request");
   const tab = deps.listTabs(record.profile).find((item) => item.tabId === record.tabId);
   if (!tab) throw new RemoteViewError(503, "the request's tab is gone");
-  assertExpectedState(tab.url, record.expectedUrl, record.expectedOrigin);
+  assertExpectedState(tab.url, record.expectedUrl, record.expectedOrigin, record.kind);
   return {
     kind: "bearer",
     scopes: new Set(["view", "control"]),
@@ -121,10 +128,15 @@ function assertExpectedState(
   currentUrl: string,
   expectedUrl: string | undefined,
   expectedOrigin: string | undefined,
+  kind?: string,
 ): void {
   const currentOrigin = originOf(currentUrl);
-  if (expectedOrigin && currentOrigin && currentOrigin !== expectedOrigin)
+  const wantedOrigin = expectedOrigin ?? originOf(expectedUrl ?? "");
+  if (wantedOrigin && currentOrigin && currentOrigin !== wantedOrigin)
     throw new RemoteViewError(409, "expected page state changed");
+  // Auth flows legitimately land on another path on the same site; only a different page
+  // state on other handoff kinds fails closed at open time.
+  if (kind === "auth") return;
   if (expectedUrl && currentUrl && safePageUrl(currentUrl) !== expectedUrl)
     throw new RemoteViewError(409, "expected page state changed");
 }

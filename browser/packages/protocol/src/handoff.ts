@@ -14,9 +14,15 @@ export interface HandoffMeta {
   actionLabel?: string;
   /** Structured checkout summary shown on /approvals and re-checked before later steps commit. */
   order?: CheckoutOrder;
+  /** Auth handoffs: the exact account the destination/profile must show on handback. */
+  expectedAccount?: string;
+  /** Destructive handoffs: the observable confirmation (text/URL) that proves it finished. */
+  confirmation?: string;
 }
 
 const MAX_ACTION_LABEL = 40;
+const MAX_EXPECTED_ACCOUNT = 200;
+const MAX_CONFIRMATION = 300;
 
 /**
  * The kind and action label from a hand-off request, cleaned. An unknown kind is refused so a
@@ -26,6 +32,8 @@ export function handoffMeta(input: {
   kind?: unknown;
   actionLabel?: unknown;
   order?: unknown;
+  expectedAccount?: unknown;
+  confirmation?: unknown;
 }): HandoffMeta {
   const meta: HandoffMeta = {};
   if (input.kind !== undefined && input.kind !== null) {
@@ -39,5 +47,10 @@ export function handoffMeta(input: {
   if (label) meta.actionLabel = label.slice(0, MAX_ACTION_LABEL);
   const order = orderMeta(input.order);
   if (order) meta.order = order;
+  const expectedAccount =
+    typeof input.expectedAccount === "string" ? input.expectedAccount.trim() : "";
+  if (expectedAccount) meta.expectedAccount = expectedAccount.slice(0, MAX_EXPECTED_ACCOUNT);
+  const confirmation = typeof input.confirmation === "string" ? input.confirmation.trim() : "";
+  if (confirmation) meta.confirmation = confirmation.slice(0, MAX_CONFIRMATION);
   return meta;
 }

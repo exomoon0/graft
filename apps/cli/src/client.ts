@@ -498,6 +498,53 @@ export class GraftClient {
     return this.ask("core.waiting", body, "core.waiting.result");
   }
 
+  /** Real observed site/account facts on the selected daemon's browser profile. */
+  siteAccount(
+    body: { site: string; account?: string; profile?: string },
+    timeoutMs = 12_000,
+  ): Promise<Json> {
+    return this.ask("core.site-account", body, "core.site-account.result", timeoutMs);
+  }
+
+  /** Unified HumanRequest lifecycle over Core (approvals/attention/remote-view). */
+  approvals(
+    body: {
+      action: "state" | "open" | "takeover" | "handback" | "approve" | "deny" | "check";
+      id?: string;
+    },
+    timeoutMs = 15_000,
+  ): Promise<Json> {
+    return this.ask("core.approvals", body, "core.approvals.result", timeoutMs);
+  }
+
+  /** Daemon-owned Patches slugs and links on the selected host. */
+  patches(
+    body: { action: "list" | "url" | "open"; slug?: string },
+    timeoutMs = 15_000,
+  ): Promise<Json> {
+    return this.ask("core.patches", body, "core.patches.result", timeoutMs);
+  }
+
+  /** Daemon-owned triggers on the selected host. */
+  triggers(
+    body: {
+      action: "create" | "list" | "delete";
+      on?: "url" | "dom" | "ws" | "download";
+      match?: string;
+      run?: string;
+      webhook?: string;
+      id?: string;
+    },
+    timeoutMs = 15_000,
+  ): Promise<Json> {
+    return this.ask("core.triggers", body, "core.triggers.result", timeoutMs);
+  }
+
+  /** The selected daemon's mapped-site registry (never silently the controller's local file). */
+  sites(timeoutMs = 15_000): Promise<Json> {
+    return this.ask("core.sites", {}, "core.sites.result", timeoutMs);
+  }
+
   /** Reads or changes the sites agents may not use (the extension's settings list). */
   blocked(body: { action: "read" | "add" | "remove"; site?: string }): Promise<Json> {
     const requestId = randomUUID();

@@ -172,6 +172,22 @@ function moveSessionToTarget(
   host.cdp.bind(session.target);
 }
 
+function leaseExpectationFields(
+  session: Session,
+  oldLease: RemoteViewLease | undefined,
+): Partial<RemoteViewLease> {
+  const entries: Array<[keyof RemoteViewLease, string | undefined]> = [
+    ["kind", oldLease ? oldLease.kind : session.kind],
+    ["expectedAccount", oldLease ? oldLease.expectedAccount : session.expectedAccount],
+    ["confirmation", oldLease ? oldLease.confirmation : session.confirmation],
+    ["actionLabel", oldLease ? oldLease.actionLabel : session.actionLabel],
+    ["requestId", oldLease ? oldLease.requestId : session.requestId],
+  ];
+  const fields: Record<string, string> = {};
+  for (const [key, value] of entries) if (value) fields[key] = value;
+  return fields as Partial<RemoteViewLease>;
+}
+
 function leaseForSwitch(
   host: RemoteViewNavigationHost,
   session: Session,
@@ -189,6 +205,7 @@ function leaseForSwitch(
     url: session.url,
     expectedUrl: session.url,
     ...(expectedOrigin ? { expectedOrigin } : {}),
+    ...leaseExpectationFields(session, oldLease),
     acquiredAt: oldLease?.acquiredAt ?? host.now(),
     sessionId: session.id,
     pausedKeys: [

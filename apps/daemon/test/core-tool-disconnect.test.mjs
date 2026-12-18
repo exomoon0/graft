@@ -102,8 +102,7 @@ test("core.tool.cancel still stops a running tool", async (t) => {
   );
   const request = call();
   handleToolRequest(ws, request, d, directory, async () => {});
-  await tick();
-  await tick();
+  await untilSignal(() => signal);
   assert.equal(
     handleToolRequest(
       ws,

@@ -65,6 +65,8 @@ var human = Object.freeze({
       ...(target ? {target} : {}), ...(kind ? {kind} : {}), ...(selector ? {selector} : {}),
       ...(options.actionLabel ? {actionLabel: options.actionLabel} : {}),
       ...(options.order !== undefined ? {order: options.order} : {}),
+      ...(options.expectedAccount ? {expectedAccount: options.expectedAccount} : {}),
+      ...(options.confirmation ? {confirmation: options.confirmation} : {}),
       ...(options.start === true ? {start: true} : {}), ...(options.wait === true ? {wait: true} : {}),
     });
   },

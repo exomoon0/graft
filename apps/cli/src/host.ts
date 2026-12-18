@@ -38,6 +38,15 @@ export class DaemonHost {
     this.target = target;
   }
 
+  /** The selected remote's name (or endpoint), or undefined for the local daemon. */
+  get remoteLabel(): string | undefined {
+    return this.target ? (this.target.name ?? this.target.endpoint) : undefined;
+  }
+
+  hasRemoteTarget(): boolean {
+    return this.target !== undefined;
+  }
+
   connect(): Promise<GraftClient> {
     if (this.client) return Promise.resolve(this.client);
     const target = this.target;

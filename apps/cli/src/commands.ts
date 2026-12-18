@@ -46,6 +46,7 @@ import { bundleDiffCommand } from "./bundle-diff-cmd.js";
 import { xrayCommand } from "./xray-cmd.js";
 import { watchersCommands } from "./watchers-cmd.js";
 import { commandsCatalogCommand } from "./commands-cmd.js";
+import { executionDeclaration } from "./execution-location.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -152,7 +153,7 @@ export function graftCommands(host: DaemonHost): Command[] {
   for (const command of mcpCommands(BROWSERKIT_COMMANDS.find((item) => item.name === "map")))
     overrides.set(command.name, command);
   // Graft's `sites` hides zero-operation and ephemeral loopback/LAN clutter (see sites-cmd).
-  overrides.set("sites", sitesCliCommand());
+  overrides.set("sites", sitesCliCommand(host));
   overrides.set("cdp", {
     name: "cdp",
     group: "Browser",
@@ -208,8 +209,8 @@ restart.`,
     otpCommand(host),
     blackCommand(),
     traceCommand(),
-    triggerCommand(),
-    approvalsCommand(),
+    triggerCommand(host),
+    approvalsCommand(host),
     patchesCommand(host),
     sandboxCommand(),
     permissionsCommand(),
@@ -231,10 +232,15 @@ restart.`,
   const extra = [...overrides.values()].filter((command) => !known.has(command.name));
   const companion = new Set<string>();
   if (resolveGraftBlack()) companion.add("black");
-  const all = [...own, ...extra, ...commands].map((command) => ({
-    ...command,
-    hidden: !(CORE.has(command.name) || companion.has(command.name)),
-  }));
+  const all = [...own, ...extra, ...commands].map((command) => {
+    const declaration = executionDeclaration(command.name);
+    return {
+      ...command,
+      hidden: !(CORE.has(command.name) || companion.has(command.name)),
+      executionLocation: declaration.location,
+      executionRemote: declaration.remote,
+    };
+  });
   catalogCommands = all;
   return all;
 }

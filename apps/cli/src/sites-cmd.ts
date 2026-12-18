@@ -2,6 +2,7 @@ import { has, type Args } from "browserkit/dist/args.js";
 import { printJson, printRows } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { listSites } from "@browserkit/tools/site-to-api";
+import type { DaemonHost } from "./host.js";
 
 // `graft sites`: mapped sites, without the clutter. Zero-operation entries and ephemeral
 // loopback/private-address hosts (a dev server on 127.0.0.1 or a LAN address) are hidden
@@ -72,9 +73,18 @@ export function visibleSites<T extends { site: string; operations: number }>(
   return deduped.filter((entry) => entry.operations > 0 && !isEphemeralSite(entry.site));
 }
 
-async function runSites(args: Args): Promise<number> {
+async function runSites(host: DaemonHost | undefined, args: Args): Promise<number> {
   const all = has(args, "all");
-  const sites = visibleSites(await listSites(), all);
+  let entries: SiteEntry[];
+  if (host?.hasRemoteTarget()) {
+    const reply = await (await host.connect()).sites();
+    if (reply.ok !== true)
+      throw new Error(String(reply.error ?? `sites on ${host.remoteLabel ?? "remote"} failed`));
+    entries = (Array.isArray(reply.sites) ? reply.sites : []) as SiteEntry[];
+  } else {
+    entries = await listSites();
+  }
+  const sites = visibleSites(entries, all);
   if (has(args, "json")) printJson(sites);
   else
     printRows(
@@ -90,12 +100,12 @@ and ephemeral loopback/LAN entries (127.0.0.1, 192.168.* and friends) are hidden
 default; --all shows them too. Sites agents may not use at all are kept separately with
 \`graft block|unblock|blocked\`.`;
 
-export function sitesCliCommand(): Command {
+export function sitesCliCommand(host?: DaemonHost): Command {
   return {
     name: "sites",
     group: "Explore",
     summary: "list mapped sites (hidden clutter unless --all)",
     help: SITES_HELP,
-    run: runSites,
+    run: (args) => runSites(host, args),
   };
 }

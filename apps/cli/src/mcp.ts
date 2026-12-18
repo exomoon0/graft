@@ -48,6 +48,7 @@ import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text } from "./mcp-reply.js";
 import { assessRemoteReadiness } from "./remote-readiness.js";
 import { projectTimeline } from "./execution-timeline.js";
+import { GRAFT_REQUESTS_TOOL, graftRequestsCall } from "./mcp-requests.js";
 import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
 
 // The Graft MCP server (stdio and HTTP). Another agent drives the browser itself with Graft's
@@ -92,6 +93,7 @@ const tools = [
     inputSchema: browserActionSchema,
   },
   SEND_FEEDBACK_TOOL,
+  GRAFT_REQUESTS_TOOL,
   {
     name: "graft_timeline",
     description:
@@ -663,6 +665,7 @@ async function callTool(
 ): Promise<unknown> {
   if (name === "graft_timeline") return timelineCall(args);
   if (name === "graft_remote_readiness") return remoteReadinessCall(args);
+  if (name === "graft_requests") return graftRequestsCall(args, graft);
   if (name === "graft_routine")
     return toolValue(await graft(), "routine", args, "routine", defaultSession, signal);
   throw new Error("Unknown tool " + name);

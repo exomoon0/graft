@@ -228,11 +228,17 @@ export async function handOffToUser(
   // close all leave through it.
   const owner = browserSessionOwner(tabId);
   const previousTotal = orderChangeForHandoff(tabId, meta.order);
+  const expectedOrigin = originOfUrl(tab.url);
   const status = beginHandoff(tabId, message, Date.now(), {
     ...(meta.kind ? { kind: meta.kind } : {}),
     ...(owner ? { chatId: owner } : {}),
     ...(meta.order ? { order: meta.order } : {}),
     ...(previousTotal ? { previousTotal } : {}),
+    ...(meta.actionLabel ? { actionLabel: meta.actionLabel } : {}),
+    ...(meta.expectedAccount ? { expectedAccount: meta.expectedAccount } : {}),
+    ...(meta.confirmation ? { confirmation: meta.confirmation } : {}),
+    ...(tab.url ? { expectedUrl: tab.url } : {}),
+    ...(expectedOrigin ? { expectedOrigin } : {}),
   });
   publish(tabId);
   try {
@@ -395,6 +401,15 @@ onEngineInstall(() => {
 function siteOfUrl(url: string | undefined): string | undefined {
   try {
     return new URL(url ?? "").hostname.replace(/^www\./, "") || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function originOfUrl(url: string | undefined): string | undefined {
+  try {
+    const parsed = new URL(url ?? "");
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : undefined;
   } catch {
     return undefined;
   }
