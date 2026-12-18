@@ -31,7 +31,7 @@ const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token T
        graft remote doctor <name> [--profile <name|clientId>] [--site <site> --account <account>] [--json]
        graft remote readiness <name> --site <site> --account <account> [--profile <name|clientId>] [--json]
        graft remote declare <name> --site <site> --account <account> --mode <mode> --profile <profile> [--json]
-       graft remote carryover <name> --request <id> --site <site> --account <account> --profile <localProfile> [--target-profile <profile>] --approve [--json]
+       graft remote carryover <name> --request <id> --site <site> --account <account> --profile <localProfile> [--target-profile <profile>] [--approve] [--json]
        graft remote exclude <site> [--json]
        graft remote unexclude <site> [--json]
        graft remote exclusions [--json]
@@ -57,13 +57,15 @@ NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER with
 It never copies cookies, tokens or browser storage and never switches profiles.
 
 remote carryover runs scoped on-demand per-site session carryover for one explicitly approved
-HumanRequest (--approve required every time): the local daemon exports only that site's cookies
+HumanRequest (--approve is required every time unless carryoverPolicy=allow in graft settings):
+the local daemon exports only that site's cookies
 and DOMStorage (plus its auth subdomains), sealed in an ephemeral AES-256-GCM envelope, and the
 remote daemon imports it via CDP, reloads and truthfully observes the expected account. If the
 site is DBSC-bound, rejects the carried cookies or asks for 2FA, it automatically falls back to
 a live hand-off view and the receipt says so; no cookie/storage value is ever printed.
 
-remote exclude/unexclude manage the explicit site-exclusion list (banks, Google, etc.); excluded
+remote exclude/unexclude manage the explicit site-exclusion list (domains or *.domain patterns;
+banks, payments and password managers stay protected even under carryoverPolicy=allow); excluded
 sites fail closed for readiness and carryover. Exclusions live in the same 0600 policy file as
 declarations.`;
 
@@ -328,6 +330,7 @@ interface CarryoverFlags {
   account: string;
   profile: string;
   targetProfile?: string;
+  approve: boolean;
 }
 
 function carryoverFlags(args: Args): CarryoverFlags {
@@ -336,9 +339,9 @@ function carryoverFlags(args: Args): CarryoverFlags {
   const account = flag(args, "account");
   const profile = profileFlag(args, "profile");
   const targetProfile = profileFlag(args, "target-profile");
-  if (!requestId || !site || !account || !profile || !has(args, "approve"))
+  if (!requestId || !site || !account || !profile)
     throw new Error(
-      "Usage: graft remote carryover <name> --request <id> --site <hostname> --account <account> --profile <localProfile> --approve [--target-profile <profile>] [--json]",
+      "Usage: graft remote carryover <name> --request <id> --site <hostname> --account <account> --profile <localProfile> [--target-profile <profile>] [--approve] [--json]",
     );
   return {
     requestId,
@@ -346,6 +349,7 @@ function carryoverFlags(args: Args): CarryoverFlags {
     account,
     profile,
     ...(targetProfile ? { targetProfile } : {}),
+    approve: has(args, "approve"),
   };
 }
 
@@ -369,7 +373,7 @@ async function runCarryoverCommand(name: string, flags: CarryoverFlags) {
       account: flags.account,
       profile: flags.profile,
       ...(flags.targetProfile ? { targetProfile: flags.targetProfile } : {}),
-      approve: true,
+      approve: flags.approve,
       dataDir,
     });
   } finally {

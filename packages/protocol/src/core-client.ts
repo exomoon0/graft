@@ -439,57 +439,6 @@ export const NativeBlockedSitesReplySchema = z
   })
   .strict();
 
-/**
- * Graft's agent settings, read or changed from outside the settings page (the Graft CLI). Screen
- * recorders (Graft Recorder) switch these on for a recording and restore them after; keep the names.
- */
-export const AgentSettingsSchema = z
-  .object({
-    agentInFront: z.boolean(),
-    hideAgentCursor: z.boolean(),
-    agentTabView: z.enum(["auto", "split", "thumbnails"]),
-    recordAgentTabs: z.boolean().default(false),
-    /** Curved pointer and real keystrokes. Off by default so actions stay fast. */
-    humanLikeInput: z.boolean().default(false),
-    /** Click the first suggestion in the user's own password-manager menu on a sign-in form. */
-    passwordManagerAutofill: z.boolean().default(false),
-    /** Opt in to relaying remote WebAuthn/passkey requests to a connected local client. */
-    webAuthenticationProxy: z.boolean().default(false),
-    /** read-only refuses page writes; guard asks before the unexpected; full-access acts. */
-    permissionMode: z.enum(["read-only", "guard", "full-access"]).default("guard"),
-    /**
-     * Where new agent tabs go: shared-group (default) opens them inactive in the user's
-     * existing window in the one shared "Graft" tab group; per-agent-group gives each chat
-     * its own group in that window; separate-window puts them in their own unfocused window.
-     */
-    tabMode: z.enum(["shared-group", "per-agent-group", "separate-window"]).default("shared-group"),
-  })
-  .strict();
-export type AgentSettings = z.infer<typeof AgentSettingsSchema>;
-/** A local client reads (no `set`) or changes the agent settings in every connected Chrome. */
-export const CoreSettingsRequestSchema = z
-  .object({
-    kind: z.literal("core.settings"),
-    requestId: z.string().uuid(),
-    set: AgentSettingsSchema.partial().optional(),
-  })
-  .strict();
-/** Core asks the extension for its agent settings, applying `set` first. */
-export const NativeSettingsRequestSchema = z
-  .object({
-    kind: z.literal("native.settings"),
-    requestId: z.string().uuid(),
-    set: AgentSettingsSchema.partial().optional(),
-  })
-  .strict();
-export const NativeSettingsReplySchema = z
-  .object({
-    kind: z.literal("native.settings.result"),
-    requestId: z.string().uuid(),
-    settings: AgentSettingsSchema,
-  })
-  .strict();
-
 /** `graft record`: arm, read or clear the beat bus (chrome.storage.session) in every connected Chrome. */
 export const FilmActionSchema = z.enum(["arm", "disarm", "read", "clear"]);
 export type FilmAction = z.infer<typeof FilmActionSchema>;

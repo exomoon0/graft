@@ -17,13 +17,21 @@ globalThis.chrome = {
 };
 const { placementSpace, tabPlacement, TAB_PLACEMENT_KEY } =
   await import("../dist/native-browser-placement.js");
-const { DEFAULT_TAB_MODE, TAB_GROUP_MODE_KEY, TAB_MODE_KEY, isTabMode, tabMode, writeTabMode } =
-  await import("../dist/native-browser-tab-mode.js");
+const {
+  DEFAULT_TAB_MODE,
+  TAB_GROUPS_ENABLED_KEY,
+  TAB_GROUP_MODE_KEY,
+  TAB_MODE_KEY,
+  isTabMode,
+  tabMode,
+  writeTabMode,
+} = await import("../dist/native-browser-tab-mode.js");
 
 function clearMode() {
   delete store[TAB_MODE_KEY];
   delete store[TAB_PLACEMENT_KEY];
   delete store[TAB_GROUP_MODE_KEY];
+  delete store[TAB_GROUPS_ENABLED_KEY];
 }
 
 const ADMIN = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -101,6 +109,25 @@ test("tabMode: each of the three modes maps onto its space", async () => {
   assert.equal(store[TAB_PLACEMENT_KEY], "background-window");
   // An explicit per-call space still wins over the mode.
   assert.equal(await placementSpace({ space: "tabs" }, () => "window"), "tabs");
+  clearMode();
+});
+
+test("tabMode ungrouped maps onto tabGroups off and stays in the user's window", async () => {
+  clearMode();
+  await writeTabMode("ungrouped");
+  assert.equal(await tabMode(), "ungrouped");
+  assert.equal(store[TAB_MODE_KEY], "ungrouped");
+  assert.equal(store[TAB_GROUPS_ENABLED_KEY], false);
+  assert.equal(await placementSpace({}, () => "window"), "tabs");
+  assert.equal(await placementSpace({ background: true }, () => "window"), "tabs");
+  // Turning grouping off through browser.settings reports ungrouped even with a stale mode key.
+  await writeTabMode("shared-group");
+  store[TAB_GROUPS_ENABLED_KEY] = false;
+  assert.equal(await tabMode(), "ungrouped");
+  // Turning grouping back on through browser.settings resolves to shared-group, not stale ungrouped.
+  await writeTabMode("ungrouped");
+  store[TAB_GROUPS_ENABLED_KEY] = true;
+  assert.equal(await tabMode(), "shared-group");
   clearMode();
 });
 

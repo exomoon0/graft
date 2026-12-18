@@ -104,6 +104,9 @@ export class BrowserControlService {
   setDomainPaceMs(ms: number): number {
     return this.pacer.setPaceMs(ms);
   }
+  domainPaceMs(): number {
+    return this.pacer.pace;
+  }
   private activeOwners(): Set<string> {
     return activeOwnerChats(this.cells.activeChats(), this.lastActive, Date.now());
   }
@@ -403,8 +406,7 @@ export class BrowserControlService {
     });
   }
   private namedCell(chatId: string, input: BrowserCodeCellInput): BrowserCodeCellInput {
-    // No default space is stamped here: tabMode in Chrome decides, and a cell that named its
-    // own space keeps it. Only the group title is filled in.
+    // tabMode in Chrome decides space; a cell that named its own space keeps it.
     const title = input.ownerTitle ?? this.ownerTitles?.(chatId);
     return title ? { ...input, ownerTitle: title } : input;
   }
@@ -547,7 +549,6 @@ export class BrowserControlService {
   private release(chatId: string, reset = false, tidy = false): void {
     for (const pending of this.pending.values())
       if (pending.chatId === chatId) pending.finish(undefined, "RUN_RESET");
-    // Session exit/timeout (reset): forget ownership/pacing too; the extension closes its tabs.
     if (reset) {
       this.associations.delete(chatId);
       this.lastActive.delete(chatId);
@@ -609,8 +610,7 @@ export class BrowserControlService {
     const tab = this.inventories?.findTarget(step.target);
     if (!this.connected(step.target.clientInstanceId)) return { code: "BROWSER_OFFLINE" };
     if (!tab || !drivableTab(tab)) return { code: "TARGET_LOST" };
-    // Explicit attach is the opt-in share: same tab, ownership stays with its opener, this
-    // chat borrows it (ambient first-step borrowing below still refuses foreign tabs).
+    // Explicit attach is the opt-in share: same tab, ownership stays with its opener.
     this.setAssociation(chatId, step.target, "borrowed", "user-picker");
     return { result: { kind: "tab", tab } };
   }
