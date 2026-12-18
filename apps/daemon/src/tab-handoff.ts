@@ -57,7 +57,7 @@ export {
   HANDOFF_MAX_TTL_MS,
   HANDOFF_MIN_TTL_MS,
 } from "./tab-handoff-config.js";
-export { handleCoreHandoff } from "./tab-handoff-core.js";
+export { handleCoreHandoff, tabHandoffCall } from "./tab-handoff-core.js";
 
 export {
   HandoffPauseGate,

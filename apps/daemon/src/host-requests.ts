@@ -45,6 +45,22 @@ function liveViewRequest(request: unknown): Promise<unknown> | undefined {
   return liveViews(value as { liveView: string } & Record<string, unknown>);
 }
 
+type TabHandoffs = (request: { tabHandoff: string } & Record<string, unknown>) => Promise<unknown>;
+let tabHandoffs: TabHandoffs | undefined;
+
+/** The daemon's interactive tab hand-offs: `{tabHandoff: 'start'|'stop'|'list', ...}`. */
+export function useTabHandoffs(handler: TabHandoffs | undefined): void {
+  tabHandoffs = handler;
+}
+
+function tabHandoffRequest(request: unknown): Promise<unknown> | undefined {
+  const value = request as ({ tabHandoff?: unknown } & Record<string, unknown>) | null;
+  if (typeof value?.tabHandoff !== "string") return undefined;
+  if (!tabHandoffs)
+    return Promise.reject(new Error("UNSUPPORTED: tab hand-offs run in the Graft daemon"));
+  return tabHandoffs(value as { tabHandoff: string } & Record<string, unknown>);
+}
+
 type Decisions = (
   context: { state: Record<string, unknown>; questions: Record<string, Record<string, unknown>> },
   owner: string,
@@ -136,6 +152,7 @@ export function createGraftHostHandler(
     extra: (request, context) =>
       rateLimitRequest(request) ??
       liveViewRequest(request) ??
+      tabHandoffRequest(request) ??
       watcherHistoryRequest(request) ??
       changeSetsRequest(request, `chat:${context.scope}`) ??
       decisionRequest(request, context.scope) ??

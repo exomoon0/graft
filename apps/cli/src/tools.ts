@@ -14,6 +14,8 @@ const TOOL_NAMES = [
   "browser_code",
   "browser_tabs",
   "browser_context",
+  "browser_identity",
+  "browser_handoff",
   "crawl",
   "site_mapper",
   "routine",

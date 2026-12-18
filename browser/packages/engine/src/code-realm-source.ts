@@ -47,6 +47,8 @@ import { browserCauseApi } from "./code-api-cause.js";
 import { browserWriteFenceApi } from "./code-api-write-fence.js";
 import { browserPickApi } from "./code-api-pick.js";
 import { browserLiveViewApi } from "./code-api-live-view.js";
+import { browserConnectionApi } from "./code-api-connection.js";
+import { browserHandoffApi } from "./code-api-handoff.js";
 import { browserDecideApi } from "./code-api-decide.js";
 import { browserWorkflowApi } from "./code-api-workflow.js";
 import { browserAtlasApi } from "./code-api-atlas.js";
@@ -65,6 +67,8 @@ export function realmRuntimeSource(evaluate: (source: string) => unknown): void 
       browserParkApi,
       browserSitesApi,
       browserLiveViewApi,
+      browserConnectionApi,
+      browserHandoffApi,
       browserDecideApi,
       browserWorkflowApi,
       browserContextApi,

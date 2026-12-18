@@ -16,7 +16,7 @@ type Json = Record<string, unknown>;
 export const BROWSER_CODE_TOOL = {
   name: "browser_code",
   description:
-    "Run JavaScript in the user's real Chrome, in a persistent realm: browser.*, page.*, site.*, human.*, mcp.* and help(topic). Variables survive between calls. Returns done or error; a cell that needs the user (a passkey, a fingerprint, a code) waits in Chrome until they finish, then continues. Find a site's typed operations or a saved ability with catalog_search, then call it as site.<domain>.<operation>(params) (or site.run(name, inputs)).",
+    "Run JavaScript in the user's real Chrome, in a persistent realm: browser.*, page.*, site.*, human.*, mcp.* and help(topic). Variables survive between calls. Returns done or error; a cell that needs the user (a passkey, a fingerprint, a code) waits in Chrome until they finish, then continues. browser.identity.connection() names the connected hostName, profileName and clientInstanceId even with no tabs; browser.liveView is the read-only rows/frames viewer; browser.handoff(tab, {bind?, publicUrl?, ttlSeconds?}) opens an interactive single-use hand-off viewer. Find a site's typed operations or a saved ability with catalog_search, then call it as site.<domain>.<operation>(params) (or site.run(name, inputs)).",
   inputSchema: {
     type: "object",
     properties: {
@@ -36,7 +36,7 @@ export const LEGACY_SURFACE_TOOLS = [
   {
     name: "browser_code",
     description:
-      "Run JavaScript in the user's real Chrome, in a persistent realm: browser.*, page.*, site.*, human.*, mcp.* and help(topic). Variables survive between calls. Returns done or error; a cell that needs the user waits in Chrome until they finish, then continues.",
+      "Run JavaScript in the user's real Chrome, in a persistent realm: browser.*, page.*, site.*, human.*, mcp.* and help(topic). Variables survive between calls. Returns done or error; a cell that needs the user waits in Chrome until they finish, then continues. browser.identity.connection() names the connected host/profile; browser.liveView is read-only while browser.handoff(tab, {...}) opens an interactive hand-off viewer.",
     inputSchema: {
       type: "object",
       properties: {

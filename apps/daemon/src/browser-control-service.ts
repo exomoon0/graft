@@ -29,6 +29,7 @@ import { managedLoopbackFor } from "./loopback-cdp.js";
 import { HealthPings, type HealthReport } from "./health-ping.js";
 import { reportedExtensionBuild } from "./extension-build.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
+import { browserInfoReply, connectionFor } from "./browser-identity.js";
 import {
   activeOwnerChats,
   adoptPopup,
@@ -57,7 +58,6 @@ interface Association {
 export class BrowserControlService {
   private inventories: BrowserInventoryRegistry | undefined;
   private readonly executors = new Map<string, WebSocket>();
-  /** When the last browser went away: a recent drop is worth waiting for, none is not. */
   private lastDrop: number | undefined;
   private readonly pending = new Map<string, BrowserPending>();
   private readonly associations = new Map<string, Map<string, Association>>();
@@ -145,11 +145,9 @@ export class BrowserControlService {
     );
     return used.size === 1 ? [...used][0] : undefined;
   }
-  /** The browser showing `tabId` right now (trigger cells pin themselves to it). */
   browserForTabId(tabId: number): string | undefined {
     return this.inventories?.findClientForTab(tabId);
   }
-  /** Pins a chat to the browser it was typed in, unless it already has one (graft run --browser). */
   claimChat(chatId: string, clientInstanceId: string): void {
     if (!this.pins.has(chatId)) this.pins.set(chatId, clientInstanceId);
   }
@@ -318,12 +316,12 @@ export class BrowserControlService {
   ): Promise<string> | undefined {
     if (typeof raw !== "object" || raw === null) return;
     if ("browserInfo" in raw && raw.browserInfo === true)
-      return Promise.resolve(
-        JSON.stringify({
-          clientInstanceIds: this.allowedFor(chatId, [...this.executors.keys()]).filter((id) =>
-            this.isInstanceAvailable(id),
-          ),
-        }),
+      return browserInfoReply(
+        this.dataRoot,
+        this.allowedFor(chatId, [...this.executors.keys()]).filter((id) =>
+          this.isInstanceAvailable(id),
+        ),
+        (id) => this.inventories?.get(id)?.browserRunId,
       );
     if ("siteScript" in raw)
       return (
@@ -351,8 +349,7 @@ export class BrowserControlService {
   ): Promise<string> {
     const deadline = Date.now() + browserWaitMs(this.lastDrop);
     let { clientInstanceId, available } = this.pickCodeClient(chatId);
-    // Waiting helps a browser that is reconnecting; several connected ones answer at once. With
-    // no browser at all, the cell fails within seconds instead of a minute.
+    // Wait for a reconnecting browser briefly; with none, fail in seconds not a minute.
     while (!clientInstanceId && !available.length && !signal?.aborted && Date.now() < deadline) {
       await new Promise((done) => setTimeout(done, 250));
       ({ clientInstanceId, available } = this.pickCodeClient(chatId));
@@ -363,6 +360,10 @@ export class BrowserControlService {
     const targets = this.liveTargets(chatId).filter((t) => t.clientInstanceId === clientInstanceId);
     if (await this.cdpLink.holdCodeTargets(targets, deadline))
       return JSON.stringify({ error: "HANDOFF_PAUSED", detail: HANDOFF_PAUSED_DETAIL });
+    const cellInput: BrowserCodeCellInput = {
+      ...this.namedCell(chatId, input),
+      connection: await connectionFor(this.dataRoot, clientInstanceId),
+    };
     try {
       return JSON.stringify(
         await this.cells.run(
@@ -371,7 +372,7 @@ export class BrowserControlService {
           chatId,
           toolCallId,
           targets,
-          this.namedCell(chatId, input),
+          cellInput,
           signal,
         ),
       );
@@ -658,8 +659,7 @@ export class BrowserControlService {
     }
     const socket = this.executors.get(step.target.clientInstanceId);
     if (!socket || socket.readyState !== WebSocket.OPEN) return { code: "BROWSER_OFFLINE" };
-    // Polling an event subscription only reads its buffer, so it neither takes nor waits for the
-    // tab's claim (a long poll would otherwise block every action on the tab).
+    // Polling a subscription only reads its buffer; it never takes a tab claim.
     if (step.op === "event" && step.action !== "subscribe")
       return this.dispatch(
         socket,

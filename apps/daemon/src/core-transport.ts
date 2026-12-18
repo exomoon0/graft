@@ -21,12 +21,11 @@ import { registerApprovalsUrl } from "./approvals-url.js";
 import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./patches-server.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
-import { handleCoreHandoff } from "./tab-handoff.js";
+import { handleCoreHandoff, tabHandoffCall } from "./tab-handoff.js";
 import { coreCarryoverDeps, handleCoreCarryover } from "./core-carryover.js";
 import { startRemoteViewServer, type RemoteViewServer } from "./remote-view-server.js";
 import { wireRequestRecords } from "./request-records.js";
-
-import { useChangeSets, useLiveViews } from "./host-requests.js";
+import { useChangeSets, useLiveViews, useTabHandoffs } from "./host-requests.js";
 import { handleBlockedSites } from "./core-blocked-sites.js";
 import { handleWaitingMessage } from "./core-waiting.js";
 import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
@@ -125,6 +124,7 @@ export async function startCoreTransport(
     .tabHandoffs()
     .setPublicUrl(process.env.GRAFT_HANDOFF_PUBLIC_URL ?? process.env.GRAFT_PUBLIC_URL);
   useLiveViews(liveViewCall);
+  useTabHandoffs((request) => tabHandoffCall(request, browser.tabHandoffs()));
   const changeSets = new SqliteChangeSetsStore(directory);
   useChangeSets(changeSets);
   // The append-only event log: this daemon's epoch fences out any older owner's late writes.
@@ -243,6 +243,7 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   webAuthnRelay.close();
   await browser.tabHandoffs().closeAll();
   useChangeSets(undefined);
+  useTabHandoffs(undefined);
   clearInterval(cleanup.hygiene);
   appendCoreEvent(cleanup.events, "core.stop", { pid: process.pid });
   cleanup.changeSets.close();

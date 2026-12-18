@@ -80,7 +80,7 @@ call instead of 40 KB of prose. --json prints the matching tools.`,
       name: "tool",
       group: "Graft",
       summary: "run one browser tool",
-      help: `Usage: graft tool <browser_code|browser_tabs|browser_context|crawl|site_mapper|routine> '<json>'
+      help: `Usage: graft tool <browser_code|browser_tabs|browser_context|browser_identity|browser_handoff|crawl|site_mapper|routine> '<json>'
        [--session name] [--browser name] [--json] [--no-color]
 
 --browser keeps the session in one Chrome profile (a name from graft browsers), needed when more

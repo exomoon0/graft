@@ -159,6 +159,8 @@ const CHAT_TOOLS = new Set([
   "browser_code",
   "browser_tabs",
   "browser_context",
+  "browser_identity",
+  "browser_handoff",
   "crawl",
   "site_mapper",
   "browser_action",

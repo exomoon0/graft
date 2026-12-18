@@ -53,8 +53,7 @@ await help() lists topics (signin, ask, gated, tabs, spaces, reading, forms, act
   (check required, no model); `list|run|pause|resume|remove|events` manage it.
 - `graft patches list|show|enable|disable|open` covers lasting page upgrades: single-site Boosts
   and local Patch pages.
-- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` (`--public-url`,
-  `--reconnect-grace`) handle them.
+- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` handle them.
 - `graft trace <session>` shows the last tool calls for a session (no arguments or secrets).
 
 ## Abilities and long jobs
@@ -73,7 +72,7 @@ await help() lists topics (signin, ask, gated, tabs, spaces, reading, forms, act
 - **Forms and sign-in.** `page.form()` lists typed fields; `page.fillForm({label: value}, {submit, expect})` fills in one call (`help('forms')`). `bu.signIn()` uses the vault CLI only when `GRAFT_VAULT_CLI` is set (`op`/`bw`/`pass-cli`); else saved login, then hand-off. `{bringToFront: true}` only for password-manager autofill.
 - **Patches.** A single-site Boost (`browser.boosts`) or a loopback-only local Patch page: plain HTML/JS in `patches/<slug>/` under the data directory (`patches-connection.json`; `help('patches')`). A page refreshes mapped reads via `/patches/api/site-call` or `/patches/api/watchers`; anything else re-runs its collector.
 - **Your own tools:** register CLIs and MCP servers as capabilities. Videos: `yt-dlp`.
-- **Live hand-off and approvals.** `graft handoff <tabId>` opens a single-use live viewer; the agent pauses until Hand Back (`--public-url`, `--reconnect-grace`, `--tunnel`). Paused tabs collect in `/approvals` (`approvals-connection.json`); Approve/Cancel answers, Hand Back fronts the tab.
+- **Live hand-off and approvals.** `browser.liveView` is read-only; `browser.handoff(tab, opts)` / `graft handoff <tabId>` opens a viewer (pauses until Hand Back; `--public-url`, `--reconnect-grace`, `--tunnel`). `browser.identity.connection()` names hostName/profileName/clientInstanceId. Paused tabs collect in `/approvals`.
 
 ## Watchers and sites
 

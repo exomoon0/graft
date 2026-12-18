@@ -19,6 +19,8 @@ export interface BrowserCodeCellInput {
   ownerTitle?: string;
   /** Where this cell's tabs go unless a step chooses; decided from the chat's origin. */
   space?: "window" | "tabs";
+  /** Observed host/profile identity for this browser, carried into the cell's realm. */
+  connection?: { hostName: string; profileName: string | null };
   /** Human-verification assistance is only for cells the user started. */
   onCall: (request: unknown) => Promise<unknown>;
   onProgress: (steps: Record<string, unknown>[]) => void;
@@ -259,6 +261,7 @@ export class BrowserCodeCells {
             timeoutMs: bounded.timeoutMs,
             ...(input.ownerTitle ? { ownerTitle: input.ownerTitle } : {}),
             ...(input.space ? { space: input.space } : {}),
+            ...(input.connection ? { connection: input.connection } : {}),
           }),
         ),
       );

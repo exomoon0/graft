@@ -53,14 +53,16 @@ async function __context(request, options) {
   if (options && options.sources) return __recall(request, options);
   var text = String(request || '').trim();
   var days = options.days || 365;
-  var [tabs, recent, top, history, bookmarks] = await Promise.all([
+  var [tabs, recent, top, history, bookmarks, identity] = await Promise.all([
     __contextSafe(browser.tabs()),
     __contextSafe(browser.history.search('', {days: 2, max: 300})),
     __contextSafe(browser.history.top({by: 'site', days: options.siteDays || 90, max: options.sites || 20})),
     text ? __contextSafe(__contextHistory(text, days)) : [],
     text ? __contextSafe(__contextBookmarks(text)) : [],
+    typeof __connectionIdentity === 'function' ? __contextSafe(__connectionIdentity()) : {},
   ]);
   return {
+    identity: identity && !identity.error ? identity : (typeof __connectionIdentity === 'function' ? await __connectionIdentity().catch(() => null) : null),
     ...__contextTabs(tabs),
     recentSites: Array.isArray(recent) ? __contextRecent(recent) : recent,
     topSites: top && top.groups ? top.groups.map((group) => ({site: group.key, visits: group.visits, lastVisit: group.lastVisit, top: group.top && group.top.url})) : top,
