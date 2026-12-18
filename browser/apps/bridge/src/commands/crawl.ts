@@ -42,7 +42,10 @@ function action(args: Args): { action: Action; target: string } {
   const [first, second] = args.positional;
   if (first && (ACTIONS as readonly string[]).includes(first))
     return { action: first as Action, target: second ?? "" };
-  return { action: "crawl", target: first ?? "" };
+  // `--site` is a boolean here, but a value-taking flag elsewhere (`recipe import --site`).
+  // `crawl --site <url>` is unambiguous in this command, so accept the URL as the target.
+  const target = first ?? (typeof args.flags.site === "string" ? args.flags.site : "");
+  return { action: "crawl", target };
 }
 
 function render(args: Args): "auto" | "static" | "browser" {

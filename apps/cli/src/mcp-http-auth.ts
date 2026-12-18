@@ -85,7 +85,7 @@ function allowedOriginsOf(
   return new Set(splitList(values, env).map((origin) => origin.replace(/\/$/, "")));
 }
 
-/** Validates `--public-url` / GRAFT_MCP_PUBLIC_URL as a bare http(s) origin (no path/query). */
+/** Validates `--public-url` / GRAFT_MCP_PUBLIC_URL as an http(s) base with an optional subpath. */
 export function normalizePublicUrl(raw: string | undefined): string | undefined {
   const value = String(raw ?? "").trim();
   if (!value) return undefined;
@@ -93,21 +93,48 @@ export function normalizePublicUrl(raw: string | undefined): string | undefined 
   try {
     url = new URL(value);
   } catch {
-    throw new Error(`Invalid public URL: ${value}. Use an origin like https://mcp.example.com`);
+    throw new Error(
+      `Invalid public URL: ${value}. Use a URL like https://mcp.example.com or https://mcp.example.com/graft-mcp`,
+    );
   }
   if (url.protocol !== "https:" && url.protocol !== "http:")
     throw new Error("Invalid public URL: only http:// and https:// are supported.");
-  if (
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    (url.pathname && url.pathname !== "/")
-  )
+  if (url.username || url.password || url.search || url.hash)
     throw new Error(
-      `Invalid public URL: ${value}. Use only an origin like https://mcp.example.com (no path, query or credentials).`,
+      `Invalid public URL: ${value}. Use only an http(s) URL with an optional path (no query, fragment or credentials).`,
     );
-  return url.origin;
+  const path = url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${path}`;
+}
+
+/** The subpath a public URL is mounted under ("" for a bare origin). */
+export function publicBasePath(publicUrl: string | undefined): string {
+  if (!publicUrl) return "";
+  try {
+    const path = new URL(publicUrl).pathname.replace(/\/+$/, "");
+    return path === "/" ? "" : path;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The MCP resource identifier advertised for a public base. A bare origin serves MCP at /mcp; a
+ * public URL that names a subpath (a reverse proxy mount like https://host/graft-mcp) is the
+ * endpoint itself, so its resource is that URL, not `${base}/mcp`.
+ */
+export function publicResourceUrl(base: string): string {
+  const trimmed = base.replace(/\/+$/, "");
+  return publicBasePath(trimmed) ? trimmed : `${trimmed}/mcp`;
+}
+
+/** RFC 9728 path-inserted protected-resource metadata URL for a public base. */
+export function protectedResourceMetadataUrl(base: string): string {
+  try {
+    return `${new URL(base).origin}/.well-known/oauth-protected-resource${publicBasePath(base)}`;
+  } catch {
+    return `${base}/.well-known/oauth-protected-resource`;
+  }
 }
 
 /**
@@ -220,7 +247,8 @@ export function originAllowedAt(
   if (!origin) return true;
   const normalized = origin.replace(/\/$/, "");
   if (config.allowedOrigins.has(normalized)) return true;
-  if (publicOrigin && normalized === publicOrigin) return true;
+  if (publicOrigin && (normalized === publicOrigin || normalized === originOf(publicOrigin)))
+    return true;
   if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) return true;
   let url: URL;
   try {
@@ -230,6 +258,14 @@ export function originAllowedAt(
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
   return isLoopbackHost(url.hostname) || url.host === String(headers.host ?? "");
+}
+
+function originOf(value: string): string | undefined {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 function headerFirst(value: string | string[] | undefined): string | undefined {

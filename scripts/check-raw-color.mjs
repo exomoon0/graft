@@ -6,7 +6,6 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Styles that must take colour from tokens.css or the cursor token group. */
 export const RAW_COLOR_FILES = [
-  "apps/chrome-extension/popup.css",
   "browser/packages/engine/src/native-browser-cursor.ts",
   "browser/packages/engine/src/cursor-page.ts",
 ];

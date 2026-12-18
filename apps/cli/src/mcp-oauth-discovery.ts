@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { derivePublicOrigin } from "./mcp-http-auth.js";
+import { derivePublicOrigin, publicResourceUrl } from "./mcp-http-auth.js";
 import { randomToken, sha256Hex } from "./mcp-oauth-crypto.js";
 import type { OAuthClientAuthMethod, OAuthClientRecord } from "./mcp-oauth-store.js";
 import type { OAuthContext } from "./mcp-oauth-support.js";
@@ -21,7 +21,7 @@ import {
 
 export function protectedResourceMetadata(base: string): Record<string, unknown> {
   return {
-    resource: `${base}/mcp`,
+    resource: publicResourceUrl(base),
     authorization_servers: [base],
     scopes_supported: [OAUTH_SCOPE],
     bearer_methods_supported: ["header"],

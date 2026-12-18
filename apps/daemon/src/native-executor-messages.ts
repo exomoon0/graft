@@ -1,4 +1,3 @@
-import { approvalsUrl } from "./approvals-url.js";
 import {
   BrowserExecutorHeartbeatReplySchema,
   BrowserExecutorHeartbeatSchema,
@@ -88,8 +87,7 @@ function routeExecutorFrame(
   if (handleRelayReply(candidate)) return true;
   if (handleBlockedSitesReply(candidate)) return true;
   if (handleCompanionMessage(socket, candidate)) return true;
-  if (browserControl.handleHealthReply(candidate)) return true;
-  return handlePopupApprovalsRequest(socket, candidate);
+  return browserControl.handleHealthReply(candidate);
 }
 
 /**
@@ -111,21 +109,6 @@ export function legacyCoreReloadReply(
     browserRunId: executor.browserRunId,
     reload: true,
   });
-}
-
-/** The toolbar popup asks for the approvals inbox link (its token never leaves loopback). */
-function handlePopupApprovalsRequest(socket: WebSocket, candidate: unknown): boolean {
-  const request = candidate as { kind?: unknown; requestId?: unknown } | null;
-  if (request?.kind !== "graft.popup.approvals" || typeof request.requestId !== "string")
-    return false;
-  socket.send(
-    JSON.stringify({
-      kind: "graft.popup.approvals.result",
-      requestId: request.requestId,
-      url: approvalsUrl() ?? null,
-    }),
-  );
-  return true;
 }
 
 function handleExecutorHeartbeat(

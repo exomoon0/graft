@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { derivePublicOrigin } from "./mcp-http-auth.js";
+import { derivePublicOrigin, publicResourceUrl } from "./mcp-http-auth.js";
 import { constantTimeEqual, isValidPkceChallenge, randomToken } from "./mcp-oauth-crypto.js";
-import { renderConsentPage, renderErrorPage } from "./mcp-oauth-pages.js";
+import { consentFormAction, renderConsentPage, renderErrorPage } from "./mcp-oauth-pages.js";
 import type { OAuthContext, PendingConsent } from "./mcp-oauth-support.js";
 import {
   OAUTH_SCOPE,
@@ -92,9 +92,9 @@ function checkAuthorizeParams(
   if (!scope) return { ok: false, error: "invalid_scope", description: "Unsupported scope." };
   const pkce = checkPkce(query);
   if (!pkce.ok) return pkce;
-  const expectedResource = `${base}/mcp`;
+  const expectedResource = publicResourceUrl(base);
   const resource = query.get("resource") ?? expectedResource;
-  if (resource !== expectedResource && resource !== base)
+  if (resource !== expectedResource && resource !== base && resource !== `${base}/mcp`)
     return {
       ok: false,
       error: "invalid_target",
@@ -177,6 +177,7 @@ export async function authorizeGet(
       resource: pending.resource,
     }),
     cors,
+    consentFormAction(redirectUri),
   );
 }
 

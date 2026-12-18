@@ -52,10 +52,11 @@ export function clearApprovedOrders(): void {
  */
 export async function probeCheckoutTotal(tabId: number): Promise<string | undefined> {
   const raw = await withBrowserDebugger(tabId, async (debuggee) => {
-    const answer = (await evalIsolated(debuggee, {
-      expression: `(${checkoutCollect.toString()})()`,
-      returnByValue: true,
-    })) as { result?: { value?: unknown } } | undefined;
+    const answer = (await evalIsolated(
+      debuggee,
+      { expression: `(${checkoutCollect.toString()})()`, returnByValue: true },
+      { label: "checkoutTotal", ms: 5_000 },
+    )) as { result?: { value?: unknown } } | undefined;
     return answer?.result?.value;
   }).catch(() => undefined);
   if (!raw || typeof raw !== "object") return undefined;

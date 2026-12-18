@@ -12,7 +12,6 @@ await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 const entries = [
   [join(root, "src/service-worker.ts"), "service-worker.js"],
-  [join(root, "src/popup.ts"), "popup.js"],
   [join(root, "src/welcome.ts"), "welcome.js"],
   [join(engine, "src/code-offscreen.ts"), "code-offscreen.js"],
 ];
@@ -35,7 +34,6 @@ await Promise.all(
 );
 const copies = [
   [join(root, "manifest.json"), "manifest.json"],
-  [join(root, "popup.html"), "popup.html"],
   [join(root, "welcome.html"), "welcome.html"],
   [join(engine, "assets/code-offscreen.html"), "code-offscreen.html"],
   ...[16, 32, 48, 128].map((size) => [join(root, `assets/icon-${size}.png`), `icon-${size}.png`]),

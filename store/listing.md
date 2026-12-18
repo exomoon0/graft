@@ -31,8 +31,7 @@ What Graft can do:
   repeat tasks are fast and reliable.
 - Boosts: small scripts you approve that add a feature or fix to a site you use. They come with
   Graft or you write them yourself, and they run only after you turn them on.
-- Cursor and popup: watch the cursor do the work; the toolbar popup shows the connection, the
-  tab count and a link to the approvals inbox.
+- Cursor only: watch the cursor do the work; there is no toolbar popup or extra floating UI.
 - You stay in control: Graft has no account or model of its own — your agent brings both. Graft
   runs on your computer, has no server and no tracking, and asks before using extra permissions.
 
@@ -59,7 +58,7 @@ a browser restart.
 
 ### `tabs`
 
-Opens, reads, moves and closes the tabs a task works in, and counts the open tabs for the popup.
+Opens, reads, moves and closes the tabs a task works in.
 
 ### `debugger`
 

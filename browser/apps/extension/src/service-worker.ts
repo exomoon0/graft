@@ -89,24 +89,18 @@ void chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 // Saved boosts (browser.boosts) apply in every tab.
 installBoosts();
 installNativeStartup(ensureConnection, () => scheduleExecutorReconnect(ensureConnection));
-// Status for the toolbar popup and the welcome page. Opening the popup is a user asking for
-// the link, so that path retries immediately instead of waiting out the backoff timer; the
-// welcome page polls quietly and keeps the plain check. Either way the reply carries the
-// disconnect snapshot so the popup can say when the red badge is showing.
+// Status for the welcome page: it polls quietly, and the reply carries the disconnect snapshot
+// so the page can say when the red badge is showing.
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
   if (message?.kind !== "bue.status") return;
-  const fromPopup = sender.url?.endsWith("popup.html") === true;
-  const attempt = fromPopup ? reconnectNow(ensureConnection) : ensureConnection();
-  void attempt.then(
+  void ensureConnection().then(
     () => reply({ connected: true, ...disconnectSnapshot() }),
     (error: unknown) => reply({ connected: false, error: String(error), ...disconnectSnapshot() }),
   );
   return true;
 });
-// With a popup set on the action, a toolbar click opens the popup (and the status ask above
-// retries at once), so this listener is only a fallback if the popup is ever removed. It opens
-// nothing itself: no window or tab appears unless the user clicked.
+// The toolbar button has no popup: clicking it retries the bridge link at once.
 chrome.action.onClicked.addListener(() => {
   void reconnectNow(ensureConnection).catch(() => undefined);
 });

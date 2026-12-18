@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { derivePublicOrigin, type HttpMcpConfig } from "./mcp-http-auth.js";
+import { derivePublicOrigin, publicBasePath, type HttpMcpConfig } from "./mcp-http-auth.js";
 import { sha256Hex } from "./mcp-oauth-crypto.js";
 import { authorizeGet, authorizePost } from "./mcp-oauth-authorize.js";
 import {
@@ -72,7 +72,8 @@ export class OAuthProvider {
     pathname: string,
     cors: Record<string, string>,
   ): Promise<boolean> {
-    if (!isOAuthPath(pathname)) return false;
+    const publicPath = publicBasePath(this.ctx.config.publicUrl);
+    if (!isOAuthPath(pathname, publicPath)) return false;
     try {
       await this.dispatch(request, response, pathname, cors);
     } catch {
@@ -92,8 +93,11 @@ export class OAuthProvider {
     pathname: string,
     cors: Record<string, string>,
   ): Promise<void> {
-    if (isProtectedResourcePath(pathname)) return this.discovery(request, response, cors, true);
-    if (isAuthServerPath(pathname)) return this.discovery(request, response, cors, false);
+    const publicPath = publicBasePath(this.ctx.config.publicUrl);
+    if (isProtectedResourcePath(pathname, publicPath))
+      return this.discovery(request, response, cors, true);
+    if (isAuthServerPath(pathname, publicPath))
+      return this.discovery(request, response, cors, false);
     if (pathname === "/oauth/authorize") return this.authorize(request, response, cors);
     if (pathname === "/oauth/register")
       return this.postOnly(request, response, cors, registerClient);

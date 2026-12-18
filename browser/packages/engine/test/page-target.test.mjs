@@ -127,6 +127,7 @@ function reply(request) {
       return { data: { value: { executionContextId: 1 } } };
     return { data: { value: { result: { value: "" } } } };
   }
+  if (request.op === "click") return { kind: "click", outcome: "clicked", data: {}, url: TAB.url };
   if (request.op === "session") return { data: { label: request.label, tab: TAB } };
   if (request.network === "take") return { log: { entries: [] } };
   if (request.network === "failures") return [];
@@ -342,4 +343,41 @@ test("a target with a malformed run or incarnation id is re-bound from its tab i
   );
   assert.equal(listed.error, undefined, `${listed.error?.message}\n${listed.logs.join("\n")}`);
   assert.deepEqual(targetOf(listed.steps, "evaluate", "marker-eval").target, KEY);
+});
+
+test("page.click({role, name}) and page.click(page.getByRole(...)) resolve by role instead of INVALID_ELEMENT", async () => {
+  const box = await realm(await sandboxSource());
+  const shorthand = await box.cell(
+    `const p = browser.page(562429985);\nreturn await p.click({role: 'button', name: 'Continue connecting app'});`,
+  );
+  assert.equal(
+    shorthand.error,
+    undefined,
+    `${shorthand.error?.message}\n${shorthand.logs.join("\n")}`,
+  );
+  const step = targetOf(shorthand.steps, "click");
+  assert.ok(step, "a click step was sent");
+  assert.equal(step.element.kind, "locator");
+  assert.equal(step.element.role, "button");
+  assert.equal(step.element.name, "Continue connecting app");
+  assert.equal(step.element.exact, true);
+
+  const locator = await box.cell(
+    `const p = browser.page(562429985);\nreturn await p.click(p.getByRole('button', {name: 'Save'}));`,
+  );
+  assert.equal(locator.error, undefined, `${locator.error?.message}\n${locator.logs.join("\n")}`);
+  const viaLocator = targetOf(locator.steps, "click");
+  assert.ok(viaLocator, "a click step was sent");
+  assert.equal(viaLocator.element.role, "button");
+  assert.equal(viaLocator.element.name, "Save");
+
+  const getByRole = await box.cell(
+    `const p = browser.page(562429985);\nreturn await p.getByRole('button', {name: 'Deny'}).click();`,
+  );
+  assert.equal(
+    getByRole.error,
+    undefined,
+    `${getByRole.error?.message}\n${getByRole.logs.join("\n")}`,
+  );
+  assert.equal(targetOf(getByRole.steps, "click")?.element.name, "Deny");
 });

@@ -14,8 +14,12 @@ export const FOREIGN_FRAME = /Cannot access a chrome-extension:\/\/ URL|Debugger
  * With `allowPasswordManagerAutofill` on, a recognised password-manager menu is left in place so
  * the sign-in path can click its suggestion; everything else is removed exactly as before.
  */
-export async function evictForeignFrames(tabId: number): Promise<number> {
-  const keepManagers = await passwordManagerAutofillOn().catch(() => false);
+export async function evictForeignFrames(
+  tabId: number,
+  options: { keepManagers?: boolean } = {},
+): Promise<number> {
+  const keepManagers =
+    options.keepManagers ?? (await passwordManagerAutofillOn().catch(() => false));
   const results = await chrome.scripting
     .executeScript({
       target: { tabId, allFrames: false },
@@ -34,7 +38,7 @@ export async function webPage(tabId: number): Promise<boolean> {
 
 export function protectedUiError(): Error {
   return new Error(
-    "PROTECTED_UI: another extension's popup (usually a password manager's menu) keeps blocking this tab; ask the user to close it or finish the step (bu.handoff), then continue",
+    "PROTECTED_UI: another extension's chrome-extension:// frame keeps blocking this tab; ask the user to sign in with their password manager, then return control (bu.handoff), then continue",
   );
 }
 

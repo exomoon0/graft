@@ -422,7 +422,7 @@ function __element(target, element) {
   if (element && typeof element === 'object' && !element.kind) {
     if (typeof element.text === 'string') return {kind:'query',by:'text',value:element.text};
     if (typeof element.ref === 'string' && typeof element.snapshotId === 'string') return {kind:'ref',ref:element.ref,snapshotId:element.snapshotId};
-    throw Error('INVALID_ELEMENT: use page.getByText(text).click(), page.locator(css).click(), an observed id, or a target with kind');
+    throw Error('INVALID_ELEMENT: use page.getByText(text).click(), page.locator(css).click(), page.getByRole(role, {name}).click(), page.click({role, name}), an observed id, or a target with kind');
   }
   if (typeof element !== 'number' && typeof element !== 'string') return element;
   // A string that is not an observed id is a locator shorthand or CSS selector.

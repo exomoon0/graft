@@ -39,9 +39,9 @@ graft otp link          # open the verification link from the site's own domain
 
 **4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json` with clip timing, any terminal cast and each action's metadata on the clip clock) for demos and bug reports.
 
-**5. A cursor, nothing more.** While an agent works, its tabs show only the subtle Obsidian cursor and a click ripple — no floating chat box, no working pill. The extension itself is a background worker plus a tiny toolbar popup (connection, tab count, and the approvals link).
+**5. A cursor, nothing more.** While an agent works, its tabs show only the subtle Obsidian cursor and a click ripple — no floating chat box, no working pill. The extension itself is a background worker with no toolbar popup or floating UI.
 
-**6. Live hand-off and approvals.** When a tab needs you, `graft handoff <tabId>` opens one tab in a live viewer at a single-use link: drive it yourself while the agent pauses on that tab, then Hand Back and the agent resumes on the exact tab. `--tunnel` additionally puts that link behind an ephemeral public tunnel (share it like a password — anyone holding it can drive the tab until it is spent or expires). Every tab paused on you — sign-in, human check, go-ahead — also collects in one approvals inbox served by the daemon on loopback at `/approvals` (its link, with token, is saved as `approvals-connection.json` in Graft's data folder and in the extension popup), where Approve or Cancel answers the waiting tab.
+**6. Live hand-off and approvals.** When a tab needs you, `graft handoff <tabId>` opens one tab in a live viewer at a single-use link: drive it yourself while the agent pauses on that tab, then Hand Back and the agent resumes on the exact tab. `--tunnel` additionally puts that link behind an ephemeral public tunnel (share it like a password — anyone holding it can drive the tab until it is spent or expires). Every tab paused on you — sign-in, human check, go-ahead — also collects in one approvals inbox served by the daemon on loopback at `/approvals` (its link, with token, is saved as `approvals-connection.json` in Graft's data folder), where Approve or Cancel answers the waiting tab.
 
 ```sh
 graft handoff 12            # live viewer for tab 12; hand it back when done
@@ -153,10 +153,9 @@ Where a measurement could not be made, [docs/evals.md](docs/evals.md) says so in
 
 ```mermaid
 flowchart LR
-  you([You]) --> popup
   agents([Agents: CLI, MCP]) --> cli
   subgraph chrome [Your Chrome]
-    popup[Toolbar popup] --- ext[Extension worker + engine]
+    ext[Extension worker + engine]
     ext --- engine[Engine: tabs, page map, input, network]
     engine --- tabs[(Your signed-in tabs)]
   end
@@ -169,7 +168,7 @@ flowchart LR
 ```
 
 - **The agent writes code, not clicks.** It runs short scripts against a Playwright-style API in a sandboxed realm, so a whole form or a 50-row table is one step.
-- **Extension:** a background executor worker, the engine and a tiny popup. The engine drives tabs through Chrome's debugger API with a compact page map, real input events, iframes, network capture and replay.
+- **Extension:** a background executor worker and the engine. The engine drives tabs through Chrome's debugger API with a compact page map, real input events, iframes, network capture and replay.
 - **Daemon:** browser control, the tools, watcher routines, the approvals inbox and local storage. There is no agent loop: outside agents call the same tools over the CLI and MCP.
 
 ```
@@ -177,7 +176,7 @@ apps/
   daemon            browser control, tools, watchers, approvals
   cli               the graft command and MCP server
   native-host       connects Chrome to the daemon
-  chrome-extension  executor worker, popup, cursor
+  chrome-extension  executor worker, cursor
 packages/
   protocol          Graft's messages
   domain, store     routines, watchers and local storage

@@ -108,6 +108,84 @@ test("consent page escapes client fields, protects approve/deny with CSRF, and s
   assert.equal(invalidDecision.status, 400);
 });
 
+test("consent page sends same-origin referrer policy, allows the redirect origin in form-action, and accepts a null-origin CSRF-valid consent POST only", async (t) => {
+  const ctx = await startOAuthServer(t);
+  const client = await registerClient(ctx.port, {
+    redirect_uris: ["https://client.example/callback", "http://127.0.0.1:9/callback"],
+  });
+  const pkce = pkcePair();
+  const started = await startAuthorization(
+    ctx.port,
+    client.json.client_id,
+    "https://client.example/callback",
+    pkce,
+  );
+  assert.equal(started.response.status, 200);
+  assert.equal(started.response.headers["referrer-policy"], "same-origin");
+  const csp = started.response.headers["content-security-policy"];
+  assert.match(csp, /form-action 'self' https:\/\/client\.example;/);
+  assert.doesNotMatch(csp, /form-action 'self';/);
+  const loopback = await startAuthorization(
+    ctx.port,
+    client.json.client_id,
+    "http://127.0.0.1:9/callback",
+    pkce,
+  );
+  assert.match(
+    loopback.response.headers["content-security-policy"],
+    /form-action 'self' http:\/\/127\.0\.0\.1:9;/,
+  );
+
+  // Real Chrome submits a no-referrer page's form with Origin: null; a valid CSRF token passes.
+  const nullApproved = await approveAuthorization(ctx.port, started.pending, "approve", {
+    headers: { origin: "null" },
+  });
+  assert.equal(nullApproved.status, 302);
+  assert.ok(codeFromRedirect(nullApproved.headers.location));
+
+  // Null origin with a bad CSRF token is still refused.
+  const second = await startAuthorization(
+    ctx.port,
+    client.json.client_id,
+    "https://client.example/callback",
+    pkce,
+  );
+  const badCsrf = await approveAuthorization(
+    ctx.port,
+    { ...second.pending, csrf: "wrong-csrf" },
+    "approve",
+    { headers: { origin: "null" } },
+  );
+  assert.equal(badCsrf.status, 403);
+  assert.equal(badCsrf.headers.location, undefined);
+
+  // Null origin on a GET authorize or on the token endpoint stays refused.
+  const getNull = await httpReq(
+    ctx.port,
+    authorizePath({
+      response_type: "code",
+      client_id: client.json.client_id,
+      redirect_uri: "https://client.example/callback",
+      code_challenge: pkce.challenge,
+      code_challenge_method: "S256",
+    }),
+    { headers: { origin: "null" } },
+  );
+  assert.equal(getNull.status, 403);
+  const tokenNull = await exchangeCode(
+    ctx.port,
+    {
+      grant_type: "authorization_code",
+      code: "graft_code_nope",
+      redirect_uri: "https://client.example/callback",
+      client_id: client.json.client_id,
+      code_verifier: pkce.verifier,
+    },
+    { headers: { origin: "null" } },
+  );
+  assert.equal(tokenNull.status, 403);
+});
+
 test("authorize rejects bad response_type, PKCE method/challenge, scope and resource with state preserved", async (t) => {
   const ctx = await startOAuthServer(t);
   const client = await registerClient(ctx.port);

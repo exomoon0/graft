@@ -44,22 +44,37 @@ export function attachBlockedByFrame(error: unknown): boolean {
   const text = `${error instanceof Error ? error.message : String(error)} ${
     typeof detail === "string" ? detail : ""
   }`;
+  if (
+    /popup_confirmed|extension_frame_suspected|stray_extension_frame|chrome-extension:\/\//i.test(
+      text,
+    )
+  )
+    return true;
   return attachBlockKind(text) === "extension-frame";
 }
 
 /**
- * What to do about an attach block, in the words the step failure carries. With
- * password-manager autofill already on, the hint must not tell the user to turn on what is on:
- * Chrome refusing attach while the manager's frame is in the tab is a hard wall for every
- * debugger-travelling path (coordinate click and protocol overlay click alike), so the honest
- * options are clicking the suggestion yourself, closing the menu, or Chrome's saved logins.
+ * What to do about an attach block, in the words the step failure carries. The wording follows
+ * what an inspection actually saw: never claim a password-manager menu opened when only an
+ * invisible chrome-extension:// frame blocked attach. With password-manager autofill already on,
+ * the hint must not tell the user to turn on what is on.
  */
-export function attachBlockHint(kind: AttachBlockKind, autofillOn = false): string {
-  if (kind === "extension-frame" && autofillOn)
-    return "a password manager menu (Proton Pass, 1Password, Bitwarden or another extension) put a chrome-extension:// frame on this tab, and Chrome will not let Graft attach to the tab while it is there. passwordManagerAutofill is already on, but Graft cannot click inside another extension's menu without attaching, so it cannot pick that suggestion for you: click the suggestion yourself, close that menu and the next step retries, or sign in with Chrome's own saved logins instead";
-  return kind === "extension-frame"
-    ? "a password manager menu (Proton Pass, 1Password, Bitwarden or another extension) put a chrome-extension:// frame on this tab, and Chrome will not let Graft drive the tab through it; close that menu and the next step retries. To sign in with your own manager instead, turn on passwordManagerAutofill (graft settings set passwordManagerAutofill=true) so Graft leaves its menu in place and clicks its first suggestion"
-    : "another debugger (for example DevTools) is already attached to this tab; close it and the next step retries";
+export function attachBlockHint(
+  kind: AttachBlockKind,
+  autofillOn = false,
+  outcome?: "popup_confirmed" | "extension_frame_suspected" | string,
+): string {
+  if (kind !== "extension-frame")
+    return "another debugger (for example DevTools) is already attached to this tab; close it and the next step retries";
+  if (outcome === "popup_confirmed")
+    return "a visible extension popup was confirmed on this sign-in page and Chrome will not let Graft attach while it is open; sign in with your password manager, then return control";
+  if (outcome === "extension_frame_suspected")
+    return "an extension frame was suspected on this sign-in page, but no visible popup menu was confirmed; sign in with your password manager, then return control";
+  const frame =
+    "another extension put a chrome-extension:// frame on this tab, and Chrome will not let Graft attach to the tab while it is there";
+  return autofillOn
+    ? `${frame}; passwordManagerAutofill is already on, and Graft uses the local loopback debugger when the profile has one, otherwise sign in with your password manager, then return control`
+    : `${frame}; close it or sign in with your password manager, then return control. To sign in with your own manager instead, turn on passwordManagerAutofill (graft settings set passwordManagerAutofill=true)`;
 }
 
 /** Whether the user opted in to password-manager autofill in this profile; unreadable is off. */

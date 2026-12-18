@@ -91,11 +91,14 @@ test("the pick plan: overlay first when attach works, truthful blocked when it d
   // Setting off: no pick on either path, whatever the attach state.
   assert.equal(autofillPickPlan({ allowed: false }, anchored, false), undefined);
   assert.equal(autofillPickPlan({ allowed: false }, anchored, true), undefined);
-  // Attach blocked by the manager's own frame: the overlay path needs the same attach, so the
-  // plan is the blocked fallback, never an overlay attempt that cannot run.
+  // Attach blocked by another extension's frame: the overlay path needs the same attach. A
+  // managed profile's loopback debugger can still deliver the click; without one the plan is
+  // the truthful blocked fallback, never an overlay attempt that cannot run.
   assert.equal(autofillPickPlan({ allowed: true }, anchored, true), "blocked");
+  assert.equal(autofillPickPlan({ allowed: true }, anchored, true, true), "loopback");
   assert.equal(autofillPickPlan({ allowed: true }, undefined, true), "blocked");
-  assert.equal(AUTOFILL_BLOCKED_REASON, "MANAGER_MENU_BLOCKS_ATTACH");
+  assert.equal(autofillPickPlan({ allowed: true }, undefined, true, true), "blocked");
+  assert.equal(AUTOFILL_BLOCKED_REASON, "EXTENSION_FRAME_BLOCKS_ATTACH");
   // No anchored menu and attach fine: nothing to pick.
   assert.equal(autofillPickPlan({ allowed: true }, undefined, false), undefined);
 });

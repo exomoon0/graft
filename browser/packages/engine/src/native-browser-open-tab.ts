@@ -40,6 +40,7 @@ import { mineTabIds } from "./native-browser-tab-cleanup.js";
 import { chromeTabWindows, resolveTabWindow } from "./native-browser-tab-window.js";
 import {
   ensureSpacesRestored,
+  existingUserWindowId,
   knownSpaceWindow,
   noteLabel,
   noteSpace,
@@ -140,7 +141,7 @@ async function navigateOpenedTab(
 // A window of its own is focused and normal-sized, so Chrome keeps painting it (screencasts and
 // screenshots of a minimized or hidden window stall). Otherwise the tab opens where the chat's
 // tabs are now (the user may have dragged them to another window), or beside step.windowOf.
-async function createTab(
+export async function createTab(
   step: Extract<BrowserStep, { op: "openTab" }>,
   chatId: string,
   space: "window" | "tabs",
@@ -156,10 +157,14 @@ async function createTab(
   // A background tab never takes the user's active tab, whatever the front setting says.
   const front =
     !step.background && (step.foreground || (await engineConfig.agentInFront().catch(() => false)));
+  // A tab placed beside the user's tabs always goes into an existing normal window. Without an
+  // explicit windowId Chrome may open a stray separate window on macOS; resolve the user's
+  // window here instead of leaving it to Chrome.
+  const windowId = follow ?? (space === "tabs" ? await existingUserWindowId() : undefined);
   const tab = await chrome.tabs.create({
     url: "about:blank",
     active: space === "tabs" && front,
-    ...(follow !== undefined ? { windowId: follow } : {}),
+    ...(windowId !== undefined ? { windowId } : {}),
   });
   // An explicitly fronted tab is a real foreground switch: never silent.
   if (space === "tabs" && front && tab.id !== undefined)

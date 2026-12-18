@@ -231,14 +231,14 @@ test(
       });
 
       const openExtensionPage = async () => {
-        const match = (item) => item.url.endsWith("/popup.html");
+        const match = (item) => item.url.endsWith("/code-offscreen.html");
         const existing = (
           await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json())
         ).find(match);
         if (existing) return existing;
         await cdp("Runtime.evaluate", {
           expression:
-            "chrome.tabs.create({ url: chrome.runtime.getURL('popup.html'), active: false })",
+            "chrome.tabs.create({ url: chrome.runtime.getURL('code-offscreen.html'), active: false })",
           awaitPromise: true,
         });
         return waitForTarget(port, match);

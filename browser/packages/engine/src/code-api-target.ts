@@ -73,9 +73,22 @@ function __missHint(nodes, name) {
   var near = __closestNodes(nodes, name);
   return near.length ? '; closest: ' + near.map(__nodeLine).join(', ') + ' (pass the id)' : '';
 }
-// {element} for an engine step, or {locator} for a CSS or shorthand target.
+// {element} for an engine step, or {locator} for a CSS, role or shorthand target.
 async function __resolveTarget(target, element) {
-  if (typeof element !== 'string') return {element: __element(target, element)};
+  if (typeof element !== 'string') {
+    // A locator made by page.getByRole(...)/locator(...) is already a resolved target.
+    if (element && typeof element === 'object' && typeof element.click === 'function' && element.element)
+      return {locator: element};
+    // Playwright shorthand: page.click({role: 'button', name: 'Save'}).
+    if (element && typeof element === 'object' && !element.kind && typeof element.role === 'string') {
+      var roleOptions = Object.assign({}, element);
+      var role = roleOptions.role;
+      delete roleOptions.role;
+      var roleName = roleOptions.name === undefined ? '' : String(roleOptions.name);
+      return {locator: __locator(target, __withOptions({kind:'locator', role, name:roleName, exact:roleOptions.name !== undefined && roleOptions.exact !== false}, roleOptions))};
+    }
+    return {element: __element(target, element)};
+  }
   var value = element.trim();
   if (__TARGET_REF.test(value)) return {element: __element(target, value)};
   if (__looksCss(value)) {
