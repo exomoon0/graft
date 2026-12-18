@@ -4,7 +4,7 @@ import type { Command } from "browserkit/dist/usage.js";
 import { eventLogPath, readEventLog, type GraftEventRecord } from "@graft/location";
 import { dataDirectory } from "./client.js";
 
-// `graft events`: the daemon's event log (routine firings, hand-offs and web notifications).
+// `graft events`: the daemon's event log (watcher firings, hand-offs and web notifications).
 // --stream follows it with a file watch, not a poll: each new line prints as the daemon appends
 // it, so a notification the extension reports reaches a script within milliseconds.
 
@@ -13,13 +13,19 @@ const KINDS = ["watcher", "listener", "webhook", "handoff", "notification"];
 export interface EventsQuery {
   kind?: string | undefined;
   site?: string | undefined;
+  routineId?: string | undefined;
   after: number;
 }
 
 export function eventsQuery(args: Args): EventsQuery {
   const kind = flag(args, "kind");
   if (kind && !KINDS.includes(kind)) throw new Error(`--kind takes one of ${KINDS.join(", ")}`);
-  return { kind, site: flag(args, "site"), after: Number(flag(args, "after") ?? 0) || 0 };
+  return {
+    kind,
+    site: flag(args, "site"),
+    routineId: flag(args, "watcher"),
+    after: Number(flag(args, "after") ?? 0) || 0,
+  };
 }
 
 export function selectEvents(records: GraftEventRecord[], query: EventsQuery): GraftEventRecord[] {
@@ -27,7 +33,8 @@ export function selectEvents(records: GraftEventRecord[], query: EventsQuery): G
     (record) =>
       record.cursor > query.after &&
       (!query.kind || record.kind === query.kind) &&
-      (!query.site || record.site === query.site || record.site.endsWith(`.${query.site}`)),
+      (!query.site || record.site === query.site || record.site.endsWith(`.${query.site}`)) &&
+      (!query.routineId || record.routineId === query.routineId),
   );
 }
 
@@ -38,7 +45,7 @@ export function eventLine(record: GraftEventRecord): string {
   return `${record.cursor}\t${record.firedAt}\t${record.kind}\t${record.site}\t${record.title}${body}`;
 }
 
-async function events(args: Args): Promise<number> {
+export async function runEvents(args: Args): Promise<number> {
   const directory = dataDirectory();
   const query = eventsQuery(args);
   const json = has(args, "json");
@@ -76,14 +83,16 @@ export function eventsCommand(): Command {
   return {
     name: "events",
     group: "Routines",
-    summary: "routine firings, hand-offs and web notifications; --stream follows them live",
+    summary: "watcher firings, hand-offs and web notifications; --stream follows them live",
     help: `Usage: graft events [--stream] [--kind notification|watcher|listener|webhook|handoff]
-                   [--site <host>] [--after <cursor>] [--limit 50] [--json]
+                   [--watcher <watcherId>] [--site <host>] [--after <cursor>] [--limit 50] [--json]
 
 Prints the daemon's event log, newest last. --stream keeps printing new events the moment they
-are written (a file watch, no polling). Web notifications (Gmail, Slack, X, WhatsApp, broker
-alerts) appear once they are turned on (Manage → Settings → Notification events, or ask Graft). A
-routine with listen: {url: "<site or *>", type: "notification"} wakes on each matching one.`,
-    run: (args) => events(args),
+are written (a file watch, no polling). --watcher filters to one watcher's firings (also
+available as \`graft watchers events <watcherId>\`). Web notifications (Gmail, Slack, X, WhatsApp,
+broker alerts) appear once they are turned on (Manage → Settings → Notification events, or ask
+Graft). A watcher with listen: {url: "<site or *>", type: "notification"} wakes on each matching
+one.`,
+    run: (args) => runEvents(args),
   };
 }

@@ -288,14 +288,14 @@ overlay:
   assert.equal(readFileSync(config, "utf8").includes("display"), false);
 });
 
-test("help lists all five utility commands", () => {
+test("utility commands stay callable and in the full catalog (hidden from the slim main help)", () => {
   const host = new DaemonHost();
   try {
     const commands = graftCommands(host);
     for (const name of ["cache", "queue", "poll", "bundle-diff", "xray"]) {
       const command = commands.find((item) => item.name === name);
       assert.ok(command, `${name} command missing`);
-      assert.equal(command.hidden, false, `${name} should be listed in help`);
+      assert.equal(command.hidden, true, `${name} is a utility in the full catalog`);
       assert.match(command.help, new RegExp(`Usage: graft ${name}`));
     }
   } finally {

@@ -4,13 +4,14 @@ import { closeSharedBridge as closeCrawlBridge } from "@browserkit/tools/browser
 import { closeSharedBridge, errorKind } from "@browserkit/tools/site-to-api";
 import { has, parseArgs } from "browserkit/dist/args.js";
 import { out, printError } from "browserkit/dist/output.js";
-import { commandHelp, usageText, type Command } from "browserkit/dist/usage.js";
+import { commandHelp, type Command } from "browserkit/dist/usage.js";
 import { graftCommands } from "./commands.js";
 import { DaemonHost, installGraftCliHost } from "./host.js";
 import { applyCliTarget } from "./remote-cli.js";
 import { unknownCommandLine } from "./suggest.js";
 import { exitCodeFor } from "./exit-codes.js";
 import { runBlack } from "./black.js";
+import { formatUsage } from "./usage-format.js";
 
 // The full command line: the chat commands, and everything browserkit's command line can do, through Graft's daemon
 // and the user's own Chrome. Exit codes match browserkit's: 2 needs input, 3 signed out, 4 no
@@ -61,7 +62,7 @@ async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const [name, ...rest] = args.positional;
   if (!name) {
-    out(usageText(commands, "graft"));
+    out(formatUsage(commands, "graft", false));
     return 0;
   }
   const command = commands.find((item) => item.name === name);
@@ -84,6 +85,10 @@ async function main(argv: string[]): Promise<number> {
 }
 
 function printHelp(commands: Command[], rest: string[]): number {
+  if (rest.includes("--all")) {
+    out(formatUsage(commands, "graft", true));
+    return 0;
+  }
   const name = rest[0];
   const command = name ? commands.find((item) => item.name === name) : undefined;
   if (name && !command) {
@@ -96,7 +101,7 @@ function printHelp(commands: Command[], rest: string[]): number {
     );
     return 2;
   }
-  out(command ? commandHelp(command, "graft") : usageText(commands, "graft"));
+  out(command ? commandHelp(command, "graft") : formatUsage(commands, "graft", false));
   return 0;
 }
 

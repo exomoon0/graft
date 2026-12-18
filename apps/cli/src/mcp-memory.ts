@@ -7,10 +7,11 @@ import {
 } from "@graft/location";
 import { CODE_SURFACE_TOOLS, LEGACY_SURFACE_TOOLS } from "./mcp-code-mode.js";
 
-// `graft mcp --memory`: a read-only server over what the user has open and where they have been.
-// Open tabs, history, bookmarks, downloads, new-tab top sites and the user's mapped (saved) sites;
-// no tool here opens, clicks, types, evaluates page code or changes anything. Each browser read is
-// a fixed browser_code cell built from JSON-encoded arguments, so no caller text runs as code.
+// `graft mcp --tools data` (alias --memory): a read-only server over the browser's data / history
+// — what the user has open and where they have been. Open tabs, history, bookmarks, downloads,
+// new-tab top sites and the user's mapped (saved) sites; no tool here opens, clicks, types,
+// evaluates page code or changes anything. Each browser read is a fixed browser_code cell built
+// from JSON-encoded arguments, so no caller text runs as code.
 //
 // Every read is also gated by a user-scoped local grant (@graft/location user-grants): the
 // server-side caller (GRAFT_GRANT_USER/GRAFT_USER, else "local") needs a grant for the exact
@@ -113,7 +114,7 @@ export const MEMORY_TOOLS = [
   {
     name: "memory_lookup",
     description:
-      "Search the user's open tabs, history, bookmarks, downloads and new-tab top sites in one call. Sources without a local grant (`graft permissions grant <op>`) or whose Chrome permission is not granted are skipped and named in `missing` with a hint.",
+      "Search the browser's data / history — open tabs, history, bookmarks, downloads and new-tab top sites — in one call. Sources without a local grant (`graft permissions grant <op>`) or whose Chrome permission is not granted are skipped and named in `missing` with a hint.",
     inputSchema: {
       type: "object",
       properties: {
@@ -129,7 +130,7 @@ export const MEMORY_TOOLS = [
   {
     name: "memory_top",
     description:
-      "Rank the sites (by: site) or site sections (by: path) the user visits most, from history. Needs a history.top grant (`graft permissions grant history.top`); history.search alone is not enough.",
+      "Rank the sites (by: site) or site sections (by: path) the user visits most, from browser data / history. Needs a history.top grant (`graft permissions grant history.top`); history.search alone is not enough.",
     inputSchema: {
       type: "object",
       properties: {
@@ -147,7 +148,7 @@ export const MEMORY_TOOLS = [
   {
     name: "memory_saved_sites",
     description:
-      "The sites the user has mapped in Graft (saved sites), optionally filtered by text. Needs a savedSites.list grant (`graft permissions grant savedSites.list`).",
+      "The sites the user has mapped in Graft (saved sites), optionally filtered by text, from the browser data / history surface. Needs a savedSites.list grant (`graft permissions grant savedSites.list`).",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string", maxLength: 200 } },
@@ -157,12 +158,12 @@ export const MEMORY_TOOLS = [
   },
 ];
 
-/** The surfaces with a fixed tool list (every surface but `full`). */
+/** The surfaces with a fixed tool list (every surface but `full` and `mapped`). */
 export const FIXED_SURFACES = {
   code: CODE_SURFACE_TOOLS,
-  five: LEGACY_SURFACE_TOOLS,
-  memory: MEMORY_TOOLS,
-};
+  legacy: LEGACY_SURFACE_TOOLS,
+  data: MEMORY_TOOLS,
+} as const;
 
 export const MEMORY_TOOL_NAMES = new Set(MEMORY_TOOLS.map((tool) => tool.name));
 
@@ -271,7 +272,10 @@ export async function memoryCall(
   if (!MEMORY_TOOL_NAMES.has(name))
     return {
       content: [
-        { type: "text", text: `${name} is not available: graft mcp --memory is read-only` },
+        {
+          type: "text",
+          text: `${name} is not available: graft mcp --tools data (alias --memory) is read-only`,
+        },
       ],
       isError: true,
     };

@@ -372,12 +372,19 @@ test(
 );
 
 test(
-  "help: graft --help lists black, graft help black documents resolution",
+  "help: graft --help hides black unless the companion is installed; help black documents resolution",
   { timeout: 300_000 },
-  async () => {
-    const usage = await graft(["--help"]);
-    assert.equal(usage.code, 0);
-    assert.match(usage.stdout, /^\s+black\s+pass arguments through to graft-black/m);
+  async (t) => {
+    const home = await temp(t);
+    const hidden = await graft(["--help"], {
+      env: { GRAFT_BLACK_BIN: join(home, "missing", "cli.js") },
+    });
+    assert.equal(hidden.code, 0);
+    assert.doesNotMatch(hidden.stdout, /^\s+black\s/m, "black is hidden without the companion");
+    const fake = await writeFake(home);
+    const installed = await graft(["--help"], { env: { GRAFT_BLACK_BIN: fake } });
+    assert.equal(installed.code, 0);
+    assert.match(installed.stdout, /^\s+black\s+pass arguments through to graft-black/m);
     const help = await graft(["help", "black"]);
     assert.equal(help.code, 0);
     assert.match(help.stdout, /GRAFT_BLACK_BIN/);

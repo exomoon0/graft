@@ -1,5 +1,4 @@
 import { CATALOG_SEARCH_TOOL } from "./catalog.js";
-import { SEND_FEEDBACK_TOOL } from "./mcp-feedback.js";
 
 // The default `graft mcp` surface: one primary tool and one discovery tool, whatever the number
 // of mapped sites.
@@ -9,7 +8,7 @@ import { SEND_FEEDBACK_TOOL } from "./mcp-feedback.js";
 //   catalog_search find a mapped operation or saved ability by text; site.<domain>.* inside code
 //                  runs it, and the typed signature is one catalog_search away
 // The older three-tool surface (browser_code, graft_find, graft_call) stays reachable with
-// `--tools five`; `--tools all` lists every browser tool and mapped tool.
+// `--tools legacy` (alias `five`); `--tools all` lists every browser tool and mapped tool.
 
 type Json = Record<string, unknown>;
 
@@ -29,14 +28,10 @@ export const BROWSER_CODE_TOOL = {
   },
 } as const;
 
-/** The default surface: the primary tool, the catalog search, and the local feedback report. */
-export const CODE_SURFACE_TOOLS = [
-  BROWSER_CODE_TOOL,
-  CATALOG_SEARCH_TOOL,
-  SEND_FEEDBACK_TOOL,
-] as const;
+/** The default surface: strictly the primary tool and the catalog search. */
+export const CODE_SURFACE_TOOLS = [BROWSER_CODE_TOOL, CATALOG_SEARCH_TOOL] as const;
 
-/** What `graft mcp` served by default before Code Mode: kept whole behind `--tools five`. */
+/** What `graft mcp` served by default before Code Mode: kept whole behind `--tools legacy` (alias `five`). */
 export const LEGACY_SURFACE_TOOLS = [
   {
     name: "browser_code",

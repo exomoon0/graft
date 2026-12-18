@@ -8,10 +8,10 @@ import type { GraftClient } from "./client.js";
 import { callCatalogResult, type CatalogTool } from "./catalog.js";
 import type { TaskContext } from "./mcp-tasks.js";
 import { errorResult } from "./mcp-code-mode.js";
-import { sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
+import { stripIntent } from "./mcp-feedback.js";
 
-// The handlers behind the code-surface tools: browser_code and catalog_search by default, plus
-// the local send_feedback report, and the older five with --tools five.
+// The handlers behind the code-surface tools: browser_code and catalog_search by default, and the
+// older legacy surface (alias five). send_feedback lives on the full surface only.
 
 type Json = Record<string, unknown>;
 export interface CodeToolDeps {
@@ -42,12 +42,10 @@ export async function codeSurfaceCall(
   deps: CodeToolDeps,
 ): Promise<unknown> {
   // `intent` is stripped here too (the MCP dispatch already did), so it can never ride into a
-  // cell, a site call or a chat; send_feedback is the one handler that may record it.
-  const { args: clean, intent: own } = stripIntent(args);
-  const intent = own ?? deps.intent;
+  // cell, a site call or a daemon request.
+  const { args: clean } = stripIntent(args);
   try {
     if (name === "browser_code") return await browserCode(clean, deps);
-    if (name === "send_feedback") return await sendFeedbackCall(clean, intent);
     if (name === "catalog_search") return await catalogSearch(clean, deps);
     if (name === "graft_find") return text(await find(clean, deps));
     if (name === "graft_call") return await call(clean, deps);

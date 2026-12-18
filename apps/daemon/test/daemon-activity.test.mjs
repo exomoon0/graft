@@ -5,7 +5,7 @@ import { activityBusy, countBusyRoutines, handleCoreActivity } from "../src/daem
 
 const requestId = "11111111-1111-4111-8111-111111111111";
 
-test("a working chat, a running routine, or a browser cell is not idle", () => {
+test("a working execution, a running watcher, or a browser cell is not idle", () => {
   assert.deepEqual(
     activityBusy({ workingChats: 0, askingChats: 0, routines: 0, cells: 0, abilities: 0 }),
     [],
@@ -14,19 +14,19 @@ test("a working chat, a running routine, or a browser cell is not idle", () => {
     activityBusy({ workingChats: 1, askingChats: 0, routines: 0, cells: 0, abilities: 0 }).join(
       " ",
     ),
-    /chat working/,
+    /execution working/,
   );
   assert.match(
     activityBusy({ workingChats: 0, askingChats: 1, routines: 0, cells: 0, abilities: 0 }).join(
       " ",
     ),
-    /waiting/,
+    /request waiting on you/,
   );
   assert.match(
     activityBusy({ workingChats: 0, askingChats: 0, routines: 2, cells: 0, abilities: 0 }).join(
       " ",
     ),
-    /routines running/,
+    /watchers running/,
   );
   assert.match(
     activityBusy({ workingChats: 0, askingChats: 0, routines: 0, cells: 1, abilities: 0 }).join(
@@ -70,7 +70,7 @@ test("core.activity reports the cause and does not stop anything", () => {
   );
   const reply = CoreActivityResultSchema.parse(JSON.parse(sent[0]));
   assert.equal(reply.idle, false);
-  assert.match(reply.busy.join(" "), /chat working/);
+  assert.match(reply.busy.join(" "), /execution working/);
   assert.deepEqual(stopped, []);
   assert.equal(
     handleCoreActivity(socket, { kind: "core.ping", requestId }, () => ({
@@ -97,7 +97,7 @@ test("a pending hand-off adds a Waiting on you line with its elapsed time", () =
     131_000,
   );
   assert.deepEqual(lines, [
-    "1 chat waiting on you",
+    "1 request waiting on you",
     "Waiting on you: Sign in to your bank (2m 10s)",
   ]);
 });

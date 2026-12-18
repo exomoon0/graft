@@ -174,13 +174,27 @@ test("graft mcp lists a fixture operation, calls it, and notices a catalog chang
   );
 });
 
-test("automation help documents browser and webhook", async () => {
-  const child = spawn(process.execPath, [cli, "automation", "--help"], { env: process.env });
-  let text = "";
-  child.stdout.on("data", (chunk) => (text += chunk));
+test("watchers create without an executable --check is rejected before any daemon call", async () => {
+  const child = spawn(process.execPath, [cli, "watchers", "create", "watch the price"], {
+    env: process.env,
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
   const code = await new Promise((done) => child.on("close", done));
-  assert.equal(code, 0);
-  assert.match(text, /--browser/);
-  assert.match(text, /--webhook/);
-  assert.match(text, /--webhook-only/);
+  assert.notEqual(code, 0);
+  assert.match(stderr, /needs an executable --check/);
+});
+
+test("watchers help (and its automation alias) documents check, browser and webhook", async () => {
+  for (const name of ["watchers", "automation"]) {
+    const child = spawn(process.execPath, [cli, name, "--help"], { env: process.env });
+    let text = "";
+    child.stdout.on("data", (chunk) => (text += chunk));
+    const code = await new Promise((done) => child.on("close", done));
+    assert.equal(code, 0, name);
+    assert.match(text, /--check/);
+    assert.match(text, /--browser/);
+    assert.match(text, /--webhook/);
+    assert.match(text, /--webhook-only/);
+  }
 });

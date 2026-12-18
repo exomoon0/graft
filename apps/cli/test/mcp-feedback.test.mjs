@@ -234,8 +234,10 @@ test("stdio: intent is listed everywhere, calls behave identically, send_feedbac
   const tools = listed.result.tools;
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ["browser_code", "catalog_search", "send_feedback"],
+    ["browser_code", "catalog_search"],
+    "the default surface is strictly browser_code and catalog_search",
   );
+  assert.ok(!tools.some((tool) => tool.name === "send_feedback"));
   assertIntentListed(tools);
 
   const without = await client.request("tools/call", {
@@ -261,7 +263,10 @@ test("stdio: intent is listed everywhere, calls behave identically, send_feedbac
   });
   assert.equal(found.result.isError, false, found.result.content[0].text);
 
-  const sent = await client.request("tools/call", {
+  const fullClient = stdioClient(t, home, ["--surface", "full"]);
+  const fullTools = (await fullClient.request("tools/list", {})).result.tools;
+  assert.ok(fullTools.some((tool) => tool.name === "send_feedback"));
+  const sent = await fullClient.request("tools/call", {
     name: "send_feedback",
     arguments: { kind: "bug", summary: "stdio friction", intent: "z".repeat(300) },
   });
@@ -272,7 +277,7 @@ test("stdio: intent is listed everywhere, calls behave identically, send_feedbac
   assert.equal(record.intent.length, INTENT_MAX_LENGTH);
 });
 
-test("stdio five and memory surfaces list intent; send_feedback stays off both", async (t) => {
+test("stdio legacy and data surfaces list intent; send_feedback stays off both", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "graft-feedback-surfaces-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const five = stdioClient(t, home, ["--tools", "five"]);
@@ -313,19 +318,23 @@ function freePort() {
   });
 }
 
-test("Streamable HTTP: intent and send_feedback behave as on stdio", async (t) => {
+async function startFeedbackHttp(t) {
   const home = await mkdtemp(join(tmpdir(), "graft-feedback-http-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const port = await freePort();
-  const child = spawn(process.execPath, [cli, "mcp", "--http", "--port", String(port)], {
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      GRAFT_DATA_DIR: join(home, "data"),
-      SITE_TO_API_HOME: join(home, "sites"),
-      GRAFT_MCP_HTTP_TOKEN: "feedback-http-secret",
+  const child = spawn(
+    process.execPath,
+    [cli, "mcp", "--http", "--surface", "full", "--port", String(port)],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        GRAFT_DATA_DIR: join(home, "data"),
+        SITE_TO_API_HOME: join(home, "sites"),
+        GRAFT_MCP_HTTP_TOKEN: "feedback-http-secret",
+      },
     },
-  });
+  );
   t.after(() => child.kill("SIGKILL"));
   let stdout = "";
   const url = await new Promise((resolve, reject) => {
@@ -363,28 +372,40 @@ test("Streamable HTTP: intent and send_feedback behave as on stdio", async (t) =
   assert.equal(init.status, 200);
   const session = init.headers.get("mcp-session-id");
   assert.ok(session);
+  return { home, rpc, session };
+}
+
+test("Streamable HTTP: intent and send_feedback behave as on stdio", async (t) => {
+  const { home, rpc, session } = await startFeedbackHttp(t);
   const listed = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, session);
   assert.deepEqual(
     listed.body.result.tools.map((tool) => tool.name),
-    ["browser_code", "catalog_search", "send_feedback"],
+    [
+      "graft_routine",
+      "catalog_search",
+      "browser_action",
+      "send_feedback",
+      "graft_timeline",
+      "graft_remote_readiness",
+    ],
   );
   assertIntentListed(listed.body.result.tools);
-
   const file = feedbackPath(join(home, "data"));
   const cell = await rpc(
     {
       jsonrpc: "2.0",
       id: 3,
       method: "tools/call",
-      params: { name: "browser_code", arguments: { intent: "compare prices for X" } },
+      params: {
+        name: "catalog_search",
+        arguments: { query: "lamps", intent: "compare prices for X" },
+      },
     },
     session,
   );
   assert.equal(cell.status, 200);
-  assert.equal(cell.body.result.isError, true);
-  assert.match(cell.body.result.content[0].text, /needs \{code\}/);
+  assert.equal(cell.body.result.isError, false, cell.body.result.content[0].text);
   assert.equal(existsSync(file), false, "intent alone creates no feedback record over HTTP");
-
   const sent = await rpc(
     {
       jsonrpc: "2.0",

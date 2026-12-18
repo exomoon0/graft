@@ -1,24 +1,17 @@
-## Hand Graft a whole task: `graft run`
+## Executions, watchers and status
 
-**Run `graft tools` once** for every tool's API and guidance.
+**Run `graft tools` once** for every browser tool's API and guidance.
 
-```sh
-graft run "Find the cheapest flight from Delhi to Goa next Friday and give me the link"
-graft run --file tasks.txt --parallel 5
-graft run "Collect every open role at these 40 startups" --max-steps 60 --max-minutes 15
-graft result <chatId>      # the answer again; graft trace <chatId> shows every step
-graft chats --unreviewed   # chats whose traces nobody has reviewed yet (or used since)
-graft chats --from user --since 2026-10-01 --until 2026-10-24   # the chats the user started
-graft search "screen recording" --from user --json   # titles, messages, answers; never runs
-graft review <chatId> @findings.md   # mark it reviewed, save what you found
-```
-
-Each task is a full chat in a background tab; the command blocks until tasks finish.
-Use it for goals; single steps are faster with `graft tool`. `--max-steps/minutes/cost` cap a chat
-(`graft_run` takes `budget`); at the limit it answers with what it has. `--from`: `user|cli|mcp|companion|agent|routine|unknown`. Over MCP: `graft_run` returns a run id for
-`graft_run_status`/`graft_result`; `graft_search` searches chats.
-
-**Keep talking to a chat.** `graft send <chatId> "<message>"` adds one (`--steer` mid-turn,
-`--wait` follows). `graft watch <chatId>` streams `{question}` (id, kind, choices) and steps as
-JSON lines; answer with `graft answer <chatId> "<answer>"`. MCP: `graft_send`, `graft_answer`,
-`graft_wait` (pass `steps` back as `since`); `graft_run_status` lists chats waiting on a question.
+- `graft repl "<code>"` or `graft tool browser_code '{"code":"..."}' --session s` runs one
+  execution in the user's Chrome. `graft status` shows Graft, connected browsers, pending
+  hand-offs and the recent execution timeline; `graft status <execution-id>` shows one
+  execution's events. MCP `graft_timeline` (full surface) returns the same projection.
+- `graft watchers create "<instruction>" --check "<browser code>"` saves a scheduled watcher; the
+  check is required and runs with no model. `graft watchers list|run|pause|resume|remove|events`
+  manages it; `graft automation` is an alias, and `graft poll` / `graft trigger` / `graft watch`
+  remain utilities.
+- `graft patches list|show|enable|disable|open` covers lasting page upgrades: single-site Boosts
+  and local Patch pages.
+- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` handle requests
+  waiting on the user.
+- `graft trace <session>` shows the last tool calls for a session (no arguments or secrets).

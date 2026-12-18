@@ -217,7 +217,7 @@ where in its answer a value is minted per call and expires (volatile).`,
 
 export const callCommand: Command = {
   name: "call",
-  group: "Use a site",
+  group: "Program",
   summary: "call one operation of a mapped site",
   help: `Usage: browserkit call <site> <operation> [json]
        browserkit call <site> <operation> --param <name>=<value> ...

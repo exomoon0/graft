@@ -13,6 +13,7 @@ import {
   siteName,
 } from "@browserkit/tools/site-to-api";
 import { runMcpServer, startMcpServer, type McpSurface } from "./mcp.js";
+import { mcpSurfaceValues, mcpToolDocs, resolveMcpSurface } from "./mcp-registry.js";
 import { serveMcpHttp, type HttpMcpServer } from "./mcp-http.js";
 import { MCP_SERVER_ACTIONS, MCP_SERVERS_HELP, mcpServersCommand } from "./mcp-servers-cmd.js";
 import { createToken, readTokens, revokeToken, verifyToken } from "./mcp-tokens.js";
@@ -25,8 +26,8 @@ import {
 import { startCloudflaredTunnel, type StartedTunnel } from "./mcp-tunnel.js";
 import { startTailscaleFunnel, stopTailscaleFunnel } from "./mcp-funnel.js";
 
-// `graft mcp` (stdio, or Streamable HTTP with --http: code, full or read-only memory surface),
-// its per-client tokens for the HTTP and `graft rest` servers, and `graft compile`.
+// `graft mcp` (stdio, or Streamable HTTP with --http: code, full or read-only browser data /
+// history surface), its per-client tokens for the HTTP and `graft rest` servers, and `graft compile`.
 
 const out = (line: string) => process.stdout.write(`${line}\n`);
 
@@ -35,14 +36,14 @@ function surfaceOf(args: Args): McpSurface {
     has(args, "mapped-read") || has(args, "mapped")
       ? "mapped"
       : has(args, "memory")
-        ? "memory"
+        ? "data"
         : (flag(args, "tools") ?? flag(args, "surface") ?? "code");
-  const surface = requested === "all" ? "full" : requested === "legacy" ? "five" : requested;
-  if (!["code", "five", "full", "memory", "mapped"].includes(surface))
+  const surface = resolveMcpSurface(requested);
+  if (!surface)
     throw new Error(
-      "--tools is code, five, all, memory or mapped (--surface takes the same values; --mapped-read selects mapped)",
+      `--tools is ${mcpSurfaceValues().join(", ")} (--surface takes the same values; --memory selects data, --mapped-read selects mapped)`,
     );
-  return surface as McpSurface;
+  return surface;
 }
 
 async function tokenCommand(args: Args): Promise<number> {
@@ -79,8 +80,8 @@ async function tokenCommand(args: Args): Promise<number> {
 
 function guardSurfaceSite(surface: McpSurface, args: Args): void {
   const site = flag(args, "site") ?? args.positional[0];
-  if (surface === "memory" && site)
-    throw new Error("--memory serves the browser's own memory; it takes no site");
+  if (surface === "data" && site)
+    throw new Error("--tools data serves browser data / history; it takes no site");
   if (surface === "mapped" && site)
     throw new Error(
       "--mapped-read serves only operations granted with graft permissions grant mapped; it takes no site",
@@ -499,10 +500,10 @@ export function mcpCommands(map: Command | undefined): Command[] {
   return [
     {
       name: "mcp",
-      group: "Browser",
+      group: "Connect",
       summary:
         "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
-      help: `Usage: graft mcp [site] [--tools code|five|all|memory|mapped]
+      help: `Usage: graft mcp [site] [--tools code|legacy|full|data|mapped]
        graft mcp [--host <remote>] [--remote <name|url>] [--browser <profile>]
        graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--public-url <url>] [--remote <name|url>] [--browser <profile>]
        graft mcp --http --tunnel [--port 4790] [--remote <name|url>]
@@ -516,20 +517,18 @@ URL (cloudflared quick tunnel, no account or domain; stops on exit or Ctrl-C) an
 bearer token. --funnel adds a one-command permanent https://<node>.<tailnet>.ts.net/mcp URL via
 Tailscale Funnel (persistent after exit; --teardown removes it on exit) and prints a bearer
 token. Both require --http, cannot be combined, and always use a bearer token (GRAFT_MCP_HTTP_TOKEN
-or a generated per-client token). The default surface (--tools code) is two
-tools: browser_code, which runs JavaScript in the user's Chrome to completion (a cell that needs
-the user waits in Chrome until they finish), and catalog_search, which finds a mapped operation
-or saved ability to call from code. --tools five is the older surface (browser_code, graft_find,
-graft_call); --tools all (same as --surface full) lists every browser tool and one tool per
-mapped operation too. --memory (same as --tools memory) is read-only: it lists only
-memory_lookup (open tabs, history, bookmarks, downloads, top sites), memory_top and
-memory_saved_sites, with no tool that opens, clicks, types or runs page code. --mapped-read (same
-as --tools mapped) is the restricted mapped-read surface: it lists and runs only the mapped read
-operations granted to this server's trusted principal (GRAFT_GRANT_PRINCIPAL, grant-principal.json
-beside the grant store, or GRAFT_GRANT_USER; never a caller argument) via graft permissions grant
-mapped --site <host> --op <operation>, with each grant's parameter bounds enforced, and no browser
-tool at all. With a site: that
-site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
+or a generated per-client token). The default surface (--tools code) is strictly browser_code,
+which runs JavaScript in the user's Chrome to completion (a cell that needs the user waits in
+Chrome until they finish), and catalog_search, which finds a mapped operation or saved ability to
+call from code. send_feedback is on the full surface only. The mapped surface (--mapped-read or
+--tools mapped) lists and runs only the mapped read operations granted to this server's trusted
+principal (GRAFT_GRANT_PRINCIPAL, grant-principal.json beside the grant store, or GRAFT_GRANT_USER;
+never a caller argument) via graft permissions grant mapped --site <host> --op <operation>, with
+each grant's parameter bounds enforced, and no browser tool at all.
+
+${mcpToolDocs()}
+
+With a site: that site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
 GRAFT_MCP_HTTP_TOKEN environment secret or a per-client token from graft mcp token create. With
 no token configured it serves loopback requests only and refuses any non-loopback bind. Remote
 clients can also sign in with OAuth 2.0 + PKCE (discovery at /.well-known/oauth-protected-resource
@@ -545,7 +544,7 @@ ${MCP_SERVERS_HELP}`,
     },
     {
       name: "rest",
-      group: "Browser",
+      group: "Connect",
       summary: "local REST API for every mapped site, on 127.0.0.1, with client tokens",
       help: `Usage: graft rest [site] [--port <n>]
 
@@ -556,7 +555,7 @@ Bearer). Clients from graft compile call http://127.0.0.1:4791 by default: graft
     },
     {
       name: "compile",
-      group: "Browser",
+      group: "Program",
       summary: "turn a site into a zero-dependency typed client in your repo",
       help: `Usage: graft compile <url|site> [--lang ts|py] [--out src/gen] [--rebuild] [--verify] [--until-idle <s>]
 

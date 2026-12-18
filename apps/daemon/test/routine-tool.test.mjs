@@ -64,6 +64,11 @@ test("an outside agent creates, lists, pauses and deletes only its own routines"
     options("mcp", { action: "pause", routineId: created.routineId }),
   );
   assert.equal(paused.enabled, false);
+  const resumed = await runExternalRoutine(
+    options("mcp", { action: "resume", routineId: created.routineId }),
+  );
+  assert.equal(resumed.enabled, true);
+  assert.ok(resumed.nextDueAt, "resume schedules the next run");
 
   await assert.rejects(
     () => runExternalRoutine(options("cli", { action: "delete", routineId: created.routineId })),
@@ -157,10 +162,13 @@ test("a read-only watch defaults to read, shows its last run, runs on demand and
     }),
   );
   assert.equal(watch.effect, "read", "a watcher is a read unless marked write");
-  const plain = await runExternalRoutine(
-    options("cli", { action: "create", instruction: "Post my daily update.", schedule: "daily" }),
+  await assert.rejects(
+    runExternalRoutine(
+      options("cli", { action: "create", instruction: "Post my daily update.", schedule: "daily" }),
+    ),
+    /needs an executable check/,
+    "a watcher with no executable check is rejected at creation",
   );
-  assert.equal(plain.effect, "write");
   const marked = await runExternalRoutine(
     options("cli", {
       action: "create",

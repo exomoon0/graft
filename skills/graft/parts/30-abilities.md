@@ -1,6 +1,6 @@
 ## Abilities and long jobs
 
-- **Users' words:** "automations" are routines; "teach Graft a site" is mapping.
+- **Vocabulary:** a **Watcher** is a scheduled model-free check; "teach Graft a site" is mapping into an **Operation** or **Ability**.
 - **Long jobs.** One `graft tool` call runs up to 60 s; for hours use a durable
   `browser.sweep`/`browser.job` (check with `graft job`; `graft sweep @urls.txt --pilot 5`).
   State: `checkpoint`/`loadCheckpoint`.

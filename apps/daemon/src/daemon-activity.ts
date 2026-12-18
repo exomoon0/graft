@@ -25,10 +25,10 @@ export function countBusyRoutines(runs: readonly { state: string }[]): number {
 
 export function activityBusy(counts: ActivityCounts, now = Date.now()): string[] {
   const lines: string[] = [];
-  add(lines, counts.workingChats, "chat working", "chats working");
-  add(lines, counts.askingChats, "chat waiting on you", "chats waiting on you");
+  add(lines, counts.workingChats, "execution working", "executions working");
+  add(lines, counts.askingChats, "request waiting on you", "requests waiting on you");
   for (const handoff of counts.handoffs ?? []) lines.push(handoffStatusLine(handoff, now));
-  add(lines, counts.routines, "routine running", "routines running");
+  add(lines, counts.routines, "watcher running", "watchers running");
   add(lines, counts.cells, "browser action running", "browser actions running");
   add(lines, counts.abilities, "ability running", "abilities running");
   return lines;

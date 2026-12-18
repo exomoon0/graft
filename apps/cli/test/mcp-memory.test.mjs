@@ -49,6 +49,14 @@ test("--surface memory is the same surface", async () => {
   assert.equal(tools.length, MEMORY_TOOLS.length);
 });
 
+test("--tools data is the canonical browser data / history surface", async () => {
+  const tools = await listTools(["--tools", "data"]);
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ["memory_lookup", "memory_top", "memory_saved_sites"],
+  );
+});
+
 test("page and mutation tools are refused without touching the browser", async () => {
   let ran = false;
   for (const name of ["browser_code", "browser_action", "graft_run", "site__x__delete"]) {

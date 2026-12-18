@@ -13,7 +13,7 @@ import { runSandbox } from "./sandbox-cmd.js";
 import type { DaemonHost } from "./host.js";
 
 // Each Chrome profile running Graft is one browser. Naming one ("eval") lets
-// `graft run --browser eval` keep its chats in that profile only. A managed profile
+// `--browser eval` keep its sessions in that profile only. A managed profile
 // (create/launch/stop) is a named --user-data-dir Chrome this command starts and stops.
 
 interface Browser {
@@ -230,7 +230,7 @@ export function browsersCommands(host: DaemonHost): Command[] {
   return [
     {
       name: "browsers",
-      group: "Graft",
+      group: "Control",
       summary: "list the connected Chrome profiles, or manage named ones",
       help: `Usage: graft browsers [--json]
        graft browsers list [--json]
@@ -243,7 +243,7 @@ export function browsersCommands(host: DaemonHost): Command[] {
        graft browsers name <id|name> <new name>
 
 Lists each connected Chrome profile running Graft: its id, its name, and the sites open in it.
-A name (for example "eval") lets \`graft run --browser eval\` keep chats in that profile only.
+A name (for example "eval") lets \`--browser eval\` keep sessions in that profile only.
 <id> may be the first characters shown. An empty name ("") clears it.
 
 Managed profiles are named Chrome instances with their own cookies/login, started with the

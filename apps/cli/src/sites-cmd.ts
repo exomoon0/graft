@@ -93,7 +93,7 @@ default; --all shows them too. Sites agents may not use at all are kept separate
 export function sitesCliCommand(): Command {
   return {
     name: "sites",
-    group: "Use a site",
+    group: "Explore",
     summary: "list mapped sites (hidden clutter unless --all)",
     help: SITES_HELP,
     run: runSites,

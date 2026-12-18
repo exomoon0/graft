@@ -254,7 +254,15 @@ test("scheduled watcher create: the pinned --browser flows into the routine payl
   };
   try {
     const code = await automation.run(
-      parseArgs(["create", "watch the price", "--browser", "profile-b", "--json"]),
+      parseArgs([
+        "create",
+        "watch the price",
+        "--check",
+        "return true",
+        "--browser",
+        "profile-b",
+        "--json",
+      ]),
     );
     assert.equal(code, 0);
   } finally {

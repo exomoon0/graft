@@ -1,7 +1,8 @@
-// The Code Mode default surface: browser_code, catalog_search and send_feedback, the older
-// legacy surface behind --tools five, its footprint gate, per-client tokens, and the stdio
-// surfaces (WebMCP still refused; Streamable HTTP is covered by mcp-http.test.mjs). A cell that
-// needs the user waits in Chrome and then continues; there is no parked handle to resume.
+// The Code Mode default surface: strictly browser_code and catalog_search; the older legacy
+// surface behind --tools legacy (alias five), the browser data / history surface behind
+// --tools data (alias memory), its footprint gate, per-client tokens, and the stdio surfaces
+// (WebMCP still refused; Streamable HTTP is covered by mcp-http.test.mjs). A cell that needs the
+// user waits in Chrome and then continues; there is no parked handle to resume.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
@@ -10,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { CODE_SURFACE_TOOLS, LEGACY_SURFACE_TOOLS } from "../dist/mcp-code-mode.js";
+import { mcpToolDocs } from "../dist/mcp-registry.js";
 import { codeSurfaceCall } from "../dist/mcp-code-tools.js";
 import {
   createToken,
@@ -20,7 +22,7 @@ import {
 } from "../dist/mcp-tokens.js";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const CODE = ["browser_code", "catalog_search", "send_feedback"];
+const CODE = ["browser_code", "catalog_search"];
 const FIVE = ["browser_code", "graft_find", "graft_call"];
 const BUDGET = 3.5 * 1024;
 
@@ -47,7 +49,7 @@ function listTools(args) {
   });
 }
 
-test("default tools/list is exactly browser_code, catalog_search and send_feedback, within 3.5 KB", async () => {
+test("default tools/list is strictly browser_code and catalog_search, within 3.5 KB", async () => {
   const tools = await listTools([]);
   assert.deepEqual(
     tools.map((tool) => tool.name),
@@ -58,18 +60,24 @@ test("default tools/list is exactly browser_code, catalog_search and send_feedba
   assert.ok(Buffer.byteLength(JSON.stringify(CODE_SURFACE_TOOLS)) <= BUDGET);
 });
 
-test("--tools five serves the older legacy surface and --tools all is the full one", async () => {
+test("--tools legacy (alias five) serves the older surface and --tools all is the full one", async () => {
   const explicit = await listTools(["--tools", "code"]);
   assert.deepEqual(
     explicit.map((tool) => tool.name),
     CODE,
     "--tools code is the default surface",
   );
+  const legacy = await listTools(["--tools", "legacy"]);
+  assert.deepEqual(
+    legacy.map((tool) => tool.name),
+    FIVE,
+    "--tools legacy keeps the older surface reachable",
+  );
   const five = await listTools(["--tools", "five"]);
   assert.deepEqual(
     five.map((tool) => tool.name),
     FIVE,
-    "--tools five keeps the older surface reachable",
+    "--tools five is an alias of legacy",
   );
   assert.ok(Buffer.byteLength(JSON.stringify(LEGACY_SURFACE_TOOLS)) <= BUDGET);
   const all = await listTools(["--tools", "all"]);
@@ -81,6 +89,21 @@ test("--tools five serves the older legacy surface and --tools all is the full o
   );
 });
 
+test("graft mcp --help tool docs are generated from the surface registry", () => {
+  const result = spawnSync(process.execPath, [cli, "mcp", "--help"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(mcpToolDocs()), "help embeds the registry-generated docs");
+  for (const token of [
+    "code: default: browser_code + catalog_search",
+    "legacy (five)",
+    "data (memory)",
+    "browser data / history",
+    "catalog_search",
+    "memory_lookup",
+  ])
+    assert.ok(result.stdout.includes(token), `help names ${token}`);
+});
+
 test("graft mcp keeps its stdio surfaces and still refuses the removed WebMCP one", async () => {
   const full = await listTools(["--surface", "full"]);
   assert.ok(full.length > FIVE.length, "--surface full lists every browser and mapped tool");
@@ -88,6 +111,12 @@ test("graft mcp keeps its stdio surfaces and still refuses the removed WebMCP on
   assert.deepEqual(
     memory.map((tool) => tool.name),
     ["memory_lookup", "memory_top", "memory_saved_sites"],
+  );
+  const data = await listTools(["--tools", "data"]);
+  assert.deepEqual(
+    data.map((tool) => tool.name),
+    memory.map((tool) => tool.name),
+    "--tools data is the browser data / history surface",
   );
   for (const flag of [["webmcp"]]) {
     const { status, stderr } = spawnSync(process.execPath, [cli, "mcp", ...flag], {

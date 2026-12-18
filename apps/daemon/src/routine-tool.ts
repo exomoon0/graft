@@ -28,13 +28,13 @@ import { nextRoutineOccurrence, parseRoutineSchedule } from "./routine-schedule.
 export const EXTERNAL_ROUTINE_TOOL = {
   name: "routine",
   description:
-    "Create, list, pause, delete or run now a Graft watcher routine. Its check (browser code or a shell command) runs on schedule with no model; when it passes, the daemon alerts the user, fires the watcher event (graft mcp) and POSTs the webhook if set. Only routines this origin created are listed or changed; run and failing see every routine. list shows each one's last run (state, error).",
+    "Create, list, pause, resume, delete or run now a Graft watcher. Its executable check (browser code or a shell command) runs on schedule with no model; when it passes, the daemon alerts the user, fires the watcher event (graft mcp) and POSTs the webhook if set. Create requires an executable check (browser code, checkShell or a notification listen). Only watchers this origin created are listed or changed; run and failing see every watcher. list shows each one's last run (state, error).",
   inputSchema: {
     type: "object",
     properties: {
       action: {
         type: "string",
-        enum: ["create", "list", "pause", "delete", "run", "failing"],
+        enum: ["create", "list", "pause", "resume", "delete", "run", "failing"],
       },
       routineId: { type: "string", maxLength: 100 },
       chatId: { type: "string", maxLength: 100 },
@@ -154,24 +154,26 @@ export async function runExternalRoutine(options: ExternalRoutineOptions): Promi
   if (action === "create") return create(options, origin);
   if (action === "list") return list(options, origin);
   if (action === "pause") return pause(options, origin);
+  if (action === "resume") return resume(options, origin);
   if (action === "delete") return remove(options, origin);
   if (action === "run") return runNow(options);
   if (action === "failing") return failingRoutines(options.store);
-  throw new Error(`action must be create, list, pause, delete, run or failing`);
+  throw new Error(`action must be create, list, pause, resume, delete, run or failing`);
 }
 
 async function create(options: ExternalRoutineOptions, origin: Origin): Promise<unknown> {
   const instruction = requiredString(options.args.instruction, "instruction");
   const title = optionalString(options.args.title).slice(0, 120) || instruction.slice(0, 60);
-  const check = checkedCheck(optionalString(options.args.check) || null);
-  const checkShell = optionalString(options.args.checkShell) || null;
+  const check = checkedCheck(optionalString(options.args.check).trim() || null);
+  const checkShell = optionalString(options.args.checkShell).trim() || null;
   const listen = optionalListen(options.args.listen);
+  if (!check && !checkShell && listen?.type !== "notification")
+    throw new Error(
+      'A watcher needs an executable check: pass --check "<browser code>" (or checkShell, ' +
+        "or a notification listen). Without one it can never run.",
+    );
   const now = new Date();
-  const schedule = parseRoutineSchedule(
-    scheduleValue(options.args.schedule),
-    now,
-    check || checkShell || listen ? 1 : 5,
-  );
+  const schedule = parseRoutineSchedule(scheduleValue(options.args.schedule), now, 1);
   const sites = sitesOf(options.args.sites);
   const chatId = await chatFor(options, origin);
   const browserName = optionalString(options.args.browser).trim();
@@ -252,6 +254,27 @@ function runNow(options: ExternalRoutineOptions): unknown {
   return runRoutineNow(options.store, routine);
 }
 
+function patchOf(
+  routine: RoutineRecord,
+  changes: { enabled: boolean; nextDueAt: string | null },
+): Parameters<GraftProductStore["updateRoutine"]>[2] {
+  return {
+    title: routine.title,
+    instruction: routine.instruction,
+    check: routine.check ?? null,
+    checkShell: routine.checkShell ?? null,
+    sites: routine.sites ?? [],
+    listen: routine.listen ?? null,
+    schedule: routine.schedule,
+    requiredBrowserInstanceId: routine.requiredBrowserInstanceId ?? null,
+    webhook: routine.webhook ?? null,
+    webhookOnly: routine.webhookOnly === true,
+    effect: routine.effect ?? "write",
+    enabled: changes.enabled,
+    nextDueAt: changes.nextDueAt,
+  };
+}
+
 function pause(options: ExternalRoutineOptions, origin: Origin): unknown {
   const routine = owned(options, origin);
   if (!routine.enabled) return project(routine);
@@ -259,22 +282,25 @@ function pause(options: ExternalRoutineOptions, origin: Origin): unknown {
     options.store.updateRoutine(
       routine.routineId,
       routine.revision,
-      {
-        title: routine.title,
-        instruction: routine.instruction,
-        check: routine.check ?? null,
-        checkShell: routine.checkShell ?? null,
-        sites: routine.sites ?? [],
-        listen: routine.listen ?? null,
-        schedule: routine.schedule,
-        requiredBrowserInstanceId: routine.requiredBrowserInstanceId ?? null,
-        webhook: routine.webhook ?? null,
-        webhookOnly: routine.webhookOnly === true,
-        effect: routine.effect ?? "write",
-        enabled: false,
-        nextDueAt: null,
-      },
+      patchOf(routine, { enabled: false, nextDueAt: null }),
       new Date().toISOString(),
+    ),
+  );
+}
+
+function resume(options: ExternalRoutineOptions, origin: Origin): unknown {
+  const routine = owned(options, origin);
+  if (routine.enabled) return project(routine);
+  const now = new Date();
+  return project(
+    options.store.updateRoutine(
+      routine.routineId,
+      routine.revision,
+      patchOf(routine, {
+        enabled: true,
+        nextDueAt: nextRoutineOccurrence(routine.schedule, now, routine.routineId),
+      }),
+      now.toISOString(),
     ),
   );
 }
@@ -305,6 +331,7 @@ function project(routine: RoutineRecord): Record<string, unknown> {
     enabled: routine.enabled,
     sites: routine.sites ?? [],
     check: Boolean(routine.check),
+    ...(routine.checkShell ? { checkShell: true } : {}),
     ...(routine.listen ? { listen: routine.listen } : {}),
     ...(routine.webhook ? { webhook: routine.webhook.url } : {}),
     ...(routine.webhookOnly ? { webhookOnly: true } : {}),

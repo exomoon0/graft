@@ -220,12 +220,16 @@ async function noise(args: Args): Promise<number> {
 async function describe(args: Args): Promise<number> {
   const site = args.positional[0];
   const flow = args.positional.slice(1).join(" ");
-  if (!site || !flow) throw new Error('Usage: browserkit describe <site> "<flow>" [--url u]');
+  if (!site || !flow) throw new Error('Usage: graft describe <site> "<flow>" [--url u]');
   const url = flag(args, "url");
   const model = await cliModel();
+  if (!model)
+    throw new Error(
+      "NEEDS_MODEL: describe is an optional legacy command (quarantined) that needs a model provider; Graft has no built-in model. Use browser_code or site_mapper instead.",
+    );
   const result = await performFlow(site, flow, {
     ...(url ? { startUrl: url } : {}),
-    ...(model ? { model } : {}),
+    model,
     onStep: (code) => process.stderr.write(`> ${code.split("\n")[0]?.slice(0, 120)}\n`),
   });
   out(result.summary);
@@ -235,7 +239,7 @@ async function describe(args: Args): Promise<number> {
 
 export const mapCommand: Command = {
   name: "map",
-  group: "Map a site",
+  group: "Program",
   summary: "record a flow in the browser (or explore sites), then build its API",
   help: `Usage: browserkit map <url> [--attach <tab|active>] [--name <n>] [--for <s> | --until-idle <s>] [--no-build]
        browserkit map --passive <domain,...> [--name <n>] [--for <s> | --until-idle <s>] [--no-build]
@@ -289,10 +293,13 @@ Captures from any tool work, including flow files exported from a phone or deskt
 export const describeCommand: Command = {
   name: "describe",
   group: "Map a site",
-  summary: "an agent performs a flow while it is recorded (needs a model)",
-  help: `Usage: browserkit describe <site> "<flow>" [--url <u>]
+  summary: "optional legacy (quarantined): record a described flow (needs a model provider)",
+  help: `Usage: graft describe <site> "<flow>" [--url <u>]
 
-  --url <u>   start here instead of the site's first recorded page`,
+  --url <u>   start here instead of the site's first recorded page
+
+Optional legacy command (quarantined): needs a model provider; Graft has no built-in model.
+Use browser_code or site_mapper instead.`,
   run: describe,
 };
 
@@ -309,16 +316,21 @@ Noise patterns are URLs dropped from every build, learned across sites.`,
 export const editCommand: Command = {
   name: "edit",
   group: "Map a site",
-  summary: 'change the API in plain English (needs a model): edit <site> "<change>"',
-  help: `Usage: browserkit edit <site> "<change>"
+  summary: 'optional legacy (quarantined): edit a site API in plain English (needs a model provider)',
+  help: `Usage: graft edit <site> "<change>"
 
 Examples: "rename getMe to currentUser", "add a page extractor for product pages with name and
-price". Needs a model from the caller.`,
+price". Optional legacy command (quarantined): needs a model provider; Graft has no built-in
+model. Use browser_code or site_mapper instead.`,
   run: async (args) => {
     const [site, ...change] = args.positional;
-    if (!site || !change.length) throw new Error('Usage: browserkit edit <site> "<change>"');
+    if (!site || !change.length) throw new Error('Usage: graft edit <site> "<change>"');
     const model = await cliModel();
-    out((await editApi(site, change.join(" "), model ? { model } : {})).note);
+    if (!model)
+      throw new Error(
+        "NEEDS_MODEL: edit is an optional legacy command (quarantined) that needs a model provider; Graft has no built-in model. Use browser_code or site_mapper instead.",
+      );
+    out((await editApi(site, change.join(" "), { model })).note);
     return 0;
   },
 };
@@ -326,13 +338,20 @@ price". Needs a model from the caller.`,
 export const nameCommand: Command = {
   name: "name",
   group: "Map a site",
-  summary: "AI names and descriptions for operations (needs a model)",
-  help: `Usage: browserkit name <site>`,
+  summary: "optional legacy (quarantined): name operations (needs a model provider)",
+  help: `Usage: graft name <site>
+
+Optional legacy command (quarantined): needs a model provider; Graft has no built-in model.
+Use browser_code or site_mapper instead.`,
   run: async (args) => {
     const site = args.positional[0];
-    if (!site) throw new Error("Usage: browserkit name <site>");
+    if (!site) throw new Error("Usage: graft name <site>");
     const model = await cliModel();
-    printJson(await nameOperations(site, model ? { model } : {}));
+    if (!model)
+      throw new Error(
+        "NEEDS_MODEL: name is an optional legacy command (quarantined) that needs a model provider; Graft has no built-in model. Use browser_code or site_mapper instead.",
+      );
+    printJson(await nameOperations(site, { model }));
     return 0;
   },
 };

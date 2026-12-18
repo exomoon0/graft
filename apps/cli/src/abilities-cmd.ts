@@ -15,6 +15,7 @@ import type { Command } from "browserkit/dist/usage.js";
 export function abilitiesCommand(original: Command): Command {
   return {
     ...original,
+    group: "Program",
     summary: "list, run, test, rename, version, restore and forget saved abilities",
     help: `${original.help}
 
