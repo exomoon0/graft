@@ -104,7 +104,12 @@ async function fakeDaemon(t) {
             site: message.site,
             signedIn: true,
             ...(message.account ? { account: message.account } : {}),
-            evidence: ["account text observed"],
+            evidence: ["active account control"],
+            document: {
+              tabId: 17,
+              navigationEpoch: "fixture-signed-in-document",
+              url: `https://${message.site}/dashboard`,
+            },
             observedAt: "2026-12-18T00:00:00.000Z",
           },
         });

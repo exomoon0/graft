@@ -3,7 +3,12 @@
 // mode in a 0600 policy file (or via `graft remote declare`), and Graft verifies transport,
 // browser, authorization and the real observed account state separately. Missing declarations
 // and unobserved accounts fail safe to a one-time manual /remote-view sign-in.
-import { scrubSecretText } from "@graft/protocol";
+import {
+  AccountDocumentSchema,
+  exactActiveAccount,
+  scrubSecretText,
+  type AccountDocument,
+} from "@graft/protocol";
 import { GraftClient, dataDirectory } from "./client.js";
 import {
   CARRYOVER_MODES,
@@ -63,6 +68,7 @@ export interface RemoteReadinessScope {
 }
 
 export interface ObservedSiteAccountFacts {
+  document?: AccountDocument;
   signedIn: boolean | "unknown";
   account?: string;
   accounts?: string[];
@@ -202,28 +208,15 @@ function accountDimension(
       state: "Needs attention",
       detail: `The destination profile is signed out of ${scope.site}.`,
     };
-  const wanted = scope.account.trim().toLowerCase();
-  const seen = [observed.account, ...(observed.accounts ?? [])]
-    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
-    .map((value) => value.trim());
-  if (seen.length) {
-    const matched = seen.some(
-      (value) => value.toLowerCase() === wanted || value.toLowerCase().includes(wanted),
-    );
-    return matched
-      ? {
-          state: "Verified",
-          detail: `Observed ${scope.site} signed in as ${scope.account} on the destination profile.`,
-        }
-      : {
-          state: "Needs attention",
-          detail: `Observed ${scope.site} account ${seen.join(", ")}, expected ${scope.account}.`,
-        };
-  }
-  return {
-    state: "Available",
-    detail: `Observed ${scope.site} signed in, but the account could not be matched to ${scope.account}.`,
-  };
+  return exactActiveAccount(observed, scope.account)
+    ? {
+        state: "Verified",
+        detail: `Observed ${scope.site} signed in as ${scope.account} on the destination tab.`,
+      }
+    : {
+        state: "Needs attention",
+        detail: `The active account on the destination tab could not be verified as ${scope.account}.`,
+      };
 }
 
 function authorizationDimension(
@@ -504,8 +497,10 @@ function parseObservedAccount(value: unknown): ObservedSiteAccountFacts | undefi
     typeof record.account === "string" ? scrubSecretText(record.account).slice(0, 200) : undefined;
   const observedAt =
     typeof record.observedAt === "string" ? record.observedAt.slice(0, 60) : undefined;
+  const document = AccountDocumentSchema.safeParse(record.document);
   return {
     signedIn: observedSignedIn(record.signedIn),
+    ...(document.success ? { document: document.data } : {}),
     ...(account ? { account } : {}),
     ...(accounts ? { accounts } : {}),
     ...(evidence ? { evidence } : {}),

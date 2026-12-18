@@ -4,6 +4,7 @@ import {
   writeOutcomeOf,
   writeOutcomeReceiptStatus,
   type CheckedActionReceipt,
+  type ContinuationStep,
   type ExecutionReceiptStatus,
   type WriteOutcome,
 } from "@graft/protocol";
@@ -44,10 +45,39 @@ export function receiptStatusOf(
   ok: boolean,
   errorText?: string,
 ): ExecutionReceiptStatus {
+  const actionStatus =
+    parts.actionReceipt === undefined
+      ? undefined
+      : executionReceiptStatus({
+          actionReceipt: parts.actionReceipt,
+        });
+  if (actionStatus === "outcome_unknown") return actionStatus;
   if (parts.writeOutcome) return writeOutcomeReceiptStatus(parts.writeOutcome);
   return executionReceiptStatus({
     ok,
     ...(errorText ? { error: errorText } : {}),
     ...(parts.actionReceipt ? { actionReceipt: parts.actionReceipt } : {}),
   });
+}
+
+export function checkedStepStatus(
+  status: ContinuationStep["status"],
+  receipt: CheckedActionReceipt | undefined,
+): ContinuationStep["status"] {
+  return status === "verified" &&
+    receipt &&
+    executionReceiptStatus({ actionReceipt: receipt }) !== "verified"
+    ? "outcome-unknown"
+    : status;
+}
+
+/** A claimed last verified step cannot override an unobserved checked receipt. */
+export function journalEvidenceStatus(input: {
+  actionReceipt?: unknown;
+  lastVerifiedStep?: ContinuationStep;
+  uncertain?: unknown;
+}): ExecutionReceiptStatus | undefined {
+  const actionReceipt = input.actionReceipt ?? input.lastVerifiedStep?.receipt;
+  if (actionReceipt === undefined && input.uncertain === undefined) return undefined;
+  return executionReceiptStatus({ actionReceipt, uncertain: input.uncertain });
 }

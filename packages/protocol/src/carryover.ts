@@ -1,3 +1,4 @@
+import { AccountDocumentSchema } from "./account-observation.js";
 // Scoped on-demand per-site session carryover protocol: explicit approval-bound ephemeral
 // AES-256-GCM envelopes over the authenticated daemon link, and redacted structured receipts.
 // No cookie, token or storage value ever appears in these schemas or receipts.
@@ -69,6 +70,7 @@ export type CarryoverSummary = z.infer<typeof CarryoverSummarySchema>;
 export const CarryoverObservedSchema = z
   .object({
     signedIn: z.union([z.boolean(), z.literal("unknown")]),
+    document: AccountDocumentSchema.optional(),
     account: z.string().max(200).optional(),
     accounts: z.array(z.string().max(200)).max(20).optional(),
     evidence: z.array(z.string().max(200)).max(20).optional(),

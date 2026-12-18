@@ -3,7 +3,7 @@
 // persisted portal cooldowns. Pure node: fake vault CLI runner, fake fetch, fake clocks and
 // fake mailboxes — no browser is launched and no secret fixture leaves the process.
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,7 +15,6 @@ import {
   clearSignupDomainPin,
   handleCredentialRequest,
   listPortalCooldowns,
-  lookupVaultLogin,
   notePortalCooldown,
   activePortalCooldown,
   pinSignupDomain,
@@ -77,66 +76,6 @@ test("sameSite binds by registrable domain and never across it", () => {
   assert.equal(sameSite("app.localhost", "app.localhost"), true);
 });
 
-async function fakeOpBin() {
-  const bin = await tempDir("ops-fake-bin-");
-  const path = join(bin, "op");
-  await writeFile(path, "#!/bin/sh\nexit 0\n", "utf8");
-  await chmod(path, 0o755);
-  return bin;
-}
-
-function opRunner(itemUrl) {
-  const calls = [];
-  return {
-    calls,
-    runner: async (_file, args) => {
-      calls.push([...args]);
-      if (args[0] === "whoami") return { code: 0, stdout: "{}", stderr: "" };
-      if (args[0] === "item" && args[1] === "list")
-        return {
-          code: 0,
-          stdout: JSON.stringify([{ id: "i1", title: "T", urls: [{ href: itemUrl }] }]),
-          stderr: "",
-        };
-      if (args[0] === "item" && args[1] === "get")
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            id: "i1",
-            title: "T",
-            urls: [{ href: itemUrl }],
-            fields: [
-              { id: "username", purpose: "USERNAME", value: "alice@example.com" },
-              { id: "password", purpose: "PASSWORD", value: SECRET },
-            ],
-          }),
-          stderr: "",
-        };
-      return { code: 1, stdout: "", stderr: "" };
-    },
-  };
-}
-
-test("vault-cli lookup matches across subdomains of one registrable domain only", async () => {
-  const bin = await fakeOpBin();
-  const env = { PATH: bin, GRAFT_VAULT_CLI: "op" };
-  const { runner } = opRunner("https://www.example.com/login");
-  const found = await lookupVaultLogin("https://app.example.com/signin", undefined, {
-    env,
-    runner,
-  });
-  assert.equal(found.status, "found");
-  assert.equal(found.logins[0].password, SECRET);
-
-  const other = opRunner("https://toolkit.co.uk/login");
-  const refused = await lookupVaultLogin("https://evil.co.uk/login", undefined, {
-    env,
-    runner: other.runner,
-  });
-  assert.equal(refused.status, "no-match");
-  assert.equal(JSON.stringify(refused).includes(SECRET), false);
-});
-
 /* ------------------------------------------------------- signup-domain pin */
 
 test("a fresh signup pin holds vault answers to the pinned registrable domain", async () => {
@@ -157,21 +96,15 @@ test("a fresh signup pin holds vault answers to the pinned registrable domain", 
   assert.equal(await clearSignupDomainPin(dir, {}), true);
   assert.equal(await signupDomainAllows(dir, "https://accounts.google.com/", clock), true);
 
-  // The login answer refuses the SSO page without even asking the vault CLI.
-  const bin = await fakeOpBin();
-  const env = { PATH: bin, GRAFT_VAULT_CLI: "op" };
-  const { runner, calls } = opRunner("https://accounts.google.com/login");
+  // The login answer still refuses an off-domain request.
   const handlerDir = await tempDir("ops-pin-handler-");
   await pinSignupDomain(handlerDir, "https://www.example.com/signup");
   const refused = await handleCredentialRequest(
     { credential: "login", url: "https://accounts.google.com/login" },
     handlerDir,
-    undefined,
-    { env, runner },
   );
   assert.equal(refused.error, "NO_SAVED_LOGIN");
   assert.match(refused.detail, /pinned/);
-  assert.deepEqual(calls, [], "vault CLI must not be consulted off-domain");
 });
 
 test("pin and clear travel over the credential channel with sanitized answers", async () => {

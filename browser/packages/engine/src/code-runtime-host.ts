@@ -53,7 +53,6 @@ import { notePreviewActivity } from "./native-browser-preview.js";
 import {
   beforeSubmit,
   hideTypedPassword,
-  saveUserLogin,
   vaultAfterSubmit,
   type StartedHandoff,
   type VaultHooks,
@@ -635,8 +634,6 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
     Object.assign(entry, {
       disposition: outcome === "cancelled" ? "failed" : "completed",
     });
-    // The user already answered: a detached debugger while saving their login never fails it.
-    if (outcome === "done") await saveUserLogin(cell, target, vaultHooks).catch(() => undefined);
     return await answeredHandoff(target.tabId, outcome, protect);
   } catch (error) {
     Object.assign(entry, { disposition: "failed", code: describeCellError(error) });
@@ -655,7 +652,6 @@ async function waitForStarted(
   setWaiting(cell, true);
   try {
     const outcome = await run;
-    if (outcome === "done") await saveUserLogin(cell, { tabId }, vaultHooks);
     return await answeredHandoff(tabId, outcome, protect);
   } finally {
     setWaiting(cell, false);

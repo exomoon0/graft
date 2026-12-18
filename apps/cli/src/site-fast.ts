@@ -44,7 +44,10 @@ export async function runSiteFast(argv: string[]): Promise<number> {
       return 0;
     }
     await applyCliTarget(host, args);
-    return await command.run({ ...args, positional: rest });
+    const commandArgs = { ...args, positional: rest };
+    if (name === "call" && (host.hasRemoteTarget() || host.browser))
+      return await runTargetedCall(host, commandArgs);
+    return await command.run(commandArgs);
   } catch (error) {
     return await reportError(error);
   } finally {
@@ -53,6 +56,19 @@ export async function runSiteFast(argv: string[]): Promise<number> {
     // cost seconds on every `graft status`.
     if (BRIDGED.has(argv[0] ?? "")) await closeBridges();
   }
+}
+
+async function runTargetedCall(
+  host: DaemonHost,
+  args: ReturnType<typeof parseArgs>,
+): Promise<number> {
+  if (args.flags.transport === "direct")
+    throw new Error(
+      "EXECUTION_LOCATION_UNSUPPORTED: --transport direct cannot use a selected browser.",
+    );
+  const target = await host.resolveExecutionBrowser();
+  const { call } = await import("browserkit/dist/commands/site-use.js");
+  return call(args, target.browserId);
 }
 
 async function reportError(error: unknown): Promise<number> {

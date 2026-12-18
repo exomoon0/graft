@@ -5,6 +5,7 @@
 // tokens, input, or frame data.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { exactActiveAccount, isLoginDocument, type AccountDocument } from "@graft/protocol";
 import { targetIdentity } from "./browser-control-values.js";
 import type { HandoffPauseGate } from "./tab-handoff-state.js";
 import type { RemoteViewHubDeps, Session } from "./remote-view-types.js";
@@ -54,6 +55,8 @@ export interface RemoteViewLeaseSnapshot {
 
 /** What the tab actually shows now (page URL/title, account text, confirmation text). */
 export interface LeaseObservedState {
+  signedIn?: boolean | "unknown";
+  document?: AccountDocument;
   url?: string;
   title?: string;
   account?: string;
@@ -310,79 +313,54 @@ export function checkLeasePostcondition(
 ): LeasePostconditionResult {
   const kind = lease.kind ?? "handoff";
   const url = observed.url ?? "";
-  const text = `${observed.title ?? ""}\n${observed.text ?? ""}`;
-  if (kind === "auth") return authPostcondition(lease, observed, url, text);
-  if (kind === "cliff-edge") return destructivePostcondition(lease, observed, url, text);
+  if (kind === "auth") return authPostcondition(lease, observed, url);
+  if (kind === "cliff-edge") return destructivePostcondition(lease, observed, url);
   return pagePostcondition(lease, url);
-}
-
-function accountObserved(
-  lease: RemoteViewLease,
-  observed: LeaseObservedState,
-  url: string,
-  text: string,
-): boolean {
-  const expected = lease.expectedAccount?.trim().toLowerCase();
-  if (!expected) return false;
-  const candidates = [observed.account ?? "", ...(observed.accounts ?? [])]
-    .map((value) => value.trim().toLowerCase())
-    .filter(Boolean);
-  if (candidates.some((value) => value === expected || value.includes(expected))) return true;
-  return `${text}\n${url}`.toLowerCase().includes(expected);
 }
 
 function authPostcondition(
   lease: RemoteViewLease,
   observed: LeaseObservedState,
   url: string,
-  text: string,
 ): LeasePostconditionResult {
-  if (lease.expectedAccount?.trim()) {
-    if (!accountObserved(lease, observed, url, text))
-      return { ok: false, reason: "expected account was not observed on the destination tab" };
-    if (!isHttpUrl(url) && url) return { ok: false, reason: "destination tab left the web" };
-    return { ok: true };
-  }
-  // No account declared: tolerate a legitimate login redirect within the same origin.
-  if (!url) return { ok: true };
-  if (!isHttpUrl(url)) return { ok: false, reason: "destination tab left the web" };
-  return originMatches(url, lease.expectedOrigin ?? originOf(lease.expectedUrl ?? lease.url))
-    ? { ok: true }
-    : { ok: false, reason: "destination tab changed origin" };
+  if (
+    !url ||
+    observed.document?.tabId !== lease.tabId ||
+    observed.document.url !== url ||
+    isLoginDocument(url)
+  )
+    return { ok: false, reason: "destination sign-in document was not verified" };
+  if (!originMatches(url, lease.expectedOrigin ?? originOf(lease.expectedUrl ?? lease.url)))
+    return { ok: false, reason: "destination tab changed origin" };
+  if (
+    !exactActiveAccount(
+      { ...observed, signedIn: observed.signedIn ?? "unknown" },
+      lease.expectedAccount ?? "",
+    )
+  )
+    return { ok: false, reason: "expected account was not observed on the destination tab" };
+  return { ok: true };
 }
 
-const CONFIRMATION_PATTERN =
-  /\b(confirmed|confirmation|success|succeeded|completed|submitted|saved|order placed|thank you|receipt)\b/i;
-
-function confirmationObserved(
-  lease: RemoteViewLease,
-  observed: LeaseObservedState,
-  url: string,
-  text: string,
-): boolean {
-  if (observed.confirmation === true) return true;
-  const wanted = lease.confirmation?.trim().toLowerCase();
-  const observedText =
-    typeof observed.confirmation === "string" ? observed.confirmation.trim().toLowerCase() : "";
-  const haystack = `${text}\n${url}`.toLowerCase();
-  if (wanted)
-    return observedText === wanted || observedText.includes(wanted) || haystack.includes(wanted);
-  if (observedText) return true;
-  const urlChanged = Boolean(url && lease.url && url !== lease.url);
-  return urlChanged || CONFIRMATION_PATTERN.test(haystack);
+function confirmationObserved(lease: RemoteViewLease, observed: LeaseObservedState): boolean {
+  const wanted = lease.confirmation?.trim();
+  // Only task-specific evidence supplied by the reconciler can release a write.
+  // Page text, an arbitrary redirect and a boolean are not evidence of the effect.
+  return Boolean(
+    wanted && typeof observed.confirmation === "string" && observed.confirmation.trim() === wanted,
+  );
 }
 
 function destructivePostcondition(
   lease: RemoteViewLease,
   observed: LeaseObservedState,
   url: string,
-  text: string,
 ): LeasePostconditionResult {
   if (url && !isHttpUrl(url)) return { ok: false, reason: "destination tab left the web" };
   const expectedOrigin = lease.expectedOrigin ?? originOf(lease.expectedUrl ?? lease.url);
   if (url && expectedOrigin && !originMatches(url, expectedOrigin))
     return { ok: false, reason: "destination tab changed origin" };
-  if (confirmationObserved(lease, observed, url, text)) return { ok: true };
+  if (confirmationObserved(lease, observed)) return { ok: true };
   return {
     ok: false,
     reason: lease.confirmation

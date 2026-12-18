@@ -1,3 +1,4 @@
+import { AccountDocumentSchema } from "./account-observation.js";
 import { WakeGuardStatusSchema, RateLimiterStatusSchema } from "./reliability.js";
 import { z } from "zod";
 import { RemoteSigninCapabilitiesSchema } from "@browserkit/protocol";
@@ -202,6 +203,7 @@ export const CoreToolRequestSchema = z.discriminatedUnion("kind", [
       arguments: z.record(z.string(), z.unknown()),
       /** A name from `graft browsers`: the session's browser work runs only in that Chrome profile. */
       browser: z.string().min(1).max(40).optional(),
+      browserId: z.string().min(1).max(40).optional(),
     })
     .strict(),
   /** The client cancelled its call (MCP notifications/cancelled): stop the work, not just the wait. */
@@ -224,6 +226,8 @@ export const CoreBrowserRunRequestSchema = z
     timeoutMs: z.number().int().min(1000).max(CORE_BROWSER_TIMEOUT_MAX).optional(),
     /** A name from `graft browsers`: the session runs only in that Chrome profile. */
     browser: z.string().min(1).max(40).optional(),
+    /** Stable browser identity resolved before dispatch; a replacement is not authorized. */
+    browserId: z.string().min(1).max(40).optional(),
   })
   .strict();
 export const CoreBrowserRunResultSchema = z
@@ -618,6 +622,7 @@ export const SiteAccountObservationSchema = z
   .object({
     site: z.string().max(253),
     signedIn: z.union([z.boolean(), z.literal("unknown")]),
+    document: AccountDocumentSchema.optional(),
     account: z.string().max(200).optional(),
     accounts: z.array(z.string().max(200)).max(20).optional(),
     evidence: z.array(z.string().max(200)).max(20).optional(),
@@ -635,6 +640,7 @@ export const CoreSiteAccountRequestSchema = z
     requestId: z.string().uuid(),
     site: z.string().min(1).max(253),
     account: z.string().max(200).optional(),
+    tabId: z.number().int().nonnegative().optional(),
     profile: z.string().max(100).optional(),
   })
   .strict();

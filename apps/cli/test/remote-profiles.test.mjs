@@ -241,6 +241,8 @@ test("CLI remote add/authorize and doctor enforce authorized host/profile routin
   const work = await graft(home, ["repl", "1 + 1", "--browser", "work@box"], env);
   assert.equal(work.code, 0, work.stderr);
   assert.equal(work.stdout.trim(), "work");
+  const cells = daemon.requests.filter((message) => message.kind === "core.browser.run");
+  assert.equal(cells.at(-1).browserId, browsers[1].clientInstanceId);
 
   const before = daemon.connections.length;
   const denied = await graft(home, ["repl", "1 + 1", "--browser", "other@box"], env);

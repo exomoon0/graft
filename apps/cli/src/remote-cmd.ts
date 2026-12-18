@@ -226,14 +226,22 @@ async function removeAction(args: Args, rawName: string | undefined): Promise<nu
   const name = validateRemoteName(rawName);
   const removed = await removeRemote(name);
   if (has(args, "json")) {
-    printJson({ name, removed });
+    printJson({
+      name,
+      removed,
+      localPairingRemoved: removed,
+      remoteAccessRevoked: "not_verified",
+      websiteSession: "not_checked",
+    });
     return removed ? 0 : 1;
   }
   if (!removed) {
     out(`No remote named ${name}.`);
     return 1;
   }
-  out(`Removed remote ${name}.`);
+  out(
+    `Removed the local pairing for ${name}. This does not verify remote access revocation or sign out any website.`,
+  );
   return 0;
 }
 

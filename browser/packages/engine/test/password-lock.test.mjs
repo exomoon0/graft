@@ -103,15 +103,14 @@ test(
   },
 );
 
-test("a password the agent did not type stays hidden and the page still runs", async () => {
-  const secret = "s3cret-value";
+test("a browser-owned password blocks arbitrary reads without returning the value", async () => {
   globalThis.chrome = {
     storage: { session: { get: async () => ({}), set: async () => undefined } },
     scripting: {
       executeScript: async () => [
         {
           frameId: 0,
-          result: { password: true, agent: false, filled: true, secrets: [secret] },
+          result: { password: true, agent: false, filled: true },
         },
       ],
     },
@@ -119,11 +118,15 @@ test("a password the agent did not type stays hidden and the page still runs", a
       getAllFrames: async () => [{ frameId: 0, url: "https://example.test/login" }],
     },
   };
-  await guardPageCode({ op: "evaluate", target, expression: "document.title" });
-  await guardPageCode({ op: "cdp", target, method: "Page.getFrameTree", params: {} });
+  await assert.rejects(
+    guardPageCode({ op: "evaluate", target, expression: "document.title" }),
+    /SECRET_ON_PAGE/,
+  );
+  await assert.rejects(
+    guardPageCode({ op: "cdp", target, method: "Page.getFrameTree", params: {} }),
+    /SECRET_ON_PAGE/,
+  );
   assert.equal(await prepareSignIn(target.tabId, "https://example.test/login"), undefined);
-  const shown = await scrubSecrets(`title Sign in password ${secret}`);
-  assert.equal(shown, "title Sign in password [removed]");
 });
 
 test("a boost scoped to another path never blocks sign-in with PAGE_SCRIPTS", async () => {
@@ -133,7 +136,7 @@ test("a boost scoped to another path never blocks sign-in with PAGE_SCRIPTS", as
       executeScript: async () => [
         {
           frameId: 0,
-          result: { password: false, agent: false, filled: false, secrets: [] },
+          result: { password: false, agent: false, filled: false },
         },
       ],
     },
@@ -188,7 +191,6 @@ test("code in a tab showing Chrome's error page fails as NETWORK, not PASSWORD_P
 });
 
 test("after a vault fill, page code that would read the password back is refused until it leaves", async () => {
-  const secret = "vault-pass-9";
   let filled = true;
   globalThis.chrome = {
     storage: { session: { get: async () => ({}), set: async () => undefined } },
@@ -196,7 +198,7 @@ test("after a vault fill, page code that would read the password back is refused
       executeScript: async () => [
         {
           frameId: 0,
-          result: { password: true, agent: false, filled, secrets: filled ? [secret] : [] },
+          result: { password: true, agent: false, filled },
         },
       ],
     },
@@ -229,7 +231,7 @@ test("after a vault fill, page code that would read the password back is refused
   // The page moved on (no field holds the password any more): code runs again.
   filled = false;
   globalThis.chrome.scripting.executeScript = async () => [
-    { frameId: 0, result: { password: false, agent: false, filled: false, secrets: [] } },
+    { frameId: 0, result: { password: false, agent: false, filled: false } },
   ];
   await guardPageCode({ op: "evaluate", target: tab, expression: "document.title" });
 });

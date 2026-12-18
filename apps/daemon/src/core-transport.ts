@@ -281,8 +281,6 @@ async function startRemoteViewMount(
       observeTabFacts(browser, directory, {
         tabId: lease.tabId,
         profile: lease.clientInstanceId,
-        ...(lease.expectedAccount ? { expectedAccount: lease.expectedAccount } : {}),
-        ...(lease.confirmation ? { confirmation: lease.confirmation } : {}),
       }),
   }).catch(() => undefined);
   if (!remoteView) return undefined;
@@ -666,8 +664,8 @@ function routeAuthenticated(
     () => handleCorePing(socket, candidate),
     () => handleCoreHealth(socket, candidate, browser, coreReliabilityFields),
     () =>
-      handleToolRequest(socket, candidate, deps, directory, (session, name) =>
-        pin(browser, directory, sessionChatId("external", session), name),
+      handleToolRequest(socket, candidate, deps, directory, (session, name, expectedId) =>
+        pin(browser, directory, sessionChatId("external", session), name, expectedId),
       ),
   ];
   return routes.some((route) => route());
@@ -714,7 +712,7 @@ export function handleToolRequest(
   candidate: unknown,
   deps: CoreDeps,
   directory: string,
-  pinSession: (session: string, browser: string) => Promise<void>,
+  pinSession: (session: string, browser: string, expectedId?: string) => Promise<void>,
 ): boolean {
   const request = CoreToolRequestSchema.safeParse(candidate);
   if (!request.success) return false;
@@ -731,11 +729,13 @@ export function handleToolRequest(
     runningTools.get(requestId)?.abort();
     return true;
   }
-  const { tool, session, browser, arguments: input } = request.data;
+  const { tool, session, browser, browserId, arguments: input } = request.data;
+  const selector = browser ?? browserId;
+  const scopedSession = browserId ? session + "\u0000" + browserId : session;
   const controller = new AbortController();
   const done = trackTool(socket, requestId, controller);
-  (browser ? pinSession(session, browser) : Promise.resolve())
-    .then(() => callTool(deps, directory, tool, session, input, controller.signal))
+  (selector ? pinSession(scopedSession, selector, browserId) : Promise.resolve())
+    .then(() => callTool(deps, directory, tool, scopedSession, input, controller.signal))
     .finally(done)
     .then(
       (result) => send(result),

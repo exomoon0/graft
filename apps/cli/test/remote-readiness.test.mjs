@@ -113,6 +113,11 @@ async function fakeDaemon(t, { token = SECRET, browsers = [], health = {}, obser
                 ? {
                     site: message.site,
                     signedIn: true,
+                    document: {
+                      tabId: 1,
+                      navigationEpoch: "fixture",
+                      url: `https://${message.site}/inbox`,
+                    },
                     ...(message.account ? { account: message.account } : {}),
                     evidence: ["test observation"],
                     observedAt: "2026-12-18T00:00:00.000Z",
@@ -210,6 +215,7 @@ test("readiness statuses, scope normalization and handoff guidance are explicit 
     observedAccount: {
       signedIn: true,
       account: "owner@example.test",
+      document: { tabId: 1, navigationEpoch: "fixture", url: "https://app.example.test/inbox" },
       evidence: ["account text observed"],
       observedAt: "2026-12-18T00:00:00.000Z",
     },
@@ -697,6 +703,7 @@ test("readiness separates observed account facts and binds declarations exactly"
     observedAccount: {
       signedIn: true,
       account: "owner@example.test",
+      document: { tabId: 1, navigationEpoch: "fixture", url: "https://app.example.test/inbox" },
       evidence: ["account text observed"],
       observedAt: "2026-12-18T00:00:00.000Z",
     },

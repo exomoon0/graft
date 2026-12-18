@@ -171,15 +171,16 @@ test(
         [{ name: "cart", count: 1 }],
         tools.stdout,
       );
-      // A password the agent did not type stays hidden; reads and clicks still run.
+      // A password the agent did not type blocks arbitrary page code until cleared or reloaded.
       const locked = await cell(`await page.goto(${JSON.stringify(siteUrl + "login")});
-        const trial = async () => { try { return await page.evaluate(() => document.title); } catch (error) { return String(error.message).slice(0, 13); } };
+        const trial = async () => { try { return await page.evaluate(() => document.title); } catch (error) { return /browser-owned password|SECRET_ON_PAGE/i.test(String(error.message)) ? "blocked" : String(error.message).slice(0, 40); } };
         await page.fill('#mine', 'agent-chosen-pass');
         const own = await trial();
         const ownValue = await page.evaluate(() => document.getElementById('mine').value);
         await page.getByRole('button', {name: 'Remember me'}).click();
         const person = await trial();
-        const leaked = await page.evaluate(() => document.getElementById('pw').value);
+        let leaked = "none";
+        try { leaked = await page.evaluate(() => document.getElementById('pw').value); } catch (error) { leaked = /browser-owned password|SECRET_ON_PAGE/i.test(String(error.message)) ? "blocked" : String(error.message).slice(0, 40); }
         await page.reload();
         console.log("LOCK " + JSON.stringify({own, ownValue, person, leaked, reloaded: await trial()}));`);
       assert.equal(locked.stdout.includes("typed-by-a-person-123"), false, locked.stdout);
@@ -188,8 +189,8 @@ test(
         {
           own: "Sign in",
           ownValue: "agent-chosen-pass",
-          person: "Sign in",
-          leaked: "[removed]",
+          person: "blocked",
+          leaked: "blocked",
           reloaded: "Sign in",
         },
         locked.stdout + locked.stderr,

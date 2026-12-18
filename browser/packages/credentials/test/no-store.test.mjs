@@ -5,18 +5,17 @@ import { join } from "node:path";
 import test from "node:test";
 import { handleCredentialRequest, isCredentialRequest } from "../dist/index.js";
 
-test("Graft keeps no passwords: a login request finds none and a save keeps nothing", async () => {
+test("Graft keeps no passwords: a login request finds none and password saves are not accepted on the wire", async () => {
   const dir = await mkdtemp(join(tmpdir(), "no-store-"));
   const login = await handleCredentialRequest(
     { credential: "login", url: "https://a.example" },
     dir,
   );
-  assert.deepEqual(login, { provider: null, error: "NO_SAVED_LOGIN", logins: [] });
-  const saved = await handleCredentialRequest(
-    { credential: "save", url: "https://a.example", username: "u", password: "p", source: "agent" },
-    dir,
+  assert.deepEqual(login, { provider: null, error: "NO_SAVED_LOGIN" });
+  assert.equal(
+    isCredentialRequest({ credential: "save", url: "https://a.example", password: "fixture" }),
+    false,
   );
-  assert.deepEqual(saved, { saved: false, provider: null });
   assert.deepEqual(await readdir(dir), []);
   assert.deepEqual(
     await handleCredentialRequest({ credential: "totp", url: "https://a.example", id: "x" }, dir),

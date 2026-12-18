@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { WebSocketServer } from "ws";
+import { grantMappedRead, revokeMappedReadGrant } from "@graft/location";
+import { startMcpServer } from "../dist/mcp.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -528,4 +532,123 @@ else process.stdout.write("reset\\n");
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.match(body.result.serverInfo.name, /127\.0\.0\.1/);
+});
+
+async function fixtureEndpoint(t, label) {
+  const requests = [];
+  const browser = randomUUID();
+  let currentBrowser = browser;
+  const ws = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise((done) => ws.once("listening", done));
+  ws.on("connection", (socket) => {
+    socket.send(JSON.stringify({ kind: "core.invite", token: "fixture-handshake-token" }));
+    socket.on("message", (raw) => {
+      const m = JSON.parse(raw);
+      const answer =
+        m.kind === "core.hello"
+          ? { kind: "core.ready" }
+          : m.kind === "core.browsers"
+            ? {
+                kind: "core.browsers.result",
+                browsers: [{ name: "work", clientInstanceId: currentBrowser }],
+              }
+            : m.kind === "core.browser.run"
+              ? {
+                  kind: "core.browser.result",
+                  value: { items: [{ id: 1, name: label }], total: 1 },
+                }
+              : undefined;
+      if (m.kind === "core.browser.run") requests.push(m);
+      if (answer) socket.send(JSON.stringify({ requestId: m.requestId, ...answer }));
+    });
+  });
+  t.after(() => {
+    for (const s of ws.clients) s.terminate();
+    ws.close();
+  });
+  return {
+    host: `ws://127.0.0.1:${ws.address().port}`,
+    browser,
+    requests,
+    replace: () => {
+      currentBrowser = randomUUID();
+    },
+  };
+}
+
+function directMcpRequest(server, method, params) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timed out waiting for scoped call")), 10000);
+    server
+      .receive({ jsonrpc: "2.0", id: 1, method, params }, (answer) => {
+        clearTimeout(timer);
+        if (answer.error) reject(new Error(JSON.stringify(answer.error)));
+        else resolve(answer.result);
+      })
+      .catch(reject);
+  });
+}
+
+function directMcpCall(server, name, args) {
+  return directMcpRequest(server, "tools/call", { name, arguments: args });
+}
+
+test("two pinned site servers never cross endpoints and honor immediate grant revocation", async (t) => {
+  const { env, operation } = await fixture(t);
+  const oldPrincipal = process.env.GRAFT_GRANT_PRINCIPAL;
+  process.env.GRAFT_GRANT_PRINCIPAL = "fixture-agent";
+  t.after(() => {
+    if (oldPrincipal === undefined) delete process.env.GRAFT_GRANT_PRINCIPAL;
+    else process.env.GRAFT_GRANT_PRINCIPAL = oldPrincipal;
+  });
+  const one = await fixtureEndpoint(t, "first");
+  const two = await fixtureEndpoint(t, "second");
+  const options = {
+    site: SITE,
+    token: "fixture-remote-token",
+    browser: "work",
+    dataDir: env.GRAFT_DATA_DIR,
+  };
+  const first = await startMcpServer({ ...options, host: one.host }, () => {});
+  const second = await startMcpServer({ ...options, host: two.host }, () => {});
+  t.after(async () => {
+    await first.close();
+    await second.close();
+  });
+  const name = operation.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 55);
+  const scope = { user: "fixture-agent", site: SITE, operation: operation.id };
+  assert.equal((await directMcpCall(first, name, { q: "lamp" })).isError, true);
+  assert.equal(one.requests.length, 0);
+  assert.equal(two.requests.length, 0);
+  await grantMappedRead(
+    { ...scope, effect: "read", paramBounds: { allowedKeys: ["q"] } },
+    env.GRAFT_DATA_DIR,
+  );
+  const [a, b] = await Promise.all([
+    directMcpCall(first, name, { q: "lamp" }),
+    directMcpCall(second, name, { q: "lamp" }),
+  ]);
+  assert.equal(a.isError, false, a.content[0].text);
+  assert.equal(b.isError, false, b.content[0].text);
+  assert.match(a.content[0].text, /first/);
+  assert.match(b.content[0].text, /second/);
+  assert.equal(one.requests[0].browser, "work");
+  assert.equal(two.requests[0].browser, "work");
+  assert.equal(one.requests[0].browserId, one.browser);
+  assert.equal(two.requests[0].browserId, two.browser);
+  const { task } = await directMcpRequest(second, "tasks/create", {
+    name,
+    arguments: { q: "lamp" },
+  });
+  const taskReply = await directMcpRequest(second, "tasks/result", { taskId: task.taskId });
+  assert.equal(taskReply.isError, false, taskReply.content[0].text);
+  assert.equal(two.requests[1].browserId, two.browser);
+  two.replace();
+  const refused = await directMcpCall(second, name, { q: "lamp" });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /disconnected or changed/);
+  await revokeMappedReadGrant(scope, env.GRAFT_DATA_DIR);
+  assert.equal((await directMcpCall(first, name, { q: "lamp" })).isError, true);
+  assert.equal(one.requests.length, 1);
+  assert.equal(two.requests.length, 2);
 });

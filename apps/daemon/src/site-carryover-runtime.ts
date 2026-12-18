@@ -1,19 +1,13 @@
-// Runtime adapter for scoped site carryover: resolves the exact authorized profile + tab, runs
-// CDP export/import without exposing values to browser_code or logs, observes the destination
-// account truthfully, and starts a Layer 2 live hand-off when the site refuses carried cookies.
+// The live browser adapter refuses transfer until single-account isolation can
+// be proven. Manual sign-in can still use an exact-tab hand-off.
 import { randomUUID } from "node:crypto";
 import type { CarryoverFallbackReason, CarryoverObserved, CarryoverSummary } from "@graft/protocol";
 import type { BrowserControlService } from "./browser-control-service.js";
-import { targetIdentity } from "./browser-control-values.js";
 import { pin } from "./core-browsers.js";
 import { CarryoverError } from "./carryover-errors.js";
 import { sessionChatId } from "./site-browser.js";
-import { observeSiteAccount } from "./site-account-observer.js";
-import { exportScopedCarryoverViaCdp, importScopedCarryoverViaCdp } from "./site-carryover-cdp.js";
-import { dbscSignalFromCdpEvent } from "./site-carryover-outcome.js";
-import { siteMatchesUrl, type CarryoverScope } from "./site-carryover-scope.js";
+import type { CarryoverScope } from "./site-carryover-scope.js";
 import type { SessionBundle } from "./session-bundle.js";
-import type { BrowserTargetKey } from "@graft/protocol";
 
 export interface CarryoverExportOutput {
   bundle: SessionBundle;
@@ -49,6 +43,7 @@ export interface CarryoverRuntime {
     profile: string;
     tabId?: number;
     bundle: SessionBundle;
+    revalidate?: () => void;
   }): Promise<CarryoverImportOutput>;
   fallbackLiveHandoff(input: {
     profile: string;
@@ -56,12 +51,6 @@ export interface CarryoverRuntime {
     requestId: string;
     reason: CarryoverFallbackReason;
   }): Promise<CarryoverLiveHandoffOutput>;
-}
-
-interface ResolvedTab {
-  target: BrowserTargetKey;
-  tabId: number;
-  url: string;
 }
 
 async function resolveProfile(
@@ -87,150 +76,29 @@ async function resolveProfile(
   return id;
 }
 
-async function resolveTabTarget(
-  browser: BrowserControlService,
-  profileId: string,
-  scope: CarryoverScope,
-  tabId: number | undefined,
-): Promise<ResolvedTab> {
-  const tabs = browser.remoteViewLink().remoteViewTabs(profileId);
-  const match =
-    tabId !== undefined
-      ? tabs.find((tab) => tab.tabId === tabId)
-      : tabs.find((tab) => siteMatchesUrl(scope.host, tab.url));
-  if (!match)
-    throw new CarryoverError(
-      "CARRYOVER_TAB_NOT_FOUND",
-      tabId !== undefined
-        ? `tab ${tabId} is not open in the approved profile`
-        : `no open tab for ${scope.site} in the approved profile`,
-    );
-  const resolved = await browser
-    .remoteViewLink()
-    .resolveHandoffTab(match.tabId, profileId)
-    .catch(() => undefined);
-  if (!resolved) throw new CarryoverError("CARRYOVER_TAB_NOT_FOUND", "the tab is not drivable");
-  if (browser.tabHandoffs().gate.isPaused(targetIdentity(resolved.target)))
-    throw new CarryoverError(
-      "CARRYOVER_TAB_NOT_FOUND",
-      "the tab is busy with a live hand-off; hand it back before carrying a session",
-    );
-  return { target: resolved.target, tabId: match.tabId, url: match.url };
-}
-
-function observedSubset(
-  observed: Awaited<ReturnType<typeof observeSiteAccount>>,
-): CarryoverObserved {
-  return {
-    signedIn: observed.signedIn,
-    ...(observed.account ? { account: observed.account } : {}),
-    ...(observed.accounts ? { accounts: observed.accounts } : {}),
-    ...(observed.evidence ? { evidence: observed.evidence } : {}),
-    ...(observed.observedAt ? { observedAt: observed.observedAt } : {}),
-    ...(observed.challenge ? { challenge: observed.challenge } : {}),
-  };
-}
-
-type EventListener = (
-  clientInstanceId: string,
-  tabId: number,
-  method: string,
-  params: Record<string, unknown>,
-  sessionId?: unknown,
-) => void;
-
-function waitForPageLoad(
-  session: { onEvent: (handler: EventListener) => () => void },
-  target: BrowserTargetKey,
-  timeoutMs = 3000,
-): Promise<void> {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      off();
-      resolve();
-    };
-    const off = session.onEvent((clientId, tabId, method) => {
-      if (
-        clientId === target.clientInstanceId &&
-        tabId === target.tabId &&
-        method === "Page.loadEventFired"
-      )
-        finish();
-    });
-    const timer = setTimeout(finish, timeoutMs);
-    timer.unref?.();
-  });
-}
-
 export function createCarryoverRuntime(
   browser: BrowserControlService,
   directory: string,
 ): CarryoverRuntime {
   return {
-    async exportScoped(input) {
-      const profileId = await resolveProfile(browser, directory, input.profile);
-      const tab = await resolveTabTarget(browser, profileId, input.scope, input.tabId);
-      const session = browser.remoteViewLink().cdpSession(tab.target);
-      try {
-        const result = await exportScopedCarryoverViaCdp(
-          (method, params = {}) => session.send(method, params),
-          input.scope,
-        );
-        return {
-          bundle: result.bundle,
-          summary: result.summary,
-          skippedCookies: result.skippedCookies,
-          skippedOrigins: result.skippedOrigins,
-          warnings: result.warnings,
-        };
-      } finally {
-        session.close();
-      }
+    async exportScoped() {
+      throw new CarryoverError(
+        "UNSUPPORTED_CARRYOVER",
+        "single-account isolation cannot be verified; use a separate profile and the private sign-in hand-off",
+      );
     },
     async importScoped(input) {
-      const profileId = await resolveProfile(browser, directory, input.profile);
-      const tab = await resolveTabTarget(browser, profileId, input.scope, input.tabId);
-      const session = browser.remoteViewLink().cdpSession(tab.target);
-      let dbscDetected = false;
-      const off = session.onEvent((clientId, tabId, method, params) => {
-        if (clientId !== tab.target.clientInstanceId || tabId !== tab.target.tabId) return;
-        if (dbscSignalFromCdpEvent(method, params)) dbscDetected = true;
-      });
-      try {
-        await session.send("Network.enable", {}).catch(() => undefined);
-        const load = waitForPageLoad(session, tab.target);
-        const result = await importScopedCarryoverViaCdp(
-          (method, params = {}) => session.send(method, params),
-          input.bundle,
-          { scope: input.scope, url: tab.url || input.scope.origin },
-        );
-        await load;
-        const observed = await observeSiteAccount(browser, directory, {
-          site: input.scope.host,
-          ...(input.scope.account ? { account: input.scope.account } : {}),
-          profile: profileId,
-        });
-        return {
-          summary: result.summary,
-          observed: observedSubset(observed),
-          dbscDetected,
-          reloaded: result.reloaded,
-        };
-      } finally {
-        off();
-        session.close();
-      }
+      input.revalidate?.();
+      throw new CarryoverError(
+        "UNSUPPORTED_CARRYOVER",
+        "single-account isolation cannot be verified; use the private sign-in hand-off",
+      );
     },
     async fallbackLiveHandoff(input) {
       const requestPath = `/remote-view/requests/${input.requestId}`;
       try {
         const profileId = await resolveProfile(browser, directory, input.profile);
-        const tabs = browser.remoteViewLink().remoteViewTabs(profileId);
-        const tabId = input.tabId ?? tabs[0]?.tabId;
+        const tabId = input.tabId;
         if (tabId === undefined)
           return { requestPath, detail: "no target tab was available for a live hand-off" };
         const handle = await browser.tabHandoffs().start({ tabId, browser: profileId });

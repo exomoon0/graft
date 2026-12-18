@@ -69,7 +69,7 @@ await help() lists topics (signin, ask, gated, tabs, spaces, reading, forms, act
   `plainEnglish`/`howToOverride`: say what/why, then lift it when asked
   (`site_mapper action=restrictions`; `graft restrictions <site>`). Writes run in the site tab:
   say why, don't wait.
-- **Forms and sign-in.** `page.form()` lists typed fields; `page.fillForm({label: value}, {submit, expect})` fills in one call (`help('forms')`). `bu.signIn()` uses the vault CLI only when `GRAFT_VAULT_CLI` is set (`op`/`bw`/`pass-cli`); else saved login, then hand-off. `{bringToFront: true}` only for password-manager autofill.
+- **Forms and sign-in.** `page.form()` lists typed fields; `page.fillForm({label: value}, {submit, expect})` fills in one call (`help('forms')`). `bu.signIn()` uses Chrome or the browser password-manager extension, then hands off when needed. `{bringToFront: true}` only for password-manager autofill.
 - **Patches.** A single-site Boost (`browser.boosts`) or a loopback-only local Patch page: plain HTML/JS in `patches/<slug>/` under the data directory (`patches-connection.json`; `help('patches')`). A page refreshes mapped reads via `/patches/api/site-call` or `/patches/api/watchers`; anything else re-runs its collector.
 - **Your own tools:** register CLIs and MCP servers as capabilities. Videos: `yt-dlp`.
 - **Live hand-off and approvals.** `browser.liveView` is read-only; `browser.handoff(tab, opts)` / `graft handoff <tabId>` opens a viewer (pauses until Hand Back; `--public-url`, `--reconnect-grace`, `--tunnel`). `browser.identity.connection()` names hostName/profileName/clientInstanceId. Paused tabs collect in `/approvals`.

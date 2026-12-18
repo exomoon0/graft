@@ -10,18 +10,13 @@ import { engineDebug } from "./native-debug-log.js";
 import { agentTypedIn } from "./native-browser-password-lock.js";
 import { settleWithin } from "./settle-within.js";
 import {
-  MANAGER_DID_NOT_SAVE,
   SAVE_IN_CHROME,
-  SAVED_AFTER_UNLOCK,
   UNSAVED_LOGIN_NOTE,
   UNSAVED_LOGIN_SAVED,
   VAULT_PENDING,
   VAULT_SAVED,
   captureTypedPassword,
-  failedSave,
   finishVaultCapture,
-  retryVaultSave,
-  unlockToSave,
   vaultCandidate,
 } from "./native-browser-vault.js";
 
@@ -56,16 +51,14 @@ export async function beforeSubmit(_cell: Cell, tabId: number): Promise<void> {
  * already recorded, not only the current one.
  */
 export function hideTypedPassword(cell: Cell, tabId: number): void {
-  const secret = vaultCandidate(tabId)?.password;
-  if (!secret) return;
-  const holds = (text: string) => text === secret || (secret.length >= 4 && text.includes(secret));
+  if (!vaultCandidate(tabId)) return;
+  // A password form was involved: redact input payloads without comparing or retaining the secret.
   for (const entry of cell.steps) {
-    if (entry.disposition === "running") continue;
     const action = entry.action as Record<string, unknown> | undefined;
-    if (!action) continue;
+    if ((action?.target as { tabId?: number } | undefined)?.tabId !== tabId) continue;
+    if (!action || entry.disposition === "running") continue;
     for (const field of ["value", "keys", "text"])
-      if (typeof action[field] === "string" && holds(action[field]))
-        action[field] = "[hidden password]";
+      if (typeof action[field] === "string") action[field] = "[hidden password-form input]";
   }
 }
 
@@ -91,7 +84,6 @@ export async function vaultAfterSubmit(
   engineDebug("vault", "after-submit-outcome", { tab: target.tabId, outcome });
   if (outcome === "saved") return addNote(result, VAULT_SAVED);
   if (outcome === "pending") return addNote(result, VAULT_PENDING);
-  if (outcome === "failed") return addNote(result, await askToUnlock(cell, target, hooks));
   if (outcome !== "unsaved") return;
   // Wait at most 20s for Chrome's save prompt so an away user does not hold the run until timeout.
   await hooks
@@ -103,40 +95,3 @@ export async function vaultAfterSubmit(
   addNote(result, asked === "done" ? UNSAVED_LOGIN_SAVED : UNSAVED_LOGIN_NOTE);
 }
 const SAVE_PROMPT_WAIT_MS = 20_000;
-
-/**
- * The password manager is set up but could not save (locked, or its CLI did not answer). Chrome's
- * prompt is off while a manager is set up, so the login would be lost: the kernel asks the user to
- * unlock it and saves it again on Done.
- */
-async function askToUnlock(
-  cell: Cell,
-  target: { tabId: number },
-  hooks: VaultHooks,
-): Promise<string> {
-  const provider = failedSave(target.tabId);
-  engineDebug("vault", "ask-unlock", { tab: target.tabId, provider });
-  if (!provider) return MANAGER_DID_NOT_SAVE;
-  const asked = await hooks
-    .handoff(cell, { target, message: unlockToSave(provider) })
-    .catch(() => "cancelled");
-  if (asked !== "done") return MANAGER_DID_NOT_SAVE;
-  const saved = await retryVaultSave(target.tabId, (request) => hooks.callCore(cell, request));
-  return saved ? SAVED_AFTER_UNLOCK : MANAGER_DID_NOT_SAVE;
-}
-
-/**
- * A login the user finished themselves during a hand-off (the agent asked them to sign in) is
- * saved like one the agent made; with no manager, Chrome's own prompt already asked them.
- */
-export async function saveUserLogin(
-  cell: Cell,
-  target: { tabId: number },
-  hooks: VaultHooks,
-): Promise<void> {
-  if (vaultCandidate(target.tabId)?.source !== "user") return;
-  const outcome = await finishVaultCapture(target.tabId, (request) =>
-    hooks.callCore(cell, request),
-  ).catch(() => undefined);
-  if (outcome === "failed") await askToUnlock(cell, target, hooks);
-}

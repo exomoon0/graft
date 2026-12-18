@@ -1,6 +1,11 @@
 // Truthful outcome evaluation for scoped carryover: success requires an observed account match.
 // DBSC, 2FA challenges, rejected cookies and unknown observations all fall back to Layer 2.
-import type { CarryoverFallbackReason, CarryoverObserved, CarryoverOutcome } from "@graft/protocol";
+import {
+  exactActiveAccount,
+  type CarryoverFallbackReason,
+  type CarryoverObserved,
+  type CarryoverOutcome,
+} from "@graft/protocol";
 
 export interface CarryoverVerification {
   outcome: CarryoverOutcome;
@@ -30,20 +35,6 @@ export function dbscSignalFromCdpEvent(method: string, params: Record<string, un
   return dbscSignalFromHeaders(headers);
 }
 
-function candidates(observed: CarryoverObserved): string[] {
-  return [observed.account ?? "", ...(observed.accounts ?? [])]
-    .map((value) => value.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function accountMatches(observed: CarryoverObserved, expected: string): boolean {
-  const wanted = expected.trim().toLowerCase();
-  if (!wanted) return false;
-  return candidates(observed).some(
-    (value) => value === wanted || value.includes(wanted) || wanted.includes(value),
-  );
-}
-
 function twoFactorObserved(observed: CarryoverObserved): boolean {
   if (observed.challenge?.toLowerCase().includes("two-factor")) return true;
   const evidence = (observed.evidence ?? []).join(" ");
@@ -55,27 +46,29 @@ function rejectedCookies(observed: CarryoverObserved): boolean {
   return evidence.includes("sign-in form") || evidence.includes("readiness: login");
 }
 
+function unverifiedObservation(observed: CarryoverObserved): CarryoverVerification {
+  if (rejectedCookies(observed)) return { outcome: "fallback", reason: "cookies-rejected" };
+  return {
+    outcome: "fallback",
+    reason: observed.signedIn === false ? "not-signed-in" : "observation-unknown",
+  };
+}
+
 /** Evaluates observed facts and DBSC signals; never infers success without an account match. */
 export function evaluateCarryoverOutcome(input: {
   observed: CarryoverObserved | undefined;
   expectedAccount: string;
   dbscDetected: boolean;
+  expectedTabId?: number | undefined;
 }): CarryoverVerification {
   const { observed, expectedAccount, dbscDetected } = input;
   if (dbscDetected) return { outcome: "fallback", reason: "dbsc" };
   if (!observed) return { outcome: "fallback", reason: "observation-unknown" };
   if (twoFactorObserved(observed)) return { outcome: "fallback", reason: "two-factor" };
-  if (observed.signedIn === false)
-    return {
-      outcome: "fallback",
-      reason: rejectedCookies(observed) ? "cookies-rejected" : "not-signed-in",
-    };
-  if (observed.signedIn === "unknown")
-    return {
-      outcome: "fallback",
-      reason: rejectedCookies(observed) ? "cookies-rejected" : "observation-unknown",
-    };
-  if (!accountMatches(observed, expectedAccount))
+  if (observed.signedIn !== true) return unverifiedObservation(observed);
+  if (input.expectedTabId !== undefined && observed.document?.tabId !== input.expectedTabId)
+    return { outcome: "fallback", reason: "observation-unknown" };
+  if (!exactActiveAccount(observed, expectedAccount))
     return { outcome: "fallback", reason: "account-mismatch" };
   return {
     outcome: "verified-signed-in",

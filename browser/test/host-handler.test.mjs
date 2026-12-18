@@ -41,7 +41,6 @@ test("the one host handler keeps no passwords, merges site rules, and only a cha
   assert.deepEqual(credential, {
     provider: null,
     error: "NO_SAVED_LOGIN",
-    logins: [],
   });
 
   const bridgeRules = await handler({ siteRules: true }, { source: "bridge", scope: "s" });

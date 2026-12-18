@@ -1,213 +1,175 @@
-// Observes real site/account facts on one browser profile without reading cookies or tokens.
-// The destination profile's open tab for the site is inspected with the same browser_code
-// runtime agents use; sign-in markers, the sign-in wall and the requested account string are
-// the only evidence returned (bounded and scrubbed).
+// Observe only positive, site-specific active-account markers on the exact live document.
 import { randomUUID } from "node:crypto";
-import { scrubSecretText } from "@graft/protocol";
+import {
+  AccountDocumentSchema,
+  isLoginDocument,
+  type AccountDocument,
+  type SiteAccountObservation,
+} from "@graft/protocol";
 import type { BrowserControlService } from "./browser-control-service.js";
 import { pin } from "./core-browsers.js";
-import { callExternalTool } from "./external-tools.js";
 import { sessionChatId } from "./site-browser.js";
 
-export interface ObservedSiteAccount {
-  site: string;
+export interface ObservedTabFacts {
+  url: string;
   signedIn: boolean | "unknown";
+  document: AccountDocument;
   account?: string;
-  accounts?: string[];
-  evidence?: string[];
-  observedAt?: string;
   challenge?: string;
 }
 
-export interface SiteAccountObservationInput {
-  site: string;
-  account?: string | undefined;
-  profile?: string | undefined;
-  signal?: AbortSignal | undefined;
+type Command = (method: string, params: Record<string, unknown>) => Promise<unknown>;
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
-export function observationCode(site: string, account: string | undefined): string {
-  const wanted = account ? JSON.stringify(account) : "undefined";
-  return `const site = ${JSON.stringify(site)};
-const account = ${wanted};
-const hostOf = (raw) => { try { return new URL(raw).hostname.toLowerCase().replace(/^www\\./, ""); } catch { return ""; } };
-const match = (host) => host === site || host.endsWith("." + site);
-const tabs = await browser.tabs();
-const tab = tabs.find((item) => match(hostOf(item.url)));
-const observedAt = new Date().toISOString();
-if (!tab) return { site, signedIn: "unknown", evidence: ["no open tab for site"], observedAt };
-const page = await bu.use(tab.target ?? tab.tabId);
-const glance = await page.glance({ maxControls: 60 }).catch(() => ({}));
-const readiness = await page.readiness().catch(() => undefined);
-const text = String(glance.text || "") + " " + String(glance.title || "") + " " + String(glance.url || "");
-const lower = text.toLowerCase();
-const accountLower = account ? account.toLowerCase() : "";
-const hasAccount = Boolean(accountLower) && lower.includes(accountLower);
-const signOut = /\\b(sign out|log out|sign-out|logout)\\b/.test(lower);
-const signInForm = readiness === "login" || (/\\b(sign in|log in|signin|login)\\b/.test(lower) && /\\b(password|email|username|continue with)\\b/.test(lower));
-const twoFactor = /\\b(two[- ]?(factor|step)|2fa|verification code|enter the code|one-time code|authenticator|security code|security key|passkey|verify your identity|confirm your identity|we sent a code)\\b/.test(lower);
-const signedIn = hasAccount || signOut ? true : signInForm ? false : "unknown";
-const evidence = [];
-if (hasAccount) evidence.push("account text observed");
-if (signOut) evidence.push("sign-out control observed");
-if (signInForm && signedIn !== true) evidence.push("sign-in form observed");
-if (readiness) evidence.push("page readiness: " + String(readiness));
-return {
-  site,
-  signedIn,
-  ...(hasAccount && account ? { account } : {}),
-  ...(hasAccount && account ? { accounts: [account] } : {}),
-  evidence,
-  observedAt,
-  ...(twoFactor ? { challenge: "two-factor" } : {}),
-};`;
+export function observationCode(): string {
+  return `(() => {
+    const url = location.href;
+    const visible = (element) => element instanceof HTMLElement && element.getClientRects().length > 0;
+    const hasLoginForm = [...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"],input[autocomplete="username"]')].some(visible);
+    const x = location.hostname === "x.com" || location.hostname === "twitter.com";
+    // X's active-account button is distinct from the selectable sibling rows in the menu.
+    const button = x && document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    const handles = button && visible(button) ? [...new Set(button.innerText.split(/\\s+/).filter(s => /^@[a-z0-9_]{1,15}$/i.test(s)))] : [];
+    return {url, hasLoginForm, account: handles.length === 1 ? handles[0] : null};
+  })()`;
 }
 
-function recordOf(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return value as Record<string, unknown>;
+function mainFrame(tree: unknown): Record<string, unknown> {
+  return record(record(record(tree).frameTree).frame);
 }
 
-function stringListOf(value: unknown, max: number): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const list = value.filter((item): item is string => typeof item === "string").slice(0, max);
-  return list.length ? list : undefined;
+export async function observeExactDocument(
+  tabId: number,
+  command: Command,
+): Promise<ObservedTabFacts | undefined> {
+  const before = mainFrame(await command("Page.getFrameTree", {}));
+  const evaluated = await command("Runtime.evaluate", {
+    expression: observationCode(),
+    returnByValue: true,
+  });
+  const after = mainFrame(await command("Page.getFrameTree", {}));
+  if (!sameDocument(before, after) || record(evaluated).exceptionDetails) return undefined;
+  return decodeDocument(tabId, after, evaluated);
 }
 
-function parseObserved(site: string, value: unknown): ObservedSiteAccount {
-  const record = recordOf(value);
-  const rawSignedIn = record.signedIn;
-  const signedIn = rawSignedIn === true ? true : rawSignedIn === false ? false : "unknown";
-  const observedAccount =
-    typeof record.account === "string" ? scrubSecretText(record.account).slice(0, 200) : undefined;
-  const accounts = stringListOf(record.accounts, 20);
-  const evidence = stringListOf(record.evidence, 20)?.map((item) =>
-    scrubSecretText(item).slice(0, 200),
+function sameDocument(before: Record<string, unknown>, after: Record<string, unknown>): boolean {
+  return Boolean(
+    before.id &&
+    before.loaderId &&
+    before.id === after.id &&
+    before.loaderId === after.loaderId &&
+    before.url === after.url,
   );
-  const observedAt =
-    typeof record.observedAt === "string"
-      ? record.observedAt.slice(0, 60)
-      : new Date().toISOString();
-  const challenge =
-    typeof record.challenge === "string"
-      ? scrubSecretText(record.challenge).slice(0, 40)
+}
+
+function decodeDocument(
+  tabId: number,
+  after: Record<string, unknown>,
+  evaluated: unknown,
+): ObservedTabFacts | undefined {
+  const value = record(record(record(evaluated).result).value);
+  if (value.url !== after.url || value.hasLoginForm === undefined) return undefined;
+  const parsed = AccountDocumentSchema.safeParse({
+    tabId,
+    navigationEpoch: after.loaderId,
+    url: after.url,
+  });
+  if (!parsed.success) return undefined;
+  const document = parsed.data;
+  const login = value.hasLoginForm === true || isLoginDocument(document.url);
+  const account =
+    !login && typeof value.account === "string" && /^@[a-z0-9_]{1,15}$/i.test(value.account)
+      ? value.account
       : undefined;
   return {
-    site,
-    signedIn,
-    ...(observedAccount ? { account: observedAccount } : {}),
-    ...(accounts ? { accounts } : {}),
-    ...(evidence ? { evidence } : {}),
-    observedAt,
-    ...(challenge ? { challenge } : {}),
+    url: document.url,
+    document,
+    signedIn: login ? false : account ? true : "unknown",
+    ...(account ? { account } : {}),
   };
+}
+
+export async function observeTabFacts(
+  browser: BrowserControlService,
+  _directory: string,
+  input: { tabId: number; profile?: string | undefined },
+): Promise<ObservedTabFacts | undefined> {
+  if (!input.profile) return undefined;
+  const link = browser.remoteViewLink();
+  const resolved = await link
+    .resolveRemoteViewTab(input.tabId, input.profile)
+    .catch(() => undefined);
+  if (
+    !resolved ||
+    resolved.target.clientInstanceId !== input.profile ||
+    resolved.target.tabId !== input.tabId
+  )
+    return undefined;
+  const channel = link.remoteViewChannel();
+  return observeExactDocument(input.tabId, (method, params) =>
+    channel.command(resolved.target, method, params),
+  ).catch(() => undefined);
+}
+
+function siteMatches(site: string, url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === site || host.endsWith("." + site);
+  } catch {
+    return false;
+  }
 }
 
 export async function observeSiteAccount(
   browser: BrowserControlService,
   directory: string,
-  input: SiteAccountObservationInput,
-): Promise<ObservedSiteAccount> {
-  const session = `readiness-${randomUUID()}`;
-  const chatId = sessionChatId("external", session);
-  if (input.profile) await pin(browser, directory, chatId, input.profile);
-  const result = await callExternalTool(
-    { browser, dataDirectory: directory },
-    "browser_code",
-    session,
-    { code: observationCode(input.site, input.account) },
-    input.signal,
-  );
-  if (result.isError) {
-    const detail = result.content
-      .map((part) => (typeof part.text === "string" ? part.text : ""))
-      .join(" ")
-      .trim();
-    return {
-      site: input.site,
-      signedIn: "unknown",
-      evidence: [scrubSecretText(detail || "observation failed").slice(0, 200)],
-      observedAt: new Date().toISOString(),
-    };
-  }
-  return parseObserved(input.site, result.value);
+  input: { site: string; account?: string; profile?: string; tabId?: number; signal?: AbortSignal },
+): Promise<SiteAccountObservation> {
+  const { site } = input;
+  const observedAt = new Date().toISOString();
+  const unknown = (reason: string): SiteAccountObservation => ({
+    site,
+    signedIn: "unknown",
+    evidence: [reason],
+    observedAt,
+  });
+  if (!input.profile || input.signal?.aborted) return unknown("exact browser profile unavailable");
+  const session = sessionChatId("external", `readiness-${randomUUID()}`);
+  await pin(browser, directory, session, input.profile);
+  const profile = browser.browserOf(session);
+  if (!profile) return unknown("exact browser profile unavailable");
+  const tab = selectObservedTab(browser, profile, site, input.tabId);
+  if (!tab) return unknown("no unambiguous target tab for the site");
+  const facts = await observeTabFacts(browser, directory, { tabId: tab.tabId, profile });
+  if (!facts || !siteMatches(site, facts.url) || input.signal?.aborted)
+    return unknown("the target document could not be observed");
+  return {
+    site,
+    signedIn: facts.signedIn,
+    document: facts.document,
+    observedAt,
+    ...(facts.account ? { account: facts.account } : {}),
+    ...(facts.signedIn === false ? { evidence: ["sign-in form or route observed"] } : {}),
+  };
 }
 
-export function tabFactsCode(tabId: number): string {
-  return `const wanted = ${JSON.stringify(tabId)};
-const tabs = await browser.tabs();
-const tab = tabs.find((item) => (item.target?.tabId ?? item.tabId) === wanted);
-if (!tab) return { url: "", title: "", text: "", missing: true };
-const page = await bu.use(tab.target ?? tab.tabId);
-const glance = await page.glance({ maxControls: 60 }).catch(() => ({}));
-const readiness = await page.readiness().catch(() => undefined);
-return {
-  url: String(glance.url || tab.url || ""),
-  title: String(glance.title || tab.title || ""),
-  text: String(glance.text || ""),
-  ...(readiness ? { readiness } : {}),
-};`;
-}
-
-export interface ObservedTabFacts {
-  url?: string;
-  title?: string;
-  text?: string;
-  account?: string;
-  confirmation?: boolean;
-}
-
-function optionalText(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function matchedAccount(haystack: string, expected: string | undefined): string | undefined {
-  const wanted = expected?.trim();
-  if (!wanted) return undefined;
-  return haystack.includes(wanted.toLowerCase()) ? wanted : undefined;
-}
-
-function matchedConfirmation(haystack: string, expected: string | undefined): boolean | undefined {
-  const wanted = expected?.trim();
-  if (!wanted) return undefined;
-  return haystack.includes(wanted.toLowerCase()) ? true : undefined;
-}
-
-function parseTabFacts(
-  value: unknown,
-  input: { expectedAccount?: string; confirmation?: string },
-): ObservedTabFacts {
-  const record = recordOf(value);
-  const url = optionalText(record.url);
-  const title = optionalText(record.title);
-  const rawText = optionalText(record.text);
-  const text = rawText ? scrubSecretText(rawText).slice(0, 4000) : undefined;
-  const haystack = `${title ?? ""}\n${text ?? ""}\n${url ?? ""}`.toLowerCase();
-  const facts: ObservedTabFacts = {};
-  if (url) facts.url = url;
-  if (title) facts.title = title;
-  if (text) facts.text = text;
-  const account = matchedAccount(haystack, input.expectedAccount);
-  if (account) facts.account = account;
-  const confirmation = matchedConfirmation(haystack, input.confirmation);
-  if (confirmation !== undefined) facts.confirmation = confirmation;
-  return facts;
-}
-
-export async function observeTabFacts(
+function selectObservedTab(
   browser: BrowserControlService,
-  directory: string,
-  input: { tabId: number; profile?: string; expectedAccount?: string; confirmation?: string },
-): Promise<ObservedTabFacts | undefined> {
-  const session = `handback-${randomUUID()}`;
-  const chatId = sessionChatId("external", session);
-  if (input.profile) await pin(browser, directory, chatId, input.profile).catch(() => undefined);
-  const result = await callExternalTool(
-    { browser, dataDirectory: directory },
-    "browser_code",
-    session,
-    { code: tabFactsCode(input.tabId) },
-  ).catch(() => undefined);
-  if (!result || result.isError) return undefined;
-  return parseTabFacts(result.value, input);
+  profile: string,
+  site: string,
+  tabId: number | undefined,
+) {
+  const candidates = browser
+    .remoteViewLink()
+    .remoteViewTabs(profile)
+    .filter(
+      (tab) =>
+        tab.browser === profile &&
+        siteMatches(site, tab.url) &&
+        (tabId === undefined || tab.tabId === tabId),
+    );
+  return candidates.length === 1 ? candidates[0] : undefined;
 }

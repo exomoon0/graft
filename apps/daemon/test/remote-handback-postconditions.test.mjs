@@ -22,6 +22,10 @@ function lease(overrides = {}) {
   };
 }
 
+function documentFor(url = "https://mail.example/inbox") {
+  return { tabId: 11, navigationEpoch: "fixture", url };
+}
+
 function lastState(viewer) {
   return [...viewer.messages].reverse().find((message) => message.type === "state");
 }
@@ -41,6 +45,8 @@ test("auth handback verifies the expected account and tolerates login redirects"
     checkLeasePostcondition(auth, {
       url: "https://mail.example/inbox",
       account: "owner@example.test",
+      signedIn: true,
+      document: documentFor(),
     }).ok,
     true,
     "same-origin login redirect with the expected account passes",
@@ -50,8 +56,8 @@ test("auth handback verifies the expected account and tolerates login redirects"
       url: "https://accounts.example.test/oauth/complete",
       text: "Signed in as owner@example.test",
     }).ok,
-    true,
-    "SSO redirect passes when the expected account is observed in page text",
+    false,
+    "SSO page text cannot prove identity",
   );
   assert.equal(
     checkLeasePostcondition(auth, {
@@ -69,8 +75,8 @@ test("auth handback verifies the expected account and tolerates login redirects"
   const noAccount = lease({ kind: "auth" });
   assert.equal(
     checkLeasePostcondition(noAccount, { url: "https://mail.example/inbox" }).ok,
-    true,
-    "without a declared account a same-origin path change is a legitimate redirect",
+    false,
+    "a same-origin path change does not prove an active account",
   );
   assert.equal(
     checkLeasePostcondition(noAccount, { url: "https://evil.example/phish" }).ok,
@@ -87,10 +93,10 @@ test("destructive handback requires observable confirmation; plain handoff keeps
   });
   assert.equal(
     checkLeasePostcondition(cliff, {
-      url: "https://mail.example/orders/42",
-      text: "Order confirmed #42",
+      url: cliff.url,
+      text: "Not submitted",
     }).ok,
-    true,
+    false,
   );
   assert.equal(
     checkLeasePostcondition(cliff, {
@@ -103,7 +109,7 @@ test("destructive handback requires observable confirmation; plain handoff keeps
   assert.equal(
     checkLeasePostcondition(cliff, {
       url: "https://mail.example/orders/42",
-      confirmation: true,
+      confirmation: "Order confirmed",
     }).ok,
     true,
     "an explicit observed confirmation signal passes",
@@ -119,6 +125,8 @@ test("hub carries auth expectations into the lease and verifies them on handback
     observe: async () => ({
       url: "https://mail.example/inbox",
       account: observedAccount,
+      signedIn: true,
+      document: documentFor(),
     }),
   });
   const record = {
@@ -190,6 +198,8 @@ test("releaseLeaseForRequest returns control for a unified request id after post
     observe: async () => ({
       url: "https://mail.example/inbox",
       account: "owner@example.test",
+      signedIn: true,
+      document: documentFor(),
     }),
   });
   tabs[0].url = "https://mail.example/inbox";
@@ -224,4 +234,25 @@ test("releaseLeaseForRequest returns control for a unified request id after post
   assert.equal(released.released, true);
   assert.equal(gate.isPaused(targetKey(11)), false);
   assert.equal(hub.listLeases().length, 0);
+});
+
+test("generic success text and a changed URL do not reconcile a cliff-edge write", () => {
+  const cliff = lease({ kind: "cliff-edge" });
+  assert.equal(checkLeasePostcondition(cliff, { url: cliff.url, text: "Not submitted" }).ok, false);
+  assert.equal(
+    checkLeasePostcondition(cliff, { url: "https://mail.example/done", confirmation: true }).ok,
+    false,
+  );
+});
+
+test("an active account on a different tab cannot hand control back", () => {
+  const auth = lease({ kind: "auth", expectedAccount: "@bob" });
+  const url = "https://mail.example/inbox";
+  const facts = {
+    url,
+    signedIn: true,
+    account: "@bob",
+    document: { ...documentFor(url), tabId: 12 },
+  };
+  assert.equal(checkLeasePostcondition(auth, facts).ok, false);
 });

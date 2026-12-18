@@ -6,6 +6,7 @@ import { errorKind } from "@browserkit/tools/site-to-api";
 import { cellErrorMessage, runCellOn, type BrowserCell, type CellOptions } from "./cell-run.js";
 import { GraftClient } from "./client.js";
 import { repl } from "./repl.js";
+import { ExecutionBrowser } from "./browser-selection.js";
 
 // `graft repl` without the rest of the command line: only the daemon connection and the cell
 // runner load, so each cell starts in a fraction of the full CLI's time. Agents run it in loops.
@@ -13,14 +14,26 @@ import { repl } from "./repl.js";
 class LeanRunner {
   private client: Promise<GraftClient> | undefined;
 
-  constructor(private readonly target?: ResolvedRemoteTarget) {}
+  private readonly browser = new ExecutionBrowser();
+
+  constructor(
+    private readonly target?: ResolvedRemoteTarget,
+    private readonly selector?: string,
+  ) {}
 
   async runCell(code: string, options: CellOptions = {}): Promise<BrowserCell> {
     const target = this.target;
     this.client ??= GraftClient.connect(
       target ? { endpoint: target.endpoint, token: target.token, invite: target.invite } : {},
     );
-    const result = await runCellOn(await this.client, code, options);
+    const client = await this.client;
+    const dispatch = await this.browser.resolve({
+      selector: this.selector,
+      requested: options.browser,
+      remote: Boolean(target),
+      browsers: () => client.browsers(),
+    });
+    const result = await runCellOn(client, code, { ...options, ...dispatch });
     if (result.error)
       throw Object.assign(new Error(cellErrorMessage(result)), { output: result.output });
     return result;
@@ -54,7 +67,7 @@ export async function runRepl(argv: string[]): Promise<number> {
   try {
     const args = replArgs(argv);
     const resolved = await resolveArgsTarget(args);
-    runner = new LeanRunner(resolved.target);
+    runner = new LeanRunner(resolved.target, resolved.browser);
     return await repl(runner, { ...args, positional: args.positional.slice(1) });
   } catch (error) {
     if (process.argv.includes("--json")) {

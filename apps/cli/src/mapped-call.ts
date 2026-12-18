@@ -143,9 +143,11 @@ export async function callMappedOperation(
     resolved
       ? {
           ...shared,
-          browser: resolved.name ?? resolved.identity,
+          browser: resolved.clientInstanceId,
           browserIdentity: resolved.identity,
-          account: resolved.identity,
+          transport: "page",
+          session: false,
+          refreshSession: false,
           ...(options.connectedBrowsers
             ? {
                 verifyBrowser: async () => {

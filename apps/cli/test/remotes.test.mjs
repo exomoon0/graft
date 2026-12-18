@@ -394,7 +394,9 @@ test("CLI repl, browsers and doctor route --host and --browser profile@remote to
 
   const byHost = await graft(home, ["repl", "1 + 1", "--host", "box"], env);
   assert.equal(byHost.code, 0, byHost.stderr);
-  assert.equal(byHost.stdout.trim(), "none");
+  assert.equal(byHost.stdout.trim(), browsers[0].clientInstanceId);
+  const byHostRun = daemon.requests.filter((message) => message.kind === "core.browser.run").at(-1);
+  assert.equal(byHostRun.browserId, browsers[0].clientInstanceId);
   assertInvited(daemon, token);
   assert.equal(daemon.connections.at(-1).authorization, `Bearer ${token}`);
 

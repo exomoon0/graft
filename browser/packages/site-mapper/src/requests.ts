@@ -46,6 +46,8 @@ export interface SiteMapperRequest {
   params?: Params;
   /** Saved output shape name for this call (see shapes.ts); unknown names fail closed. */
   shape?: string;
+  /** Restricted mapped calls may only dispatch a read from the resolved model. */
+  readOnly?: boolean;
   key?: string;
   items?: string;
   name?: string;
@@ -97,6 +99,20 @@ async function operations(site: string): Promise<unknown> {
   });
 }
 
+async function restrictedRead(site: string, operation: string, params: Params): Promise<unknown> {
+  const model = await loadCurrentModel(site);
+  const selected = model?.operations.find((item) => item.id === operation);
+  if (!model || !selected || operationEffect(selected) !== "read")
+    throw new Error("PERMISSION_NEEDED: this mapped operation is not a read on the destination");
+  const api = await siteMapper(site, {
+    model,
+    transport: "page",
+    session: false,
+    refreshSession: false,
+  });
+  return api.call(operation, params);
+}
+
 type Handler = (site: string, request: SiteMapperRequest) => Promise<unknown>;
 
 const HANDLERS: Record<
@@ -131,7 +147,10 @@ const HANDLERS: Record<
           ? request.options.shape.trim()
           : undefined;
     const shape = shapeName ? await prepareShape(site, operation, shapeName) : undefined;
-    const result = await healingCall(site, operation, request.params ?? {});
+    const result =
+      request.readOnly === true
+        ? await restrictedRead(site, operation, request.params ?? {})
+        : await healingCall(site, operation, request.params ?? {});
     return shape ? projectShape(result, shape.fields) : result;
   },
   heal: (site, request) =>

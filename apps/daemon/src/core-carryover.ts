@@ -61,6 +61,7 @@ export interface CoreCarryoverDeps {
   runtime?: CarryoverRuntime;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  isConnected?: () => boolean;
 }
 
 interface PreparedSession {
@@ -72,6 +73,7 @@ interface PreparedSession {
   targetHost: string;
   profile: string;
   tabId?: number;
+  isConnected?: (() => boolean) | undefined;
 }
 
 const preparedSessions = new Map<string, PreparedSession>();
@@ -82,7 +84,10 @@ function sessionKey(directory: string, sessionId: string): string {
 
 function pruneSessions(directory: string, now: number): void {
   for (const [key, session] of preparedSessions)
-    if (key.startsWith(`${directory}\u0000`) && session.expiresAt <= now)
+    if (
+      key.startsWith(`${directory}\u0000`) &&
+      (session.expiresAt <= now || session.isConnected?.() === false)
+    )
       preparedSessions.delete(key);
 }
 
@@ -188,6 +193,11 @@ function assertPolicy(
   profile: string,
 ): void {
   assertCarryoverPolicyAllows({ policy, scope, host, profile });
+  if (policy.policy === "ask")
+    throw new CarryoverError(
+      "CARRYOVER_APPROVAL_REQUIRED",
+      "a caller flag is not human approval; use the private sign-in hand-off",
+    );
 }
 
 function preparedFor(directory: string, sessionId: string, now: number): PreparedSession {
@@ -195,7 +205,7 @@ function preparedFor(directory: string, sessionId: string, now: number): Prepare
   const session = preparedSessions.get(key);
   if (!session)
     throw new CarryoverError("CARRYOVER_SESSION_UNKNOWN", "no prepared carryover session");
-  if (session.expiresAt <= now) {
+  if (session.expiresAt <= now || session.isConnected?.() === false) {
     preparedSessions.delete(key);
     throw new CarryoverError("CARRYOVER_SESSION_EXPIRED", "the carryover session has expired");
   }
@@ -248,6 +258,7 @@ async function prepareAction(
     expiresAt,
     targetHost: deps.hostName,
     profile,
+    isConnected: deps.isConnected,
     ...(Number.isSafeInteger(entry.tabId) ? { tabId: entry.tabId } : {}),
   });
   return CarryoverPrepareResultSchema.parse({
@@ -286,7 +297,13 @@ async function exportPolicyScope(
 ): Promise<CarryoverScope> {
   const policy = await readDaemonCarryoverPolicy(deps.directory, deps.env);
   const scope = scopeFor(policy, site, account);
-  assertPolicy(policy, scope, request.host ?? binding.host, binding.profile);
+  assertPolicy(
+    policy,
+    scope,
+    deps.hostName,
+    requireString(request.sourceProfile ?? request.profile, "source profile"),
+  );
+  assertPolicy(policy, scope, binding.host, binding.profile);
   return scope;
 }
 
@@ -296,6 +313,8 @@ async function exportAction(
 ): Promise<unknown> {
   requireApproval(request);
   const sourceProfile = requireString(request.sourceProfile ?? request.profile, "source profile");
+  const denied = profileAuthorizationError(deps.allowedProfiles, sourceProfile);
+  if (denied) throw new Error(denied);
   const site = requireString(request.site, "site");
   const account = requireString(request.account, "account");
   const binding = exportBinding(request, site, account);
@@ -359,6 +378,29 @@ async function importScopeFor(
   return scope;
 }
 
+function revalidatePrepared(
+  deps: CoreCarryoverDeps,
+  prepared: PreparedSession,
+  scope: CarryoverScope,
+): void {
+  const now = (deps.now ?? Date.now)();
+  if (
+    prepared.expiresAt <= now ||
+    deps.isConnected?.() === false ||
+    prepared.isConnected?.() === false
+  )
+    throw new CarryoverError(
+      "CARRYOVER_REQUEST_NOT_WAITING",
+      "the authority expired or its connection closed",
+    );
+  const waiting = waitingEntry(deps, prepared.binding.requestId, now);
+  entryMatchesScope(waiting, scope, prepared.binding.account, prepared.profile);
+  if (prepared.tabId === undefined || waiting.tabId !== prepared.tabId)
+    throw new CarryoverError("CARRYOVER_SCOPE_MISMATCH", "the waiting request changed tabs");
+  const denied = profileAuthorizationError(deps.allowedProfiles, prepared.profile);
+  if (denied) throw new Error(denied);
+}
+
 async function importOrFallback(
   deps: CoreCarryoverDeps,
   runtime: CarryoverRuntime,
@@ -366,16 +408,28 @@ async function importOrFallback(
   scope: CarryoverScope,
   filtered: ReturnType<typeof filterCarryoverBundle>,
 ): Promise<{ imported: ImportedCarryover } | { fallback: unknown }> {
+  revalidatePrepared(deps, prepared, scope);
   try {
     const imported = await runtime.importScoped({
       scope,
       profile: prepared.profile,
       ...(prepared.tabId !== undefined ? { tabId: prepared.tabId } : {}),
       bundle: filtered.bundle,
+      revalidate: () => revalidatePrepared(deps, prepared, scope),
     });
     return { imported };
   } catch (error) {
-    if (error instanceof CarryoverError && error.code === "CARRYOVER_SOURCE_EMPTY") throw error;
+    if (
+      error instanceof CarryoverError &&
+      [
+        "CARRYOVER_SOURCE_EMPTY",
+        "CARRYOVER_REQUEST_NOT_WAITING",
+        "CARRYOVER_SCOPE_MISMATCH",
+        "UNSUPPORTED_CARRYOVER",
+      ].includes(error.code)
+    )
+      throw error;
+    revalidatePrepared(deps, prepared, scope);
     return {
       fallback: await fallbackReceipt(
         deps,
@@ -415,10 +469,17 @@ async function importAction(
   const verification = evaluateCarryoverOutcome({
     observed: imported.observed,
     expectedAccount: prepared.binding.account,
+    expectedTabId: prepared.tabId,
     dbscDetected: imported.dbscDetected,
   });
+  revalidatePrepared(deps, prepared, scope);
   if (verification.outcome === "verified-signed-in") {
     const resolved = deps.waiting?.resolve(prepared.binding.requestId, "done") ?? false;
+    if (!resolved)
+      throw new CarryoverError(
+        "CARRYOVER_REQUEST_NOT_WAITING",
+        "the request could not be resolved; no work resumed",
+      );
     return CarryoverReceiptSchema.parse({
       version: 1,
       ok: true,
@@ -489,7 +550,9 @@ async function fallbackReceipt(
       requestPath: live.requestPath ?? `/remote-view/requests/${prepared.binding.requestId}`,
       ...(live.detail ? { detail: scrubSecretText(live.detail).slice(0, 500) } : {}),
     },
-    detail: `carried session was not verified (${reason}); opened a live hand-off view instead`,
+    detail: live.url
+      ? `carried session was not verified (${reason}); a live hand-off link was created`
+      : `carried session was not verified (${reason}); no live hand-off link was created`,
   });
 }
 
@@ -533,7 +596,10 @@ export function handleCoreCarryover(
     return true;
   }
   const request = parsed.data;
-  void runCarryover(request, deps).then(
+  void runCarryover(request, {
+    ...deps,
+    isConnected: () => socket.readyState === WebSocket.OPEN,
+  }).then(
     (result) =>
       send(socket, {
         kind: "core.carryover.result",

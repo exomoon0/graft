@@ -85,16 +85,24 @@ async function ops(args: Args): Promise<number> {
   return 0;
 }
 
-async function call(args: Args): Promise<number> {
+export async function call(args: Args, browserIdentity?: string): Promise<number> {
   const [site, operation, json] = args.positional;
   if (!site || !operation)
     throw new Error(
       "Usage: browserkit call <site> <operation> [json] [--param k=v] [--shape name] [--all] [--max-items n] [--transport page|direct]",
     );
   const transport = flag(args, "transport");
+  if (browserIdentity && transport === "direct")
+    throw new Error(
+      "EXECUTION_LOCATION_UNSUPPORTED: --transport direct cannot use a selected browser.",
+    );
   const api = await siteMapper(
     site,
-    transport === "page" || transport === "direct" ? { transport } : {},
+    browserIdentity
+      ? { browserIdentity, transport: "page", session: false, refreshSession: false }
+      : transport === "page" || transport === "direct"
+        ? { transport }
+        : {},
   );
   const params = callParams(args, json);
   const shapeName = flag(args, "shape");

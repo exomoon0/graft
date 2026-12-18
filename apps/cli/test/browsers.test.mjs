@@ -30,16 +30,29 @@ test("--browser pins every cell a command runs (boosts, map, cookies, record) to
     const { DaemonHost } = await import("../dist/host.js");
     const sent = [];
     const host = new DaemonHost();
+    const recordingId = "11111111-aaaa-4111-8111-111111111111";
     host.connect = async () => ({
+      browsers: async () => ({
+        browsers: [
+          { clientInstanceId: recordingId, name: "recording" },
+          { clientInstanceId: "22222222-bbbb-4222-8222-222222222222", name: "eval" },
+        ],
+      }),
       browserRun: async (request) => (sent.push(request), { value: 1 }),
     });
     await host.runInBrowser("1");
     host.pinBrowser("recording");
     await host.runInBrowser("2", { session: "browserkit-cli" });
-    await host.runInBrowser("3", { browser: "eval" });
-    assert.equal(sent[0].browser, undefined);
-    assert.equal(sent[1].browser, "recording");
-    assert.equal(sent[2].browser, "eval");
+    await assert.rejects(() => host.runInBrowser("3", { browser: "eval" }), /BROWSER_UNAVAILABLE/);
+    await host.runInBrowser("4", { browser: recordingId });
+    assert.deepEqual(
+      sent.map(({ browser, browserId }) => [browser, browserId]),
+      [
+        [undefined, undefined],
+        ["recording", recordingId],
+        ["recording", recordingId],
+      ],
+    );
     assert.equal(host.browser, "recording");
   } finally {
     if (was === undefined) delete process.env.GRAFT_DATA_DIR;

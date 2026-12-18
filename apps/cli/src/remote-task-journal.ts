@@ -15,6 +15,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { checkedStepStatus, journalEvidenceStatus } from "./receipt-util.js";
 import { join } from "node:path";
 import {
   CheckedActionReceiptSchema,
@@ -148,7 +149,7 @@ function sanitizeStep(value: unknown): ContinuationStep | undefined {
     id: cleanText(step.id, 80) ?? "step",
     ...(step.action ? { action: step.action } : {}),
     ...(step.idempotent !== undefined ? { idempotent: step.idempotent } : {}),
-    status: step.status,
+    status: checkedStepStatus(step.status, receipt),
     ...(receipt ? { receipt } : {}),
     ...(postcondition ? { postcondition } : {}),
     ...(cleanText(step.at, 60) ? { at: cleanText(step.at, 60) } : {}),
@@ -386,9 +387,9 @@ function operationFor(
   state: RemoteTaskOperationState,
   ts: string,
 ): RemoteTaskOperation {
-  const receiptStatus = event.receiptStatus
-    ? ExecutionReceiptStatusSchema.safeParse(event.receiptStatus)
-    : undefined;
+  const receiptStatus = ExecutionReceiptStatusSchema.safeParse(
+    journalEvidenceStatus(event) ?? event.receiptStatus,
+  );
   const base = {
     version: 1 as const,
     ts,
@@ -461,6 +462,9 @@ export async function recordRemoteTaskState(
   dataDir: string = dataDirectory(),
 ): Promise<RemoteTaskJournalEntry | undefined> {
   try {
+    const checkedStatus = journalEvidenceStatus(event);
+    if (state === "confirmed" && checkedStatus && checkedStatus !== "verified")
+      state = "outcome_unknown";
     const ts = new Date().toISOString();
     const operation = operationFor(event, state, ts);
     const phase = PHASE_BY_STATE[state];

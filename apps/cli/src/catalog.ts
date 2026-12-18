@@ -11,13 +11,8 @@ import {
 import { siteMapper } from "@browserkit/tools/site-to-api/runtime";
 import { assertSiteAllowed } from "@browserkit/tools/web-gate";
 import { randomUUID } from "node:crypto";
-import {
-  buildExecutionReceipt,
-  executionReceiptStatus,
-  writeOutcomeOf,
-  writeOutcomeReceiptStatus,
-  type ExecutionReceiptStatus,
-} from "@graft/protocol";
+import { buildExecutionReceipt, type ExecutionReceiptStatus } from "@graft/protocol";
+import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
 import { stripIntent, withIntent } from "./mcp-feedback.js";
 
 export type { CatalogTool };
@@ -79,14 +74,7 @@ export async function callCatalogResult(
 
 /** A catalog call's MCP result: the JSON as text, plus `structuredContent` when declared. */
 function catalogReceiptStatus(value: unknown): ExecutionReceiptStatus {
-  const object =
-    value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
-  const writeOutcome = object
-    ? (writeOutcomeOf(object) ?? writeOutcomeOf(object.structuredContent))
-    : undefined;
-  return writeOutcome
-    ? writeOutcomeReceiptStatus(writeOutcome)
-    : executionReceiptStatus({ ok: true });
+  return receiptStatusOf(receiptPartsOf(value), true);
 }
 
 export function catalogCallResult(

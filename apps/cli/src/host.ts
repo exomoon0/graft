@@ -6,6 +6,7 @@ import { configureCliHost } from "browserkit/dist/host.js";
 import { GraftClient } from "./client.js";
 import { cellErrorMessage, journalPath, offline, runCellOn, type BrowserCell } from "./cell-run.js";
 import type { ResolvedRemoteTarget } from "./remotes.js";
+import { ExecutionBrowser, type BrowserDispatch } from "./browser-selection.js";
 
 // What browserkit's commands need from Graft: the browser is the user's Chrome, reached through
 // the daemon's executor (the same runtime browser_code uses). There is no Graft model any more:
@@ -20,6 +21,7 @@ export class DaemonHost {
   private client: GraftClient | undefined;
   private connecting: Promise<GraftClient> | undefined;
   private browserUsed = false;
+  private readonly executionBrowser = new ExecutionBrowser();
   /** `--browser <name>` on any command: every cell it runs goes to that Chrome profile. */
   private pinnedBrowser: string | undefined;
   /** `--host <name|url>` or `--browser <profile>@<remote>`: which daemon this command talks to. */
@@ -82,13 +84,20 @@ export class DaemonHost {
     // to reach the daemon for it. Only the crawler's own cleanup code looks like this.
     if (!this.browserUsed && code.startsWith("if (globalThis.__crawlTab)")) return { value: true };
     this.browserUsed = true;
-    const browser = options.browser ?? this.pinnedBrowser;
-    const result = await runCellOn(await this.connect(), code, {
-      ...options,
-      ...(browser ? { browser } : {}),
-    });
+    const client = await this.connect();
+    const dispatch = await this.resolveExecutionBrowser(options.browser);
+    const result = await runCellOn(client, code, { ...options, ...dispatch });
     if (result.error) throw Object.assign(await browserError(result), { output: result.output });
     return result;
+  }
+
+  resolveExecutionBrowser(requested?: string): Promise<BrowserDispatch> {
+    return this.executionBrowser.resolve({
+      selector: this.pinnedBrowser,
+      requested,
+      remote: Boolean(this.target),
+      browsers: async () => (await this.connect()).browsers(),
+    });
   }
 
   /** No embedded model: model-dependent legacy commands are quarantined and refuse clearly. */

@@ -38,12 +38,6 @@ import {
 } from "./native-browser-signin-find.js";
 import { bringTabToFront } from "./code-tab-front.js";
 import { currentFocusPolicy } from "./engine-config.js";
-import {
-  noteVaultLoginRefused,
-  vaultLoginRefused,
-  vaultRefusalsReady,
-  VAULT_REFUSED_DETAIL,
-} from "./native-browser-signin-vault-guard.js";
 
 // bu.signIn(): sign in to the page the agent is on with the login Chrome saved
 // (accounts the agent made or the user granted it, kept in the OS keychain). The machine looks
@@ -102,26 +96,9 @@ export interface SignInResult {
   source?: "password-manager" | "chrome";
 }
 
-interface Login {
-  id: string;
-  name: string;
-  username: string;
-  password: string;
-  hasTotp: boolean;
-}
-
-interface LoginAnswer {
-  provider: string | null;
-  error?: SignInResult["reason"];
-  detail?: string;
-  logins: Login[];
-}
-
 type Ask = (request: unknown) => Promise<unknown>;
 type Inbox = { since: number; before: Set<string> };
 interface Attempt {
-  /** Chrome's saved login; none means it fills each screen with its own password. */
-  login?: Login;
   ask: Ask;
   url: string;
   inbox: Inbox;
@@ -200,49 +177,15 @@ async function signInOnce(
   // Texts already in Google Messages before signing in, so only a code sent now counts.
   const inbox: Inbox = { since: Date.now(), before: await messagesSnapshot() };
   const select = options.select;
-  const answer = (await ask({ credential: "login", url, ...(account ? { account } : {}) })) as
-    LoginAnswer | undefined;
-  const chosen = pickLogin(site, answer, account);
-  if (!("login" in chosen))
-    return seen(
-      CHROME_FALLBACK.has(chosen.reason)
-        ? await signInWithChrome(
-            tabId,
-            { ask, url, inbox, account, fronted, ...(select ? { select } : {}) },
-            chosen,
-          )
-        : chosen,
-    );
-  const { login, provider } = chosen;
-  const base = { site, provider, account: login.username || login.name };
-  // Lockout avoidance: a vault login this site already refused on this tab is
-  // never typed again; typing it twice only risks the account.
-  await vaultRefusalsReady();
-  if (vaultLoginRefused(tabId, provider, site, base.account))
-    return seen({
-      ...base,
-      signedIn: false,
-      reason: "SAVED_LOGIN_REJECTED",
-      detail: VAULT_REFUSED_DETAIL,
-    });
-  const scripts = await prepareSignIn(tabId, url);
-  if (scripts)
-    return seen({ ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") });
-  rememberSecrets([login.password]);
-  markVaultFill(tabId);
-  const result = await fill(
-    tabId,
-    { login, ask, url, inbox, account, ...(select ? { select } : {}) },
-    base,
+  const missed: SignInResult = { signedIn: false, site, reason: "NO_SAVED_LOGIN" };
+  return seen(
+    await signInWithChrome(
+      tabId,
+      { ask, url, inbox, account, fronted, ...(select ? { select } : {}) },
+      missed,
+    ),
   );
-  if (result.reason === "SAVED_LOGIN_REJECTED")
-    noteVaultLoginRefused(tabId, provider, site, base.account);
-  if (result.signedIn) await finishSignIn(tabId);
-  return seen(result);
 }
-
-/** No agent login for the site: Chrome's own saved passwords get a turn. */
-const CHROME_FALLBACK = new Set<SignInResult["reason"]>(["KEYCHAIN_UNAVAILABLE", "NO_SAVED_LOGIN"]);
 
 async function signInWithChrome(
   tabId: number,
@@ -269,44 +212,6 @@ async function signInWithChrome(
     };
   if (result.signedIn) await finishSignIn(tabId);
   return result;
-}
-
-function pickLogin(
-  site: string,
-  answer: LoginAnswer | undefined,
-  account: string | undefined,
-): SignInResult | { login: Login; provider: string } {
-  if (!answer || answer.error || !answer.provider)
-    return {
-      signedIn: false,
-      site,
-      reason: answer?.error ?? "NO_SAVED_LOGIN",
-      ...(answer?.detail ? { detail: answer.detail } : {}),
-    };
-  // The same account saved twice (two keychain rows) is one choice, never a question.
-  const logins = uniqueLogins(answer.logins);
-  const [first, ...rest] = logins;
-  if (!first) return { signedIn: false, site, provider: answer.provider, reason: "NO_SAVED_LOGIN" };
-  if (rest.length && !account)
-    return {
-      signedIn: false,
-      site,
-      provider: answer.provider,
-      reason: "CHOOSE_ACCOUNT",
-      accounts: logins.map((login) => login.username || login.name),
-    };
-  return { login: first, provider: answer.provider };
-}
-
-function uniqueLogins<T extends { username?: string; name?: string }>(logins: readonly T[]): T[] {
-  const seen = new Set<string>();
-  return logins.filter((login) => {
-    const key = (login.username || login.name || "").trim().toLowerCase();
-    if (!key) return true;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }
 
 type Base = Pick<SignInResult, "site" | "provider" | "account">;
@@ -341,7 +246,7 @@ async function openForm(
 ): Promise<SignInFields | SignInResult> {
   const fields = await scanFields(tabId);
   if (hasForm(fields)) return fields;
-  const chooser = await passAccountChooser(tabId, attempt.account ?? attempt.login?.username);
+  const chooser = await passAccountChooser(tabId, attempt.account);
   if (chooser.kind === "choose")
     return {
       ...base,
@@ -374,9 +279,7 @@ async function fill(tabId: number, attempt: Attempt, base: Base): Promise<SignIn
   let mark: SubmitMark | undefined;
   for (let stage = 0; stage < MAX_STAGES && fields; stage++) {
     mark = await markSubmit(tabId);
-    const stop = attempt.login
-      ? await step(tabId, fields, attempt, attempt.login)
-      : await chromeStep(tabId, fields, attempt, base);
+    const stop = await chromeStep(tabId, fields, attempt, base);
     if (stop) return typeof stop === "string" ? { ...base, signedIn: false, reason: stop } : stop;
     if (!(fields.user || fields.password || fields.code)) break;
     let next = await waitForChange(tabId, fields);
@@ -398,25 +301,6 @@ async function clearSignInObstruction(tabId: number): Promise<void> {
   const evicted = await evictAutofillOverlayInTab(tabId).catch(() => undefined);
   if (evicted?.evicted && evicted.detected.present) return;
   await clearCover(tabId);
-}
-
-/** One screen of a sign-in: username, then password, then a one-time code, as the site asks. */
-async function step(
-  tabId: number,
-  fields: SignInFields,
-  attempt: Attempt,
-  login: Login,
-): Promise<SignInResult["reason"] | undefined> {
-  if (fields.captcha && !(await passCheck(tabId, attempt))) return "CAPTCHA";
-  if (fields.foreign) return "FOREIGN_FORM";
-  if (fields.covered || fields.autofill) await clearSignInObstruction(tabId);
-  if (fields.code) return enterCode(tabId, attempt, fields.codeBoxes ?? 0);
-  if (fields.user && login.username && fields.userValue !== login.username)
-    await typeInto(tabId, "user", login.username);
-  if (fields.password) await typeInto(tabId, "password", login.password);
-  if (fields.challenge) await waitForCheck(() => checkStateInTab(tabId));
-  if (fields.user || fields.password) await submitForm(tabId);
-  return undefined;
 }
 
 /** One screen filled from Chrome's saved passwords; the account is what Chrome put in the field. */
@@ -478,13 +362,7 @@ async function passCheck(tabId: number, attempt: Attempt): Promise<boolean> {
 
 /** The saved authenticator code, else one the site just sent to the user's email or phone. */
 async function oneTimeCode(tabId: number, attempt: Attempt): Promise<string | undefined> {
-  const { login, ask, url, inbox } = attempt;
-  if (login?.hasTotp && login.id) {
-    const reply = (await ask({ credential: "totp", url, id: login.id })) as {
-      code?: string | null;
-    };
-    if (reply?.code) return reply.code;
-  }
+  const { url, inbox } = attempt;
   const site = siteOf(url);
   if (!site) return undefined;
   showAgentCaption({ tabId }, `Waiting for code from ${brandName(site)}`);

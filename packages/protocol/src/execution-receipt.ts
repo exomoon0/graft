@@ -6,6 +6,7 @@
 import { z } from "zod";
 import {
   CheckedActionReceiptSchema,
+  type CheckedActionReceipt,
   ContinuationStepSchema,
   ContinuationUncertainSchema,
 } from "./continuation.js";
@@ -58,16 +59,20 @@ export function executionReceiptStatus(input: {
   if (input.error && /OUTCOME_UNKNOWN|TIMEOUT|disconnect|may or may not/i.test(input.error))
     return "outcome_unknown";
   const parsed = CheckedActionReceiptSchema.safeParse(input.actionReceipt);
-  if (parsed.success) {
-    const receipt = parsed.data;
-    if (receipt.effect === "confirmed" || receipt.verification === "satisfied") return "verified";
-    if (receipt.effect === "refused" || receipt.effect === "suspected_noop") return "failed";
-    if (input.ok === true) return "verified";
-    return "outcome_unknown";
-  }
+  if (parsed.success) return checkedStatus(parsed.data);
+  if (input.actionReceipt !== undefined) return "outcome_unknown";
   if (input.ok === true) return "verified";
   if (input.error) return "failed";
   return "outcome_unknown";
+}
+
+function checkedStatus(receipt: CheckedActionReceipt): ExecutionReceiptStatus {
+  if (receipt.effect === "refused" || receipt.effect === "suspected_noop") return "failed";
+  if (receipt.effect === "unverifiable" || receipt.verification === "not_observed")
+    return "outcome_unknown";
+  return receipt.effect === "confirmed" || receipt.verification === "satisfied"
+    ? "verified"
+    : "outcome_unknown";
 }
 
 /** Maps a writeOutcome contract (site-to-api / MCP) to the shared receipt status. */
@@ -88,6 +93,17 @@ export function watcherReceiptStatus(state: string): ExecutionReceiptStatus {
   return "failed";
 }
 
+function receiptStatusWithEvidence(
+  input: Parameters<typeof executionReceiptStatus>[0] & { status?: ExecutionReceiptStatus },
+): ExecutionReceiptStatus {
+  const reduced = executionReceiptStatus(input);
+  return input.status === "verified" &&
+    reduced !== "verified" &&
+    (input.actionReceipt !== undefined || input.uncertain !== undefined)
+    ? reduced
+    : (input.status ?? reduced);
+}
+
 export function buildExecutionReceipt(input: {
   executionId: string;
   operation: string;
@@ -103,7 +119,7 @@ export function buildExecutionReceipt(input: {
   uncertain?: unknown;
   at?: string;
 }): ExecutionReceipt {
-  const status = input.status ?? executionReceiptStatus(input);
+  const status = receiptStatusWithEvidence(input);
   const actionReceipt = CheckedActionReceiptSchema.safeParse(input.actionReceipt);
   const lastVerifiedStep = ContinuationStepSchema.safeParse(input.lastVerifiedStep);
   const uncertain = ContinuationUncertainSchema.safeParse(input.uncertain);

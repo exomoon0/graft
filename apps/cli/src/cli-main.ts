@@ -42,14 +42,15 @@ async function applyCommandTarget(name: string, args: ReturnType<typeof parseArg
   // without it used to fail as ambiguous or land in the wrong profile. `--host` and
   // `--browser <profile>@<remote>` choose the daemon; `mcp --http` keeps --host as its bind
   // address and handles its own remote target, and `remote` manages the config itself.
-  if (!OWNS_TARGET_FLAGS.has(name)) {
-    await applyCliTarget(host, args);
+  if (OWNS_TARGET_FLAGS.has(name)) return;
+  if (name === "tab" && args.positional[1] === "send") {
+    // For tab send, --browser names the destination, not the profile that supplies the tabs.
+    const sourceFlags = { ...args.flags };
+    delete sourceFlags.browser;
+    await applyCliTarget(host, { ...args, flags: sourceFlags });
     return;
   }
-  if (name === "mcp") {
-    const browser = args.flags.browser;
-    if (typeof browser === "string") host.pinBrowser(browser);
-  }
+  await applyCliTarget(host, args);
 }
 
 async function main(argv: string[]): Promise<number> {

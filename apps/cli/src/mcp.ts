@@ -1,7 +1,17 @@
+import {
+  browserTapAllowed,
+  callPinnedRead,
+  listConnectedBrowsers,
+  mappedDeps,
+  pinnedBrowser,
+  serverContext,
+  serverState,
+  type ServerState,
+} from "./mcp-target-context.js";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { GraftClient, dataDirectory, type CoreConnectionOptions } from "./client.js";
-import { resolveCliTarget, resolveRemoteProfile, type ResolvedRemoteTarget } from "./remotes.js";
+import { resolveCliTarget } from "./remotes.js";
 import {
   browserActionCode,
   browserActionDescription,
@@ -36,17 +46,14 @@ import {
   extensionCapabilities,
   handleExtension,
   taskAugmentedCall,
-  type McpExtensions,
 } from "./mcp-extensions.js";
 import type { TaskContext } from "./mcp-tasks.js";
 import { CODE_SURFACE_NAMES, LEGACY_SURFACE_NAMES } from "./mcp-code-mode.js";
 import { codeSurfaceCall } from "./mcp-code-tools.js";
 import { FIXED_SURFACES, memoryCall } from "./mcp-memory.js";
-import { mappedReadCall, mappedReadTools, type MappedReadDeps } from "./mcp-mapped.js";
+import { mappedReadCall, mappedReadTools } from "./mcp-mapped.js";
 import type { McpSurface } from "./mcp-registry.js";
-import type { ConnectedBrowser } from "./browser-selection.js";
-import { assertReadOperation, callMappedOperation } from "./mapped-call.js";
-import { resolveTrustedPrincipal } from "@graft/location";
+import { resolveExplicitBrowser, type ResolvedBrowser } from "./browser-selection.js";
 import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
 import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text } from "./mcp-reply.js";
@@ -55,7 +62,7 @@ import { GRAFT_REMOTE_CARRYOVER_TOOL, remoteCarryoverCall } from "./mcp-carryove
 import { projectTimeline } from "./execution-timeline.js";
 import { GRAFT_REQUESTS_TOOL, graftRequestsCall } from "./mcp-requests.js";
 import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
-import { loadSiteScope, type SiteScope } from "./mcp-site.js";
+import { loadSiteScope } from "./mcp-site.js";
 
 // The Graft MCP server (stdio and HTTP). Another agent drives the browser itself with Graft's
 // tools (browser_code and catalog_search by default; browser_tabs, browser_context, crawl,
@@ -189,21 +196,17 @@ async function callChatTool(
   const chosen = chooseMcpSession(session, defaultSession);
   const requestedBrowser =
     typeof argBrowser === "string" && argBrowser.trim() ? argBrowser.trim() : undefined;
-  const browser = requestedBrowser
-    ? mcpTarget
-      ? resolveRemoteProfile(mcpTarget, requestedBrowser)
-      : requestedBrowser
-    : mcpBrowser;
+  const browser = await pinnedBrowser(requestedBrowser);
   // One discrete action is one browser_code cell; the tool lists and the semantics are shared.
   if (name === "browser_action")
-    return callBrowserAction(client, rest, chosen, browser, defaultSession, signal);
+    return callBrowserAction(client, rest, chosen, browser.browser, defaultSession, signal);
   const reply = await client.tool(
     {
       kind: "core.tool.call",
       tool: name,
       session: chosen,
       arguments: rest,
-      ...(browser ? { browser } : {}),
+      ...browser,
     },
     undefined,
     signal,
@@ -292,8 +295,6 @@ export type { McpSurface };
 type Send = (message: Json) => void;
 const stdoutSend: Send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 /** Where notifications and our own requests go: stdout, or the HTTP event streams. */
-let notifySend: Send = stdoutSend;
-let surface: McpSurface = "code";
 interface McpDeps {
   graft: () => Promise<GraftClient>;
   pending: Map<string, AbortController>;
@@ -374,50 +375,6 @@ export interface McpServerOptions {
   site?: string | undefined;
 }
 
-let mappedDataDir: string | undefined;
-/** Set for a focused per-site MCP server (`--site`); undefined for the shared Graft server. */
-let siteScope: SiteScope | undefined;
-/** Connection overrides for the current MCP server: empty means the local core-connection.json. */
-let mcpConnection: CoreConnectionOptions = {};
-/** Server-pinned Chrome profile; every browser tool call routes only to this profile. */
-let mcpBrowser: string | undefined;
-/** Named remote target (when any) for per-call profile authorization checks. */
-let mcpTarget: ResolvedRemoteTarget | undefined;
-
-async function listConnectedBrowsers(): Promise<ConnectedBrowser[]> {
-  const client = await GraftClient.connect(mcpConnection);
-  try {
-    const reply = await client.browsers();
-    if (reply.error) throw new Error(String(reply.error));
-    return (reply.browsers as ConnectedBrowser[] | undefined) ?? [];
-  } finally {
-    client.close();
-  }
-}
-
-/** How the restricted mapped-read surface runs a granted operation (reads re-verified). */
-function mappedDeps(): MappedReadDeps {
-  return {
-    dataDir: mappedDataDir,
-    trustedPrincipal: () => resolveTrustedPrincipal(mappedDataDir),
-    // Explicit browser, operator-configured only (GRAFT_BROWSER): mapped calls re-resolve it
-    // per call and refuse a disconnected/unknown/ambiguous browser instead of falling back.
-    // The gate's resolved identity flows into the mapped call, scoping its session to that
-    // one profile and re-verifying it again before execution.
-    browser: mcpBrowser ?? (process.env.GRAFT_BROWSER || undefined),
-    connectedBrowsers: listConnectedBrowsers,
-    runOperation: (site, operation, params, browser) =>
-      callMappedOperation(site, operation, params, {
-        ...(browser ? { resolvedBrowser: browser } : {}),
-        connectedBrowsers: listConnectedBrowsers,
-      }),
-    effectOf: async (site, operation) => {
-      await assertReadOperation(site, operation);
-      return "read";
-    },
-  };
-}
-
 /** A started server: feed it client messages, then close it. Used by stdio and HTTP alike. */
 export interface McpSession {
   /** One client message; `send` gets its reply (none for a notification). */
@@ -445,58 +402,83 @@ export async function runMcpServer(site?: string, options: McpServerOptions = {}
 
 /** Starts the shared server state; `notify` carries notifications to the client. */
 export async function startMcpServer(options: McpServerOptions, notify: Send): Promise<McpSession> {
-  siteScope = options.site ? await loadSiteScope(options.site) : undefined;
-  surface = options.surface ?? "code";
-  mappedDataDir = options.dataDir;
-  notifySend = notify;
-  let client: GraftClient | undefined;
-  const connection: CoreConnectionOptions = {};
-  if (options.host !== undefined || options.browser !== undefined) {
-    const resolved = await resolveCliTarget(
-      { host: options.host, browser: options.browser },
-      { ...(options.token !== undefined ? { token: options.token } : {}) },
-    );
-    if (resolved.target) {
-      connection.endpoint = resolved.target.endpoint;
-      connection.token = resolved.target.token;
-      connection.invite = resolved.target.invite;
-    }
-    mcpTarget = resolved.target;
-    mcpBrowser = resolved.browser;
-  } else {
-    mcpTarget = undefined;
-    mcpBrowser = undefined;
-  }
-  mcpConnection = connection;
-  bindCatalog(
-    () => surface,
-    (message) => notifySend(message),
+  const scope = options.site ? await loadSiteScope(options.site) : undefined;
+  const surface = options.surface ?? "code";
+  const resolved = await resolveCliTarget(
+    {
+      host: options.host,
+      browser: options.browser ?? (surface === "mapped" ? process.env.GRAFT_BROWSER : undefined),
+    },
+    { token: options.token, dataDir: options.dataDir },
   );
-  const stopCatalog = siteScope ? () => undefined : watchCatalog();
-  if (!siteScope) void catalogReady();
-  const stopSkills = watchSkills((message) => notifySend(message), undefined, siteScope?.site);
+  const target = resolved.target;
+  const connection: Readonly<CoreConnectionOptions> = Object.freeze(
+    target ? { endpoint: target.endpoint, token: target.token, invite: target.invite } : {},
+  );
+  let clientPromise: Promise<GraftClient> | undefined;
+  let bound: Promise<ResolvedBrowser> | undefined;
+  const state: ServerState = {
+    scope,
+    surface,
+    connection,
+    target,
+    dataDir: options.dataDir,
+    selector: resolved.browser,
+    graft: () =>
+      (clientPromise ??= GraftClient.connect(connection).catch((error) => {
+        clientPromise = undefined;
+        throw error;
+      })),
+    bindBrowser: () =>
+      (bound ??= listConnectedBrowsers()
+        .then((connected) =>
+          Object.freeze(
+            resolveExplicitBrowser({
+              requested: resolved.browser,
+              connected,
+              requireExplicit: Boolean(target),
+              context: "this MCP server",
+            }),
+          ),
+        )
+        .catch((error) => {
+          bound = undefined;
+          throw error;
+        })),
+  };
+  if (!scope) bindCatalog(() => surface, notify);
+  const stopCatalog = scope ? () => undefined : watchCatalog();
+  if (!scope) void catalogReady();
+  const stopSkills = watchSkills(notify, undefined, scope?.site);
   const deps: McpDeps = {
-    graft: async () => (client ??= await GraftClient.connect(mcpConnection)),
+    graft: state.graft,
     pending: new Map<string, AbortController>(),
     conn: { modern: false },
   };
-  extensions = createExtensions(
-    (method, params) => notifySend({ jsonrpc: "2.0", method, params }),
+  state.extensions = createExtensions(
+    (method, params) => notify({ jsonrpc: "2.0", method, params }),
     (name, args, signal, context) =>
-      callToolResult({ name, arguments: args }, deps.graft, undefined, signal, context),
-    () => (siteScope ? siteScope.tools : catalogTools()),
-    deps.graft,
+      serverContext.run(state, () =>
+        callToolResult({ name, arguments: args }, deps.graft, undefined, signal, context),
+      ),
+    () => (scope ? scope.tools : catalogTools()),
+    browserTapAllowed(state) ? deps.graft : undefined,
+    () => serverContext.run(state, () => pinnedBrowser(undefined)),
+    (name) =>
+      serverContext.run(state, async () => {
+        if (scope && !scope.tools.some((tool) => tool.name === name)) return;
+        await pinnedBrowser(undefined);
+      }),
   );
   return {
-    receive: (message, send) => processMcpMessage(message, deps, send),
+    receive: (message, send) =>
+      serverContext.run(state, () => processMcpMessage(message, deps, send)),
     close: async () => {
       stopCatalog();
       stopSkills();
-      await extensions?.close().catch(() => undefined);
-      extensions = undefined;
-      siteScope = undefined;
+      await state.extensions?.close().catch(() => undefined);
       for (const controller of deps.pending.values()) controller.abort();
-      client?.close();
+      await clientPromise?.then((client) => client.close()).catch(() => undefined);
     },
   };
 }
@@ -518,6 +500,7 @@ async function processMcpMessage(message: Json, deps: McpDeps, send: Send): Prom
 }
 
 function serverName(): string {
+  const siteScope = serverState().scope;
   return siteScope ? `graft site ${siteScope.site}` : "graft";
 }
 
@@ -527,7 +510,7 @@ function initializeResult(params: Json): Json {
   return {
     protocolVersion: version,
     capabilities: {
-      tools: { listChanged: !siteScope },
+      tools: { listChanged: !serverState().scope },
       ...RESOURCES,
       ...extensionCapabilities(),
     },
@@ -547,6 +530,13 @@ function codeCall(
     graft,
     catalog: catalogTools,
     catalogReady,
+    callCatalog: (name, args) =>
+      targetCatalogCall(
+        name,
+        args,
+        catalogTools(),
+        Boolean(serverState().selector || serverState().target),
+      ),
     session: session ?? "mcp",
     callChat: async (name, args, cellSignal) =>
       callChatTool(await graft(), name, args, session, cellSignal),
@@ -586,6 +576,7 @@ async function fixedSurfaceCall(
   intent: string | undefined,
 ): Promise<unknown> {
   const args = clean.arguments ?? {};
+  const { surface } = serverState();
   if (surface === "mapped") return mappedReadCall(clean.name, args, mappedDeps());
   if (surface === "data")
     return memoryCall(clean.name, args, async (code) =>
@@ -596,6 +587,39 @@ async function fixedSurfaceCall(
   if (surface === "legacy" && LEGACY_SURFACE_NAMES.has(clean.name))
     return codeCall(clean, graft, session, signal, context, intent);
   return undefined;
+}
+
+function targetCatalogCall(
+  name: string,
+  args: Json,
+  tools: readonly CatalogTool[],
+  pinned: boolean,
+): Promise<unknown> {
+  if (!pinned || name === "catalog_search")
+    return runToolSafely(() => callCatalogResult(name, args, tools), text);
+  return runToolSafely(async () => {
+    const tool = tools.find((candidate) => candidate.name === name);
+    if (!tool || tool.kind !== "operation" || tool.effect !== "read")
+      throw new Error("PERMISSION_NEEDED: a pinned catalog only dispatches granted mapped reads");
+    return callPinnedRead(tool, args, tools);
+  }, text);
+}
+
+async function siteScopeCall(
+  name: string,
+  args: Json,
+  scope: NonNullable<ServerState["scope"]>,
+  pinned: boolean,
+  context?: TaskContext,
+): Promise<unknown> {
+  if (!scope.tools.some((tool) => tool.name === name))
+    return runToolSafely(async () => {
+      throw new Error(
+        `Unknown tool ${name}: this server serves only ${scope.site}'s mapped operations and abilities.`,
+      );
+    }, text);
+  await refuseIrreversibleSyncCall(name, context, scope.tools);
+  return targetCatalogCall(name, args, scope.tools, pinned);
 }
 
 async function callToolResult(
@@ -609,24 +633,22 @@ async function callToolResult(
   // reaches the browser, a site, the daemon or a card. Only send_feedback may record it.
   const { args, intent } = stripIntent(params.arguments ?? {});
   const clean = { ...params, arguments: args };
-  if (siteScope) {
-    const scoped = siteScope;
-    if (!scoped.tools.some((tool) => tool.name === params.name))
-      return runToolSafely(async () => {
-        throw new Error(
-          `Unknown tool ${params.name}: this server serves only ${scoped.site}'s mapped operations and abilities.`,
-        );
-      }, text);
-    await refuseIrreversibleSyncCall(params.name, context, scoped.tools);
-    return runToolSafely(() => callCatalogResult(params.name, args, scoped.tools), text);
-  }
+  const { scope: siteScope, surface, selector, target } = serverState();
+  if (siteScope)
+    return siteScopeCall(
+      params.name,
+      args,
+      siteScope,
+      Boolean(selector || target || surface === "mapped"),
+      context,
+    );
   const fixed = await fixedSurfaceCall(clean, graft, session, signal, context, intent);
   if (fixed !== undefined) return fixed;
   if (params.name === "send_feedback" && surface === "full") return sendFeedbackCall(args, intent);
   if (params.name === "catalog_search" || params.name.startsWith("site__")) {
     await refreshCatalogIfStale();
     await refuseIrreversibleSyncCall(params.name, context);
-    return runToolSafely(() => callCatalogResult(params.name, args, catalogTools()), text);
+    return targetCatalogCall(params.name, args, catalogTools(), Boolean(selector || target));
   }
   if (CHAT_TOOLS.has(params.name))
     return callChatTool(await graft(), params.name, args, session, signal);
@@ -637,6 +659,7 @@ async function callToolResult(
 }
 
 async function listToolsResult(graft: () => Promise<GraftClient>, modern: boolean): Promise<Json> {
+  const { scope: siteScope, surface } = serverState();
   // Every listed tool gains the optional `intent` property at this one listing point (both
   // transports); the source definitions stay untouched (catalog fingerprints hash them).
   if (siteScope)
@@ -665,7 +688,7 @@ async function handle(
   if (method === "server/discover")
     return mcpDiscoverResult({ name: serverName(), version: "0.1.0" });
   if (method === "tools/list") return listToolsResult(graft, modern);
-  const resource = resourceRequest(method, mcpParams(message), modern, siteScope?.site);
+  const resource = resourceRequest(method, mcpParams(message), modern, serverState().scope?.site);
   if (resource) return resource;
   if (method === "ping") return mcpResult({}, modern);
   const extended = extensionRequest(method, mcpParams(message));
@@ -682,6 +705,7 @@ async function handle(
 
 /** events/*, tasks/*, or a tools/call that asked to run as a task. */
 function extensionRequest(method: string, params: Json): Promise<Json> | undefined {
+  const { extensions } = serverState();
   if (!extensions) return undefined;
   if (method === "tools/call") return taskAugmentedCall(extensions, params);
   return handleExtension(extensions, method, params);
@@ -742,18 +766,14 @@ async function toolValue(
 ): Promise<unknown> {
   const requestedBrowser =
     typeof args.browser === "string" && args.browser.trim() ? args.browser.trim() : undefined;
-  const browser = requestedBrowser
-    ? mcpTarget
-      ? resolveRemoteProfile(mcpTarget, requestedBrowser)
-      : requestedBrowser
-    : mcpBrowser;
+  const browser = await pinnedBrowser(requestedBrowser);
   const reply = await client.tool(
     {
       kind: "core.tool.call",
       tool,
       session: chooseMcpSession(args.session, defaultSession),
       arguments: args,
-      ...(browser ? { browser } : {}),
+      ...browser,
     },
     undefined,
     signal,
@@ -764,5 +784,3 @@ async function toolValue(
   if (reply.isError === true) throw new Error(output || `The ${label} command failed.`);
   return JSON.parse(output || "null") as unknown;
 }
-
-let extensions: McpExtensions | undefined;

@@ -42,10 +42,11 @@ export function handleCoreSiteAccount(
 ): boolean {
   const parsed = CoreSiteAccountRequestSchema.safeParse(candidate);
   if (!parsed.success) return false;
-  const { requestId, site, account, profile } = parsed.data;
+  const { requestId, site, account, profile, tabId } = parsed.data;
   void observeSiteAccount(browser, directory, {
     site,
     ...(account ? { account } : {}),
+    ...(tabId === undefined ? {} : { tabId }),
     ...(profile ? { profile } : {}),
   }).then(
     (observed) =>

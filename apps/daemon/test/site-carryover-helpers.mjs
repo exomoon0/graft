@@ -156,6 +156,7 @@ export function fakeRuntime({ observed, dbscDetected = false } = {}) {
           observed: observed ?? {
             signedIn: true,
             account: "@acct",
+            document: { tabId: 7, navigationEpoch: "fixture", url: "https://x.com/settings" },
             evidence: ["account text observed"],
             observedAt: "2026-12-18T10:00:00.000Z",
           },

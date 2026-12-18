@@ -3,18 +3,11 @@ import { BrowserActionError } from "./native-browser-common.js";
 import { bringTabForward, send } from "./cdp/send.js";
 import { withBrowserDebugger } from "./native-browser-session.js";
 import { onEngineInstall } from "./native-engine-install.js";
-import { rememberSecrets } from "./native-browser-secrets.js";
 import { SessionMap } from "./native-session-map.js";
 import { isTrustedRead } from "./trusted-page-reads.js";
 
-// A password the agent did not type (a password-manager sign-in, Chrome's autofill or a person)
-// stays hidden: the probe reads those field values in the extension's isolated world and remembers
-// them, and every result the agent sees has them removed. Navigation, reads and clicks still run.
-// The mark lives in that isolated world, where page scripts cannot reach it, and goes with the
-// document. A sign-in reloads the page first when agent code ran in it (removing any script it
-// planted for new documents), and reloads it after signing in when the page stayed the same, so
-// nothing the page kept in memory outlives the sign-in.
-
+// A filled password field keeps arbitrary page code out of the document. The
+// isolated probe returns booleans only; it never exports the field's value.
 // Kept across service worker restarts: forgetting them locked the agent out of its own sign-up.
 const typed = new SessionMap<Set<string>>(
   "graft-agent-typed",
@@ -111,7 +104,7 @@ function probe(
   known: string[],
   mark: boolean,
   agent: boolean,
-): { password: boolean; agent: boolean; filled: boolean; secrets: string[] } {
+): { password: boolean; agent: boolean; filled: boolean } {
   const page = window as unknown as Record<string, boolean | undefined>;
   const dom = (globalThis as { chrome?: { dom?: typeof chrome.dom } }).chrome?.dom;
   const shadowOf = (el: Element) => {
@@ -122,13 +115,11 @@ function probe(
       return el.shadowRoot;
     }
   };
-  const secrets: string[] = [];
   const filled = (root: Document | ShadowRoot): boolean => {
     let any = false;
     for (const input of root.querySelectorAll("input")) {
       if (input.type !== "password" || !input.value || known.includes(input.value)) continue;
       any = true;
-      secrets.push(input.value);
     }
     for (const el of root.querySelectorAll("*")) {
       const shadow = shadowOf(el);
@@ -144,7 +135,6 @@ function probe(
     password: page.__uxPasswordPage === true,
     agent: ran,
     filled: filledNow,
-    secrets,
   };
 }
 
@@ -157,7 +147,6 @@ interface ProbeState {
   password: boolean;
   agent: boolean;
   filled: boolean;
-  secrets?: string[];
 }
 type ProbeResult = chrome.scripting.InjectionResult<ProbeState>;
 
@@ -224,52 +213,27 @@ async function probeTab(
     password: states.some((state) => state.password),
     agent: states.some((state) => state.agent),
     filled: states.some((state) => state.filled),
-    secrets: states.flatMap((state) => state.secrets ?? []),
   };
 }
 
-/** A field value worth hiding. A page can set its own; skip blanks, essays and piles of them. */
-function keptSecrets(values: readonly string[] | undefined): string[] {
-  const kept: string[] = [];
-  for (const value of values ?? []) {
-    if (value.length < 4 || value.length > 1024 || /[\r\n]/.test(value)) continue;
-    kept.push(value);
-    if (kept.length === 8) break;
-  }
-  return kept;
-}
-
-function hidePasswordValues(state: ProbeState): void {
-  const secrets = keptSecrets(state.secrets);
-  if (secrets.length) rememberSecrets(secrets);
-}
-
-/**
- * Hides a password the agent did not type, then lets the step run. Once no field holds one any
- * more (the sign-in went through, often without a new document), the page is reloaded, which
- * clears what it kept in memory, and the step runs. True when it reloaded the page.
- */
+/** Blocks arbitrary reads while a browser-owned password is present. */
 export async function guardPageCode(step: BrowserStep): Promise<boolean> {
   if (!runsPageCode(step) || !("target" in step)) return false;
   const tabId = step.target.tabId;
   await typed.ready;
   await vaultFilled.ready;
   const state = await checkedProbe(tabId);
-  hidePasswordValues(state);
-  if (vaultFilled.get(tabId)) {
-    // Graft's own reads still run (password values come back removed); agent code does not.
-    if (state.filled && isTrustedRead(step)) return false;
-    if (state.filled)
-      throw new BrowserActionError(
-        "SECRET_ON_PAGE",
-        "A password the vault filled is still in a field on this page, so code cannot run in it or read it. Submit the form, clear the field, or navigate away, then try again.",
-      );
-    // The field was emptied or the document replaced: the page is open to code again.
-    vaultFilled.delete(tabId);
+  if (state.filled) {
+    if (isTrustedRead(step)) return false;
+    throw new BrowserActionError(
+      "SECRET_ON_PAGE",
+      "A browser-owned password is still in this page. Submit the form, clear the field, or navigate away before running page code.",
+    );
   }
-  if (!state.password || state.filled) return false;
+  // Reload a document that held a password before allowing arbitrary code in it.
+  vaultFilled.delete(tabId);
+  if (!state.password) return false;
   await reload(tabId);
-  hidePasswordValues(await checkedProbe(tabId));
   return true;
 }
 
