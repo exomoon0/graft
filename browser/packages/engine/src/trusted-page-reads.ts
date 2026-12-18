@@ -8,6 +8,7 @@ import { browserMediaChallengesApi } from "./code-api-media-challenges.js";
 import { browserFastApi } from "./code-api-page.js";
 import { browserListApi } from "./code-api-list.js";
 import { browserControlsApi } from "./code-api-controls.js";
+import { browserFormApi } from "./code-api-form.js";
 import { browserScrollersApi } from "./code-api-scrollers.js";
 import {
   FRAME_TEXT_READ,
@@ -58,8 +59,13 @@ export function trustedReadSources(): TrustedReads {
     preludeFunction(browserScrollersApi, "__scrollerStep"),
     // bu.clear(): finds a cookie banner or pop-up (its labels, never a field's value), then checks
     // the tagged control left.
+    preludeFunction(browserControlsApi, "__pageControls"),
     preludeFunction(browserControlsApi, "__pageOverlay"),
     preludeFunction(browserControlsApi, "__overlayPresent"),
+    // page.form() / site.form(): masks password fields and never exports live password values.
+    preludeFunction(browserFormApi, "__pageFormCollect"),
+    preludeFunction(browserFormApi, "__formSnapshotPage"),
+    preludeFunction(browserFormApi, "__formTouch"),
   ].filter((text): text is string => Boolean(text));
   const all = [...pieces, ...prelude];
   const fns =
@@ -76,8 +82,9 @@ export function trustedReadSources(): TrustedReads {
     ", probe: " +
     compact(own(readers.__readProbe)) +
     "}";
+  const anon = (fn: string) => fn.replace(/^function\s+[\w$]+\s*\(/, "function (");
   return {
-    calls: [...all, ...all.map(compact)],
+    calls: [...all, ...all.map(compact), ...all.map(anon), ...all.map((fn) => compact(anon(fn)))],
     tokens: [fns, ...all],
     locator: trustedLocatorSources(),
   };

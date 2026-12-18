@@ -162,10 +162,12 @@ test(
       // Fill by name (not label), through site.fillForm, and by a radio option value.
       const named = await cell(`await page.fillForm({user_email: 'named@x.test', plan: 'pro'});
         const viaSite = await site.fillForm({username: 'grace'});
+        const after = (await page.form())[0].fields;
+        const field = (name) => after.find((f) => f.name === name);
         console.log("NAMED " + JSON.stringify({
-          email: await page.evaluate(() => document.querySelector('[name=user_email]').value),
-          user: await page.evaluate(() => document.querySelector('[name=username]').value),
-          plan: await page.evaluate(() => document.querySelector('[name=plan][value=pro]').checked),
+          email: field('user_email')?.currentValue,
+          user: field('username')?.currentValue,
+          plan: Boolean(after.find((f) => f.name === 'plan' && f.value === 'pro')?.checked || field('plan')?.currentValue === 'pro'),
         }));`);
       const filled = json(named.stdout, "NAMED");
       assert.deepEqual(
