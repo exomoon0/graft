@@ -862,7 +862,17 @@ async function helpTexts() {
  * Only calls count: a site file name (`site.md`) or a domain (`google.com`) is not an API reference.
  */
 function callPaths(files) {
-  const roots = ["browser", "page", "bu", "site", "siteMapper", "google", "tables", "skills"];
+  const roots = [
+    "browser",
+    "page",
+    "bu",
+    "site",
+    "siteMapper",
+    "google",
+    "tables",
+    "skills",
+    "watcher",
+  ];
   const pattern = new RegExp(
     `\\b(${roots.join("|")})\\.([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*)`,
     "g",

@@ -34,7 +34,7 @@ Any tool call may carry an optional `intent` string (your purpose, in your words
 
 ## Watchers
 
-`graft watchers create "<instruction>" --check "<browser code>"` schedules a watcher. `--check` is required: a watcher without an executable check is refused at creation instead of failing later. `graft watchers list|run|pause|resume|remove|events` manages them; `graft automation` and `graft routine` are hidden aliases; `graft poll`, `graft trigger` and `graft watch` remain utilities for HTTP diffs, browser-event reflexes and mapped-site new-item reads.
+`graft watchers create "<instruction>" --check "<browser code>"` schedules a watcher. `--check` is required: a watcher without an executable check is refused at creation instead of failing later. `graft watchers list|run|pause|resume|remove|events|history` manages and reads them; `graft automation` and `graft routine` are hidden aliases; `graft poll`, `graft trigger` and `graft watch` remain utilities for HTTP diffs, browser-event reflexes and mapped-site new-item reads.
 
 - `--browser <name>` pins the connected Chrome profile the check and the run use.
 - `--webhook <url>` POSTs `{id, routineId, title, value, firedAt}` as JSON when the check passes, with `X-Graft-Delivery: <id>` so a receiver can drop a repeat. `--webhook-secret` adds `X-Graft-Signature: t=<unix>,v1=<hex>`, where `<hex>` is HMAC-SHA256 of the string `<t>.<body>` keyed by the secret (reject an old `t` and a seen `id`). A first try is immediate, then 10 s, 1 m, 5 m, 30 m and 2 h later before it gives up; a 3xx is not followed. The run records delivered or failed.
@@ -43,10 +43,10 @@ Any tool call may carry an optional `intent` string (your purpose, in your words
 
 The webhook fires when the check passes. A watcher without an executable check is rejected at creation. The same fields exist on the routine tool (`graft_routine` / `graft tool routine`).
 
-Every check, pass or fail, also records its values in a SQLite time series (`watcher_history` in the daemon's `graft.sqlite`, indexed by watcher and time). Each scalar field of a check value is a point under its field name, so `{price: 2499}` answers `field: "price"` long after the check last ran.
+Every check, pass or fail, also records its values in a SQLite time series (`watcher_history` in the daemon's `graft.sqlite`, indexed by watcher and time). Each scalar field of a check value is a point under its field name, so `{price: 2499}` answers `field: "price"` long after the check last ran. A `summary` or `diff` field on the check result is kept too.
 
-- `watcher_history {routineId, field?, since?, until?, lastN?, bucketMs?}` (the chat's own routines only): raw points oldest first by default (100 points, the store caps any reply at 1000), the newest N with `lastN`, or `count`/`min`/`max`/`mean` per `bucketMs` bucket. `since` is inclusive and `until` exclusive, both ISO times.
-- Retention: points are kept until pruned explicitly; deleting a routine (soft delete) retains its history, like its runs. There is no automatic background prune.
+- `watcher.history(name, {limit?, since?, until?, field?, lastN?, bucketMs?, raw?})` in `browser_code` reads any watcher's history by name or routine id. `graft watchers history <name|watcherId> [--limit N] [--since ...] [--until ...] [--json]` and `graft_routine` / `graft tool routine` `action: "history"` are the same query. It returns `{watcher: {routineId, title, ...}, kind: "entries", count, entries}` oldest first; each entry has `ts`, `at`, `outcome` (`fired`/`unmet`/`failed`), `met`, `site`, `error?`, `values`, `summary?`, `diff?` (explicit diff or changes vs the previous entry) and `changes?`. `bucketMs` returns `{kind: "buckets", bucketMs, buckets: [{bucketStart, count, numericCount, min, max, mean}]}`; `raw: true` returns raw points. `limit` defaults to 100 and caps at 1000; `since` is inclusive and `until` exclusive (ISO time or epoch ms; a date-only `until` includes that UTC day); `field` filters one extracted field.
+- Redaction and retention: secret-named fields lose their value; bearer/JWT/API keys, cards, one-time codes and cookies in text are scrubbed; values clip at 500 chars. Retention keeps 90 days and at most 10,000 points per watcher, pruned as checks run (and on daemon startup). Unknown watcher names error with the list command; an empty history returns zero entries (the CLI prints a note). History is generic site data, never personal or conversation memory. Deleting a routine (soft delete) retains its history.
 
 ## MCP Events
 

@@ -15,6 +15,7 @@ import { browserControlFor } from "./password-saving-sync.js";
 import { BrowserControlService } from "./browser-control-service.js";
 import { CapabilityRegistry } from "./capability-registry.js";
 import { RoutineScheduler } from "./routine-scheduler.js";
+import { watcherHistoryCall } from "./watcher-history.js";
 import { pinInherited } from "./core-browsers.js";
 import { migrateGraftSettings } from "./settings-migration.js";
 import { McpClientManager } from "./mcp-client-manager.js";
@@ -25,7 +26,7 @@ import {
   installGraftBrowser,
   siteMapperRequest,
 } from "./site-browser.js";
-import { createGraftHostHandler } from "./host-requests.js";
+import { createGraftHostHandler, useWatcherHistory } from "./host-requests.js";
 import { TriggerBridge, setTriggerSink } from "./trigger-bridge.js";
 import {
   extensionPushDecision,
@@ -56,6 +57,15 @@ export interface ProductionRuntime {
 export function createProductionRuntime(dataDirectory: string): ProductionRuntime {
   const dataRoot = resolve(dataDirectory);
   const store = openChatStore(dataRoot);
+  // watcher.history() in browser_code reads this daemon's SQLite time series, for any watcher.
+  useWatcherHistory((request) => watcherHistoryCall(store, request));
+  try {
+    store.watcherHistory.pruneRetention();
+  } catch (error) {
+    process.stderr.write(
+      `Graft watcher history retention: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
   const registry = new CapabilityRegistry(join(dataRoot, "capabilities.json"), store);
   const browserControl = browserControlFor(dataRoot);
   const siteScripts = attachSiteScripts(dataRoot, browserControl);
@@ -96,6 +106,7 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
       waiting.close();
       routines.close();
       siteScripts.close();
+      useWatcherHistory(undefined);
       store.close();
     },
   };
@@ -142,6 +153,7 @@ function wireWatcherChecks(
     try {
       watcherHistory.recordCheck(routine.routineId, check, {
         site: routine.sites?.[0] ?? null,
+        watcherName: routine.title,
       });
     } catch (error) {
       process.stderr.write(

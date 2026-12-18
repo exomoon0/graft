@@ -17,6 +17,7 @@ import {
 } from "./routine-fields.js";
 import { optionalListen } from "./routine-listen.js";
 import { nextRoutineOccurrence, parseRoutineSchedule } from "./routine-schedule.js";
+import { watcherHistoryCall, type WatcherHistorySource } from "./watcher-history.js";
 
 // Routines (watchers) for outside agents (the CLI and MCP). A routine created this way lives in a
 // chat scope the same caller created (origin cli or mcp) as a bare store draft — there is no
@@ -28,15 +29,33 @@ import { nextRoutineOccurrence, parseRoutineSchedule } from "./routine-schedule.
 export const EXTERNAL_ROUTINE_TOOL = {
   name: "routine",
   description:
-    "Create, list, pause, resume, delete or run now a Graft watcher. Its executable check (browser code or a shell command) runs on schedule with no model; when it passes, the daemon alerts the user, fires the watcher event (graft mcp) and POSTs the webhook if set. Create requires an executable check (browser code, checkShell or a notification listen). Only watchers this origin created are listed or changed; run and failing see every watcher. list shows each one's last run (state, error).",
+    "Create, list, pause, resume, delete or run now a Graft watcher, or read its history. Its executable check (browser code or a shell command) runs on schedule with no model; when it passes, the daemon alerts the user, fires the watcher event (graft mcp) and POSTs the webhook if set. Create requires an executable check (browser code, checkShell or a notification listen). Only watchers this origin created are listed or changed; run, failing and history see every watcher. list shows each one's last run (state, error). history reads SQLite time-series entries by watcher name or id: timestamp, outcome (fired/unmet/failed), extracted values, summary/diff; secrets are redacted and retention is bounded.",
   inputSchema: {
     type: "object",
     properties: {
       action: {
         type: "string",
-        enum: ["create", "list", "pause", "resume", "delete", "run", "failing"],
+        enum: ["create", "list", "pause", "resume", "delete", "run", "failing", "history"],
       },
       routineId: { type: "string", maxLength: 100 },
+      name: {
+        type: "string",
+        maxLength: 200,
+        description: "Watcher name or routine id, for history.",
+      },
+      since: {
+        anyOf: [{ type: "string", maxLength: 40 }, { type: "number" }],
+        description: "History lower bound (inclusive): ISO time or epoch milliseconds.",
+      },
+      until: {
+        anyOf: [{ type: "string", maxLength: 40 }, { type: "number" }],
+        description: "History upper bound (exclusive): ISO time or epoch milliseconds.",
+      },
+      field: { type: "string", maxLength: 100, description: "History: one extracted field." },
+      limit: { type: "integer", minimum: 1, maximum: 1000 },
+      lastN: { type: "integer", minimum: 1, maximum: 1000 },
+      bucketMs: { type: "integer", minimum: 1 },
+      raw: { type: "boolean", description: "History: raw points instead of grouped entries." },
       chatId: { type: "string", maxLength: 100 },
       title: { type: "string", maxLength: 120 },
       instruction: { type: "string", maxLength: 20_000 },
@@ -146,6 +165,8 @@ export interface ExternalRoutineOptions {
   args: Record<string, unknown>;
   /** Pins `browser` (a connected profile name) onto the routine's chat and returns its id. */
   resolveBrowser?: (name: string, chatId: ChatId) => Promise<string>;
+  /** The daemon's watcher time-series store, for action history. */
+  watcherHistory?: WatcherHistorySource["watcherHistory"];
 }
 
 export async function runExternalRoutine(options: ExternalRoutineOptions): Promise<unknown> {
@@ -158,7 +179,8 @@ export async function runExternalRoutine(options: ExternalRoutineOptions): Promi
   if (action === "delete") return remove(options, origin);
   if (action === "run") return runNow(options);
   if (action === "failing") return failingRoutines(options.store);
-  throw new Error(`action must be create, list, pause, resume, delete, run or failing`);
+  if (action === "history") return history(options);
+  throw new Error(`action must be create, list, pause, resume, delete, run, failing or history`);
 }
 
 async function create(options: ExternalRoutineOptions, origin: Origin): Promise<unknown> {
@@ -309,6 +331,21 @@ function remove(options: ExternalRoutineOptions, origin: Origin): unknown {
   const routine = owned(options, origin);
   options.store.deleteRoutine(routine.routineId, routine.revision, new Date().toISOString());
   return { routineId: routine.routineId, deleted: true };
+}
+
+function history(options: ExternalRoutineOptions): unknown {
+  const watcherHistory =
+    options.watcherHistory ??
+    (options.store as { watcherHistory?: WatcherHistorySource["watcherHistory"] }).watcherHistory;
+  if (!watcherHistory) throw new Error("Watcher history is unavailable in this daemon.");
+  return watcherHistoryCall(
+    {
+      getRoutine: (routineId) => options.store.getRoutine(routineId),
+      listRoutines: () => options.store.listRoutines(),
+      watcherHistory,
+    },
+    options.args,
+  );
 }
 
 function owned(options: ExternalRoutineOptions, origin: Origin): RoutineRecord {

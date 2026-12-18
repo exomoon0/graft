@@ -58,7 +58,7 @@ const NOT_METHODS = new Set(["example", "com", "md", "json", "ts", "js", "in", "
 function namedCalls(text) {
   const found = new Map();
   const pattern =
-    /\b(page|browser|bu|site|siteMapper|google|tables|skills)((?:\.[A-Za-z_$][\w$]*)+)\s*\(/g;
+    /\b(page|browser|bu|site|siteMapper|google|tables|skills|watcher)((?:\.[A-Za-z_$][\w$]*)+)\s*\(/g;
   for (const match of text.matchAll(pattern)) {
     const names = match[2].slice(1).split(".");
     const name = names[names.length - 1];
@@ -187,6 +187,15 @@ test("Patch guidance documents the live api refresh path, not a bare promise", (
   assert.match(text, /\/patches\/api\/site-call/);
   assert.match(text, /\/patches\/api\/watchers/);
   assert.match(text, /re-running (your|its) collector/);
+});
+
+test("help('watchers') is present and teaches watcher.history", async () => {
+  const { HELP_TOPICS } = await import("../dist/code-api-help.js");
+  assert.ok(HELP_TOPICS.watchers, "the watchers topic exists");
+  assert.match(HELP_TOPICS.watchers, /watcher\.history\(name/);
+  assert.match(HELP_TOPICS.watchers, /graft watchers history/);
+  assert.match(HELP_TOPICS.watchers, /redacted/i);
+  assert.match(HELP_TOPICS.watchers, /90 days/);
 });
 
 test("help('video') is present and teaches raw recording and its event log", async () => {

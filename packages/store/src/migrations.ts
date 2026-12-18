@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 
-export const STORE_SCHEMA_VERSION = 15;
+export const STORE_SCHEMA_VERSION = 16;
 
 /** The schema version a database is at (0 when no migration has ever run). */
 export function currentSchemaVersion(database: Database.Database): number {
@@ -45,6 +45,7 @@ const MIGRATIONS: readonly [number, (database: Database.Database) => void][] = [
   [13, migrateRoutineListen],
   [14, migrateRoutineWebhook],
   [15, migrateWatcherHistory],
+  [16, migrateWatcherHistoryV2],
 ];
 
 /**
@@ -71,6 +72,27 @@ function migrateWatcherHistory(database: Database.Database): void {
         ON watcher_history(watcher_id, field, ts);
     `);
     markVersion(database, 15);
+  })();
+}
+
+/**
+ * Generalized watcher history: the watcher's name snapshot and check outcome travel with every
+ * point, and time/name lookups are indexed. Existing rows get an outcome derived from met/error.
+ */
+function migrateWatcherHistoryV2(database: Database.Database): void {
+  database.transaction(() => {
+    database.exec(`
+      ALTER TABLE watcher_history ADD COLUMN watcher_name TEXT;
+      ALTER TABLE watcher_history ADD COLUMN outcome TEXT;
+      CREATE INDEX IF NOT EXISTS watcher_history_ts
+        ON watcher_history(ts);
+      CREATE INDEX IF NOT EXISTS watcher_history_name_ts
+        ON watcher_history(watcher_name, ts);
+      UPDATE watcher_history
+      SET outcome = CASE WHEN error IS NOT NULL THEN 'failed' WHEN met = 1 THEN 'fired' ELSE 'unmet' END
+      WHERE outcome IS NULL;
+    `);
+    markVersion(database, 16);
   })();
 }
 
