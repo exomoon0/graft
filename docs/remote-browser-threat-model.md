@@ -106,6 +106,17 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
     Another host refuses (`HOST_MISMATCH`), an unauthorized profile is denied, and an offline
     browser or missing tab fails closed (`BROWSER_OFFLINE`). `graft tab send` stays sanitized
     context-only when reopening elsewhere and keeps the source tab until the remote receipt.
+16. **Truthful destination readiness without credential copy.** For an explicit site/account
+    scope, `graft remote readiness`/`doctor`/MCP `graft_remote_readiness` reports
+    `READY_REMOTE_PROFILE`, `READY_DELEGATED_AUTH`, `NEEDS_ONE_TIME_REMOTE_SIGNIN`,
+    `BLOCKED_OFFLINE_HOST` or `UNSUPPORTED_CARRYOVER` from an owner-only 0600 carryover policy plus
+    verified host/profile reachability. It never extracts/copies/replays live cookies or tokens,
+    never switches profiles, fails safe to manual exact-tab `/remote-view` handoff, and keeps
+    `graft tab send` context-only. A loopback fixture proves delegated-auth independence and a
+    device-bound web session resuming via the durable continuation journal with zero duplicate
+    writes. Framing is groundwork + fallback, not parity: browser-wide automatic sign-in
+    continuity (carrying an arbitrary site's Mac Chrome sign-in to the remote host with the Mac
+    asleep without a second interactive login or cookie/token copy) remains unresolved.
 
 ## 3. Audit of merged A/B/C/D/E code
 
@@ -125,7 +136,7 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
 | ARM64-aware host packaging | Verified statically | `scripts/remote-host/detect-arch.sh`, `Dockerfile`, `install-systemd.sh`, `docs/remote-host.md`, `scripts/remote-host.test.mjs`. Target-architecture build is still an operator/CI check; no Docker build was run in this Oracle task. |
 | Task journal intent/result/outcome-unknown | **Gap found and fixed** | Merged code only had a result-only CLI cell journal. Added `apps/cli/src/remote-task-journal.ts` (intent/result/outcome-unknown for `tab send`, scrubbed/secret-free), wired in `tab-cmd.ts`, plus durable receipt ledger in `remote-tab-send.ts` (complete replay, pending/corrupt `OUTCOME_UNKNOWN`, concurrent duplicate sharing one execution). Extended with the PR #232 checked-action receipt schema, last verified/uncertain step, pending progress and a zero-blind-replay guard (`--request-id` / `--outcome-checked`). |
 | Host-bound live continuation refs | **Gap found and fixed** | `HumanRequest` carries optional `host` and live tab `group`; approvals rows/hand-backs return `liveTab`/`liveGroup`; remote-view preview records and leases carry `host` and fail closed on `HOST_MISMATCH`, denied profile or offline/missing tab. Two-host fixture tests cover both directions. |
-| Remote doctor | **Gap found and fixed** | Merged CLI had only `remote add/list/remove/test`. Added `graft remote doctor <name> [--profile <name|clientId>] [--json]` (`apps/cli/src/remote-doctor.ts`, `remote-cmd.ts`) covering identity, route, browser/profile, extension/engine, local storage/config, and warm latency p50/p95. |
+| Remote doctor | **Gap found and fixed** | Merged CLI had only `remote add/list/remove/test`. Added `graft remote doctor <name> [--profile <name|clientId>] [--json]` (`apps/cli/src/remote-doctor.ts`, `remote-cmd.ts`) covering identity, route, browser/profile, extension/engine, local storage/config, and warm latency p50/p95. Extended with `--site`/`--account` and `graft remote readiness` + MCP `graft_remote_readiness` truthful carryover statuses (`remote-readiness.ts`), 0600 carryover policy validation, redacted output and fail-closed profile handling; loopback fixture tests prove delegated-auth independence and web-session manual handoff + durable continuation with zero duplicate writes (`remote-readiness.test.mjs`). |
 
 ### Remaining gaps (not silently fixed in this wave)
 
@@ -150,6 +161,7 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
 ```sh
 pnpm build
 node --test apps/cli/test/remotes.test.mjs \
+  apps/cli/test/remote-readiness.test.mjs \
   apps/cli/test/tab-send-cli.test.mjs \
   apps/cli/test/tab-send.test.mjs \
   apps/cli/test/remote-task-journal.test.mjs \

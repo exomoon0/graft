@@ -43,6 +43,7 @@ coverage/
 !/docs/dev-utilities.md
 !/docs/remote-host.md
 !/docs/remote-browser-threat-model.md
+!/docs/remote-signin-carryover.md
 # The Graft skill ships with the CLI: agents install it with `graft install`.
 !/skills/graft/SKILL.md
 # The skill is generated from these sources, and the bench has its own README.

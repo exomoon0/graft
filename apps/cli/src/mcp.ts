@@ -43,6 +43,7 @@ import { resolveTrustedPrincipal } from "@graft/location";
 import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
 import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text } from "./mcp-reply.js";
+import { assessRemoteReadiness } from "./remote-readiness.js";
 
 // The Graft MCP server (stdio and HTTP). Another agent drives the browser itself with Graft's
 // tools (browser_code, browser_tabs, browser_context, crawl, site_mapper), manages watcher
@@ -85,6 +86,23 @@ const tools = [
     inputSchema: browserActionSchema,
   },
   SEND_FEEDBACK_TOOL,
+  {
+    name: "graft_remote_readiness",
+    description:
+      "Check truthful destination readiness for moving one task to a named remote host and authorized profile for an explicit site and account. Returns READY_REMOTE_PROFILE, READY_DELEGATED_AUTH, NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER with an actionable next step. Never copies cookies/tokens/storage and never switches profiles.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        remote: { type: "string", minLength: 1, maxLength: 64 },
+        site: { type: "string", minLength: 1, maxLength: 253 },
+        account: { type: "string", minLength: 1, maxLength: 200 },
+        profile: { type: "string", maxLength: 80 },
+      },
+      required: ["remote", "site", "account"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
 ];
 
 const CHAT_TOOLS = new Set([
@@ -523,6 +541,22 @@ function extensionRequest(method: string, params: Json): Promise<Json> | undefin
   return handleExtension(extensions, method, params);
 }
 
+async function remoteReadinessCall(args: Json): Promise<unknown> {
+  const remote = typeof args.remote === "string" ? args.remote.trim() : "";
+  const site = typeof args.site === "string" ? args.site : "";
+  const account = typeof args.account === "string" ? args.account : "";
+  const profile =
+    typeof args.profile === "string" && args.profile.trim() ? args.profile.trim() : undefined;
+  if (!remote || !site || !account)
+    throw new Error("graft_remote_readiness needs {remote, site, account}.");
+  return assessRemoteReadiness({
+    name: remote,
+    site,
+    account,
+    ...(profile ? { profile } : {}),
+  });
+}
+
 async function callTool(
   name: string,
   args: Json,
@@ -530,6 +564,7 @@ async function callTool(
   defaultSession?: string,
   signal?: AbortSignal,
 ): Promise<unknown> {
+  if (name === "graft_remote_readiness") return remoteReadinessCall(args);
   if (name === "graft_routine")
     return toolValue(await graft(), "routine", args, "routine", defaultSession, signal);
   throw new Error("Unknown tool " + name);

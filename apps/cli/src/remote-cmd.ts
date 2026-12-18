@@ -13,13 +13,15 @@ import {
   validateRemoteName,
 } from "./remotes.js";
 import { runRemoteDoctor } from "./remote-doctor.js";
+import { assessRemoteReadiness, formatRemoteReadiness } from "./remote-readiness.js";
 
 const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token TOKEN] [--profile <name> | --profiles <a,b>]
        graft remote list [--json]
        graft remote authorize <name> [--profiles <a,b>] [--profile <name>] [--clear-profile]
        graft remote remove <name>
        graft remote test <name> [--json]
-       graft remote doctor <name> [--profile <name|clientId>] [--json]
+       graft remote doctor <name> [--profile <name|clientId>] [--site <site> --account <account>] [--json]
+       graft remote readiness <name> --site <site> --account <account> [--profile <name|clientId>] [--json]
 
 Remotes are named Graft daemons reached over a private network (for example Tailscale).
 <url> is ws://host:port/core/v1 or wss://... . Tokens come from --token-env <ENV> at connect
@@ -35,7 +37,11 @@ binds are refused, and Tailscale Serve can front a loopback listener for HTTPS/W
 
 remote doctor checks one named remote end to end without printing its token: identity/token source,
 route security and reachability, connected browser profile, extension/engine health, local storage
-and config permissions, and warm input round-trip latency (p50/p95 against the 350 ms target).`;
+and config permissions, and warm input round-trip latency (p50/p95 against the 350 ms target).
+With --site and --account it also reports truthful destination readiness. remote readiness checks
+one explicit site/account scope and prints READY_REMOTE_PROFILE, READY_DELEGATED_AUTH,
+NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER with a next step.
+It never copies cookies, tokens or browser storage and never switches profiles.`;
 
 export async function remoteCommand(args: Args): Promise<number> {
   const [action, first, second] = args.positional;
@@ -45,6 +51,7 @@ export async function remoteCommand(args: Args): Promise<number> {
   if (action === "remove") return removeAction(args, first);
   if (action === "test") return testAction(args, first);
   if (action === "doctor") return doctorAction(args, first);
+  if (action === "readiness") return readinessAction(args, first);
   throw new Error(USAGE);
 }
 
@@ -100,6 +107,14 @@ async function addAction(
   if (has(args, "json")) printJson(addedSummary(entry));
   else out(addedLine(entry));
   return 0;
+}
+
+function siteFlag(args: Args): string | undefined {
+  const value = flag(args, "site");
+  if (value) return value;
+  if (!has(args, "site")) return undefined;
+  const candidate = args.positional[2];
+  return candidate && !candidate.startsWith("--") ? candidate : undefined;
 }
 
 function profileFlag(args: Args, name: string): string | undefined {
@@ -206,11 +221,40 @@ async function doctorAction(args: Args, rawName: string | undefined): Promise<nu
   const profile = flag(args, "profile");
   if (has(args, "profile") && profile === undefined)
     throw new Error("--profile needs a browser profile name or client id.");
+  const site = siteFlag(args);
+  const account = flag(args, "account");
+  if ((has(args, "site") && !site) || (has(args, "account") && !account))
+    throw new Error("--site needs a hostname and --account needs an account scope.");
+  if ((site === undefined) !== (account === undefined))
+    throw new Error("Readiness needs both --site <hostname> and --account <account>.");
   return runRemoteDoctor({
     name: rawName,
     ...(profile !== undefined ? { profile } : {}),
+    ...(site !== undefined ? { site } : {}),
+    ...(account !== undefined ? { account } : {}),
     json: has(args, "json"),
   });
+}
+
+async function readinessAction(args: Args, rawName: string | undefined): Promise<number> {
+  if (!rawName) throw new Error(USAGE);
+  const site = siteFlag(args);
+  const account = flag(args, "account");
+  if (!site || !account)
+    throw new Error(
+      "Usage: graft remote readiness <name> --site <hostname> --account <account> [--profile <profile>] [--json]",
+    );
+  const profile = flag(args, "profile");
+  if (has(args, "profile") && profile === undefined)
+    throw new Error("--profile needs a browser profile name or client id.");
+  const report = await assessRemoteReadiness({
+    name: rawName,
+    site,
+    account,
+    ...(profile !== undefined ? { profile } : {}),
+  });
+  process.stdout.write(formatRemoteReadiness(report, has(args, "json")));
+  return report.ok ? 0 : 1;
 }
 
 function reportTestSuccess(
