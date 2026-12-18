@@ -150,11 +150,12 @@ function assertNotBrowserPath(path: string, options: BrowserPathOptions): void {
       );
     }
   }
+  // Graft's own managed profile folder legitimately gains Local State/Cookies once Chrome
+  // launches, so check the path itself is not a profile but only its ancestors above the
+  // managed leaf: a data directory nested inside a real profile still fails closed.
   if (
-    looksLikeBrowserProfile(lexical) ||
-    looksLikeBrowserProfile(real) ||
-    ancestorLooksLikeBrowserProfile(lexical) ||
-    ancestorLooksLikeBrowserProfile(real)
+    ancestorLooksLikeBrowserProfile(dirname(lexical)) ||
+    ancestorLooksLikeBrowserProfile(dirname(real))
   ) {
     throw new Error(
       `Refusing to touch ${lexical}: it looks like a real browser profile (Local State or Default/Cookies found). Nothing was modified or deleted.`,

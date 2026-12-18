@@ -85,6 +85,16 @@ test("a temp fixture that looks like a browser profile is refused fail-closed", 
   assert.equal(await readFile(join(fakeProfile, "Default", "Cookies"), "utf8"), "keep");
 });
 
+test("a managed profile that Chrome has already used stays allowed", async (t) => {
+  const root = await tempDir(t, "graft-sandbox-managed-used-");
+  const dataDir = join(root, "data");
+  const profile = join(dataDir, "chrome-profiles", "testalpha");
+  await mkdir(join(profile, "Default"), { recursive: true });
+  await writeFile(join(profile, "Local State"), "{}");
+  await writeFile(join(profile, "Default", "Cookies"), "managed-cookie-fixture");
+  assert.equal(assertSafeManagedProfileDir(dataDir, "testalpha", profile), profile);
+});
+
 test("symlinked managed root and symlinked profile folders are refused without deletion", async (t) => {
   const root = await tempDir(t, "graft-sandbox-symlink-");
   const dataDir = join(root, "data");
