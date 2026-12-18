@@ -336,6 +336,8 @@ export const CoreTabReceiveRequestSchema = z
     kind: z.literal("core.tab.receive"),
     requestId: z.string().uuid(),
     from: z.string().min(1).max(120).optional(),
+    /** Explicit destination browser profile on the receiving daemon (name or client id). */
+    profile: z.string().min(1).max(80).optional(),
     tabs: z.array(CoreTabReceiveTabSchema).max(50),
     sites: z.array(CoreTabReceiveSiteSchema).max(50),
     /** Optional checked write metadata: step id, idempotency and postcondition to inspect. */
@@ -354,6 +356,7 @@ export const CoreTabReceiveResultSchema = z
     tabs: z.number().int().nonnegative(),
     abilities: z.number().int().nonnegative(),
     notes: z.number().int().nonnegative(),
+    profile: z.string().min(1).max(80).optional(),
     error: z.string().max(2000).optional(),
     actionReceipt: CheckedActionReceiptSchema.optional(),
     lastVerifiedStep: ContinuationStepSchema.optional(),

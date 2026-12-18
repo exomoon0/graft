@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { GraftProductStore, RoutineRecord, RoutineRunRecord } from "@graft/domain";
+import { watcherReceiptStatus, type ExecutionReceiptStatus } from "@graft/protocol";
 
 export type RunStatusStore = Pick<
   GraftProductStore,
@@ -9,6 +10,7 @@ export type RunStatusStore = Pick<
 export interface LastRun {
   state: RoutineRunRecord["state"];
   at: string;
+  receiptStatus: ExecutionReceiptStatus;
   error?: string;
 }
 
@@ -21,7 +23,11 @@ export function lastRunOf(
 ): LastRun | undefined {
   const run = store.listRoutineRuns(routineId, 1)[0];
   if (!run) return undefined;
-  const last: LastRun = { state: run.state, at: run.completedAt ?? run.updatedAt };
+  const last: LastRun = {
+    state: run.state,
+    at: run.completedAt ?? run.updatedAt,
+    receiptStatus: watcherReceiptStatus(run.state),
+  };
   if (run.lastError) last.error = run.lastError;
   return last;
 }

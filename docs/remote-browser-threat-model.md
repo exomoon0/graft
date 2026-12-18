@@ -71,7 +71,12 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
 9. **Redacted notifications.** Handoff notifications are opt-in, require a non-empty
    `allowedSites` allowlist, dedupe by attention entry, survive restarts with retry/backoff, and
    never include tab URL, title, message, cookies, tokens or provider credentials.
-10. **Tab-send sanitization and no cookies/storage.** `graft tab send` reads only http(s) URLs,
+10. **Tab-send sanitization, destination profile authorization and no cookies/storage.**
+    `graft tab send` carries the resolved destination profile explicitly and the remote daemon
+    enforces its server-side profile allowlist (`GRAFT_REMOTE_PROFILES` / `--remote-profiles`)
+    across every execution path (`core.browser.run`, `core.tool.call`, `core.chat.pin`,
+    `core.handoff`, `core.tab.receive`), failing closed with `REMOTE_PROFILE_DENIED` /
+    `REMOTE_PROFILE_REQUIRED` and pinning the named profile before opening tabs. `graft tab send` reads only http(s) URLs,
     titles/group names and public site abilities/notes. It strips userinfo, fragments, auth and
     signed-URL query parameters, refuses credential-looking text/keys, never reads forms, browser
     storage, permissions or scripts, and the remote re-validates the strict schema and refuses
