@@ -7,7 +7,9 @@ export interface HandoffHandle {
   title: string;
   url: string;
   expiresAt: number;
+  ttlSeconds: number;
   bind: string;
+  target: import("@graft/protocol").BrowserTargetKey;
   publicUrl?: string;
   reconnectGraceMs?: number;
   tunnel?: string;
@@ -18,6 +20,8 @@ export interface HandoffSessionView {
   id: string;
   tabId: number;
   title: string;
+  target: import("@graft/protocol").BrowserTargetKey;
+  startedAt: number;
   ticket: { token: string; expiresAt: number };
   bind: string;
   publicUrl?: string;
@@ -39,7 +43,9 @@ export function handleOf(session: HandoffSessionView, loopbackUrl: string): Hand
     title: session.title,
     url: base ? `${base}/handoff/${session.ticket.token}` : loopbackUrl,
     expiresAt: session.ticket.expiresAt,
+    ttlSeconds: Math.max(0, Math.round((session.ticket.expiresAt - session.startedAt) / 1000)),
     bind: session.bind,
+    target: session.target,
     ...(session.publicUrl ? { publicUrl: session.publicUrl } : {}),
     reconnectGraceMs: session.reconnectGraceMs,
     ...(session.tunnel ? { tunnel: session.tunnel.publicUrl } : {}),

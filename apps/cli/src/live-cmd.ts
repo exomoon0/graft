@@ -9,11 +9,11 @@ export const LIVE_HELP = `Usage: graft live start [--title <text>] [--json]
        graft live list [--json]
        graft live stop <id>
 
-Opens a live viewer: open its url in Chrome, then push rows or frames to it:
+Opens a READ-ONLY live viewer (rows/frames only; it never drives a tab): open its url in Chrome, then push rows or frames to it:
   curl -X POST <pushUrl> -H "authorization: Bearer <token>" -d '{"rows":[{"a":1}]}'
   curl -X POST <pushUrl> -H "authorization: Bearer <token>" -d '{"frame":{"tick":1}}'
 Boosts push with GM.liveView.push(rows | frame) and never see the token; browser code uses
-browser.liveView.start/list/stop. Viewers close when Graft stops and after 2 hours unused.`;
+browser.liveView.start/list/stop. For an INTERACTIVE viewer that drives one tab and pauses the agent until Hand Back, use graft handoff <tabId> or browser.handoff(tab, {...}). Viewers close when Graft stops and after 2 hours unused.`;
 
 type Json = Record<string, unknown>;
 

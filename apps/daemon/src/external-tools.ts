@@ -39,10 +39,11 @@ import {
 } from "@graft/protocol";
 
 // The browser tools for agents outside Graft, through the Graft MCP server and `graft tool`:
-// browser_code, browser_tabs, browser_context, crawl and site_mapper, run in the user's Chrome
-// through the daemon's executor. Each outside session has its own browser runtime, tabs and
-// workspace. There is no model in this layer: page.observe / page.act / page.extract answer
-// NEEDS_MODEL, exactly as a CLI cell without a chat around it always did.
+// browser_code, browser_tabs, browser_context, browser_identity, browser_handoff, crawl and
+// site_mapper, run in the user's Chrome through the daemon's executor. Each outside session has
+// its own browser runtime, tabs and workspace. There is no model in this layer: page.observe /
+// page.act / page.extract answer NEEDS_MODEL, exactly as a CLI cell without a chat around it
+// always did.
 
 export interface ExternalToolDefinition {
   name: string;
@@ -82,7 +83,7 @@ function withSession(schema: unknown): Record<string, unknown> {
 }
 
 const TABS_CODE =
-  "(await browser.tabs()).map((tab) => ({ tabId: tab.target?.tabId, title: tab.title, url: tab.url, target: tab.target }))";
+  "(async () => ({ identity: await browser.identity.connection(), tabs: (await browser.tabs()).map((tab) => ({ tabId: tab.target?.tabId, title: tab.title, url: tab.url, target: tab.target })) }))()";
 
 const CELL_TIMEOUT_MS = 60_000;
 type Content = { type: string; [key: string]: unknown };
@@ -93,6 +94,7 @@ export function externalToolDefinitions(): ExternalToolDefinition[] {
       name: "browser_code",
       description:
         "Run JavaScript in the user's real Chrome, in a persistent realm: browser.*, page.*, site.*, human.*, mcp.* and help(topic). Variables survive between calls in one session. " +
+        "browser.identity.connection() shows the connected hostName, profileName and clientInstanceId even with no tabs; browser.handoff(tab, options) opens an interactive hand-off link. " +
         "Batch steps to avoid round trips; prefer crawl to read and browser_code to act.",
       inputSchema: {
         type: "object",
@@ -107,7 +109,7 @@ export function externalToolDefinitions(): ExternalToolDefinition[] {
     {
       name: "browser_tabs",
       description:
-        "List the open tabs of the user's Chrome, with the ids to use in browser_code (bu.use(id); no attaching needed).",
+        "List the open tabs of the user's Chrome, with the ids to use in browser_code (bu.use(id); no attaching needed). Returns {identity, tabs}; identity names the connected hostName, profileName and clientInstanceId even when tabs is empty.",
       inputSchema: {
         type: "object",
         properties: { session: SESSION },
@@ -122,6 +124,34 @@ export function externalToolDefinitions(): ExternalToolDefinition[] {
         properties: {
           request: { type: "string", maxLength: 300 },
           days: { type: "integer", minimum: 1, maximum: 3650 },
+          session: SESSION,
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "browser_identity",
+      description:
+        "Which connected browser this session is on: real hostName, profileName (null when unnamed) and clientInstanceId, even when no tabs are open. Same fields as browser.identity.connection() and browser.context().identity.",
+      inputSchema: {
+        type: "object",
+        properties: { session: SESSION },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "browser_handoff",
+      description:
+        "Open an interactive single-use hand-off viewer for one tab (the same viewer as graft handoff <tabId>) and pause the agent on that tab until Hand Back. Returns {id, url, link, expiresAt, ttlSeconds, bind, mode, tab}; give the person url (it carries a single-use token) and never log or store it. Read-only live viewers for rows/frames stay separate as browser.liveView().",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tabId: { type: "integer", minimum: 0 },
+          tab: { type: "integer", minimum: 0, description: "Alias of tabId." },
+          bind: { type: "string", minLength: 1, maxLength: 120 },
+          publicUrl: { type: "string", minLength: 1, maxLength: 2000 },
+          ttlSeconds: { type: "number", minimum: 5, maximum: 3600 },
+          reconnectGraceSeconds: { type: "number", minimum: 0, maximum: 3600 },
           session: SESSION,
         },
         additionalProperties: false,
@@ -164,21 +194,8 @@ async function dispatch(
   const chatId = sessionChatId("external", session);
   const workspace = join(deps.dataDirectory, "workspaces", chatId);
   await mkdir(workspace, { recursive: true });
-  if (name === "browser_tabs") return browserCode(deps, chatId, workspace, TABS_CODE, args, signal);
-  if (name === "browser_code") {
-    const code = typeof args.code === "string" ? args.code : "";
-    if (!code.trim()) return asResult(errorResult(new Error("browser_code needs code")));
-    if (code.length > 16_000)
-      return asResult(errorResult(new Error("browser_code code is over 16000 characters")));
-    return browserCode(deps, chatId, workspace, code, args, signal);
-  }
-  if (name === "browser_context") {
-    const input = {
-      ...(typeof args.request === "string" ? { request: args.request } : {}),
-      ...(typeof args.days === "number" ? { days: args.days } : {}),
-    };
-    return browserCode(deps, chatId, workspace, browserContextCode(input), args, signal);
-  }
+  const simple = await simpleBrowserTool(deps, name, chatId, workspace, args, signal);
+  if (simple !== undefined) return simple;
   try {
     if (name === "crawl")
       return asResult(
@@ -198,11 +215,72 @@ async function dispatch(
   throw new Error(`Unknown tool ${name}`);
 }
 
+async function simpleBrowserTool(
+  deps: ExternalToolsDeps,
+  name: string,
+  chatId: string,
+  workspace: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ExternalToolResult | undefined> {
+  if (name === "browser_tabs") return browserCode(deps, chatId, workspace, TABS_CODE, args, signal);
+  if (name === "browser_identity")
+    return browserCode(
+      deps,
+      chatId,
+      workspace,
+      "return await browser.identity.connection()",
+      args,
+      signal,
+    );
+  if (name === "browser_handoff") return browserHandoff(deps, chatId, workspace, args, signal);
+  if (name === "browser_code") {
+    const code = typeof args.code === "string" ? args.code : "";
+    if (!code.trim()) return asResult(errorResult(new Error("browser_code needs code")));
+    if (code.length > 16_000)
+      return asResult(errorResult(new Error("browser_code code is over 16000 characters")));
+    return browserCode(deps, chatId, workspace, code, args, signal);
+  }
+  if (name === "browser_context") {
+    const input = {
+      ...(typeof args.request === "string" ? { request: args.request } : {}),
+      ...(typeof args.days === "number" ? { days: args.days } : {}),
+    };
+    return browserCode(deps, chatId, workspace, browserContextCode(input), args, signal);
+  }
+  return undefined;
+}
+
 function asResult(outcome: ToolText): ExternalToolResult {
   return {
     content: outcome.content as Content[],
     isError: outcome.isError === true,
   };
+}
+
+function browserHandoff(
+  deps: ExternalToolsDeps,
+  chatId: string,
+  workspace: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<ExternalToolResult> {
+  const rawTab = args.tabId !== undefined ? args.tabId : args.tab;
+  if (typeof rawTab !== "number" || !Number.isSafeInteger(rawTab) || rawTab < 0)
+    return Promise.resolve(
+      asResult(errorResult(new Error("browser_handoff needs a non-negative tabId"))),
+    );
+  const options: Record<string, unknown> = {};
+  for (const key of ["bind", "publicUrl", "ttlSeconds", "reconnectGraceSeconds"])
+    if (args[key] !== undefined) options[key] = args[key];
+  return browserCode(
+    deps,
+    chatId,
+    workspace,
+    `return await browser.handoff(${rawTab}, ${JSON.stringify(options)})`,
+    args,
+    signal,
+  );
 }
 
 async function browserCode(

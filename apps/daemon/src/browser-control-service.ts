@@ -29,6 +29,7 @@ import { managedLoopbackFor } from "./loopback-cdp.js";
 import { HealthPings, type HealthReport } from "./health-ping.js";
 import { reportedExtensionBuild } from "./extension-build.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
+import { browserInfoReply, connectionFor } from "./browser-identity.js";
 import {
   activeOwnerChats,
   adoptPopup,
@@ -57,7 +58,6 @@ interface Association {
 export class BrowserControlService {
   private inventories: BrowserInventoryRegistry | undefined;
   private readonly executors = new Map<string, WebSocket>();
-  /** When the last browser went away: a recent drop is worth waiting for, none is not. */
   private lastDrop: number | undefined;
   private readonly pending = new Map<string, BrowserPending>();
   private readonly associations = new Map<string, Map<string, Association>>();
@@ -315,12 +315,12 @@ export class BrowserControlService {
   ): Promise<string> | undefined {
     if (typeof raw !== "object" || raw === null) return;
     if ("browserInfo" in raw && raw.browserInfo === true)
-      return Promise.resolve(
-        JSON.stringify({
-          clientInstanceIds: this.allowedFor(chatId, [...this.executors.keys()]).filter((id) =>
-            this.isInstanceAvailable(id),
-          ),
-        }),
+      return browserInfoReply(
+        this.dataRoot,
+        this.allowedFor(chatId, [...this.executors.keys()]).filter((id) =>
+          this.isInstanceAvailable(id),
+        ),
+        (id) => this.inventories?.get(id)?.browserRunId,
       );
     if ("siteScript" in raw)
       return (
@@ -348,8 +348,7 @@ export class BrowserControlService {
   ): Promise<string> {
     const deadline = Date.now() + browserWaitMs(this.lastDrop);
     let { clientInstanceId, available } = this.pickCodeClient(chatId);
-    // Waiting helps a browser that is reconnecting; several connected ones answer at once. With
-    // no browser at all, the cell fails within seconds instead of a minute.
+    // Wait for a reconnecting browser briefly; with none, fail in seconds not a minute.
     while (!clientInstanceId && !available.length && !signal?.aborted && Date.now() < deadline) {
       await new Promise((done) => setTimeout(done, 250));
       ({ clientInstanceId, available } = this.pickCodeClient(chatId));
@@ -360,6 +359,10 @@ export class BrowserControlService {
     const targets = this.liveTargets(chatId).filter((t) => t.clientInstanceId === clientInstanceId);
     if (await this.cdpLink.holdCodeTargets(targets, deadline))
       return JSON.stringify({ error: "HANDOFF_PAUSED", detail: HANDOFF_PAUSED_DETAIL });
+    const cellInput: BrowserCodeCellInput = {
+      ...this.namedCell(chatId, input),
+      connection: await connectionFor(this.dataRoot, clientInstanceId),
+    };
     try {
       return JSON.stringify(
         await this.cells.run(
@@ -368,7 +371,7 @@ export class BrowserControlService {
           chatId,
           toolCallId,
           targets,
-          this.namedCell(chatId, input),
+          cellInput,
           signal,
         ),
       );
@@ -403,8 +406,7 @@ export class BrowserControlService {
     });
   }
   private namedCell(chatId: string, input: BrowserCodeCellInput): BrowserCodeCellInput {
-    // No default space is stamped here: tabMode in Chrome decides, and a cell that named its
-    // own space keeps it. Only the group title is filled in.
+    // tabMode in Chrome decides spaces; only the group title is filled in.
     const title = input.ownerTitle ?? this.ownerTitles?.(chatId);
     return title ? { ...input, ownerTitle: title } : input;
   }
@@ -609,8 +611,7 @@ export class BrowserControlService {
     const tab = this.inventories?.findTarget(step.target);
     if (!this.connected(step.target.clientInstanceId)) return { code: "BROWSER_OFFLINE" };
     if (!tab || !drivableTab(tab)) return { code: "TARGET_LOST" };
-    // Explicit attach is the opt-in share: same tab, ownership stays with its opener, this
-    // chat borrows it (ambient first-step borrowing below still refuses foreign tabs).
+    // Explicit attach shares the same tab (ownership stays with its opener).
     this.setAssociation(chatId, step.target, "borrowed", "user-picker");
     return { result: { kind: "tab", tab } };
   }
@@ -658,8 +659,7 @@ export class BrowserControlService {
     }
     const socket = this.executors.get(step.target.clientInstanceId);
     if (!socket || socket.readyState !== WebSocket.OPEN) return { code: "BROWSER_OFFLINE" };
-    // Polling an event subscription only reads its buffer, so it neither takes nor waits for the
-    // tab's claim (a long poll would otherwise block every action on the tab).
+    // Polling a subscription only reads its buffer; it never takes a tab claim.
     if (step.op === "event" && step.action !== "subscribe")
       return this.dispatch(
         socket,

@@ -510,10 +510,25 @@ function browserEffects(host: EffectHost): Effect<Cell>[] {
     {
       name: "browser.info",
       match: (value) => value.browserInfo === true,
-      run: async (cell) => ({
-        clientInstanceIds: [cell.identity.clientInstanceId],
-        browsers: [{ clientInstanceId: cell.identity.clientInstanceId, focused: true }],
-      }),
+      run: async (cell) => {
+        const clientInstanceId = cell.identity.clientInstanceId;
+        const connection = cell.run.connection;
+        const browser = {
+          clientInstanceId,
+          browserRunId: cell.identity.browserRunId,
+          focused: true,
+          ...(connection
+            ? { hostName: connection.hostName, profileName: connection.profileName }
+            : {}),
+        };
+        return {
+          clientInstanceIds: [clientInstanceId],
+          browsers: [browser],
+          ...(connection
+            ? { hostName: connection.hostName, profileName: connection.profileName }
+            : {}),
+        };
+      },
     },
     {
       name: "job.start",

@@ -36,7 +36,7 @@ export const MCP_SURFACES: readonly McpSurfaceSpec[] = [
     name: "full",
     aliases: ["all"],
     description:
-      "every browser tool, every mapped operation and saved ability, plus graft_routine, browser_action, send_feedback, graft_remote_readiness, graft_remote_carryover and graft_timeline (alias: all)",
+      "every browser tool (including browser_identity and browser_handoff), every mapped operation and saved ability, plus graft_routine, browser_action, send_feedback, graft_remote_readiness, graft_remote_carryover and graft_timeline (alias: all)",
   },
   {
     name: "data",

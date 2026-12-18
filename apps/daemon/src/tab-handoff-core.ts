@@ -1,8 +1,137 @@
-// `{handoff: 'start'|'stop'|'list', ...}` over the authenticated core socket.
+// `{handoff: 'start'|'stop'|'list', ...}` over the authenticated core socket, and
+// `{tabHandoff: 'start'|'stop'|'list', ...}` from browser.handoff() via a host handler.
 import type { WebSocket } from "ws";
-import type { TabHandoffHub } from "./tab-handoff.js";
+import type { HandoffHandle, TabHandoffHub } from "./tab-handoff.js";
+import { parseHandoffPublicUrl } from "./handoff-public-url.js";
+import { validateHandoffBind } from "./tab-handoff-bind.js";
+import {
+  HANDOFF_MAX_TTL_MS,
+  HANDOFF_MIN_TTL_MS,
+  HANDOFF_MAX_RECONNECT_GRACE_MS,
+} from "./tab-handoff-config.js";
 
 type RequestBody = Record<string, unknown>;
+
+const TAB_HANDOFF_START_KEYS = new Set([
+  "tabHandoff",
+  "tabId",
+  "browser",
+  "bind",
+  "publicUrl",
+  "ttlSeconds",
+  "reconnectGraceSeconds",
+]);
+
+function optionalString(value: unknown, name: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim())
+    throw new Error(`INVALID_INPUT: browser.handoff ${name} must be a non-empty string`);
+  return value.trim();
+}
+
+function strictTtl(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value))
+    throw new Error("INVALID_INPUT: browser.handoff ttlSeconds must be a finite number");
+  const ms = Math.round(value * 1000);
+  if (ms < HANDOFF_MIN_TTL_MS || ms > HANDOFF_MAX_TTL_MS)
+    throw new Error(
+      `INVALID_INPUT: browser.handoff ttlSeconds must be between ${HANDOFF_MIN_TTL_MS / 1000} and ${HANDOFF_MAX_TTL_MS / 1000} seconds`,
+    );
+  return value;
+}
+
+function strictGrace(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+    throw new Error(
+      "INVALID_INPUT: browser.handoff reconnectGraceSeconds must be a non-negative number",
+    );
+  if (value * 1000 > HANDOFF_MAX_RECONNECT_GRACE_MS)
+    throw new Error(
+      `INVALID_INPUT: browser.handoff reconnectGraceSeconds must be at most ${HANDOFF_MAX_RECONNECT_GRACE_MS / 1000} seconds`,
+    );
+  return value;
+}
+
+function strictPublicUrl(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim())
+    throw new Error(
+      "HANDOFF_PUBLIC_URL_INVALID: browser.handoff publicUrl must be a non-empty URL",
+    );
+  const parsed = parseHandoffPublicUrl(value.trim());
+  return parsed?.url;
+}
+
+function strictBind(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim())
+    throw new Error("INVALID_INPUT: browser.handoff bind must be a non-empty address");
+  validateHandoffBind(value.trim());
+  return value.trim();
+}
+
+function handoffMode(handle: HandoffHandle): "loopback" | "private" | "public-url" | "tunnel" {
+  if (handle.tunnel) return "tunnel";
+  if (handle.publicUrl) return "public-url";
+  return handle.bind === "127.0.0.1" || handle.bind === "::1" || handle.bind === "localhost"
+    ? "loopback"
+    : "private";
+}
+
+/** Structured receipt for browser.handoff(); the URL carries the single-use token, nothing else does. */
+export function handoffReceipt(handle: HandoffHandle): Record<string, unknown> {
+  return {
+    id: handle.id,
+    url: handle.url,
+    link: handle.url,
+    expiresAt: handle.expiresAt,
+    ttlSeconds: handle.ttlSeconds,
+    bind: handle.bind,
+    mode: handoffMode(handle),
+    ...(handle.publicUrl ? { publicUrl: handle.publicUrl } : {}),
+    ...(handle.tunnel ? { tunnel: handle.tunnel } : {}),
+    ...(handle.tunnelError ? { tunnelError: handle.tunnelError } : {}),
+    ...(handle.reconnectGraceMs !== undefined ? { reconnectGraceMs: handle.reconnectGraceMs } : {}),
+    tab: { tabId: handle.tabId, title: handle.title, target: handle.target },
+  };
+}
+
+async function startTabHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
+  const extra = Object.keys(request).find((key) => !TAB_HANDOFF_START_KEYS.has(key));
+  if (extra) throw new Error(`INVALID_INPUT: browser.handoff does not accept option ${extra}`);
+  const tabId = request.tabId;
+  if (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 0)
+    throw new Error("INVALID_INPUT: browser.handoff needs a non-negative tab id");
+  const browser = optionalString(request.browser, "browser");
+  const bind = strictBind(request.bind);
+  const publicUrl = strictPublicUrl(request.publicUrl);
+  const ttlSeconds = strictTtl(request.ttlSeconds);
+  const reconnectGraceSeconds = strictGrace(request.reconnectGraceSeconds);
+  const handle = await hub.start({
+    tabId,
+    ...(browser ? { browser } : {}),
+    ...(bind ? { bind } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
+    ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    ...(reconnectGraceSeconds !== undefined ? { reconnectGraceSeconds } : {}),
+  });
+  return handoffReceipt(handle);
+}
+
+/** `{tabHandoff: 'start'|'stop'|'list', ...}` from browser.handoff() in any host handler. */
+export async function tabHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
+  const action = request.tabHandoff;
+  if (action === "start") return startTabHandoffCall(request, hub);
+  if (action === "stop") {
+    const id = optionalString(request.id, "id");
+    if (!id) throw new Error("INVALID_INPUT: browser.handoff.stop needs an id");
+    return { id, stopped: hub.stop(id) };
+  }
+  if (action === "list") return hub.list();
+  throw new Error(`UNSUPPORTED: tabHandoff.${String(action)}; use start, stop or list`);
+}
 
 export function handleCoreHandoff(
   socket: WebSocket,

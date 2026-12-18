@@ -21,7 +21,7 @@ Saving answers `{id, warnings: [{code, message}]}`:
 
 Fix the cause and save again with the same `id`. `browser.boosts.list(url)` and `get(id)` show `{lastRun, lastError: {message, stack}, tabs}`. Read `lastError` after a reload instead of the page console.
 
-A live viewer is a page on this machine that rows and frames stream into:
+A live viewer (`browser.liveView`) is a READ-ONLY page on this machine that rows and frames stream into. It never drives a tab. For an INTERACTIVE viewer that drives one tab and pauses the agent until Hand Back, use `await browser.handoff(tab, {bind?, publicUrl?, ttlSeconds?, reconnectGraceSeconds?})`: it returns `{id, url, link, expiresAt, ttlSeconds, bind, mode, tab}` (give the person `url`; it carries a single-use token, never log or store it), and `browser.handoff.list()` / `stop(id)` manage it (CLI `graft handoff`). `browser.identity.connection()` (also `browser.context().identity` and `browser.profiles()`) reports the real `hostName`, `profileName` (null if unnamed) and `clientInstanceId` even with no tabs open.
 
 - `const v = await browser.liveView.start({title})` returns `{id, url, pushUrl, token}`. Give the user `url`.
 - Push with `GM.liveView.push` from a boost, or from a cell with `fetch(v.pushUrl, {method: 'POST', headers: {authorization: 'Bearer ' + v.token}, body: JSON.stringify({rows})})`.

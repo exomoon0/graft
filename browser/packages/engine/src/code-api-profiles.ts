@@ -7,8 +7,12 @@ function __usableProfiles(list) {
     entry = entry || {};
     var id = entry.clientInstanceId || entry.id;
     return {id: typeof id === 'string' ? id : undefined,
+      clientInstanceId: typeof id === 'string' ? id : undefined,
       name: entry.name || String(id || '').slice(0, 8),
       ...(entry.label ? {label: entry.label} : {}),
+      ...(typeof entry.hostName === 'string' && entry.hostName ? {hostName: entry.hostName} : {}),
+      ...(entry.profileName !== undefined && entry.profileName !== null ? {profileName: String(entry.profileName)} : entry.profileName === null ? {profileName: null} : {}),
+      ...(typeof entry.browserRunId === 'string' && entry.browserRunId ? {browserRunId: entry.browserRunId} : {}),
       ...(entry.focused !== undefined ? {focused: entry.focused === true} : {}),
       ...(entry.tabs !== undefined ? {tabs: entry.tabs} : {})};
   }).filter((profile) => typeof profile.id === 'string' && profile.id.trim().length > 0);
