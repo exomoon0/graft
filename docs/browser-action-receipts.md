@@ -40,4 +40,6 @@ Remote tab handoffs reuse this receipt shape in the existing task journal and da
 ledger: `effect`, `outcome`, `verification`, `documentEpoch` and `next` are kept, page-text
 deltas are dropped, and the last verified step plus any uncertain outcome are preserved after a
 disconnect. A write with an uncertain outcome is never replayed blindly; inspect the
-postcondition or ask the human first. See `docs/remote-continuation.md`.
+postcondition or ask the human first. See `docs/remote-continuation.md` and
+`docs/execution-receipts.md` for the explicit Verified / Failed / Outcome unknown receipt
+coverage matrix across CLI, SDK, MCP and watchers.

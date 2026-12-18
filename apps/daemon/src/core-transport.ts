@@ -34,6 +34,7 @@ import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
 import { sessionChatId } from "./site-browser.js";
 import { handleBrowserRun } from "./core-browser.js";
 import { handleCoreTabReceive } from "./remote-tab-send.js";
+import { guardCoreProfile } from "./core-profile-guard.js";
 import { hostIdentity } from "./host-identity.js";
 import { coreIngressRefusal } from "./trusted-proxy.js";
 import { handleCdpRequest } from "./core-cdp.js";
@@ -406,7 +407,10 @@ async function startRemoteListener(
     const scope = scopes.get(request) ?? "full";
     const invite = randomBytes(32).toString("base64url");
     socket.send(JSON.stringify({ kind: "core.invite", token: invite }));
-    authenticate(socket, invite, deps, directory, activity, { scope });
+    authenticate(socket, invite, deps, directory, activity, {
+      scope,
+      ...(config.profiles ? { allowedProfiles: config.profiles } : {}),
+    });
   });
   const http = createServer((request, response) => {
     const access = remoteAccessOf(request, config, listenPort);
@@ -506,6 +510,8 @@ function rejectUpgrade(
 interface AuthenticateOptions {
   /** What this connection's device credential may do; enforced on every routed request. */
   scope?: RemoteScope;
+  /** Server-side profile allowlist for this remote connection (empty = unrestricted). */
+  allowedProfiles?: readonly string[];
 }
 
 function authenticate(
@@ -517,6 +523,7 @@ function authenticate(
   options: AuthenticateOptions = {},
 ): void {
   const scope = options.scope ?? "full";
+  const allowedProfiles = options.allowedProfiles;
   const timer = setTimeout(() => socket.close(1008, "AUTHENTICATION_TIMEOUT"), 3000);
   socket.once("close", () => clearTimeout(timer));
   const onMessage = (data: Buffer | string, binary: boolean): void => {
@@ -559,7 +566,7 @@ function authenticate(
       } catch {
         return;
       }
-      routeAuthenticated(socket, candidate, deps, directory, activity, scope);
+      routeAuthenticated(socket, candidate, deps, directory, activity, scope, allowedProfiles);
     });
   };
   socket.on("message", onMessage);
@@ -598,6 +605,7 @@ function routeAuthenticated(
   directory: string,
   activity: () => ActivityCounts,
   scope: RemoteScope = "full",
+  allowedProfiles?: readonly string[],
 ): boolean {
   const browser = deps.browserControl;
   if (scope !== "full") {
@@ -610,6 +618,9 @@ function routeAuthenticated(
       return true;
     }
   }
+  const guarded = guardCoreProfile(socket, candidate, allowedProfiles);
+  if (guarded.handled) return true;
+  candidate = guarded.candidate;
   const routes = [
     () => handleCoreActivity(socket, candidate, activity),
     () => handleWaitingMessage(socket, candidate, deps.waiting),
@@ -617,7 +628,8 @@ function routeAuthenticated(
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
     () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),
-    () => handleCoreTabReceive(socket, candidate, browser, directory, deps.mcpBridge),
+    () =>
+      handleCoreTabReceive(socket, candidate, browser, directory, deps.mcpBridge, allowedProfiles),
     () => handleBrowserRun(socket, candidate, browser, directory, deps.mcpBridge),
     () => handleCdpRequest(socket, candidate, browser, directory),
     () => handleBlockedSites(socket, candidate, browser),

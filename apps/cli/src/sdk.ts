@@ -2,7 +2,10 @@
 // daemon over the same local Core WebSocket as the CLI; it never spawns a child process or
 // launches a browser of its own. Browser code runs in the user's connected Chrome through the
 // daemon, and mapped site calls reuse the compiled Site -> API runtime directly in-process.
+import { randomUUID } from "node:crypto";
+import { buildExecutionReceipt, type ExecutionReceipt } from "@graft/protocol";
 import { GraftClient as DaemonClient } from "./client.js";
+import { errorTextOf, receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
 import { cellErrorMessage } from "./cell-run.js";
 import { resolveHostTarget, resolveRemoteProfile } from "./remotes.js";
 
@@ -87,11 +90,41 @@ interface BridgeConnection {
 
 export class GraftClient {
   private closed = false;
+  private last: ExecutionReceipt | undefined;
 
   private constructor(
     private readonly daemon: DaemonConnection,
     private readonly defaultBrowser: string | undefined,
   ) {}
+
+  /** The explicit Verified / Failed / Outcome unknown receipt for the last eval/call. */
+  get lastReceipt(): ExecutionReceipt | undefined {
+    return this.last;
+  }
+
+  private recordReceipt(input: {
+    operation: string;
+    value?: unknown;
+    error?: unknown;
+    ok: boolean;
+    guarantee?: "checked_receipt" | "structured_outcome";
+  }): ExecutionReceipt {
+    const errorText = errorTextOf(input.error);
+    const parts = receiptPartsOf(input.value);
+    const status = receiptStatusOf(parts, input.ok, errorText);
+    const receipt = buildExecutionReceipt({
+      executionId: randomUUID(),
+      operation: input.operation,
+      surface: "sdk",
+      ...(input.guarantee ? { guarantee: input.guarantee } : {}),
+      status,
+      ok: input.ok,
+      ...(errorText ? { error: errorText } : {}),
+      ...(parts.actionReceipt ? { actionReceipt: parts.actionReceipt } : {}),
+    });
+    this.last = receipt;
+    return receipt;
+  }
 
   /** Opens one connection to the running Graft daemon. */
   static async connect(options: ConnectOptions = {}): Promise<GraftClient> {
@@ -157,12 +190,28 @@ export class GraftClient {
    * Graft error message (and attaches `code`, `detail` and `output`).
    */
   async eval<T = unknown>(code: string, options: EvalOptions = {}): Promise<T> {
-    const value = await this.runCell(code, {
-      session: "sdk",
-      ...(options.browser !== undefined ? { browser: options.browser } : {}),
-      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    });
-    return value as T;
+    try {
+      const value = await this.runCell(code, {
+        session: "sdk",
+        ...(options.browser !== undefined ? { browser: options.browser } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      });
+      this.recordReceipt({
+        operation: "browser_code",
+        value,
+        ok: true,
+        guarantee: "structured_outcome",
+      });
+      return value as T;
+    } catch (error) {
+      this.recordReceipt({
+        operation: "browser_code",
+        error,
+        ok: false,
+        guarantee: "structured_outcome",
+      });
+      throw error;
+    }
   }
 
   /**
@@ -178,13 +227,29 @@ export class GraftClient {
     this.assertOpen();
     const browser = options.browser ?? this.defaultBrowser;
     const { callMappedOperation } = await import("./mapped-call.js");
-    const result = await callMappedOperation(site, operation, params, {
-      ...(browser ? { browser } : {}),
-      connectedBrowsers: () => this.browsers(),
-      bridge: async () => this.bridge(),
-      context: "GraftClient.call",
-    });
-    return result as T;
+    try {
+      const result = await callMappedOperation(site, operation, params, {
+        ...(browser ? { browser } : {}),
+        connectedBrowsers: () => this.browsers(),
+        bridge: async () => this.bridge(),
+        context: "GraftClient.call",
+      });
+      this.recordReceipt({
+        operation: "mapped.call",
+        value: result,
+        ok: true,
+        guarantee: "checked_receipt",
+      });
+      return result as T;
+    } catch (error) {
+      this.recordReceipt({
+        operation: "mapped.call",
+        error,
+        ok: false,
+        guarantee: "checked_receipt",
+      });
+      throw error;
+    }
   }
 
   /** Closes the daemon connection. Calling it again is harmless. */

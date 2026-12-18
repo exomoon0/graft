@@ -71,6 +71,7 @@ export interface SanitizedSite {
 
 export interface TabSendBody {
   from?: string;
+  profile?: string;
   tabs: CoreTabReceiveRequest["tabs"];
   sites: CoreTabReceiveRequest["sites"];
 }
@@ -323,20 +324,26 @@ export async function collectSiteCapabilities(
 /** Builds the exact request body and validates it against the protocol schema before sending. */
 export function buildTabSendBody(input: {
   from?: string;
+  profile?: string;
   tabs: SelectedTab[];
   sites: SanitizedSite[];
 }): TabSendBody {
   const from = input.from ? scrubSecretText(input.from).trim().slice(0, 120) : undefined;
+  const profile = input.profile
+    ? scrubSecretText(input.profile).trim().slice(0, 80) || undefined
+    : undefined;
   const requestId = "00000000-0000-4000-8000-000000000000";
   const parsed = CoreTabReceiveRequestSchema.parse({
     kind: "core.tab.receive",
     requestId,
     ...(from ? { from } : {}),
+    ...(profile ? { profile } : {}),
     tabs: input.tabs,
     sites: input.sites,
   });
   return {
     ...(parsed.from ? { from: parsed.from } : {}),
+    ...(parsed.profile ? { profile: parsed.profile } : {}),
     tabs: parsed.tabs,
     sites: parsed.sites,
   };

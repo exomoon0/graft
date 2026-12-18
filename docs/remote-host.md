@@ -225,6 +225,7 @@ graft tab send --to laptop --group "Research"
 graft tab send --to laptop --group 3 --json
 graft tab send --to laptop --request-id <uuid> --json
 graft tab send --to laptop --outcome-checked
+graft tab send --to laptop --browser work --json
 ```
 
 Before anything leaves the machine, URLs are reduced to http(s), stripped of user name/password,
@@ -235,11 +236,21 @@ or forbidden keys (forms, storage, permissions, scripts, code, cookies, tokens, 
 keychain, credentials) are dropped and credential-looking text is redacted. The remote daemon
 re-validates the strict schema, refuses secret/forbidden fields and unsanitized URLs, opens the
 tabs in its Chrome, and saves the ability/note bundle under `remote-inbox/`. The local source tab
-stays open; success is reported only after the remote receipt arrives. A sanitized send carries
+stays open; success is reported only after the remote receipt arrives. The resolved destination
+profile is carried explicitly (`--browser`, or the remote's pinned default; a multi-profile
+remote without a default fails with `REMOTE_PROFILE_REQUIRED` and an unauthorized profile fails
+with `REMOTE_PROFILE_DENIED` before connecting). The receiving daemon also enforces its own
+server-side profile allowlist (`GRAFT_REMOTE_PROFILES` or `--remote-profiles` on the remote
+daemon) across `core.browser.run`, `core.tool.call`, `core.chat.pin`, `core.handoff` and
+`core.tab.receive`, pins the named profile before opening tabs, and refuses a request id replayed
+against a different destination profile (`REQUEST_ID_CONFLICT`). A sanitized send carries
 only context: it never copies cookies, forms, storage, permissions or auto-run scripts. An
 uncertain remote outcome is recorded as `outcome-unknown`; inspect the remote browser or ask the
 human before retrying. Reuse `--request-id` for an idempotent receipt replay, or pass
-`--outcome-checked` after confirming the postcondition.
+`--outcome-checked` after confirming the postcondition. `--json` success and failure output
+include an explicit `receipt` (`status: verified | failed | outcome_unknown`) — see
+`docs/execution-receipts.md` for the formal receipt coverage matrix across CLI, SDK, MCP and
+watchers.
 
 ## 6. One cross-device request lifecycle
 
@@ -322,17 +333,25 @@ assessment and the controlled loopback verification.
   `--account` it also adds the destination readiness check. It never prints tokens and exits
   non-zero if any check fails, including an unauthorized profile or an offline pinned profile (it
   refuses to fall back to another profile).
-- `tab send` writes an owner-only task journal (`remote-task-journal.jsonl`) with `intent`,
-  `result` and `outcome-unknown` phases (no tokens, URLs or titles). Entries reuse the checked
-  browser-action receipt schema (`effect`, `outcome`, `verification`, `documentEpoch`, `next`;
-  page-text deltas are dropped) plus the last verified step and any uncertain outcome
-  (`inspect_postcondition` or `ask_human`). After `outcome-unknown`, a new request id is refused
-  until the postcondition is inspected (`--outcome-checked`) or the same request id is replayed
-  idempotently (`--request-id <uuid>`). The remote daemon keeps a durable per-request receipt
-  under `remote-inbox/<request-id>.receipt.json` with the same action receipt, last verified
-  step and uncertain outcome; replaying the same request id returns the stored receipt instead of
-  opening duplicate tabs, and a pending/corrupt receipt returns `OUTCOME_UNKNOWN` rather than
-  retrying blindly. See `docs/remote-continuation.md`.
+- `tab send` writes an owner-only append-only task journal (`remote-task-journal.jsonl`) with
+  `intent`, `result`, `outcome-unknown` and `reconciled` phases (no tokens, URLs or titles) plus
+  a separate durable per-operation state index (`remote-task-index.json`) keyed by request id:
+  `prepared -> dispatched -> confirmed | failed_before_dispatch | outcome_unknown | reconciled`.
+  The index is the replay gate, so an unrelated later success never unblocks an unresolved
+  operation and the old last-200-lines read limit cannot hide an uncertain write. Persistence is
+  fail-closed: if the index/history cannot be read or written, or the index is corrupt, the
+  command refuses to dispatch (`JOURNAL_UNAVAILABLE` / `REMOTE_TASK_INDEX_CORRUPT`). Entries
+  reuse the checked browser-action receipt schema (`effect`, `outcome`, `verification`,
+  `documentEpoch`, `next`; page-text deltas are dropped) plus the last verified step and any
+  uncertain outcome (`inspect_postcondition` or `ask_human`). After `outcome-unknown`, `prepared`
+  or `dispatched`, a new request id is refused until the postcondition is inspected
+  (`--outcome-checked`, which reconciles the prior unresolved operations) or the same request id
+  is replayed idempotently (`--request-id <uuid>`). The remote daemon keeps a durable per-request
+  receipt under `remote-inbox/<request-id>.receipt.json` with the same action receipt, last
+  verified step, uncertain outcome and destination profile; replaying the same request id returns
+  the stored receipt instead of opening duplicate tabs, and a pending/corrupt receipt returns
+  `OUTCOME_UNKNOWN` rather than retrying blindly. See `docs/remote-continuation.md` and
+  `docs/execution-receipts.md`.
 - See `docs/remote-browser-threat-model.md` for the frozen security contract and the independent
   fault suite (`pnpm build && node scripts/fault-suite/remote-fault-suite.mjs`).
 - Logs from the host script and daemon supervisor go to stderr (systemd journal or
