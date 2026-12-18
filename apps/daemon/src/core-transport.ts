@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { writeFile, rename, unlink } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { once } from "node:events";
 import {
@@ -53,6 +53,11 @@ import {
 import { coreIngressRefusal } from "./trusted-proxy.js";
 import { handleCdpRequest } from "./core-cdp.js";
 import { handleCoreHealth, handleCorePing } from "./core-health.js";
+import {
+  coreReliabilityFields,
+  resetCoreConnections,
+  terminateClients,
+} from "./core-reliability.js";
 import { handleCoreSigninCapabilities } from "./core-signin-capabilities.js";
 import { webAuthnRelay } from "./webauthn-proxy-relay.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
@@ -67,6 +72,8 @@ import type { ChatId } from "@graft/domain";
 import {
   hostAllowed,
   tokensEqual,
+  upgradePath,
+  writeRemoteReply,
   type RemoteListenConfig,
   type RemoteScope,
 } from "./remote-bind.js";
@@ -88,6 +95,7 @@ export interface CoreTransportOptions {
 
 export interface CoreTransport {
   close(): Promise<void>;
+  resetConnections(): number;
   approvalsUrl?: string;
   patchesUrl?: string;
   /** Loopback remote-view URL (interactive view + one-tap request links). */
@@ -179,6 +187,7 @@ export async function startCoreTransport(
   const patches = await startPatchesMount(directory);
   return {
     ...coreTransportLinks(approvals, patches, remote, remoteView),
+    resetConnections: () => resetCoreConnections(server.clients, remote, remoteView),
     close: () =>
       closeCoreTransport({
         directory,
@@ -326,6 +335,7 @@ interface RemoteListener {
   endpoint: string;
   host: string;
   port: number;
+  resetConnections(): number;
   close(): Promise<void>;
 }
 
@@ -367,24 +377,6 @@ function remoteAccessOf(
   const scope = bearerScope(request.headers.authorization, config.token, config.readToken);
   if (!scope) return { status: 401, error: "AUTHENTICATION_FAILED" };
   return { scope };
-}
-
-function writeRemoteReply(response: ServerResponse, status: number, error: string): void {
-  const headers: Record<string, string> = {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-  };
-  if (status === 401) headers["www-authenticate"] = "Bearer";
-  response.writeHead(status, headers);
-  response.end(JSON.stringify({ error }));
-}
-
-function upgradePath(request: IncomingMessage): string | undefined {
-  try {
-    return new URL(request.url ?? "/", "http://localhost").pathname;
-  } catch {
-    return undefined;
-  }
 }
 
 async function startRemoteListener(
@@ -473,6 +465,7 @@ async function startRemoteListener(
     endpoint,
     host: config.host,
     port: address.port,
+    resetConnections: () => terminateClients(wss.clients),
     close: async () => {
       for (const socket of wss.clients) socket.terminate();
       await new Promise<void>((resolveClose) => wss.close(() => resolveClose()));
@@ -664,7 +657,7 @@ function routeAuthenticated(
     () => handleBrowsers(socket, candidate, browser, directory),
     () => handleChatPin(socket, candidate, browser, directory),
     () => handleCorePing(socket, candidate),
-    () => handleCoreHealth(socket, candidate, browser),
+    () => handleCoreHealth(socket, candidate, browser, coreReliabilityFields),
     () =>
       handleToolRequest(socket, candidate, deps, directory, (session, name) =>
         pin(browser, directory, sessionChatId("external", session), name),

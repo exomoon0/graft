@@ -305,3 +305,67 @@ test("guard records a failed fingerprint probe without crashing", async () => {
   assert.match(errors[0]?.message ?? "", /probe failed/);
   await guard.stop();
 });
+
+test("sleep threshold is strictly over 30s and refreshes network baseline", async () => {
+  let now = 1_000_000;
+  let monotonic = 5_000;
+  let network = "eth0";
+  const reasons = [];
+  const guard = new DispatcherGuard({
+    clock: () => now,
+    monotonic: () => monotonic,
+    networkFingerprint: () => network,
+    createDispatcher: (generation) => new FakeDispatcher(generation),
+    onReset: (event) => reasons.push(event.reason),
+  });
+  await guard.checkNow();
+  now += 30_000;
+  assert.equal(await guard.checkNow(), null);
+  now += 30_001;
+  network = "eth1";
+  const event = await guard.checkNow();
+  assert.equal(event?.reason, "sleep-jump");
+  assert.equal(await guard.checkNow(), null, "one wake is one reset, not a second network reset");
+  assert.deepEqual(reasons, ["sleep-jump"]);
+  await guard.stop();
+});
+
+test("reset awaits async listeners, contains errors, logs structured JSON, and reports status", async () => {
+  const logs = [];
+  const errors = [];
+  const seen = [];
+  const guard = new DispatcherGuard({
+    clock: () => 42,
+    monotonic: () => 7,
+    networkFingerprint: () => "stable",
+    createDispatcher: (generation) => new FakeDispatcher(generation),
+    log: (line) => logs.push(line),
+    onError: (error) => errors.push(error),
+  });
+  guard.subscribe(async (event) => {
+    await new Promise((done) => setTimeout(done, 5));
+    seen.push(event.generation);
+  });
+  guard.subscribe(() => {
+    throw new Error("listener failed");
+  });
+  await guard.checkNow();
+  const event = await guard.reset("manual", "test reset");
+  assert.equal(event.generation, 2);
+  assert.deepEqual(seen, [2]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0]?.message ?? "", /listener failed/);
+  const line = JSON.parse(logs[0] ?? "{}");
+  assert.equal(line.type, "wake-reset");
+  assert.equal(line.reason, "manual");
+  assert.equal(line.generation, 2);
+  const status = guard.status();
+  assert.equal(status.generation, 2);
+  assert.equal(status.checks, 1);
+  assert.equal(status.resets, 1);
+  assert.equal(status.lastCheckAt, 42);
+  assert.equal(status.lastReset?.reason, "manual");
+  assert.equal(status.running, false);
+  assert.equal(status.dispatcher.generation, 2);
+  await guard.stop();
+});

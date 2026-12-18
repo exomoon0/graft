@@ -64,6 +64,8 @@ export interface RemoteViewRoute {
   handleHttp(req: IncomingMessage, res: ServerResponse): boolean;
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
   setPort(port: number): void;
+  /** Terminate live viewer sockets after sleep/network reset; they reconnect with their cookie. */
+  resetConnections(): number;
   close(): Promise<void>;
 }
 
@@ -363,6 +365,17 @@ class RemoteViewRouter implements RemoteViewRoute {
   setPort(port: number): void {
     this.hosts = hostsFor(this.config.bind, port, this.config.allowedHosts);
     this.requestRoute?.setPort(port);
+  }
+
+  resetConnections(): number {
+    let closed = 0;
+    for (const client of [...this.wss.clients]) {
+      if (client.readyState === WebSocket.CLOSED || client.readyState === WebSocket.CLOSING)
+        continue;
+      client.terminate();
+      closed += 1;
+    }
+    return closed;
   }
 
   async close(): Promise<void> {
@@ -716,6 +729,11 @@ export async function startRemoteViewServer(
     origin,
     port,
     bearerTokens: route.config.bearerTokens.map((entry) => entry.token),
+    resetConnections: (): number => {
+      const closed = route.resetConnections();
+      http.closeIdleConnections?.();
+      return closed;
+    },
     close: async (): Promise<void> => {
       await route.close();
       await new Promise<void>((resolve) => {

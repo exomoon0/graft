@@ -1,3 +1,4 @@
+import { WakeGuardStatusSchema, RateLimiterStatusSchema } from "./reliability.js";
 import { z } from "zod";
 import { RemoteSigninCapabilitiesSchema } from "@browserkit/protocol";
 import {
@@ -598,6 +599,8 @@ export const CoreHealthResultSchema = z
       .optional(),
     /** Raw observed per-site request counters from the engine (no policy, no alerts). */
     siteHealth: z.array(SiteHealthCounterSchema).max(100).optional(),
+    wakeGuard: WakeGuardStatusSchema.optional(),
+    rateLimiter: RateLimiterStatusSchema.optional(),
   })
   .strict();
 export const CorePingRequestSchema = z

@@ -92,6 +92,7 @@ export {
 
 export * from "./core-client.js";
 export * from "./site-health.js";
+export * from "./reliability.js";
 export * from "./continuation.js";
 export * from "./human-request.js";
 export * from "./mcp-protocol.js";

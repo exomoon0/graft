@@ -9,6 +9,7 @@ import {
 } from "@browserkit/tools/site-to-api";
 import { clampTimeoutMs } from "@graft/protocol";
 import { createGraftHostHandler } from "./host-requests.js";
+import { originRateLimiter, rateLimitSiteUrl } from "./origin-rate-limit.js";
 
 // site-to-api and browser-crawl run small pieces of browser code in named sessions. In Graft they
 // run in the user's Chrome through the same executor as browser_code: each (session, name) pair
@@ -128,8 +129,66 @@ export function inChat<T>(chatId: string, work: () => Promise<T>): Promise<T> {
   return sessions.run({ chatId }, work);
 }
 
+const NETWORK_SITE_MAPPER = new Set([
+  "call",
+  "watch",
+  "write",
+  "action",
+  "channel",
+  "heal",
+  "undo",
+  "rewind",
+  "export",
+]);
+
+function siteMapperTarget(request: {
+  siteMapper: string;
+  site?: string;
+  url?: string;
+}): string | undefined {
+  if (!NETWORK_SITE_MAPPER.has(request.siteMapper)) return undefined;
+  return rateLimitSiteUrl(request.site, request.url);
+}
+
+function limitedSiteMapper(
+  limiter: NonNullable<ReturnType<typeof originRateLimiter>>,
+  target: string,
+  work: () => Promise<unknown>,
+): Promise<unknown> {
+  return limiter.acquire(target).then(
+    () =>
+      work().then(
+        (result) => {
+          try {
+            limiter.recordResponse(target, 200);
+          } catch {
+            // A limiter write must never turn a completed site call into a failure.
+          }
+          return result;
+        },
+        (error: unknown) => {
+          try {
+            const message = error instanceof Error ? error.message : String(error);
+            if (/RATE_LIMITED|HTTP 429|\b429\b/i.test(message)) {
+              limiter.recordResponse(target, 429);
+            }
+          } catch {
+            // Best effort only.
+          }
+          throw error;
+        },
+      ),
+    (error: unknown) => {
+      throw error;
+    },
+  );
+}
+
 /** Browser code's siteMapper.call / watch requests (cells and watcher checks), run for this session. */
 export function siteMapperRequest(chatId: string, request: unknown): Promise<unknown> | undefined {
   if (!isSiteMapperRequest(request)) return undefined;
-  return inChat(chatId, () => handleSiteMapperRequest(request));
+  const limiter = originRateLimiter();
+  const target = limiter ? siteMapperTarget(request) : undefined;
+  const work = () => inChat(chatId, () => handleSiteMapperRequest(request));
+  return limiter && target ? limitedSiteMapper(limiter, target, work) : work();
 }

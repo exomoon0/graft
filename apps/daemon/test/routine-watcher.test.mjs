@@ -56,6 +56,7 @@ async function runWatcher(checkResult, options = {}) {
   const fired = [];
   const alerts = [];
   const scheduler = new RoutineScheduler(store, browser);
+  if (options.rateLimiter) scheduler.useOriginRateLimiter(options.rateLimiter);
   scheduler.onFired = (_routine, value) => fired.push(value);
   scheduler.onAlert = (chatId, title, message) => alerts.push({ chatId, title, message });
   try {
@@ -152,4 +153,30 @@ test("a one-site check starts with its site as the default for site.run", async 
   assert.match(checks[0].code, /^globalThis\.__graftDefaultSite = "reddit\.com";\n/);
   const many = await runWatcher({ value: false }, { sites: ["a.com", "b.com"] });
   assert.doesNotMatch(many.checks[0].code, /__graftDefaultSite/);
+});
+
+test("a watcher acquires and records its site origin through the shared limiter", async () => {
+  const calls = [];
+  const limiter = {
+    acquire: async (url) => {
+      calls.push(["acquire", url]);
+      return { origin: url, loopback: false, waitedMs: 0, allowedAt: 0 };
+    },
+    recordResponse: (url, status) => {
+      calls.push(["record", url, status]);
+      return {};
+    },
+  };
+  await runWatcher(
+    { value: { price: 1 }, output: "" },
+    { sites: ["https://www.reddit.com/r/x"], rateLimiter: limiter },
+  );
+  assert.deepEqual(calls[0], ["acquire", "https://www.reddit.com/r/x"]);
+  assert.deepEqual(calls[1], ["record", "https://www.reddit.com/r/x", 200]);
+  calls.length = 0;
+  await runWatcher(
+    { error: "RATE_LIMITED: slow down" },
+    { sites: ["https://www.reddit.com/r/x"], rateLimiter: limiter },
+  );
+  assert.deepEqual(calls[1], ["record", "https://www.reddit.com/r/x", 429]);
 });

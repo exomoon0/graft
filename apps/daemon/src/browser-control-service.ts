@@ -596,7 +596,7 @@ export class BrowserControlService {
       step.ownerTitle ?? this.ownerTitles?.(chatId),
     );
     // A fresh tab per open is the isolation default; pacing spaces other sessions' opens apart.
-    await this.pacer.acquire(hostOfUrl(step.url), chatId);
+    await this.pacer.acquire(hostOfUrl(step.url), chatId, step.url);
     const opened = await this.dispatch(socket, chatId, toolCallId, operationId, named, timeoutMs);
     if (opened.result?.kind === "tab")
       this.setAssociation(chatId, opened.result.tab.target, "agent-created", "agent-open");
