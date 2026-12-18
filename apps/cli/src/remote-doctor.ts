@@ -10,6 +10,7 @@ import {
   evaluateRemoteReadiness,
   normalizeCarryoverAccount,
   normalizeCarryoverSite,
+  readCarryoverExclusions,
   readCarryoverPolicies,
   readinessCheckFromReport,
   type CarryoverPolicy,
@@ -534,6 +535,7 @@ async function readinessForState(state: DiagnoseState): Promise<void> {
   const healthOk = state.health?.extension === true && state.health?.engine === true;
   const hostReachable = Boolean(state.client);
   const observed = await observeReadinessAccount(state, profile);
+  const excludedSites = await readCarryoverExclusions(state.dataDir);
   state.readiness = evaluateRemoteReadiness({
     scope: state.scope,
     destination: readinessDestination(
@@ -544,6 +546,7 @@ async function readinessForState(state: DiagnoseState): Promise<void> {
       observed,
     ),
     policy: state.carryoverPolicy,
+    excludedSites,
   });
 }
 

@@ -415,6 +415,8 @@ export class GraftClient {
     browser?: string;
     ttlSeconds?: number;
     bind?: string;
+    publicUrl?: string;
+    reconnectGraceSeconds?: number;
     tunnel?: boolean;
     id?: string;
   }): Promise<unknown> {
@@ -422,6 +424,11 @@ export class GraftClient {
     const reply = await this.ask("core.handoff", body, "core.handoff.result", 180_000);
     if (typeof reply.error === "string") throw new Error(reply.error);
     return reply.result;
+  }
+
+  /** Scoped per-site session carryover: prepare, export or import over the authenticated link. */
+  carryover(body: Json, timeoutMs = 120_000): Promise<Json> {
+    return this.ask("core.carryover", body, "core.carryover.result", timeoutMs);
   }
 
   /** The app-level health ping: daemon, extension and engine, not a socket ping. */

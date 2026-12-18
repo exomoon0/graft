@@ -82,6 +82,8 @@ Copy `scripts/remote-host/remote-host.env.example` as a starting point. The impo
 | `GRAFT_REMOTE_SESSION_SECRET` | Secret for short-lived viewer session tokens (>= 16 chars). If unset, Graft creates `<dataDir>/remote-session.key` (0600). |
 | `GRAFT_REMOTE_VIEW_SERVER` | `1` starts the loopback preview/POST-exchange server. |
 | `GRAFT_REMOTE_VIEW_BASE_URL` | Public base URL used for one-tap links, e.g. `https://graft.example.test`. |
+| `GRAFT_HANDOFF_PUBLIC_URL` | Public HTTPS base URL for `graft handoff` live links (Tailscale Serve or reverse proxy, optional path prefix); `GRAFT_PUBLIC_URL` is the fallback. |
+| `GRAFT_HANDOFF_RECONNECT_GRACE_MS` | Viewer-cookie reconnect grace after a hand-off socket drops (default 60000; also `..._SECONDS`). |
 | `GRAFT_REMOTE_VIEW_PORT` | Loopback port for the remote-view server (`0` = random; read `remote-view-connection.json`). |
 | `GRAFT_REMOTE_VIEW_PROFILES` | Optional comma-separated browser-profile allowlist for viewer tokens and one-tap request opening (names or client ids); empty keeps all profiles allowed. |
 | `GRAFT_PUBLIC_URL`, `GRAFT_ALLOWED_HOSTS` | Public origin and accepted Host values for viewer and core ingress checks. |
@@ -292,13 +294,22 @@ one of `READY_REMOTE_PROFILE`, `READY_DELEGATED_AUTH`, `NEEDS_ONE_TIME_REMOTE_SI
 profile?}`). It reuses the authorized host/profile routing above and fails closed on an
 unauthorized, ambiguous or offline profile without switching profiles; output is redacted.
 
-**Framing: groundwork + fallback, not parity.** The product brief is browser-wide sign-in
-continuity across paired devices (a generic site-agnostic request for the account already signed
-in on the other host, approved by the owner). This PR ships the request/approval groundwork,
-truthful readiness and manual `/remote-view` fallback; actually carrying an arbitrary site's Mac
-Chrome sign-in to the remote host with the Mac asleep without a second interactive login and
-without extracting/replaying cookies or tokens remains an open, unresolved architectural gap.
-CLI and MCP output carry `framing: "groundwork-fallback"` and an `unresolvedGap` note.
+**Scoped, explicitly approved carryover (Layer 1) + live hand-off fallback (Layer 2).** When a
+remote host hits a sign-in gate for a site/account and the owner approves that HumanRequest, the
+owner can run `graft remote carryover <name> --request <id> --site <site> --account <account>
+--profile <localProfile> --approve` (or MCP `graft_remote_carryover`). The local daemon exports
+only that site's cookies and DOMStorage (plus its auth subdomains; never a full profile dump),
+seals them in an ephemeral X25519 + AES-256-GCM envelope whose AAD binds host/profile/site/
+account/requestId/operation, and the remote daemon imports via CDP, reloads and truthfully
+observes the expected account. Explicit approval is required on every step; excluded sites and
+`unsupported`/`delegated-auth` declarations fail closed. If the site is DBSC-bound, rejects the
+carried cookies or asks for 2FA, Graft automatically opens a live hand-off view and the
+redacted structured receipt states `outcome: "fallback"` with the reason and link; it never
+claims success without an observed account match. No cookie/storage value is written to disk,
+logged or returned to an agent. `graft remote exclude <site>` / `unexclude` / `exclusions`
+manage the explicit sensitive-site exclusion list (banks, Google, etc.) in the same 0600 policy
+file. Readiness framing remains `groundwork-fallback` for the broader browser-wide continuity
+goal.
 
 The owner declares exact site/account carryover modes in `<dataDir>/remote-carryover.json` (mode
 0600; symlinks, loose permissions, duplicates and unknown fields are refused). Without a matching
@@ -315,11 +326,16 @@ declaration Graft fails safe to `NEEDS_ONE_TIME_REMOTE_SIGNIN`:
 
 Modes: `remote-profile` (one-time persistent sign-in on the destination profile),
 `delegated-auth` (official OAuth/device flow/API token authorized on the destination),
-`web-session` (cookie-bound site needing one manual destination sign-in) and `unsupported`
-(device-bound or otherwise not safely carried). Graft never copies cookies, tokens or browser
-storage between hosts. For `web-session`, the next step is the existing exact-tab `/remote-view`
-handoff (`bu.handoff`) followed by the durable continuation journal/receipt request id, so a
-resumed write is never duplicated. See `docs/remote-signin-carryover.md` for the public research
+`web-session` (cookie-bound site needing one manual destination sign-in or explicit approved
+scoped carryover) and `unsupported` (device-bound or otherwise not safely carried). Optional
+`excludedSites: ["google.com", ...]` at the root fails closed for that site and its subdomains.
+Scoped carryover never reads or writes a full profile; without explicit approval the next step
+remains the exact-tab `/remote-view` handoff (`bu.handoff`) followed by the durable continuation
+journal/receipt request id, so a resumed write is never duplicated. Live hand-off links can be
+served over HTTPS with `--public-url`/`GRAFT_HANDOFF_PUBLIC_URL` (path prefix preserved) and keep
+a configurable viewer-cookie reconnect grace window so refresh/prefetch/WebSocket blips do not
+end the session; Hand Back, TTL expiry and stop still end it promptly, and spent links show a
+clean HTML status page. See `docs/remote-signin-carryover.md` for the public research
 assessment and the controlled loopback verification.
 
 ## 8. Health and troubleshooting

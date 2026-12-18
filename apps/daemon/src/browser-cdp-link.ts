@@ -197,6 +197,44 @@ export class BrowserCdpLink {
     });
   }
 
+  /**
+   * A short-lived CDP session for one tab (used by scoped carryover): enables debugger events
+   * with cdp.bind, sends commands over the browser socket, and releases on close. Callers must
+   * not use it on a tab already held by a live hand-off or remote-view session.
+   */
+  cdpSession(target: BrowserTargetKey): {
+    send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+    onEvent(
+      handler: (
+        clientInstanceId: string,
+        tabId: number,
+        method: string,
+        params: Record<string, unknown>,
+        sessionId?: unknown,
+      ) => void,
+    ): () => void;
+    close(): void;
+  } {
+    this.sendTo(target, {
+      kind: "cdp.bind",
+      tabId: target.tabId,
+      chatId: this.chatIdFor(target),
+    });
+    let closed = false;
+    return {
+      send: (method, params = {}) => this.command(target, method, params),
+      onEvent: (handler) => {
+        this.listeners.add(handler);
+        return () => this.listeners.delete(handler);
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        this.sendTo(target, { kind: "cdp.release", tabId: target.tabId });
+      },
+    };
+  }
+
   async closeHandoffs(): Promise<void> {
     await this.handoffs.closeAll();
   }

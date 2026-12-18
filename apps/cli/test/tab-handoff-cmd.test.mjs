@@ -13,6 +13,8 @@ test("graft handoff is a registered command with the full help", () => {
   assert.match(command.help, /--ttl <seconds>/);
   assert.match(command.help, /--bind <addr>/);
   assert.match(command.help, /--browser <id-prefix>/);
+  assert.match(command.help, /--public-url <https-url>/);
+  assert.match(command.help, /--reconnect-grace <seconds>/);
   assert.match(command.help, /Hand Back/);
 });
 
@@ -59,7 +61,14 @@ test("start sends tab, ttl, bind, browser and tunnel; list and stop follow", asy
     assert.equal(
       await command.run({
         positional: ["7"],
-        flags: { ttl: "300", bind: "192.168.1.20", browser: "abc123", tunnel: true },
+        flags: {
+          ttl: "300",
+          bind: "192.168.1.20",
+          browser: "abc123",
+          "public-url": "https://graft.example.test/prefix",
+          "reconnect-grace": "45",
+          tunnel: true,
+        },
       }),
       0,
     );
@@ -69,6 +78,8 @@ test("start sends tab, ttl, bind, browser and tunnel; list and stop follow", asy
       ttlSeconds: 300,
       bind: "192.168.1.20",
       browser: "abc123",
+      publicUrl: "https://graft.example.test/prefix",
+      reconnectGraceSeconds: 45,
       tunnel: true,
     });
     assert.match(out.join(""), /handoff\/t/);

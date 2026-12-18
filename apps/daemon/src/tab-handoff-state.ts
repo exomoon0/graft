@@ -67,7 +67,8 @@ export class HandoffTokenStore {
     return this.now() >= ticket.expiresAt;
   }
 }
-export type HandoffGateState = "running" | "awaiting-viewer" | "live" | "browser-disconnected";
+export type HandoffGateState =
+  "running" | "awaiting-viewer" | "live" | "reconnecting" | "browser-disconnected";
 /** Per-tab pause gate: while a tab is not `running`, agent dispatch on it waits or refuses. */
 export class HandoffPauseGate {
   private readonly states = new Map<string, HandoffGateState>();
@@ -88,11 +89,16 @@ export class HandoffPauseGate {
     return true;
   }
   viewerConnected(key: string): void {
-    if (this.state(key) === "awaiting-viewer") this.states.set(key, "live");
+    const state = this.state(key);
+    if (state === "awaiting-viewer" || state === "reconnecting") this.states.set(key, "live");
+  }
+  /** The viewer socket dropped inside its reconnect grace window: the agent stays paused. */
+  viewerDisconnected(key: string): void {
+    if (this.state(key) === "live") this.states.set(key, "reconnecting");
   }
   browserDisconnected(key: string): void {
     const state = this.state(key);
-    if (state === "awaiting-viewer" || state === "live")
+    if (state === "awaiting-viewer" || state === "live" || state === "reconnecting")
       this.states.set(key, "browser-disconnected");
   }
   browserReconnected(key: string, viewerAttached: boolean): void {

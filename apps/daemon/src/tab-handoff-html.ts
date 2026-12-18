@@ -53,28 +53,41 @@ const img = document.getElementById("screen");
 const status = document.getElementById("status");
 const dot = document.getElementById("dot");
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-const socket = new WebSocket(scheme + "//" + location.host + location.pathname);
-const send = (body) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body)); };
+let socket = null;
+let retryTimer = null;
+let ended = false;
+const send = (body) => { if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body)); };
 function showStatus(text, tone) {
   status.textContent = text;
   status.className = tone === "needs" ? "needs" : "";
   dot.className = "dot" + (tone ? " " + tone : "");
 }
-socket.addEventListener("open", () => showStatus("Live", "live"));
-socket.addEventListener("close", () => showStatus("Ended", ""));
-socket.addEventListener("message", (event) => {
-  let msg; try { msg = JSON.parse(event.data); } catch { return; }
-  if (msg.type === "frame") {
-    img.src = "data:image/" + (msg.format || "jpeg") + ";base64," + msg.data;
-    showStatus("Live", "live");
-  } else if (msg.type === "state") {
-    if (msg.state === "browser-disconnected") showStatus("Reconnecting", "needs");
-    else showStatus("Live", "live");
-  } else if (msg.type === "error") {
-    showStatus("Refused: " + msg.message, "needs");
-  }
-});
-document.getElementById("handback").addEventListener("click", () => send({ type: "handback" }));
+function connect() {
+  if (ended) return;
+  const current = new WebSocket(scheme + "//" + location.host + location.pathname);
+  socket = current;
+  current.addEventListener("open", () => showStatus("Live", "live"));
+  current.addEventListener("close", (event) => {
+    if (socket === current) socket = null;
+    if (ended || (event && event.reason === "handed-back")) { showStatus("Ended", ""); return; }
+    showStatus("Reconnecting", "needs");
+    if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; connect(); }, 500);
+  });
+  current.addEventListener("message", (event) => {
+    let msg; try { msg = JSON.parse(event.data); } catch { return; }
+    if (msg.type === "frame") {
+      img.src = "data:image/" + (msg.format || "jpeg") + ";base64," + msg.data;
+      showStatus("Live", "live");
+    } else if (msg.type === "state") {
+      if (msg.state === "browser-disconnected") showStatus("Reconnecting", "needs");
+      else showStatus("Live", "live");
+    } else if (msg.type === "error") {
+      showStatus("Refused: " + msg.message, "needs");
+    }
+  });
+}
+connect();
+document.getElementById("handback").addEventListener("click", () => { ended = true; send({ type: "handback" }); });
 const pill = document.getElementById("pill");
 const pillToggle = document.getElementById("pill-toggle");
 pillToggle.addEventListener("click", () => {
@@ -203,4 +216,27 @@ export function tabHandoffHtml(title: string): string {
 <button id="handback" type="button">Hand Back</button></div>
 </div>
 <script>${SCRIPT}</script></body></html>`;
+}
+const STATUS_STYLE = `
+${STYLE}
+body{overflow:auto;display:grid;place-items:center;padding:var(--graft-s-4)}
+main{width:min(520px,100%);padding:28px;border:1px solid var(--graft-line);border-radius:var(--graft-r-lg);background:var(--graft-surface);box-shadow:var(--graft-elev-2)}
+h1{margin:0 0 var(--graft-s-3);font-size:20px;line-height:1.25;font-weight:600}
+p{margin:0;color:var(--graft-muted);font-size:14px;line-height:1.6}
+.brand{margin:0 0 var(--graft-s-3);color:var(--graft-faint);font-size:var(--graft-fs-sm);letter-spacing:.02em}
+`;
+
+/** A clean, accessible status page for an expired/spent link or a refused page request. */
+export function tabHandoffStatusHtml(input: {
+  title: string;
+  heading: string;
+  message: string;
+}): string {
+  const title = escapeHtml(input.title);
+  const heading = escapeHtml(input.heading);
+  const message = escapeHtml(input.message);
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>${title}</title><style>${STATUS_STYLE}</style></head>
+<body><main><p class="brand">Graft hand-off</p><h1>${heading}</h1><p>${message}</p></main></body></html>`;
 }

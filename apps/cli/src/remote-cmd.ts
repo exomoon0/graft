@@ -1,7 +1,7 @@
 import { flag, has, type Args } from "browserkit/dist/args.js";
 import { out, printJson } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
-import { GraftClient } from "./client.js";
+import { GraftClient, dataDirectory } from "./client.js";
 import {
   addRemote,
   authorizeRemote,
@@ -16,8 +16,12 @@ import { runRemoteDoctor } from "./remote-doctor.js";
 import {
   assessRemoteReadiness,
   declareCarryoverPolicy,
+  excludeCarryoverSite,
   formatRemoteReadiness,
+  readCarryoverExclusions,
+  unexcludeCarryoverSite,
 } from "./remote-readiness.js";
+import { formatRemoteCarryover, runRemoteCarryover } from "./remote-carryover.js";
 
 const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token TOKEN] [--profile <name> | --profiles <a,b>]
        graft remote list [--json]
@@ -27,6 +31,10 @@ const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token T
        graft remote doctor <name> [--profile <name|clientId>] [--site <site> --account <account>] [--json]
        graft remote readiness <name> --site <site> --account <account> [--profile <name|clientId>] [--json]
        graft remote declare <name> --site <site> --account <account> --mode <mode> --profile <profile> [--json]
+       graft remote carryover <name> --request <id> --site <site> --account <account> --profile <localProfile> [--target-profile <profile>] --approve [--json]
+       graft remote exclude <site> [--json]
+       graft remote unexclude <site> [--json]
+       graft remote exclusions [--json]
 
 Remotes are named Graft daemons reached over a private network (for example Tailscale).
 <url> is ws://host:port/core/v1 or wss://... . Tokens come from --token-env <ENV> at connect
@@ -46,19 +54,45 @@ and config permissions, and warm input round-trip latency (p50/p95 against the 3
 With --site and --account it also reports truthful destination readiness. remote readiness checks
 one explicit site/account scope and prints READY_REMOTE_PROFILE, READY_DELEGATED_AUTH,
 NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER with a next step.
-It never copies cookies, tokens or browser storage and never switches profiles.`;
+It never copies cookies, tokens or browser storage and never switches profiles.
+
+remote carryover runs scoped on-demand per-site session carryover for one explicitly approved
+HumanRequest (--approve required every time): the local daemon exports only that site's cookies
+and DOMStorage (plus its auth subdomains), sealed in an ephemeral AES-256-GCM envelope, and the
+remote daemon imports it via CDP, reloads and truthfully observes the expected account. If the
+site is DBSC-bound, rejects the carried cookies or asks for 2FA, it automatically falls back to
+a live hand-off view and the receipt says so; no cookie/storage value is ever printed.
+
+remote exclude/unexclude manage the explicit site-exclusion list (banks, Google, etc.); excluded
+sites fail closed for readiness and carryover. Exclusions live in the same 0600 policy file as
+declarations.`;
+
+type RemoteAction = (
+  args: Args,
+  first: string | undefined,
+  second: string | undefined,
+) => Promise<number>;
+
+const REMOTE_ACTIONS: Record<string, RemoteAction> = {
+  add: (args, first, second) => addAction(args, first, second),
+  list: (args) => listAction(args),
+  authorize: (args, first) => authorizeAction(args, first),
+  remove: (args, first) => removeAction(args, first),
+  test: (args, first) => testAction(args, first),
+  doctor: (args, first) => doctorAction(args, first),
+  readiness: (args, first) => readinessAction(args, first),
+  declare: (args, first) => declareAction(args, first),
+  carryover: (args, first) => carryoverAction(args, first),
+  exclude: (args, first) => exclusionAction(args, first, "exclude"),
+  unexclude: (args, first) => exclusionAction(args, first, "unexclude"),
+  exclusions: (args) => exclusionsAction(args),
+};
 
 export async function remoteCommand(args: Args): Promise<number> {
   const [action, first, second] = args.positional;
-  if (action === "add") return addAction(args, first, second);
-  if (action === "list") return listAction(args);
-  if (action === "authorize") return authorizeAction(args, first);
-  if (action === "remove") return removeAction(args, first);
-  if (action === "test") return testAction(args, first);
-  if (action === "doctor") return doctorAction(args, first);
-  if (action === "readiness") return readinessAction(args, first);
-  if (action === "declare") return declareAction(args, first);
-  throw new Error(USAGE);
+  const handler = action ? REMOTE_ACTIONS[action] : undefined;
+  if (!handler) throw new Error(USAGE);
+  return handler(args, first, second);
 }
 
 function addInput(args: Args, name: string, url: string) {
@@ -285,6 +319,103 @@ async function declareAction(args: Args, rawName: string | undefined): Promise<n
     out(
       `Declared ${policy.mode} for ${policy.site} (${policy.account}) on ${policy.host}${policy.profile ? ` profile ${policy.profile}` : ""}.`,
     );
+  return 0;
+}
+
+interface CarryoverFlags {
+  requestId: string;
+  site: string;
+  account: string;
+  profile: string;
+  targetProfile?: string;
+}
+
+function carryoverFlags(args: Args): CarryoverFlags {
+  const requestId = flag(args, "request");
+  const site = siteFlag(args);
+  const account = flag(args, "account");
+  const profile = profileFlag(args, "profile");
+  const targetProfile = profileFlag(args, "target-profile");
+  if (!requestId || !site || !account || !profile || !has(args, "approve"))
+    throw new Error(
+      "Usage: graft remote carryover <name> --request <id> --site <hostname> --account <account> --profile <localProfile> --approve [--target-profile <profile>] [--json]",
+    );
+  return {
+    requestId,
+    site,
+    account,
+    profile,
+    ...(targetProfile ? { targetProfile } : {}),
+  };
+}
+
+async function runCarryoverCommand(name: string, flags: CarryoverFlags) {
+  const dataDir = dataDirectory();
+  const target = await resolveHostTarget(name, { dataDir });
+  const local = await GraftClient.connect({});
+  let remote: GraftClient | undefined;
+  try {
+    remote = await GraftClient.connect({
+      endpoint: target.endpoint,
+      token: target.token,
+      invite: true,
+    });
+    return await runRemoteCarryover({
+      local,
+      remote,
+      remoteName: name,
+      requestId: flags.requestId,
+      site: flags.site,
+      account: flags.account,
+      profile: flags.profile,
+      ...(flags.targetProfile ? { targetProfile: flags.targetProfile } : {}),
+      approve: true,
+      dataDir,
+    });
+  } finally {
+    remote?.close();
+    local.close();
+  }
+}
+
+async function carryoverAction(args: Args, rawName: string | undefined): Promise<number> {
+  const json = has(args, "json");
+  try {
+    if (!rawName) throw new Error(USAGE);
+    const name = validateRemoteName(rawName);
+    const receipt = await runCarryoverCommand(name, carryoverFlags(args));
+    if (json) printJson(receipt);
+    else process.stdout.write(formatRemoteCarryover(receipt));
+    return receipt.ok ? 0 : 1;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (json) printJson({ ok: false, error: message });
+    else process.stderr.write(`graft remote carryover: ${message}\n`);
+    return 1;
+  }
+}
+
+async function exclusionAction(
+  args: Args,
+  rawSite: string | undefined,
+  action: "exclude" | "unexclude",
+): Promise<number> {
+  if (!rawSite) throw new Error(`Usage: graft remote ${action} <site> [--json]`);
+  const sites =
+    action === "exclude"
+      ? await excludeCarryoverSite(rawSite)
+      : await unexcludeCarryoverSite(rawSite);
+  if (has(args, "json")) printJson({ excludedSites: sites });
+  else if (sites.length) out(`Excluded sites: ${sites.join(", ")}`);
+  else out("No sites are excluded from carryover.");
+  return 0;
+}
+
+async function exclusionsAction(args: Args): Promise<number> {
+  const sites = await readCarryoverExclusions();
+  if (has(args, "json")) printJson({ excludedSites: sites });
+  else if (sites.length) out(`Excluded sites: ${sites.join(", ")}`);
+  else out("No sites are excluded from carryover.");
   return 0;
 }
 

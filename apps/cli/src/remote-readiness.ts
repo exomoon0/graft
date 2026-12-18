@@ -9,9 +9,14 @@ import {
   CARRYOVER_MODES,
   carryoverPolicyPath,
   declareCarryoverPolicy,
+  excludeCarryoverSite,
   normalizeCarryoverAccount,
+  normalizeCarryoverExclusionSite,
   normalizeCarryoverSite,
+  readCarryoverExclusions,
   readCarryoverPolicies,
+  unexcludeCarryoverSite,
+  writeCarryoverExclusions,
   writeCarryoverPolicies,
   type CarryoverMode,
   type CarryoverPolicy,
@@ -20,9 +25,14 @@ export {
   CARRYOVER_MODES,
   carryoverPolicyPath,
   declareCarryoverPolicy,
+  excludeCarryoverSite,
   normalizeCarryoverAccount,
+  normalizeCarryoverExclusionSite,
   normalizeCarryoverSite,
+  readCarryoverExclusions,
   readCarryoverPolicies,
+  unexcludeCarryoverSite,
+  writeCarryoverExclusions,
   writeCarryoverPolicies,
   type CarryoverMode,
   type CarryoverPolicy,
@@ -216,7 +226,15 @@ function accountDimension(
   };
 }
 
-function authorizationDimension(policy: CarryoverPolicy | undefined): ReadinessDimension {
+function authorizationDimension(
+  policy: CarryoverPolicy | undefined,
+  excluded: boolean,
+): ReadinessDimension {
+  if (excluded)
+    return {
+      state: "Needs attention",
+      detail: "This site is on the explicit carryover exclusion list; carryover fails closed.",
+    };
   if (!policy)
     return {
       state: "Unknown",
@@ -335,7 +353,15 @@ function statusDecision(
   destination: DestinationFacts,
   policy: CarryoverPolicy | undefined,
   dimensions: RemoteReadinessDimensions,
+  excluded: boolean,
 ): StatusDecision {
+  if (excluded)
+    return {
+      status: "UNSUPPORTED_CARRYOVER",
+      reason: `${scope.site} is on the explicit carryover exclusion list; sensitive sites fail closed.`,
+      nextStep:
+        "Keep the task on the source host or use the site's supported delegated auth/API; remove the exclusion only if you intend to allow scoped carryover.",
+    };
   const offline = offlineDecision(scope, destination, dimensions);
   if (offline) return offline;
   const declared = declaredModeDecision(scope, destination, policy, dimensions);
@@ -355,13 +381,23 @@ function statusDecision(
   };
 }
 
+function siteExcludedBy(site: string, excludedSites: readonly string[]): boolean {
+  const host = normalizeCarryoverExclusionSite(site);
+  return excludedSites.some((raw) => {
+    const excluded = normalizeCarryoverExclusionSite(raw);
+    return host === excluded || host.endsWith(`.${excluded}`);
+  });
+}
+
 export function evaluateRemoteReadiness(input: {
   scope: RemoteReadinessScope;
   destination: DestinationFacts;
   policy?: CarryoverPolicy | undefined;
+  excludedSites?: readonly string[] | undefined;
 }): RemoteReadinessReport {
   const { scope, destination } = input;
   const policy = policyApplies(input.policy, scope, destination);
+  const excluded = siteExcludedBy(scope.site, input.excludedSites ?? []);
   const transport: ReadinessDimension = destination.hostReachable
     ? { state: "Available", detail: `Destination host "${destination.remote}" answered.` }
     : {
@@ -373,11 +409,11 @@ export function evaluateRemoteReadiness(input: {
   const dimensions: RemoteReadinessDimensions = {
     transport,
     browser: browserDimension(destination),
-    authorization: authorizationDimension(policy),
+    authorization: authorizationDimension(policy, excluded),
     account: accountDimension(scope, destination.observedAccount),
   };
   const base = reportBase(scope, destination, policy, dimensions);
-  const decision = statusDecision(scope, destination, policy, dimensions);
+  const decision = statusDecision(scope, destination, policy, dimensions, excluded);
   return {
     ...base,
     ok: decision.status === "READY_REMOTE_PROFILE" || decision.status === "READY_DELEGATED_AUTH",
@@ -539,6 +575,7 @@ export async function assessRemoteReadiness(
   };
   const name = validateRemoteName(options.name);
   const policies = await readCarryoverPolicies(dataDir);
+  const excludedSites = await readCarryoverExclusions(dataDir);
   const target = await resolveHostTarget(name, { dataDir, env });
   const profile = requireReadinessProfile(target, options.profile);
   const policy = policies.find(
@@ -555,7 +592,7 @@ export async function assessRemoteReadiness(
     scope,
     options.timeoutMs ?? 5000,
   );
-  return evaluateRemoteReadiness({ scope, destination, policy });
+  return evaluateRemoteReadiness({ scope, destination, policy, excludedSites });
 }
 
 export function readinessCheckFromReport(report: RemoteReadinessReport): {

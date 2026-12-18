@@ -16,6 +16,7 @@ export interface ObservedSiteAccount {
   accounts?: string[];
   evidence?: string[];
   observedAt?: string;
+  challenge?: string;
 }
 
 export interface SiteAccountObservationInput {
@@ -44,6 +45,7 @@ const accountLower = account ? account.toLowerCase() : "";
 const hasAccount = Boolean(accountLower) && lower.includes(accountLower);
 const signOut = /\\b(sign out|log out|sign-out|logout)\\b/.test(lower);
 const signInForm = readiness === "login" || (/\\b(sign in|log in|signin|login)\\b/.test(lower) && /\\b(password|email|username|continue with)\\b/.test(lower));
+const twoFactor = /\\b(two[- ]?(factor|step)|2fa|verification code|enter the code|one-time code|authenticator|security code|security key|passkey|verify your identity|confirm your identity|we sent a code)\\b/.test(lower);
 const signedIn = hasAccount || signOut ? true : signInForm ? false : "unknown";
 const evidence = [];
 if (hasAccount) evidence.push("account text observed");
@@ -57,6 +59,7 @@ return {
   ...(hasAccount && account ? { accounts: [account] } : {}),
   evidence,
   observedAt,
+  ...(twoFactor ? { challenge: "two-factor" } : {}),
 };`;
 }
 
@@ -85,6 +88,10 @@ function parseObserved(site: string, value: unknown): ObservedSiteAccount {
     typeof record.observedAt === "string"
       ? record.observedAt.slice(0, 60)
       : new Date().toISOString();
+  const challenge =
+    typeof record.challenge === "string"
+      ? scrubSecretText(record.challenge).slice(0, 40)
+      : undefined;
   return {
     site,
     signedIn,
@@ -92,6 +99,7 @@ function parseObserved(site: string, value: unknown): ObservedSiteAccount {
     ...(accounts ? { accounts } : {}),
     ...(evidence ? { evidence } : {}),
     observedAt,
+    ...(challenge ? { challenge } : {}),
   };
 }
 

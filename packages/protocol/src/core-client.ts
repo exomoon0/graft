@@ -673,6 +673,8 @@ export const SiteAccountObservationSchema = z
     accounts: z.array(z.string().max(200)).max(20).optional(),
     evidence: z.array(z.string().max(200)).max(20).optional(),
     observedAt: z.string().max(60).optional(),
+    /** Observed challenge marker (for example two-factor) when the page is not signed in yet. */
+    challenge: z.string().max(40).optional(),
   })
   .strict();
 export type SiteAccountObservation = z.infer<typeof SiteAccountObservationSchema>;

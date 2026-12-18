@@ -1,7 +1,7 @@
 import { mkdir, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { CoreSettingsRequestSchema, SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
-import type { SqliteEventLog } from "@graft/store";
+import type { SqliteChangeSetsStore, SqliteEventLog } from "@graft/store";
 import { WebSocket } from "ws";
 import type { BrowserControlService } from "./browser-control-service.js";
 import { relayAgentSettings } from "./agent-settings.js";
@@ -10,6 +10,7 @@ import type { AttentionRuntime } from "./attention-runtime.js";
 import type { CoreApprovalDeps } from "./core-targets.js";
 import type { PatchesServer } from "./patches-server.js";
 import type { RemoteViewServer } from "./remote-view-server.js";
+import { REMOTE_REQUEST_ID } from "./remote-session-token.js";
 
 export interface CoreRouteExtras {
   hostName?: string;
@@ -56,6 +57,35 @@ export function coreTransportLinks(
       ? { remote: { endpoint: remote.endpoint, host: remote.host, port: remote.port } }
       : {}),
     ...(remoteView ? { remoteViewUrl: remoteView.url } : {}),
+  };
+}
+
+/** SQLite upkeep every 6 h: checkpoint, optimize, prune, vacuum when a quarter is free. */
+export function startSqliteHygiene(
+  events: SqliteEventLog,
+  changeSets: SqliteChangeSetsStore,
+): ReturnType<typeof setInterval> {
+  const timer = setInterval(
+    () => {
+      events.maintain();
+      changeSets.maintain();
+    },
+    6 * 60 * 60 * 1000,
+  );
+  timer.unref();
+  return timer;
+}
+
+/** One-tap viewer links for attention requests when the remote-view server is mounted. */
+export function approvalsViewerFor(
+  remoteView: RemoteViewServer | undefined,
+): ApprovalsViewer | undefined {
+  if (!remoteView) return undefined;
+  return {
+    viewerUrlFor: (entry) =>
+      REMOTE_REQUEST_ID.test(entry.id)
+        ? `${remoteView.origin}/remote-view/requests/${entry.id}`
+        : undefined,
   };
 }
 
