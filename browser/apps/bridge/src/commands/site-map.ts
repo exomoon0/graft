@@ -316,7 +316,8 @@ Noise patterns are URLs dropped from every build, learned across sites.`,
 export const editCommand: Command = {
   name: "edit",
   group: "Map a site",
-  summary: 'optional legacy (quarantined): edit a site API in plain English (needs a model provider)',
+  summary:
+    "optional legacy (quarantined): edit a site API in plain English (needs a model provider)",
   help: `Usage: graft edit <site> "<change>"
 
 Examples: "rename getMe to currentUser", "add a page extractor for product pages with name and
