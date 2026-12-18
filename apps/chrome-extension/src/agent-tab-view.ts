@@ -11,6 +11,8 @@ export const HUMAN_LIKE_INPUT_KEY = "graftHumanLikeInput";
 export const NOTIFICATION_EVENTS_KEY = "graftNotificationEvents";
 /** Background mode (Settings default-on): normal runs never steal focus. Same key the engine reads. */
 export const BACKGROUND_MODE_KEY = "graftBackgroundMode";
+/** Edge glow while an agent drives a tab (default-on). Same key the engine reads. */
+export const AGENT_GLOW_KEY = "graftAgentGlow";
 /** Password-manager autofill opt-in. Same key the engine reads; off until Settings turns it on. */
 export const PASSWORD_MANAGER_AUTOFILL_KEY = "graft-allow-password-manager-autofill";
 const FLAGS = [
@@ -20,10 +22,11 @@ const FLAGS = [
   RECORD_AGENT_TABS_KEY,
   HUMAN_LIKE_INPUT_KEY,
   BACKGROUND_MODE_KEY,
+  AGENT_GLOW_KEY,
   PASSWORD_MANAGER_AUTOFILL_KEY,
 ];
 /** Flags whose untouched default is on, so mirroring a fresh page must not store them off. */
-const DEFAULT_ON_FLAGS = new Set([BACKGROUND_MODE_KEY]);
+const DEFAULT_ON_FLAGS = new Set([BACKGROUND_MODE_KEY, AGENT_GLOW_KEY]);
 
 // The Blocked sites setting: a JSON list in page localStorage, read by the browser engine from
 // chrome.storage.local under "blocked-sites".
@@ -131,4 +134,11 @@ function adopt(changes: Record<string, { newValue?: unknown }>): void {
 export async function readAgentFlag(key: string): Promise<boolean> {
   const stored = await chrome.storage.local.get(key);
   return stored[key] === true;
+}
+
+/** Reads a boolean flag whose untouched default is `fallback` (default-on settings). */
+export async function readAgentFlagOr(key: string, fallback: boolean): Promise<boolean> {
+  const stored = await chrome.storage.local.get(key).catch(() => ({}));
+  const value = (stored as Record<string, unknown>)[key];
+  return typeof value === "boolean" ? value : fallback;
 }

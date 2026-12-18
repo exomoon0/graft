@@ -6,12 +6,14 @@ import { registerSetting } from "@browserkit/engine/native-browser-settings";
 import { installBoosts } from "@browserkit/engine/native-browser-boosts";
 import { installEngineListeners } from "@browserkit/engine/native-engine-install";
 import {
+  AGENT_GLOW_KEY,
   AGENT_IN_FRONT_KEY,
   BACKGROUND_MODE_KEY,
   HIDE_AGENT_CURSOR_KEY,
   NOTIFICATION_EVENTS_KEY,
   RECORD_AGENT_TABS_KEY,
   readAgentFlag,
+  readAgentFlagOr,
 } from "./agent-tab-view.js";
 import { backgroundModeFromStored } from "@browserkit/engine/native-browser-focus";
 import { installWebNotifications } from "./page-tools/web-notifications-worker.js";
@@ -116,7 +118,7 @@ configureEngine({
     ),
   hideAgentCursor: () => readAgentFlag(HIDE_AGENT_CURSOR_KEY),
   recordAgentTabs: () => readAgentFlag(RECORD_AGENT_TABS_KEY),
-  agentGlow: () => Promise.resolve(true),
+  agentGlow: () => readAgentFlagOr(AGENT_GLOW_KEY, true),
   agentGlowColor: () => Promise.resolve("#7c5cff"),
   // Read-only permissions refuse every page write, in every tab, for every run.
   pageWritesLocked: async () => {
@@ -145,6 +147,12 @@ registerSetting("notificationEvents", {
   values: [true, false],
   read: () => readAgentFlag(NOTIFICATION_EVENTS_KEY),
   write: (value) => chrome.storage.local.set({ [NOTIFICATION_EVENTS_KEY]: value === true }),
+});
+registerSetting("agentGlow", {
+  about: "Show the edge glow on tabs an agent is actively driving",
+  values: [true, false],
+  read: () => readAgentFlagOr(AGENT_GLOW_KEY, true),
+  write: (value) => chrome.storage.local.set({ [AGENT_GLOW_KEY]: value === true }),
 });
 // Pages that can't connect ask which part of the worker failed to start.
 chrome.runtime.onMessage.addListener((request: { kind?: unknown } | null, sender, reply) => {

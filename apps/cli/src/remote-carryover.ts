@@ -6,13 +6,14 @@ import {
   CarryoverExportResultSchema,
   CarryoverPrepareResultSchema,
   CarryoverReceiptSchema,
+  isCarryoverProtectedHost,
   scrubSecretText,
   type CarryoverReceipt,
 } from "@graft/protocol";
 import { dataDirectory } from "./client.js";
 import {
   normalizeCarryoverExclusionSite,
-  readCarryoverExclusions,
+  readCarryoverPolicyDocument,
 } from "./remote-carryover-policy.js";
 
 type Json = Record<string, unknown>;
@@ -52,6 +53,7 @@ function siteExcluded(site: string, excludedSites: readonly string[]): boolean {
   } catch {
     host = site.trim().toLowerCase().replace(/:\d+$/, "");
   }
+  if (isCarryoverProtectedHost(host)) return true;
   return excludedSites.some((raw) => {
     const excluded = normalizeCarryoverExclusionSite(raw);
     return host === excluded || host.endsWith(`.${excluded}`);
@@ -85,23 +87,38 @@ function sameBinding(left: { [key: string]: unknown }, right: { [key: string]: u
   );
 }
 
-/**
- * Runs the three authenticated daemon steps and returns a redacted structured receipt.
- * Requires explicit `approve: true`; never returns the envelope or any plaintext value.
- */
-export async function runRemoteCarryover(input: RemoteCarryoverInput): Promise<CarryoverReceipt> {
-  if (input.approve !== true)
+async function assertCarryoverAllowed(input: RemoteCarryoverInput, site: string): Promise<void> {
+  const dataDir = input.dataDir ?? dataDirectory();
+  let policy;
+  try {
+    policy = await readCarryoverPolicyDocument(dataDir);
+  } catch (error) {
+    throw new Error(
+      `CARRYOVER_POLICY_INVALID: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (policy.policy === "off")
+    throw new Error("UNSUPPORTED_CARRYOVER: carryover is turned off in settings.");
+  if (siteExcluded(site, policy.excludedSites))
+    throw new Error(`SITE_EXCLUDED: ${site} is on the carryover exclusion list or protected.`);
+  if (input.approve !== true && policy.policy !== "allow")
     throw new Error(
       "CARRYOVER_APPROVAL_REQUIRED: explicit approval (--approve) is required for scoped carryover.",
     );
+}
+
+/**
+ * Runs the three authenticated daemon steps and returns a redacted structured receipt.
+ * Requires explicit `approve: true` unless carryoverPolicy=allow; never returns the envelope or
+ * any plaintext value.
+ */
+export async function runRemoteCarryover(input: RemoteCarryoverInput): Promise<CarryoverReceipt> {
   const requestId = requireText(input.requestId, "requestId");
   const site = requireText(input.site, "site");
   const account = requireText(input.account, "account");
   const profile = requireText(input.profile, "profile");
-  const dataDir = input.dataDir ?? dataDirectory();
-  const excluded = await readCarryoverExclusions(dataDir).catch(() => [] as string[]);
-  if (siteExcluded(site, excluded))
-    throw new Error(`SITE_EXCLUDED: ${site} is on the carryover exclusion list.`);
+  await assertCarryoverAllowed(input, site);
   const timeoutMs = input.timeoutMs ?? 120_000;
   const targetProfile = input.targetProfile?.trim() || undefined;
   const prepared = CarryoverPrepareResultSchema.parse(

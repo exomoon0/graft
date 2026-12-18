@@ -4,6 +4,19 @@ import {
   type FocusPolicy,
 } from "./native-browser-focus.js";
 
+/** chrome.storage.local keys the engine and Graft's settings surface share. */
+export const AGENT_GLOW_KEY = "graftAgentGlow";
+export const PRIVATE_NETWORK_KEY = "private-network";
+export const PRIVATE_NETWORK_PORTS_KEY = "private-network-ports";
+export const DEFAULT_PRIVATE_NETWORK_PORTS = [3000, 5173, 8080] as const;
+
+async function storedAgentGlow(): Promise<boolean> {
+  const saved = (await chrome.storage.local
+    .get(AGENT_GLOW_KEY)
+    .catch(() => ({}) as Record<string, unknown>)) as Record<string, unknown>;
+  return saved[AGENT_GLOW_KEY] !== false;
+}
+
 // Host-specific presentation. Each extension that embeds the engine sets these once at startup.
 export interface EngineConfig {
   /** Toolbar tooltip while an agent controls a tab. */
@@ -101,25 +114,25 @@ export const engineConfig: EngineConfig = {
         unknown
       >
     )["browserkit-hide-agent-cursor"] === true,
-  agentGlow: () => Promise.resolve(true),
+  agentGlow: storedAgentGlow,
   agentGlowColor: () => Promise.resolve("#8b93a7"),
   privateNetwork: async () =>
     Boolean(
       (
-        (await chrome.storage.local.get("private-network").catch(() => ({}))) as Record<
+        (await chrome.storage.local.get(PRIVATE_NETWORK_KEY).catch(() => ({}))) as Record<
           string,
           unknown
         >
-      )["private-network"],
+      )[PRIVATE_NETWORK_KEY],
     ),
   privateNetworkPorts: async () => {
     const saved = await chrome.storage.local
-      .get("private-network-ports")
+      .get(PRIVATE_NETWORK_PORTS_KEY)
       .catch(() => ({}) as Record<string, unknown>);
-    const ports = saved["private-network-ports"];
+    const ports = saved[PRIVATE_NETWORK_PORTS_KEY];
     return Array.isArray(ports)
-      ? ports.map(Number).filter((port) => Number.isInteger(port) && port > 0)
-      : [3000, 5173, 8080];
+      ? ports.map(Number).filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
+      : [...DEFAULT_PRIVATE_NETWORK_PORTS];
   },
   allowPasswordManagerAutofill: async () =>
     (

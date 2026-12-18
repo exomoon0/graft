@@ -186,6 +186,18 @@ Readiness never guesses delegated support. Without a declaration it fails safe t
 Modes are `remote-profile`, `delegated-auth`, `web-session` and `unsupported`. Duplicate
 site/account scopes, unknown fields, unknown modes or invalid scopes fail closed.
 
+The same 0600 file carries the owner carryover policy used by `graft settings`:
+
+- `carryoverPolicy=ask` (default) requires `--approve` for every carryover.
+- `carryoverPolicy=allow` lets an explicit `graft remote carryover` run without repeating
+  `--approve`; the scoped daemon steps still carry formal approval and cookies still never touch
+  the agent, model or disk.
+- `carryoverPolicy=off` refuses carryover before any export or import.
+- `carryoverExcludeSites` is a comma-separated list of domains or `*.domain` patterns (for example
+  `graft settings set carryoverExcludeSites=example.com,*.payments.example`). Exclusions always
+  fail closed, and sensitive bank, payment and password-manager sites stay protected under
+  `allow` too. `graft remote exclude`/`unexclude` keep editing the same list.
+
 ### CLI, doctor and MCP
 
 ```sh

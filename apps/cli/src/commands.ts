@@ -15,7 +15,7 @@ import type { DaemonHost } from "./host.js";
 import { install } from "./install.js";
 import { skillCommand } from "./skill-cmd.js";
 import { mcpCommands } from "./mcp-commands.js";
-import { settingsCommand } from "./settings.js";
+import { settingsCommand, settingsHelp } from "./settings.js";
 import { attentionCommand } from "./attention-cmd.js";
 import { setupCommands } from "./setup.js";
 import { doctorCommand } from "./doctor.js";
@@ -101,9 +101,10 @@ is not a terminal.`,
     {
       name: "settings",
       group: "Graft",
-      summary: "Graft settings in the connected Chrome",
-      help: `Usage: graft settings [get]\n       graft settings set agentInFront=true hideAgentCursor=true humanLikeInput=true passwordManagerAutofill=true agentTabView=auto|split|thumbnails tabMode=shared-group|per-agent-group|separate-window\n\ntabMode is shared-group by default: new Graft tabs open inactive in your existing window in the one shared Graft tab group. per-agent-group gives each session its own group in that window; separate-window puts new tabs in their own unfocused window. humanLikeInput (human-like mouse and typing) is off by default; set it true for a stealth run (GRAFT_HUMAN_INPUT=1 does the same for a process that loads the engine). passwordManagerAutofill lets Graft click your password manager's first suggestion on a sign-in form and suppresses Chrome's own dropdown meanwhile, when Chrome lets Graft attach while the menu is open; if the menu blocks attach, click it yourself or use Chrome's saved logins. Off unless you turn it on.`,
-      run: async (args) => settingsCommand(await host.connect(), args.positional),
+      summary: "Graft agent settings in Chrome and daemon settings",
+      help: settingsHelp,
+      run: async (args) =>
+        settingsCommand(await host.connect(), args.positional, { human: has(args, "human") }),
     },
     {
       name: "install",
@@ -265,6 +266,7 @@ export const CORE: ReadonlySet<string> = new Set([
   "mcp",
   "remote",
   "sites",
+  "settings",
   "commands",
 ]);
 

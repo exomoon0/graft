@@ -1,4 +1,5 @@
 // Small pure exclusion helpers shared by the daemon policy reader and scope builder.
+import { isCarryoverProtectedHost } from "@graft/protocol";
 import { CarryoverError } from "./carryover-errors.js";
 
 function hostFromUrl(value: string): string | undefined {
@@ -25,7 +26,9 @@ function validHost(host: string): string | undefined {
 
 /** Normalizes one exclusion hostname; returns undefined instead of throwing for policy parsing. */
 export function normalizeExclusionSiteSafe(raw: string): string | undefined {
-  const value = String(raw ?? "").trim();
+  const value = String(raw ?? "")
+    .trim()
+    .replace(/^\*\./, "");
   if (!value) return undefined;
   const fromUrl = hostFromUrl(value);
   if (fromUrl === undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return undefined;
@@ -34,6 +37,7 @@ export function normalizeExclusionSiteSafe(raw: string): string | undefined {
 
 export function isSiteExcluded(host: string, excludedSites: readonly string[]): boolean {
   const target = host.trim().toLowerCase().replace(/\.$/, "");
+  if (isCarryoverProtectedHost(target)) return true;
   for (const raw of excludedSites) {
     const excluded = normalizeExclusionSiteSafe(raw);
     if (!excluded) continue;
