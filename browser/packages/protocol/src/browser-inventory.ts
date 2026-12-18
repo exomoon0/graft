@@ -63,6 +63,8 @@ export const BrowserTabSchema = z
         /** Page URL/origin at handoff start (login redirects are tolerated for auth). */
         expectedUrl: z.string().max(2048).optional(),
         expectedOrigin: z.string().max(300).optional(),
+        /** Explicit choices the user picks between; the answer names one of them. */
+        choices: z.array(z.string().min(1).max(120)).max(12).optional(),
       })
       .strict()
       .optional(),
@@ -92,6 +94,7 @@ export const BrowserInventoryFullSchema = z
           "browser-runtime-v4",
           "browser-code-v1",
           "trigger-sync-v1",
+          "webauthn-proxy-v1",
         ]),
       )
       .max(8)

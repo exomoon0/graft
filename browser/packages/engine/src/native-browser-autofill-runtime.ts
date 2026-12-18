@@ -11,6 +11,7 @@ import {
   AUTOFILL_SCAN,
   CHROME_AUTOFILL_SUPPRESSION_SCRIPT,
   autofillPickPlan,
+  matchAutofillChoice,
   maySuppressChromeAutofill,
   pickAutofillMenu,
   type AutofillBox,
@@ -19,7 +20,8 @@ import {
 import { engineConfig } from "./engine-config.js";
 import { attachBlockHint, attachBlockedByFrame } from "./native-browser-attach-block.js";
 import {
-  clickExtensionOverlayInTab,
+  autofillChoicesInTab,
+  clickAutofillChoiceInTab,
   detectAutofillOverlayInTab,
 } from "./native-browser-extension-overlay-runtime.js";
 
@@ -102,9 +104,35 @@ async function clickAt(tabId: number, point: { x: number; y: number }): Promise<
  * (both travel over the attached session) and the pick reports the blocked reason instead of
  * claiming a click.
  */
+export interface AutofillPickOutcome {
+  clicked: boolean;
+  provider?: string;
+  reason?: string;
+  detail?: string;
+  /** The suggestion the user or account named, when one was chosen from the menu. */
+  choice?: string;
+  /** Every visible suggestion label, so the caller can ask the person to pick one. */
+  choices?: string[];
+  /** How the click was made: the protocol overlay node, or the menu's own position. */
+  source?: "overlay" | "menu";
+}
+
+export interface PickAutofillOptions {
+  account?: string;
+  /** Asked only when the menu lists several accounts and none matches `account`. */
+  select?: (choices: string[], provider?: string) => Promise<string | undefined>;
+}
+
+/**
+ * Picks a suggestion in the user's password-manager menu. One suggestion is clicked directly; a
+ * menu with several accounts never clicks the first one blindly: an exact account match is used,
+ * otherwise the person is asked (via `select`), and without an answer the pick stops and reports
+ * the choices. The resulting field identity is verified by the caller before anything submits.
+ */
 export async function pickAutofillSuggestion(
   tabId: number,
-): Promise<{ clicked: boolean; provider?: string; reason?: string; detail?: string }> {
+  options: PickAutofillOptions = {},
+): Promise<AutofillPickOutcome> {
   const allowed = await passwordManagerAutofillOn();
   if (!allowed) return { clicked: false };
   let attachBlocked = false;
@@ -122,10 +150,61 @@ export async function pickAutofillSuggestion(
   if (!plan || !menu) return { clicked: false };
   const detection = await detectAutofillOverlayInTab(tabId).catch(() => undefined);
   if (detection?.present && detection.provider === menu.provider) {
-    const overlay = await clickExtensionOverlayInTab(tabId, { index: 0 }).catch(() => undefined);
+    const listed = await autofillChoicesInTab(tabId).catch(() => undefined);
+    const choices = listed?.choices ?? [];
+    if (!choices.length)
+      return {
+        clicked: false,
+        provider: detection.provider ?? menu.provider,
+        reason: "CHOOSE_ACCOUNT",
+        choices: [],
+        detail:
+          "the password manager menu is open but its suggestions could not be read; choose the account manually",
+      };
+    let selected: string | undefined;
+    const matched = matchAutofillChoice(choices, options.account);
+    if (matched !== undefined) selected = choices[matched];
+    else if (choices.length > 1 && options.select) {
+      const answer = await options.select(choices, detection.provider ?? menu.provider);
+      selected = answer && choices.includes(answer) ? answer : undefined;
+    }
+    if (!selected) {
+      return {
+        clicked: false,
+        provider: detection.provider ?? menu.provider,
+        reason: "CHOOSE_ACCOUNT",
+        choices,
+        detail:
+          "the password manager lists more than one account: choose one of the accounts to fill",
+      };
+    }
+    const overlay = await clickAutofillChoiceInTab(tabId, selected).catch(() => undefined);
     if (overlay?.clicked)
-      return { clicked: true, provider: overlay.overlay?.provider ?? menu.provider };
+      return {
+        clicked: true,
+        provider: overlay.overlay?.provider ?? detection.provider ?? menu.provider,
+        choice: selected,
+        source: "overlay",
+      };
+    return {
+      clicked: false,
+      provider: detection.provider ?? menu.provider,
+      reason: "CHOICE_NOT_CLICKED",
+      choices,
+      detail: overlay?.detail ?? "the chosen suggestion could not be clicked",
+    };
   }
+  // Without protocol enumeration, clicking the menu centre could select the wrong account on a
+  // multi-account manager. When an account was requested, stop and ask instead of guessing.
+  if (options.account)
+    return {
+      clicked: false,
+      provider: menu.provider,
+      reason: "CHOOSE_ACCOUNT",
+      choices: [],
+      detail:
+        "the password manager menu could not be read to select the requested account; choose the account manually",
+    };
   await clickAt(tabId, { x: menu.x, y: menu.y });
-  return { clicked: true, provider: menu.provider };
+  return { clicked: true, provider: menu.provider, source: "menu" };
 }

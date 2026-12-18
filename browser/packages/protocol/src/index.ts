@@ -13,6 +13,8 @@ export * from "./step-event.js";
 export * from "./handoff.js";
 export * from "./order.js";
 export * from "./handoff-status.js";
+export * from "./signin-capabilities.js";
+export * from "./webauthn-proxy.js";
 export {
   connectionAddress,
   literalLoopback,

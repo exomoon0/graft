@@ -211,3 +211,5 @@ export function foreignAgentOwner(
   }
   return undefined;
 }
+
+export type HandoffAnswer = "done" | "cancelled" | { choice: string };
