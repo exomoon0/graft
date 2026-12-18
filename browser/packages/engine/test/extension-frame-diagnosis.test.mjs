@@ -5,11 +5,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const {
-  classifyExtensionFrames,
-  extensionFrameBlockOutcome,
-  honestExtensionFrameDetail,
-} = await import("../dist/native-browser-extension-frame-diagnosis.js");
+const { classifyExtensionFrames, extensionFrameBlockOutcome, honestExtensionFrameDetail } =
+  await import("../dist/native-browser-extension-frame-diagnosis.js");
 const { attachBlockHint } = await import("../dist/native-browser-attach-block.js");
 
 const frame = (over = {}) => ({
@@ -55,13 +52,19 @@ test("a login page with a visible anchored frame is a confirmed popup", () => {
 
 test("the block outcome maps only a confirmed popup to popup_confirmed", () => {
   assert.equal(extensionFrameBlockOutcome("popup_confirmed"), "popup_confirmed");
-  assert.equal(extensionFrameBlockOutcome("extension_frame_suspected"), "extension_frame_suspected");
+  assert.equal(
+    extensionFrameBlockOutcome("extension_frame_suspected"),
+    "extension_frame_suspected",
+  );
   assert.equal(extensionFrameBlockOutcome("stray_extension_frame"), "extension_frame_suspected");
   assert.equal(extensionFrameBlockOutcome("none"), "extension_frame_suspected");
 });
 
 test("honest wording names only what the inspection showed", () => {
-  assert.match(honestExtensionFrameDetail("popup_confirmed"), /visible extension popup was confirmed/);
+  assert.match(
+    honestExtensionFrameDetail("popup_confirmed"),
+    /visible extension popup was confirmed/,
+  );
   assert.match(
     honestExtensionFrameDetail("extension_frame_suspected"),
     /no visible popup menu was confirmed/,

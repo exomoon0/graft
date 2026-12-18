@@ -54,8 +54,7 @@ export function htmlHeaders(
   const directive = formAction ? ` form-action ${formAction};` : "";
   return {
     ...PAGE_HEADERS,
-    "content-security-policy":
-      `default-src 'none'; style-src 'unsafe-inline';${directive} frame-ancestors 'none'; base-uri 'none'`,
+    "content-security-policy": `default-src 'none'; style-src 'unsafe-inline';${directive} frame-ancestors 'none'; base-uri 'none'`,
     ...cors,
   };
 }

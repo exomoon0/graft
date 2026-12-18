@@ -111,6 +111,10 @@ test("a tab beside the chat's own tab reuses that tab's window", async () => {
 test("sweep and job workers no longer force a separate window", () => {
   for (const file of ["code-sweep-code.js", "code-job-code.js"]) {
     const source = readFileSync(new URL(`../dist/${file}`, import.meta.url), "utf8");
-    assert.doesNotMatch(source, /space:\s*['"]window['"]/, `${file} must not force space: 'window'`);
+    assert.doesNotMatch(
+      source,
+      /space:\s*['"]window['"]/,
+      `${file} must not force space: 'window'`,
+    );
   }
 });

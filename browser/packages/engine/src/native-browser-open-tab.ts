@@ -160,8 +160,7 @@ export async function createTab(
   // A tab placed beside the user's tabs always goes into an existing normal window. Without an
   // explicit windowId Chrome may open a stray separate window on macOS; resolve the user's
   // window here instead of leaving it to Chrome.
-  const windowId =
-    follow ?? (space === "tabs" ? await existingUserWindowId() : undefined);
+  const windowId = follow ?? (space === "tabs" ? await existingUserWindowId() : undefined);
   const tab = await chrome.tabs.create({
     url: "about:blank",
     active: space === "tabs" && front,

@@ -25,7 +25,7 @@ import type { SiteScriptService } from "./site-script-service.js";
 import { BrowserCdpLink, HANDOFF_PAUSED_DETAIL } from "./browser-cdp-link.js";
 import type { TabHandoffHub } from "./tab-handoff.js";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
-import { createManagedLoopbackHandler } from "./loopback-cdp.js";
+import { managedLoopbackFor } from "./loopback-cdp.js";
 import { HealthPings, type HealthReport } from "./health-ping.js";
 import { reportedExtensionBuild } from "./extension-build.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
@@ -237,14 +237,8 @@ export class BrowserControlService {
     else this.scriptClients.delete(clientInstanceId);
     this.executors.set(clientInstanceId, socket);
     this.cells.rebind(clientInstanceId, socket);
-    const realms =
-      this.realmServers.get(clientInstanceId) ??
-      new BrowserRealmServer(
-        undefined,
-        this.dataRoot
-          ? createManagedLoopbackHandler(this.dataRoot, clientInstanceId)
-          : undefined,
-      );
+    const lp = managedLoopbackFor(this.dataRoot, clientInstanceId);
+    const realms = this.realmServers.get(clientInstanceId) ?? new BrowserRealmServer(undefined, lp);
     this.realmServers.set(clientInstanceId, realms);
     this.realmOf.set(socket, realms);
     this.resyncScripts(clientInstanceId);
@@ -409,9 +403,8 @@ export class BrowserControlService {
     });
   }
   private namedCell(chatId: string, input: BrowserCodeCellInput): BrowserCodeCellInput {
-    // No default space is stamped here: where a new tab goes is the browser's tabMode in
-    // Chrome (shared group in the user's window by default), and a cell that named its own
-    // space keeps it. Only the group title is filled in.
+    // No default space is stamped here: tabMode in Chrome decides, and a cell that named its
+    // own space keeps it. Only the group title is filled in.
     const title = input.ownerTitle ?? this.ownerTitles?.(chatId);
     return title ? { ...input, ownerTitle: title } : input;
   }
@@ -583,8 +576,7 @@ export class BrowserControlService {
       step,
       timeoutMs,
     );
-    // A tab the browser says is gone leaves `graft tabs` and browser.tabs() now, not whenever a
-    // remove delta (which may never come) arrives.
+    // A tab the browser says is gone leaves `graft tabs` and browser.tabs() now, not on a delta.
     if (outcome.code === "TARGET_LOST") this.inventories.evict(step.target);
     return outcome;
   }
@@ -735,7 +727,6 @@ export class BrowserControlService {
       if (this.claims.get(key) === claimId) this.claims.delete(key);
     }
   }
-
   private async dispatch(
     socket: WebSocket,
     chatId: string,

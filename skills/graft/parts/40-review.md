@@ -11,7 +11,5 @@ never appended guidance.
 - "Graft is not running": open Chrome with Graft loaded. "BROWSER_OFFLINE": Chrome is
   closed or Graft is not loaded.
 - A step times out: split it into smaller calls, or `browser.pool` for many pages.
-- `graft status` shows connected browsers and the execution timeline; `graft status <execution-id>`
-  shows one execution's events.
 - `graft mcp` serves `browser_code` and `catalog_search` by default; `--tools full` adds every
   browser tool, `graft_timeline`, `graft_routine`, `send_feedback` and mapped operations.

@@ -5,9 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const { bindRealmSocket, handleRealmFrame } = await import("../dist/code-realm-link.js");
-const { useLoopback, leaveLoopback, loopbackActive, loopbackCommand, loopbackClick } = await import(
-  "../dist/native-browser-loopback.js"
-);
+const { useLoopback, leaveLoopback, loopbackActive, loopbackCommand, loopbackClick } =
+  await import("../dist/native-browser-loopback.js");
 
 globalThis.chrome = {
   debugger: {
@@ -25,7 +24,11 @@ function link(answer) {
       if (frame.kind !== "browser.realm.op") return;
       const reply = answer(frame.op);
       setImmediate(() =>
-        handleRealmFrame(socket, { kind: "browser.realm.op.reply", opId: frame.opId, ...reply }, async () => ({})),
+        handleRealmFrame(
+          socket,
+          { kind: "browser.realm.op.reply", opId: frame.opId, ...reply },
+          async () => ({}),
+        ),
       );
     },
   };
@@ -91,8 +94,5 @@ test("a tab with no page target never probes the runtime", async () => {
 
 test("a command without an active fallback refuses honestly", async () => {
   link(() => ({ value: { available: false } }));
-  await assert.rejects(
-    loopbackCommand(7, "Runtime.evaluate", {}),
-    /LOOPBACK_CDP_UNAVAILABLE/,
-  );
+  await assert.rejects(loopbackCommand(7, "Runtime.evaluate", {}), /LOOPBACK_CDP_UNAVAILABLE/);
 });

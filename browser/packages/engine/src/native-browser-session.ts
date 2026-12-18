@@ -1,6 +1,5 @@
 import { removeAgentCursor, showAgentBadge, showAgentGlow } from "./native-browser-cursor.js";
 import {
-  attachBlockHint,
   attachBlockKind,
   attachBlockedByFrame,
   forgetDebuggerBlock,
@@ -20,19 +19,17 @@ import {
 import { ensureFedCm, forgetFedCm } from "./native-browser-fedcm.js";
 import { withLock } from "./native-browser-scheduler.js";
 import { trackBrowserActivity, forgetBrowserActivity } from "./native-browser-navigation.js";
-import {
-  BrowserActionError,
-  restrictedPage,
-  restrictedPageError,
-} from "./native-browser-common.js";
+import { restrictedPage, restrictedPageError } from "./native-browser-common.js";
 import {
   diagnoseExtensionFrames,
   forgetExtensionFrameOutcome,
   recordExtensionFrameOutcome,
-  type ExtensionFrameKind,
 } from "./native-browser-extension-frame-diagnosis.js";
 import { leaveLoopback, useLoopback } from "./native-browser-loopback.js";
-import { requestPasswordManagerHandoff } from "./native-browser-extension-frame-handoff.js";
+import {
+  honestAttachBlock,
+  requestPasswordManagerHandoff,
+} from "./native-browser-extension-frame-handoff.js";
 import { engineDebug } from "./native-debug-log.js";
 import { forgetDomains } from "./cdp/domains.js";
 import { forgetTrees } from "./native-browser-tree-baselines.js";
@@ -299,7 +296,10 @@ export async function withBrowserDebugger<T>(
             looped = true;
             continue;
           }
-          if (diagnosis?.kind === "popup_confirmed" || diagnosis?.kind === "extension_frame_suspected") {
+          if (
+            diagnosis?.kind === "popup_confirmed" ||
+            diagnosis?.kind === "extension_frame_suspected"
+          ) {
             recordExtensionFrameOutcome(tabId, diagnosis.kind);
             void requestPasswordManagerHandoff(tabId).catch(() => "cancelled");
           }
@@ -457,32 +457,6 @@ async function attachOnce(tabId: number): Promise<void> {
       ),
     );
   }
-}
-
-/** The honest, inspection-backed failure for an extension-frame attach block with no way around it. */
-async function honestAttachBlock(
-  tabId: number,
-  error: unknown,
-  kind: ExtensionFrameKind | undefined,
-): Promise<Error> {
-  const outcome =
-    kind === "popup_confirmed" || kind === "extension_frame_suspected" ? kind : undefined;
-  if (outcome) {
-    recordExtensionFrameOutcome(tabId, outcome);
-    // Pause cleanly with one honest hand-off card (deduped per tab): the step fails with what
-    // the inspection actually saw, and the person signs in with their manager, then returns
-    // control. Never awaited here, so the failing step still reports at once.
-    void requestPasswordManagerHandoff(tabId).catch(() => "cancelled");
-  }
-  const autofillOn = await engineConfig
-    .allowPasswordManagerAutofill()
-    .then((value) => value === true)
-    .catch(() => false);
-  const cause = error instanceof BrowserActionError ? error.detail : String(error);
-  return new BrowserActionError(
-    "DEBUGGER_DETACHED",
-    `Tab ${tabId} is blocked by another extension (${attachBlockHint("extension-frame", autofillOn, outcome)}); it stays yours and the next step retries. Cause: ${cause.slice(0, 300)}`,
-  );
 }
 
 async function attach(tabId: number, repairs = 0): Promise<void> {

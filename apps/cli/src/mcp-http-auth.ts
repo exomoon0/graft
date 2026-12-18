@@ -247,14 +247,8 @@ export function originAllowedAt(
   if (!origin) return true;
   const normalized = origin.replace(/\/$/, "");
   if (config.allowedOrigins.has(normalized)) return true;
-  if (publicOrigin) {
-    if (normalized === publicOrigin) return true;
-    try {
-      if (normalized === new URL(publicOrigin).origin) return true;
-    } catch {
-      // an unparseable public origin never matches
-    }
-  }
+  if (publicOrigin && (normalized === publicOrigin || normalized === originOf(publicOrigin)))
+    return true;
   if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) return true;
   let url: URL;
   try {
@@ -264,6 +258,14 @@ export function originAllowedAt(
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
   return isLoopbackHost(url.hostname) || url.host === String(headers.host ?? "");
+}
+
+function originOf(value: string): string | undefined {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 function headerFirst(value: string | string[] | undefined): string | undefined {

@@ -111,7 +111,6 @@ export function legacyCoreReloadReply(
   });
 }
 
-
 function handleExecutorHeartbeat(
   candidate: unknown,
   socket: WebSocket,

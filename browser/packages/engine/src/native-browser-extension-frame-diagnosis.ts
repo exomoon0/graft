@@ -22,10 +22,7 @@ export interface ExtensionFrameInspection {
 }
 
 export type ExtensionFrameKind =
-  | "none"
-  | "stray_extension_frame"
-  | "extension_frame_suspected"
-  | "popup_confirmed";
+  "none" | "stray_extension_frame" | "extension_frame_suspected" | "popup_confirmed";
 
 export type ExtensionFrameOutcome =
   | "click_not_sent"
@@ -98,10 +95,7 @@ export function inspectExtensionFramesInPage(ownId: string): ExtensionFrameInspe
     if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")
       return false;
     return (
-      box.bottom > 0 &&
-      box.right > 0 &&
-      box.top < view.innerHeight &&
-      box.left < view.innerWidth
+      box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth
     );
   };
   const inputs = roots.flatMap((root) => Array.from(root.querySelectorAll("input")));

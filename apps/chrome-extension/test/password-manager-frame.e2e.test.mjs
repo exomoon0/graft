@@ -21,7 +21,9 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
-import { createLoopbackCdpHandler } from "../../../browser/packages/cdp/dist/index.js";
+const { createLoopbackCdpHandler } = await import(
+  new URL("../../../browser/packages/cdp/dist/index.js", import.meta.url).href
+);
 import { stopChild, waitForDebugPort } from "./browser-cdp-helper.mjs";
 import { chromeForTestingPath } from "./browser-fixture-helper.mjs";
 
@@ -197,7 +199,10 @@ test(
         return core.target(url);
       };
       const tabPage = async (url) => {
-        const item = await waitForTarget(port, (entry) => entry.type === "page" && entry.url === url);
+        const item = await waitForTarget(
+          port,
+          (entry) => entry.type === "page" && entry.url === url,
+        );
         const client = await connect(item.webSocketDebuggerUrl);
         const evaluate = async (expression) =>
           (
@@ -210,38 +215,39 @@ test(
         return { client, evaluate };
       };
       const frameCount = (evaluate) =>
-        evaluate(
-          `[...document.querySelectorAll('iframe[src^="chrome-extension://"]')].length`,
-        );
+        evaluate(`[...document.querySelectorAll('iframe[src^="chrome-extension://"]')].length`);
 
-      await t.test("loopback fallback clicks the manager suggestion and fills the field", async () => {
-        const url = `${baseUrl}/login?tab=loopback`;
-        const target = await openTab(url);
-        const tab = await tabPage(url);
-        for (let i = 0; i < 80 && (await frameCount(tab.evaluate)) < 1; i++) await sleep(100);
-        assert.equal(await frameCount(tab.evaluate), 1, "fixture manager injected its iframe");
+      await t.test(
+        "loopback fallback clicks the manager suggestion and fills the field",
+        async () => {
+          const url = `${baseUrl}/login?tab=loopback`;
+          const target = await openTab(url);
+          const tab = await tabPage(url);
+          for (let i = 0; i < 80 && (await frameCount(tab.evaluate)) < 1; i++) await sleep(100);
+          assert.equal(await frameCount(tab.evaluate), 1, "fixture manager injected its iframe");
 
-        const result = await core.run({
-          chatId: randomUUID(),
-          code: "await bu.signIn()",
-          targets: [target],
-        });
-        assert.equal(result.error, undefined, JSON.stringify(result).slice(0, 1500));
-        assert.equal(result.value?.signedIn, true, JSON.stringify(result.value));
-        assert.equal(result.value?.provider, "chrome");
-        // The click landed inside the other extension's iframe (it posted the pick that filled
-        // the form), the sign-in submitted and landed on the welcome page.
-        const picked = await tab.evaluate(
-          `[location.pathname, localStorage.getItem('fixture-manager-picked')]`,
-        );
-        assert.deepEqual(picked, ["/welcome", "1"]);
-        // The password never reached agent code, steps or logs.
-        assert.equal(
-          JSON.stringify(result).includes(FIXTURE_PASSWORD),
-          false,
-          "the fixture password leaked into the cell result",
-        );
-      });
+          const result = await core.run({
+            chatId: randomUUID(),
+            code: "await bu.signIn()",
+            targets: [target],
+          });
+          assert.equal(result.error, undefined, JSON.stringify(result).slice(0, 1500));
+          assert.equal(result.value?.signedIn, true, JSON.stringify(result.value));
+          assert.equal(result.value?.provider, "chrome");
+          // The click landed inside the other extension's iframe (it posted the pick that filled
+          // the form), the sign-in submitted and landed on the welcome page.
+          const picked = await tab.evaluate(
+            `[location.pathname, localStorage.getItem('fixture-manager-picked')]`,
+          );
+          assert.deepEqual(picked, ["/welcome", "1"]);
+          // The password never reached agent code, steps or logs.
+          assert.equal(
+            JSON.stringify(result).includes(FIXTURE_PASSWORD),
+            false,
+            "the fixture password leaked into the cell result",
+          );
+        },
+      );
 
       await t.test("no loopback port fails honestly and shows one hand-off card", async () => {
         loopbackPort = undefined;
@@ -313,27 +319,30 @@ test(
         );
       });
 
-      await t.test("a stray background frame on a signed-in dashboard is evicted and attach retries", async () => {
-        loopbackPort = undefined;
-        const url = `${baseUrl}/dashboard?tab=stray`;
-        const target = await openTab(url);
-        const tab = await tabPage(url);
-        for (let i = 0; i < 80 && (await frameCount(tab.evaluate)) < 1; i++) await sleep(100);
-        assert.equal(await frameCount(tab.evaluate), 1, "the stray frame is on the dashboard");
+      await t.test(
+        "a stray background frame on a signed-in dashboard is evicted and attach retries",
+        async () => {
+          loopbackPort = undefined;
+          const url = `${baseUrl}/dashboard?tab=stray`;
+          const target = await openTab(url);
+          const tab = await tabPage(url);
+          for (let i = 0; i < 80 && (await frameCount(tab.evaluate)) < 1; i++) await sleep(100);
+          assert.equal(await frameCount(tab.evaluate), 1, "the stray frame is on the dashboard");
 
-        const result = await core.run({
-          chatId: randomUUID(),
-          code: "await bu.state()",
-          targets: [target],
-        });
-        assert.equal(result.error, undefined, JSON.stringify(result).slice(0, 1200));
-        assert.match(String(result.output ?? ""), /button "Upgrade"/);
-        assert.equal(
-          await frameCount(tab.evaluate),
-          0,
-          "the stray foreign frame was removed from the non-login page",
-        );
-      });
+          const result = await core.run({
+            chatId: randomUUID(),
+            code: "await bu.state()",
+            targets: [target],
+          });
+          assert.equal(result.error, undefined, JSON.stringify(result).slice(0, 1200));
+          assert.match(String(result.output ?? ""), /button "Upgrade"/);
+          assert.equal(
+            await frameCount(tab.evaluate),
+            0,
+            "the stray foreign frame was removed from the non-login page",
+          );
+        },
+      );
     } finally {
       await core.close().catch(() => {});
       await stopChild(chrome);

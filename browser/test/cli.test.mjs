@@ -138,7 +138,10 @@ test("value flags that are boolean in other commands still take their value", ()
   assert.equal(parseArgs(["cdp", "--status"]).flags.status, true);
   assert.equal(parseArgs(["session", "example.com", "--status"]).flags.status, true);
   // `values` is JSON for `pdf fill --values`, a boolean for cookies/forms.
-  assert.equal(parseArgs(["pdf", "fill", "a.pdf", "--values", '{"name":"x"}']).flags.values, '{"name":"x"}');
+  assert.equal(
+    parseArgs(["pdf", "fill", "a.pdf", "--values", '{"name":"x"}']).flags.values,
+    '{"name":"x"}',
+  );
   assert.equal(parseArgs(["cookies", "list", "--values", "--json"]).flags.values, true);
   // `wait` takes seconds for `otp fill --wait`.
   assert.equal(parseArgs(["otp", "fill", "--wait", "30"]).flags.wait, "30");

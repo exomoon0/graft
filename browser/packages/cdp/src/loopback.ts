@@ -16,10 +16,7 @@ export interface LoopbackCdpRequest {
   params?: unknown;
 }
 
-export type LoopbackCdpReply =
-  | { available: boolean }
-  | { result: unknown }
-  | { released: boolean };
+export type LoopbackCdpReply = { available: boolean } | { result: unknown } | { released: boolean };
 
 export interface LoopbackCdpHandler {
   (request: LoopbackCdpRequest): Promise<unknown>;
@@ -55,7 +52,10 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 /** A loopback DevTools hostname after stripping IPv6 brackets. */
 export function loopbackHostname(host: string | undefined): string | undefined {
   if (!host) return undefined;
-  const cleaned = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const cleaned = host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
   return LOOPBACK_HOSTS.has(cleaned) ? cleaned : undefined;
 }
 
@@ -166,7 +166,9 @@ export class LoopbackCdpPool {
     if (!session || session.closed) {
       const target = await findPageTarget(port, targetId);
       if (!target)
-        throw new Error("LOOPBACK_CDP_UNAVAILABLE: the browser's debugging endpoint has no such page");
+        throw new Error(
+          "LOOPBACK_CDP_UNAVAILABLE: the browser's debugging endpoint has no such page",
+        );
       const url = loopbackPageWsUrl(port, target);
       if (!url)
         throw new Error(
@@ -232,7 +234,9 @@ export class LoopbackCdpPool {
         resolve(session);
       });
       socket.once("error", () =>
-        fail(new Error("LOOPBACK_CDP_UNAVAILABLE: could not connect to the loopback debugging socket")),
+        fail(
+          new Error("LOOPBACK_CDP_UNAVAILABLE: could not connect to the loopback debugging socket"),
+        ),
       );
     });
   }
@@ -285,8 +289,7 @@ export class LoopbackCdpPool {
   private touch(session: Session): void {
     if (session.idle !== undefined) clearTimeout(session.idle);
     session.idle = setTimeout(() => {
-      for (const [key, entry] of this.sessions)
-        if (entry === session) this.close(key, entry);
+      for (const [key, entry] of this.sessions) if (entry === session) this.close(key, entry);
     }, this.idleMs);
     session.idle.unref?.();
   }

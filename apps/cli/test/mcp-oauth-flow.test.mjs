@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URLSearchParams } from "node:url";
 import { resolveHttpMcpConfig } from "../dist/mcp-http-auth.js";
 import {
   SECRET,
@@ -228,7 +228,11 @@ test("--public-url subpath serves MCP at that path with matching discovery, reso
     client.json.client_id,
     "https://client.example/callback",
     pkce,
-    { host, resource: "https://host.example/graft-mcp", headers: { origin: "https://host.example" } },
+    {
+      host,
+      resource: "https://host.example/graft-mcp",
+      headers: { origin: "https://host.example" },
+    },
   );
   assert.equal(started.response.status, 200, started.response.text);
   assert.match(

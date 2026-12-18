@@ -10,8 +10,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { connectCdp, stopChild, waitForDebugPort } from "../../chrome-extension/test/browser-cdp-helper.mjs";
-import { chromeForTestingPath } from "../../chrome-extension/test/browser-fixture-helper.mjs";
+const { connectCdp, stopChild, waitForDebugPort } = await import(
+  new URL("../../chrome-extension/test/browser-cdp-helper.mjs", import.meta.url).href
+);
+const { chromeForTestingPath } = await import(
+  new URL("../../chrome-extension/test/browser-fixture-helper.mjs", import.meta.url).href
+);
 import {
   authorizePath,
   pkcePair,
@@ -97,13 +101,9 @@ test("real Chrome consent form POST follows the cross-origin 302 redirect to the
   const client = await registerClient(ctx.port, { redirect_uris: [redirectUri] });
   assert.equal(client.status, 201);
   const pkce = pkcePair();
-  const started = await startAuthorization(
-    ctx.port,
-    client.json.client_id,
-    redirectUri,
-    pkce,
-    { state: "chrome-e2e-state" },
-  );
+  const started = await startAuthorization(ctx.port, client.json.client_id, redirectUri, pkce, {
+    state: "chrome-e2e-state",
+  });
   assert.equal(started.response.status, 200, started.response.text);
   assert.equal(started.response.headers["referrer-policy"], "same-origin");
   assert.match(
@@ -174,7 +174,8 @@ test("real Chrome consent form POST follows the cross-origin 302 redirect to the
   assert.match(callbackUrl.searchParams.get("code") ?? "", /^graft_code_/);
   assert.equal(callbackUrl.searchParams.get("state"), "chrome-e2e-state");
   await waitFor(
-    () => evaluate(cdp, `location.origin === ${JSON.stringify(`http://127.0.0.1:${callbackPort}`)}`),
+    () =>
+      evaluate(cdp, `location.origin === ${JSON.stringify(`http://127.0.0.1:${callbackPort}`)}`),
     10_000,
     "Chrome to land on the callback origin",
   );

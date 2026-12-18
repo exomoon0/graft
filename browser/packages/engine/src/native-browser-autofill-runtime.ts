@@ -73,13 +73,15 @@ export async function autofillMenuInTab(tabId: number): Promise<AutofillPick | u
     if (!scan?.field) return undefined;
     const own = chrome.runtime?.getURL?.("") ?? "";
     const candidates = Array.isArray(scan.candidates)
-      ? (scan.candidates as {
-          left: number;
-          top: number;
-          width: number;
-          height: number;
-          url: string;
-        }[]).filter((candidate) => !own || !candidate.url.startsWith(own))
+      ? (
+          scan.candidates as {
+            left: number;
+            top: number;
+            width: number;
+            height: number;
+            url: string;
+          }[]
+        ).filter((candidate) => !own || !candidate.url.startsWith(own))
       : [];
     return pickAutofillMenu(candidates, scan.field);
   });

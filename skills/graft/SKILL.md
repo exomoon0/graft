@@ -49,10 +49,8 @@ await help() lists topics (signin, ask, gated, tabs, spaces, reading, forms, act
   execution in the user's Chrome. `graft status` shows Graft, connected browsers, pending
   hand-offs and the recent execution timeline; `graft status <execution-id>` shows one
   execution's events. MCP `graft_timeline` (full surface) returns the same projection.
-- `graft watchers create "<instruction>" --check "<browser code>"` saves a scheduled watcher; the
-  check is required and runs with no model. `graft watchers list|run|pause|resume|remove|events`
-  manages it; `graft automation` is an alias, and `graft poll` / `graft trigger` / `graft watch`
-  remain utilities.
+- `graft watchers create "<instruction>" --check "<browser code>"` saves a scheduled watcher
+  (check required, no model); `list|run|pause|resume|remove|events` manage it.
 - `graft patches list|show|enable|disable|open` covers lasting page upgrades: single-site Boosts
   and local Patch pages.
 - `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` handle requests
@@ -102,7 +100,10 @@ Open the one-tap link to preview, then confirm to take over that exact live tab 
 (pause affects only that tab). Verify the expected page/account state and Hand Back to resume;
 wrong profile, offline tab, changed page or denied profile refuses instead of guessing.
 
-(groundwork+fallback, not parity) Readiness (explicit site/account): `graft remote readiness <name> --site <site> --account <account>`: READY_REMOTE_PROFILE, READY_DELEGATED_AUTH, NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER. Never copy cookies/tokens/storage: cookie-bound sites need one manual sign-in via exact-tab /remote-view handoff, then the same continuation id.
+(groundwork+fallback) Readiness (site/account): `graft remote readiness <name> --site <site> --account <account>`: READY_REMOTE_PROFILE, READY_DELEGATED_AUTH, NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER. Never copy cookies/tokens/storage: cookie-bound sites need one manual sign-in via exact-tab /remote-view handoff, then the same continuation id.
+
+- **Remote MCP:** `graft mcp --http --tunnel` prints an ephemeral URL; `--funnel` a permanent tailnet URL (`--teardown` removes it); both need a bearer token.
+- OAuth-capable MCP clients use OAuth 2.0 + PKCE (discovery, consent at `/oauth/authorize`); `--public-url` accepts a subpath.
 
 ## Recording: raw video plus an event log
 
@@ -121,7 +122,5 @@ never appended guidance.
 - "Graft is not running": open Chrome with Graft loaded. "BROWSER_OFFLINE": Chrome is
   closed or Graft is not loaded.
 - A step times out: split it into smaller calls, or `browser.pool` for many pages.
-- `graft status` shows connected browsers and the execution timeline; `graft status <execution-id>`
-  shows one execution's events.
 - `graft mcp` serves `browser_code` and `catalog_search` by default; `--tools full` adds every
   browser tool, `graft_timeline`, `graft_routine`, `send_feedback` and mapped operations.

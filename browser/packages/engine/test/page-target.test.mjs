@@ -374,6 +374,10 @@ test("page.click({role, name}) and page.click(page.getByRole(...)) resolve by ro
   const getByRole = await box.cell(
     `const p = browser.page(562429985);\nreturn await p.getByRole('button', {name: 'Deny'}).click();`,
   );
-  assert.equal(getByRole.error, undefined, `${getByRole.error?.message}\n${getByRole.logs.join("\n")}`);
+  assert.equal(
+    getByRole.error,
+    undefined,
+    `${getByRole.error?.message}\n${getByRole.logs.join("\n")}`,
+  );
   assert.equal(targetOf(getByRole.steps, "click")?.element.name, "Deny");
 });

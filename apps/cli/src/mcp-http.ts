@@ -482,7 +482,8 @@ class McpHttpEndpoint {
     if (basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`)))
       pathname = pathname.slice(basePath.length) || "/";
     if (pathname === "/mcp") return this.handleMcp(request, response);
-    if (!isOAuthPath(pathname, basePath)) return sendJson(response, 404, { error: "Not found" }, {});
+    if (!isOAuthPath(pathname, basePath))
+      return sendJson(response, 404, { error: "Not found" }, {});
     return this.handleOAuth(request, response, pathname);
   }
 

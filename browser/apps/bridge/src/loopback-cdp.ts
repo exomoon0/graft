@@ -6,7 +6,11 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createLoopbackCdpHandler, loopbackHostname, type LoopbackCdpHandler } from "@browserkit/cdp";
+import {
+  createLoopbackCdpHandler,
+  loopbackHostname,
+  type LoopbackCdpHandler,
+} from "@browserkit/cdp";
 import { dataDirectory } from "./paths.js";
 
 function portOfUrl(raw: string): number | undefined {

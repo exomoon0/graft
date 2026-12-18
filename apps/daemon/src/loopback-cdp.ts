@@ -24,15 +24,15 @@ export async function managedLoopbackPort(
   dataRoot: string,
   clientInstanceId: string,
 ): Promise<number | undefined> {
-  let profiles: Record<string, ProfileEntry> = {};
+  let parsed: { profiles?: Record<string, ProfileEntry> };
   try {
-    const parsed = JSON.parse(await readFile(join(dataRoot, "profiles.json"), "utf8")) as {
+    parsed = JSON.parse(await readFile(join(dataRoot, "profiles.json"), "utf8")) as {
       profiles?: Record<string, ProfileEntry>;
     };
-    profiles = parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {};
   } catch {
     return undefined;
   }
+  const profiles = parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {};
   const entries = Object.values(profiles);
   let match = entries.find((entry) => entry.clientInstanceId === clientInstanceId);
   if (!match) {
@@ -59,4 +59,12 @@ export function createManagedLoopbackHandler(
   return createLoopbackCdpHandler({
     resolvePort: () => managedLoopbackPort(dataRoot, clientInstanceId),
   });
+}
+
+/** The daemon's loopback handler for a browser, or undefined when the profile is unmanaged. */
+export function managedLoopbackFor(
+  dataRoot: string | undefined,
+  clientInstanceId: string,
+): LoopbackCdpHandler | undefined {
+  return dataRoot ? createManagedLoopbackHandler(dataRoot, clientInstanceId) : undefined;
 }

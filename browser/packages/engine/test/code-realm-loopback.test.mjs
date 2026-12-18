@@ -37,13 +37,20 @@ test("loopbackCdp operations are answered by the injected runtime handler", asyn
     closed = true;
   };
   const { server, call } = harness(handler);
-  assert.deepEqual(
-    await call({ kind: "loopbackCdp", action: "probe", tabId: 7, targetId: "T1" }),
-    { kind: "browser.realm.op.reply", opId: "op-1", value: { available: true } },
-  );
+  assert.deepEqual(await call({ kind: "loopbackCdp", action: "probe", tabId: 7, targetId: "T1" }), {
+    kind: "browser.realm.op.reply",
+    opId: "op-1",
+    value: { available: true },
+  });
   assert.deepEqual(seen[0], { kind: "loopbackCdp", action: "probe", tabId: 7, targetId: "T1" });
   assert.deepEqual(
-    await call({ kind: "loopbackCdp", action: "command", tabId: 7, targetId: "T1", method: "Page.enable" }),
+    await call({
+      kind: "loopbackCdp",
+      action: "command",
+      tabId: 7,
+      targetId: "T1",
+      method: "Page.enable",
+    }),
     { kind: "browser.realm.op.reply", opId: "op-1", value: { result: { ok: "Page.enable" } } },
   );
   assert.deepEqual(
@@ -58,14 +65,16 @@ test("loopbackCdp operations are answered by the injected runtime handler", asyn
 
 test("a runtime with no loopback handler answers unavailable, never pretends", async () => {
   const { server, call } = harness(undefined);
-  assert.deepEqual(
-    await call({ kind: "loopbackCdp", action: "probe", targetId: "T1" }),
-    { kind: "browser.realm.op.reply", opId: "op-1", value: { available: false } },
-  );
-  assert.deepEqual(
-    await call({ kind: "loopbackCdp", action: "release", targetId: "T1" }),
-    { kind: "browser.realm.op.reply", opId: "op-1", value: { released: false } },
-  );
+  assert.deepEqual(await call({ kind: "loopbackCdp", action: "probe", targetId: "T1" }), {
+    kind: "browser.realm.op.reply",
+    opId: "op-1",
+    value: { available: false },
+  });
+  assert.deepEqual(await call({ kind: "loopbackCdp", action: "release", targetId: "T1" }), {
+    kind: "browser.realm.op.reply",
+    opId: "op-1",
+    value: { released: false },
+  });
   const command = await call({
     kind: "loopbackCdp",
     action: "command",

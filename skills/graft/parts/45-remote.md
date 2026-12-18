@@ -12,4 +12,7 @@ Open the one-tap link to preview, then confirm to take over that exact live tab 
 (pause affects only that tab). Verify the expected page/account state and Hand Back to resume;
 wrong profile, offline tab, changed page or denied profile refuses instead of guessing.
 
-(groundwork+fallback, not parity) Readiness (explicit site/account): `graft remote readiness <name> --site <site> --account <account>`: READY_REMOTE_PROFILE, READY_DELEGATED_AUTH, NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER. Never copy cookies/tokens/storage: cookie-bound sites need one manual sign-in via exact-tab /remote-view handoff, then the same continuation id.
+(groundwork+fallback) Readiness (site/account): `graft remote readiness <name> --site <site> --account <account>`: READY_REMOTE_PROFILE, READY_DELEGATED_AUTH, NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER. Never copy cookies/tokens/storage: cookie-bound sites need one manual sign-in via exact-tab /remote-view handoff, then the same continuation id.
+
+- **Remote MCP:** `graft mcp --http --tunnel` prints an ephemeral URL; `--funnel` a permanent tailnet URL (`--teardown` removes it); both need a bearer token.
+- OAuth-capable MCP clients use OAuth 2.0 + PKCE (discovery, consent at `/oauth/authorize`); `--public-url` accepts a subpath.

@@ -8,9 +8,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const { managedLoopbackPort, createManagedLoopbackHandler } = await import(
-  "../dist/loopback-cdp.js"
-);
+const { managedLoopbackPort, createManagedLoopbackHandler } =
+  await import("../dist/loopback-cdp.js");
 
 test("a managed profile is found by its extension instance id", async () => {
   const home = await mkdtemp(join(tmpdir(), "graft-loopback-"));
@@ -51,7 +50,9 @@ test("a broken or missing port, or no state at all, is unavailable", async () =>
     assert.equal(await managedLoopbackPort(home, "CI-1"), undefined);
     await writeFile(
       join(home, "profiles.json"),
-      JSON.stringify({ profiles: { bad: { name: "bad", port: "not-a-port", clientInstanceId: "CI-1" } } }),
+      JSON.stringify({
+        profiles: { bad: { name: "bad", port: "not-a-port", clientInstanceId: "CI-1" } },
+      }),
     );
     assert.equal(await managedLoopbackPort(home, "CI-1"), undefined);
     await writeFile(join(home, "profiles.json"), "{ not json");

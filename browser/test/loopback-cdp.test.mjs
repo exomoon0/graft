@@ -8,11 +8,8 @@ import test from "node:test";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 
-const {
-  createLoopbackCdpHandler,
-  loopbackMethodAllowed,
-  loopbackPageWsUrl,
-} = await import("../packages/cdp/dist/index.js");
+const { createLoopbackCdpHandler, loopbackMethodAllowed, loopbackPageWsUrl } =
+  await import("../packages/cdp/dist/index.js");
 
 /** A local fake Chrome: /json/list plus one page-target DevTools WebSocket. */
 async function fakeChrome() {
@@ -53,7 +50,10 @@ async function fakeChrome() {
         const body =
           message.method === "Page.explodes"
             ? { id: message.id, error: { code: -32000, message: "exploded" } }
-            : { id: message.id, result: { method: message.method, params: message.params ?? null } };
+            : {
+                id: message.id,
+                result: { method: message.method, params: message.params ?? null },
+              };
         ws.send(JSON.stringify(body));
       });
     });
@@ -85,11 +85,26 @@ test("only page-level CDP commands are relayed", () => {
 test("a page socket is accepted only when it is loopback on the profile's own port", () => {
   const target = { webSocketDebuggerUrl: "ws://127.0.0.1:21001/devtools/page/T1" };
   assert.equal(loopbackPageWsUrl(21001, target), target.webSocketDebuggerUrl);
-  assert.equal(loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://localhost:21001/x" }), "ws://localhost:21001/x");
-  assert.equal(loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://10.0.0.1:21001/x" }), undefined);
-  assert.equal(loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://127.0.0.1:21002/x" }), undefined);
-  assert.equal(loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "http://127.0.0.1:21001/x" }), undefined);
-  assert.equal(loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://user:pass@127.0.0.1:21001/x" }), undefined);
+  assert.equal(
+    loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://localhost:21001/x" }),
+    "ws://localhost:21001/x",
+  );
+  assert.equal(
+    loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://10.0.0.1:21001/x" }),
+    undefined,
+  );
+  assert.equal(
+    loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://127.0.0.1:21002/x" }),
+    undefined,
+  );
+  assert.equal(
+    loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "http://127.0.0.1:21001/x" }),
+    undefined,
+  );
+  assert.equal(
+    loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "ws://user:pass@127.0.0.1:21001/x" }),
+    undefined,
+  );
   assert.equal(loopbackPageWsUrl(21001, { webSocketDebuggerUrl: "not a url" }), undefined);
   assert.equal(loopbackPageWsUrl(21001, { webSocketDebuggerUrl: 42 }), undefined);
   assert.equal(loopbackPageWsUrl(0, target), undefined);
@@ -109,7 +124,12 @@ test("probe, command and release against a real local DevTools endpoint", async 
         method: "Input.dispatchMouseEvent",
         params: { type: "mousePressed", x: 10, y: 20 },
       }),
-      { result: { method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 10, y: 20 } } },
+      {
+        result: {
+          method: "Input.dispatchMouseEvent",
+          params: { type: "mousePressed", x: 10, y: 20 },
+        },
+      },
     );
     await assert.rejects(
       handler({ action: "command", targetId: "TARGET-1", method: "Browser.getVersion" }),
@@ -119,7 +139,9 @@ test("probe, command and release against a real local DevTools endpoint", async 
       handler({ action: "command", targetId: "TARGET-1", method: "Page.explodes" }),
       /LOOPBACK_CDP_ERROR: Page.explodes failed: exploded/,
     );
-    assert.deepEqual(await handler({ action: "release", targetId: "TARGET-1" }), { released: true });
+    assert.deepEqual(await handler({ action: "release", targetId: "TARGET-1" }), {
+      released: true,
+    });
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(chrome.sockets.size, 0, "release closed the raw socket");
     // A later command reopens the socket on its own.
@@ -165,7 +187,9 @@ test("a runtime with no port for this browser answers honestly: unavailable", as
     handler({ action: "command", targetId: "TARGET-1", method: "Page.enable" }),
     /LOOPBACK_CDP_UNAVAILABLE/,
   );
-  const throwing = createLoopbackCdpHandler({ resolvePort: () => Promise.reject(new Error("gone")) });
+  const throwing = createLoopbackCdpHandler({
+    resolvePort: () => Promise.reject(new Error("gone")),
+  });
   assert.deepEqual(await throwing({ action: "probe", targetId: "TARGET-1" }), { available: false });
   assert.deepEqual(await handler({ action: "release", targetId: "TARGET-1" }), { released: false });
   await assert.rejects(
