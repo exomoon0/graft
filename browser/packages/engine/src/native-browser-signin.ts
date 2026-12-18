@@ -377,8 +377,7 @@ async function fill(tabId: number, attempt: Attempt, base: Base): Promise<SignIn
     const stop = attempt.login
       ? await step(tabId, fields, attempt, attempt.login)
       : await chromeStep(tabId, fields, attempt, base);
-    if (stop)
-      return typeof stop === "string" ? { ...base, signedIn: false, reason: stop } : stop;
+    if (stop) return typeof stop === "string" ? { ...base, signedIn: false, reason: stop } : stop;
     if (!(fields.user || fields.password || fields.code)) break;
     let next = await waitForChange(tabId, fields);
     if (next?.approve) next = await waitForChange(tabId, next, APPROVE_WAIT_MS);
@@ -387,9 +386,7 @@ async function fill(tabId: number, attempt: Attempt, base: Base): Promise<SignIn
   }
   const result = await outcome(tabId, fields, base, mark, attempt);
   const sourced = attempt.source ? { ...result, source: attempt.source } : result;
-  return attempt.check && attempt.check !== "none"
-    ? { ...sourced, check: attempt.check }
-    : sourced;
+  return attempt.check && attempt.check !== "none" ? { ...sourced, check: attempt.check } : sourced;
 }
 
 /**

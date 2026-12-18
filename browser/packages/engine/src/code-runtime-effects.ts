@@ -104,7 +104,10 @@ function secretEffects(host: EffectHost): Effect<Cell>[] {
           challenge?: unknown;
           bringToFront?: unknown;
         };
-        const select = async (choices: string[], provider?: string): Promise<string | undefined> => {
+        const select = async (
+          choices: string[],
+          provider?: string,
+        ): Promise<string | undefined> => {
           const target = [...cell.allowed.values(), ...cell.opened.values()].find(
             (item) => item.tabId === tabId,
           );

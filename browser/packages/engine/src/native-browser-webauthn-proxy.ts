@@ -58,9 +58,7 @@ export interface WebAuthnProxyPort {
 }
 
 export type WebAuthnProxyFrame =
-  | BrowserWebAuthnRequest
-  | BrowserWebAuthnCancel
-  | BrowserWebAuthnStatus;
+  BrowserWebAuthnRequest | BrowserWebAuthnCancel | BrowserWebAuthnStatus;
 export type WebAuthnProxySender = (frame: WebAuthnProxyFrame) => boolean;
 
 export interface WebAuthnProxyStatus {
@@ -148,7 +146,8 @@ export class WebAuthnProxyManager {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.setTimer = options.setTimer ?? ((callback, ms) => globalThis.setTimeout(callback, ms));
     this.clearTimer =
-      options.clearTimer ?? ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+      options.clearTimer ??
+      ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
   }
 
   /** Resolved each time so granting the optional permission is picked up without a reload. */

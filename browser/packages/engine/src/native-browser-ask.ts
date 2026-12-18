@@ -190,7 +190,9 @@ export function showAsk(detail: AskDetail): void {
   const actions = document.createElement("div");
   actions.className = "row";
   const choices = Array.isArray(detail.choices)
-    ? detail.choices.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
+    ? detail.choices.filter(
+        (item): item is string => typeof item === "string" && Boolean(item.trim()),
+      )
     : [];
   if (choices.length) {
     const picker = document.createElement("div");
@@ -199,7 +201,10 @@ export function showAsk(detail: AskDetail): void {
     picker.setAttribute("aria-label", "Choices");
     for (const choice of choices.slice(0, 12))
       picker.append(makeButton("choice", choice, () => send({ choice })));
-    actions.append(picker, makeButton("cancel", "Skip", () => send("cancelled")));
+    actions.append(
+      picker,
+      makeButton("cancel", "Skip", () => send("cancelled")),
+    );
     row.append(text, actions);
   } else {
     actions.append(

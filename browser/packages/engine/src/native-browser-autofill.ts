@@ -133,7 +133,10 @@ export function matchAutofillChoice(
 }
 
 /** Whether a filled username is the account the user asked for. */
-export function identityMatchesAccount(account: string | undefined, filled: string | undefined): boolean {
+export function identityMatchesAccount(
+  account: string | undefined,
+  filled: string | undefined,
+): boolean {
   const wanted = account ? normalizeAutofillText(account) : "";
   if (!wanted) return true;
   const got = filled ? normalizeAutofillText(filled) : "";

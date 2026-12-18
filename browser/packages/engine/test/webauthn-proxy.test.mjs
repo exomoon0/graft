@@ -170,7 +170,10 @@ test("create, get and isUvpaa requests round-trip through the local client", asy
   assert.deepEqual(api.calls.create, [{ requestId: 11, responseJson: '{"id":"cred-1"}' }]);
   assert.equal(manager.status().pending, 0);
 
-  api.onGetRequest.emit({ requestId: 12, requestDetailsJson: '{"publicKey":{"allowCredentials":[]}}' });
+  api.onGetRequest.emit({
+    requestId: 12,
+    requestDetailsJson: '{"publicKey":{"allowCredentials":[]}}',
+  });
   const getFrame = sent.filter((f) => f.kind === "browser.webauthn.request").at(-1);
   assert.equal(getFrame.operation, "get");
   manager.handleResult({
@@ -307,7 +310,10 @@ test("timeout cancels the local client and completes the page request", async ()
   timer.callback();
   await tick();
   assert.equal(manager.status().pending, 0);
-  assert.equal(sent.some((f) => f.kind === "browser.webauthn.cancel"), true);
+  assert.equal(
+    sent.some((f) => f.kind === "browser.webauthn.cancel"),
+    true,
+  );
   assert.equal(api.calls.create.at(-1).requestId, 41);
   assert.equal(api.calls.create.at(-1).error.name, "NotAllowedError");
 });

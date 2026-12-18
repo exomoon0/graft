@@ -190,7 +190,11 @@ export async function autofillChoicesInTab(
   return withBrowserDebugger(tabId, async (debuggee) => {
     const frames = await framesFor(debuggee, tabId);
     const own = await overlayBackendIds(debuggee).catch(() => new Set<number>());
-    const listed = await listAutofillOverlayChoicesWith(overlayRuntime(tabId, debuggee), frames, own);
+    const listed = await listAutofillOverlayChoicesWith(
+      overlayRuntime(tabId, debuggee),
+      frames,
+      own,
+    );
     return {
       present: listed.detection.present,
       ...(listed.detection.provider ? { provider: listed.detection.provider } : {}),

@@ -391,7 +391,11 @@ test("the autofill menu lists every suggestion and clicks the named one, not the
   assert.equal(clickedWork.clicked, true);
   assert.equal(clickedWork.target.text, "work@example.com");
   assert.equal(clicked.length, 1);
-  const missing = await clickAutofillOverlayChoiceWith(runtime, MANAGER_FRAMES, "nobody@example.com");
+  const missing = await clickAutofillOverlayChoiceWith(
+    runtime,
+    MANAGER_FRAMES,
+    "nobody@example.com",
+  );
   assert.equal(missing.clicked, false);
   assert.equal(missing.reason, "TARGET_NOT_FOUND");
   assert.equal(clicked.length, 1, "a missing suggestion never clicks anything");

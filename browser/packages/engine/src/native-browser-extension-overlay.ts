@@ -405,7 +405,12 @@ export async function clickAutofillOverlayChoiceWith(
   };
   const detection = detectAutofillOverlay(scan.nodes);
   if (!detection.present)
-    return { clicked: false, reason: "NO_OVERLAY_PRESENT", detail: "no autofill overlay present", ...base };
+    return {
+      clicked: false,
+      reason: "NO_OVERLAY_PRESENT",
+      detail: "no autofill overlay present",
+      ...base,
+    };
   const wanted = label.replace(/\s+/g, " ").trim().toLowerCase();
   const choices = autofillOverlayChoices(scan.nodes, detection);
   const node = choices.find(
