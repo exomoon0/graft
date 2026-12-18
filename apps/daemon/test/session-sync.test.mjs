@@ -10,8 +10,10 @@ import {
   encryptSessionBundle,
   exportSessionViaCdp,
   importSessionViaCdp,
+  inspectSessionBlobFormat,
   inspectSessionHeader,
   normalizeSessionOrigin,
+  preflightSessionImport,
   readEncryptedSession,
   summarizeSessionBundle,
   validateSessionBundle,
@@ -347,8 +349,10 @@ test("importSessionViaCdp dry run performs zero write calls", async () => {
 });
 test("importSessionViaCdp restores cookies in chunks and rewrites storage", async () => {
   const { send, calls } = fakeCdp({
+    "Network.getCookies": () => ({ cookies: [] }),
     "Network.setCookies": () => ({}),
     "DOMStorage.enable": () => ({}),
+    "DOMStorage.getDOMStorageItems": () => ({ entries: [] }),
     "DOMStorage.clear": () => ({}),
     "DOMStorage.setDOMStorageItem": () => ({}),
   });
@@ -391,8 +395,10 @@ test("importSessionViaCdp restores cookies in chunks and rewrites storage", asyn
 });
 test("importSessionViaCdp honours origin filters and include switches", async () => {
   const { send, calls } = fakeCdp({
+    "Network.getCookies": () => ({ cookies: [] }),
     "Network.setCookies": () => ({}),
     "DOMStorage.enable": () => ({}),
+    "DOMStorage.getDOMStorageItems": () => ({ entries: [] }),
     "DOMStorage.clear": () => ({}),
     "DOMStorage.setDOMStorageItem": () => ({}),
   });
@@ -448,4 +454,153 @@ test("crafted extreme scrypt parameters are rejected fast", () => {
     );
     assert.ok(Date.now() - started < 500, "rejection must not run the KDF");
   }
+});
+
+const FIXTURE_DIR = new URL("./fixtures/session-portability/", import.meta.url);
+const FIXTURE_KEY = "fixture passphrase only";
+const WRITE_METHODS = new Set([
+  "Network.setCookies",
+  "DOMStorage.clear",
+  "DOMStorage.setDOMStorageItem",
+  "DOMStorage.removeDOMStorageItem",
+]);
+
+test("session portability format fixture: compatible blob validates, foreign format fails clearly", () => {
+  const valid = readFileSync(new URL("v1.blob.json", FIXTURE_DIR), "utf8");
+  const format = inspectSessionBlobFormat(valid);
+  assert.equal(format.version, 1);
+  assert.equal(format.cipher, "aes-256-gcm");
+  assert.equal(format.kdf, "scrypt");
+  assert.equal(JSON.stringify(format).includes("fixture"), false, "format has counts only");
+  const bundle = decryptSessionBundle(valid, FIXTURE_KEY);
+  assert.equal(bundle.version, 1);
+  assert.equal(bundle.origins[0]?.origin, "https://fixture.example.test");
+  assert.equal(bundle.cookies[0]?.name, "fixture_session");
+  const foreign = readFileSync(new URL("foreign-format.json", FIXTURE_DIR), "utf8");
+  assert.throws(
+    () => inspectSessionBlobFormat(foreign),
+    (error) =>
+      error instanceof SessionSyncError &&
+      error.code === "UNSUPPORTED_VERSION" &&
+      /Unsupported encrypted bundle version: 2/.test(error.message),
+  );
+  assert.throws(
+    () => decryptSessionBundle(foreign, FIXTURE_KEY),
+    (error) => error instanceof SessionSyncError && error.code === "UNSUPPORTED_VERSION",
+  );
+  assert.throws(
+    () => validateSessionBundle({ ...bundle, version: 2 }),
+    (error) =>
+      error instanceof SessionSyncError &&
+      error.code === "UNSUPPORTED_VERSION" &&
+      /Unsupported session bundle version: 2/.test(error.message),
+  );
+});
+
+test("non-mutating preflight passes an empty destination with read calls only", async () => {
+  const { send, calls } = fakeCdp({
+    "DOMStorage.enable": () => ({}),
+    "DOMStorage.getDOMStorageItems": () => ({ entries: [] }),
+    "Network.getCookies": () => ({ cookies: [] }),
+  });
+  const result = await preflightSessionImport(send, fixtureBundle());
+  assert.equal(result.origins, 2);
+  assert.equal(result.existingLocalStorageEntries, 0);
+  assert.equal(result.existingSessionStorageEntries, 0);
+  assert.equal(result.existingCookies, 0);
+  assert.equal(
+    calls.some((call) => WRITE_METHODS.has(call.method)),
+    false,
+  );
+  assert.ok(calls.some((call) => call.method === "DOMStorage.getDOMStorageItems"));
+  assert.ok(calls.some((call) => call.method === "Network.getCookies"));
+});
+
+test("preflight and import refuse a nonempty destination without writing or clearing", async () => {
+  const { send, calls } = fakeCdp({
+    "DOMStorage.enable": () => ({}),
+    "DOMStorage.getDOMStorageItems": (params) =>
+      params.storageId.securityOrigin === "https://portal.example.test" &&
+      params.storageId.isLocalStorage
+        ? { entries: [["existing", "keep-me"]] }
+        : { entries: [] },
+    "Network.getCookies": () => ({ cookies: [] }),
+  });
+  await assert.rejects(
+    () => preflightSessionImport(send, fixtureBundle()),
+    (error) =>
+      error instanceof SessionSyncError &&
+      error.code === "DESTINATION_NOT_EMPTY" &&
+      /https:\/\/portal\.example\.test \(localStorage=1/.test(error.message) &&
+      /Nothing was written/.test(error.message),
+  );
+  assert.equal(
+    calls.some((call) => WRITE_METHODS.has(call.method)),
+    false,
+  );
+  calls.length = 0;
+  await assert.rejects(
+    () => importSessionViaCdp(send, fixtureBundle()),
+    (error) => error instanceof SessionSyncError && error.code === "DESTINATION_NOT_EMPTY",
+  );
+  assert.equal(
+    calls.some((call) => WRITE_METHODS.has(call.method)),
+    false,
+    "no write or clear ran",
+  );
+  assert.ok(calls.some((call) => call.method === "DOMStorage.getDOMStorageItems"));
+});
+
+test("preflight refuses a destination with existing cookies for the target origins", async () => {
+  const { send, calls } = fakeCdp({
+    "DOMStorage.enable": () => ({}),
+    "DOMStorage.getDOMStorageItems": () => ({ entries: [] }),
+    "Network.getCookies": () => ({
+      cookies: [{ name: "existing", value: "keep", domain: "portal.example.test", path: "/" }],
+    }),
+  });
+  await assert.rejects(
+    () => preflightSessionImport(send, fixtureBundle()),
+    (error) =>
+      error instanceof SessionSyncError &&
+      error.code === "DESTINATION_NOT_EMPTY" &&
+      /cookies=1/.test(error.message),
+  );
+  assert.equal(
+    calls.some((call) => WRITE_METHODS.has(call.method)),
+    false,
+  );
+});
+
+test("preflight fails closed when destination state cannot be inspected", async () => {
+  const { send, calls } = fakeCdp({
+    "DOMStorage.enable": () => ({}),
+    "DOMStorage.getDOMStorageItems": () => {
+      throw new Error("Target closed");
+    },
+    "Network.getCookies": () => ({ cookies: [] }),
+  });
+  await assert.rejects(
+    () => preflightSessionImport(send, fixtureBundle()),
+    (error) =>
+      error instanceof SessionSyncError &&
+      error.code === "PREFLIGHT_FAILED" &&
+      /cannot be verified as empty/.test(error.message),
+  );
+  assert.equal(
+    calls.some((call) => WRITE_METHODS.has(call.method)),
+    false,
+  );
+});
+
+test("incompatible bundle formats are refused before any destination read", async () => {
+  const { send, calls } = fakeCdp({});
+  await assert.rejects(
+    () => preflightSessionImport(send, { ...fixtureBundle(), version: 2 }),
+    (error) =>
+      error instanceof SessionSyncError &&
+      error.code === "UNSUPPORTED_VERSION" &&
+      /Unsupported session bundle version: 2/.test(error.message),
+  );
+  assert.equal(calls.length, 0);
 });

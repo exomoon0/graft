@@ -15,10 +15,55 @@ export interface PointerTarget {
 // Names what sits on top of the target, so the agent acts in the open dialog or closes the
 // overlay instead of retrying the covered control.
 function coveringElement(this: HTMLElement): string {
+  function ownKind(el: Element | null): "ask" | "control" | "overlay" | "cursor" | undefined {
+    if (!el) return undefined;
+    const marked = typeof el.closest === "function" ? el.closest("[data-v-7f3a2c1e]") : null;
+    if (marked) {
+      const value = marked.getAttribute?.("data-v-7f3a2c1e");
+      if (value === "ask") return "ask";
+      if (value === "control") return "control";
+      return "overlay";
+    }
+    const style = (el as HTMLElement).style;
+    if (style && style.position === "fixed" && style.pointerEvents === "none") {
+      const z = Number(style.zIndex);
+      if (Number.isFinite(z) && z >= 2147483640)
+        return style.contain === "strict" ? "cursor" : "overlay";
+    }
+    return undefined;
+  }
+  function ownMessage(kind: "ask" | "control"): string {
+    return kind === "ask"
+      ? "covered by Graft's own hand-off ask card (Graft UI, not a page dialog): answer or skip the ask card, or wait for the hand-off to finish; page input cannot reach through it"
+      : "covered by Graft's own control banner (Graft UI, not a page dialog): click Give back to agent or wait for control to end";
+  }
+  function hitAt(
+    root: Document | ShadowRoot,
+    x: number,
+    y: number,
+  ): { hit: Element | null; own?: "ask" | "control"; transparentFallback?: boolean } {
+    const first = root.elementFromPoint(x, y);
+    const kind = ownKind(first);
+    if (!kind) return { hit: first };
+    if (kind === "ask" || kind === "control") return { hit: first, own: kind };
+    const doc = (root as Document).ownerDocument ?? (root as Document);
+    const list =
+      typeof (root as Document).elementsFromPoint === "function"
+        ? (root as Document).elementsFromPoint(x, y)
+        : typeof doc.elementsFromPoint === "function"
+          ? doc.elementsFromPoint(x, y)
+          : [];
+    const next = Array.isArray(list) ? list.find((el) => !ownKind(el)) : undefined;
+    return next ? { hit: next } : { hit: first, transparentFallback: true };
+  }
   const box = this.getBoundingClientRect();
   const x = Math.min(Math.max(box.left + box.width / 2, 0), innerWidth - 1);
   const y = Math.min(Math.max(box.top + box.height / 2, 0), innerHeight - 1);
-  const hit = (this.getRootNode() as Document | ShadowRoot).elementFromPoint(x, y);
+  const root = this.getRootNode() as Document | ShadowRoot;
+  const probe = hitAt(root, x, y);
+  if (probe.transparentFallback) return "";
+  if (probe.own) return ownMessage(probe.own);
+  const hit = probe.hit;
   if (!hit) return "";
   const layer =
     hit.closest(
@@ -128,6 +173,28 @@ function hitPoint(this: HTMLElement): PointerTarget {
     const role = layer.getAttribute("role") || layer.tagName.toLowerCase();
     return words ? `${role} "${words}"` : role;
   }
+  function ownKind(el: Element | null): "ask" | "control" | "overlay" | "cursor" | undefined {
+    if (!el) return undefined;
+    const marked = typeof el.closest === "function" ? el.closest("[data-v-7f3a2c1e]") : null;
+    if (marked) {
+      const value = marked.getAttribute?.("data-v-7f3a2c1e");
+      if (value === "ask") return "ask";
+      if (value === "control") return "control";
+      return "overlay";
+    }
+    const style = (el as HTMLElement).style;
+    if (style && style.position === "fixed" && style.pointerEvents === "none") {
+      const z = Number(style.zIndex);
+      if (Number.isFinite(z) && z >= 2147483640)
+        return style.contain === "strict" ? "cursor" : "overlay";
+    }
+    return undefined;
+  }
+  function ownMessage(kind: "ask" | "control"): string {
+    return kind === "ask"
+      ? "Graft's own hand-off ask card (Graft UI, not a page dialog): answer or skip the ask card, or wait for the hand-off to finish; page input cannot reach through it"
+      : "Graft's own control banner (Graft UI, not a page dialog): click Give back to agent or wait for control to end";
+  }
   const target = pointerTarget(this);
   const box = target.getBoundingClientRect();
   const left = Math.max(0, box.left),
@@ -137,7 +204,22 @@ function hitPoint(this: HTMLElement): PointerTarget {
   const x = (left + right) / 2,
     y = (top + bottom) / 2;
   const root = target.getRootNode() as Document | ShadowRoot;
-  const hit = root.elementFromPoint(x, y);
+  let hit = root.elementFromPoint(x, y);
+  const hitOwn = ownKind(hit);
+  if (hitOwn === "ask" || hitOwn === "control")
+    return { x, y, hit: false, blockedBy: ownMessage(hitOwn) };
+  if (hitOwn === "cursor" || hitOwn === "overlay") {
+    const doc = (root as Document).ownerDocument ?? (root as Document);
+    const list =
+      typeof (root as Document).elementsFromPoint === "function"
+        ? (root as Document).elementsFromPoint(x, y)
+        : typeof doc.elementsFromPoint === "function"
+          ? doc.elementsFromPoint(x, y)
+          : [];
+    const next = Array.isArray(list) ? list.find((el) => !ownKind(el)) : undefined;
+    if (next) hit = next;
+    else return { x, y, hit: true };
+  }
   const covered = right > left && bottom > top && !!hit;
   const direct = covered && (hit === target || target.contains(hit));
   // Coordinates stay in this frame; the engine adds each owner iframe's box when it sends Input
@@ -263,6 +345,28 @@ function framePoint(this: HTMLElement): {
   const box = target.getBoundingClientRect();
   if (!box.width || !box.height || target.matches(":disabled"))
     return { x: 0, y: 0, disabled: true };
+  function ownKind(el: Element | null): "ask" | "control" | "overlay" | "cursor" | undefined {
+    if (!el) return undefined;
+    const marked = typeof el.closest === "function" ? el.closest("[data-v-7f3a2c1e]") : null;
+    if (marked) {
+      const value = marked.getAttribute?.("data-v-7f3a2c1e");
+      if (value === "ask") return "ask";
+      if (value === "control") return "control";
+      return "overlay";
+    }
+    const style = (el as HTMLElement).style;
+    if (style && style.position === "fixed" && style.pointerEvents === "none") {
+      const z = Number(style.zIndex);
+      if (Number.isFinite(z) && z >= 2147483640)
+        return style.contain === "strict" ? "cursor" : "overlay";
+    }
+    return undefined;
+  }
+  function ownMessage(kind: "ask" | "control"): string {
+    return kind === "ask"
+      ? "Graft's own hand-off ask card (Graft UI, not a page dialog): answer or skip the ask card, or wait for the hand-off to finish; page input cannot reach through it"
+      : "Graft's own control banner (Graft UI, not a page dialog): click Give back to agent or wait for control to end";
+  }
   const at = (x: number, y: number) => {
     let hit = target.ownerDocument.elementFromPoint(x, y);
     while (hit?.shadowRoot) {
@@ -274,7 +378,17 @@ function framePoint(this: HTMLElement): {
   };
   const x = box.left + box.width / 2,
     y = box.top + box.height / 2;
-  const hit = at(x, y);
+  let hit = at(x, y);
+  const hitOwn = ownKind(hit);
+  if (hitOwn === "ask" || hitOwn === "control")
+    return { x, y, reason: "covered", blockedBy: ownMessage(hitOwn) };
+  if (hitOwn === "cursor" || hitOwn === "overlay") {
+    const doc = target.ownerDocument;
+    const list = typeof doc.elementsFromPoint === "function" ? doc.elementsFromPoint(x, y) : [];
+    const next = Array.isArray(list) ? list.find((el) => !ownKind(el)) : undefined;
+    if (next) hit = next;
+    else return { x, y };
+  }
   if (hit === target || (hit && target.contains(hit))) return { x, y };
   let ancestor = false;
   for (let node: Node | null = target; node && hit; node = node.parentNode)

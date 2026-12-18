@@ -54,6 +54,15 @@ export interface ImportSessionSummary {
   detail: Array<{ origin: string; localStorage: number; sessionStorage: number }>;
 }
 
+export interface SessionImportPreflight {
+  origins: number;
+  existingLocalStorageEntries: number;
+  existingSessionStorageEntries: number;
+  existingCookies: number;
+  /** Destination counts only; never values. */
+  detail: Array<{ origin: string; localStorage: number; sessionStorage: number; cookies: number }>;
+}
+
 interface CdpCookie extends Record<string, unknown> {
   name?: unknown;
   value?: unknown;
@@ -349,9 +358,168 @@ async function writeOneStorage(
   }
 }
 
+function storageNotFound(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not found|no storage|storage.*(missing|unavailable)|cannot find|does not exist/i.test(
+    message,
+  );
+}
+
+async function readDestinationStorage(
+  cdpSend: CdpSend,
+  origin: string,
+  isLocalStorage: boolean,
+): Promise<Record<string, string>> {
+  let result: { entries?: unknown };
+  try {
+    result = (await cdpSend("DOMStorage.getDOMStorageItems", {
+      storageId: storageId(origin, isLocalStorage),
+    })) as { entries?: unknown };
+  } catch (error) {
+    if (storageNotFound(error)) return {};
+    throw new SessionSyncError(
+      "PREFLIGHT_FAILED",
+      `Could not inspect destination ${isLocalStorage ? "localStorage" : "sessionStorage"} for ${origin}: ${
+        error instanceof Error ? error.message : String(error)
+      }. Refusing to import because the destination cannot be verified as empty.`,
+    );
+  }
+  const entries: Record<string, string> = {};
+  const rows = Array.isArray(result?.entries) ? result.entries : [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 2) continue;
+    const [key, value] = row;
+    if (typeof key !== "string" || typeof value !== "string") continue;
+    entries[key] = value;
+  }
+  return entries;
+}
+
+async function destinationCookies(cdpSend: CdpSend, origins: readonly string[]): Promise<number> {
+  let response: { cookies?: unknown };
+  try {
+    response = (await cdpSend("Network.getCookies", { urls: [...origins] })) as {
+      cookies?: unknown;
+    };
+  } catch (error) {
+    throw new SessionSyncError(
+      "PREFLIGHT_FAILED",
+      `Could not inspect destination cookies: ${
+        error instanceof Error ? error.message : String(error)
+      }. Refusing to import because the destination cannot be verified as empty.`,
+    );
+  }
+  const raw = Array.isArray(response?.cookies) ? response.cookies : [];
+  return raw.filter((cookie) => {
+    const mapped = mapCdpCookie(cookie as CdpCookie);
+    return mapped !== null && cookieAppliesToOrigins(mapped, origins);
+  }).length;
+}
+
+function storageWouldWrite(plan: ImportPlan, options: ImportSessionOptions): boolean {
+  if (options.includeStorage === false) return false;
+  return plan.selectedOrigins.some(
+    (origin) =>
+      Object.keys(origin.localStorage).length + Object.keys(origin.sessionStorage).length > 0,
+  );
+}
+
+function cookiesWouldWrite(plan: ImportPlan, options: ImportSessionOptions): boolean {
+  return options.includeCookies !== false && plan.cookiesToWrite.length > 0;
+}
+
+function emptyPreflight(plan: ImportPlan): SessionImportPreflight {
+  return {
+    origins: plan.selectedOrigins.length,
+    existingLocalStorageEntries: 0,
+    existingSessionStorageEntries: 0,
+    existingCookies: 0,
+    detail: plan.selectedOrigins.map((origin) => ({
+      origin: origin.origin,
+      localStorage: 0,
+      sessionStorage: 0,
+      cookies: 0,
+    })),
+  };
+}
+
+async function inspectDestinationStorage(
+  cdpSend: CdpSend,
+  plan: ImportPlan,
+  preflight: SessionImportPreflight,
+): Promise<void> {
+  await enableDomStorage(cdpSend, []);
+  for (let index = 0; index < plan.selectedOrigins.length; index++) {
+    const origin = plan.selectedOrigins[index];
+    const row = preflight.detail[index];
+    if (!origin || !row) continue;
+    const local = await readDestinationStorage(cdpSend, origin.origin, true);
+    const session = await readDestinationStorage(cdpSend, origin.origin, false);
+    row.localStorage = Object.keys(local).length;
+    row.sessionStorage = Object.keys(session).length;
+    preflight.existingLocalStorageEntries += row.localStorage;
+    preflight.existingSessionStorageEntries += row.sessionStorage;
+  }
+}
+
+async function inspectDestinationCookies(
+  cdpSend: CdpSend,
+  plan: ImportPlan,
+  preflight: SessionImportPreflight,
+): Promise<void> {
+  preflight.existingCookies = await destinationCookies(cdpSend, plan.targetOrigins);
+  if (preflight.detail[0]) preflight.detail[0].cookies = preflight.existingCookies;
+}
+
+function destinationNonEmpty(preflight: SessionImportPreflight): SessionSyncError | undefined {
+  const total =
+    preflight.existingLocalStorageEntries +
+    preflight.existingSessionStorageEntries +
+    preflight.existingCookies;
+  if (total <= 0) return undefined;
+  const nonempty = preflight.detail
+    .filter((row) => row.localStorage + row.sessionStorage + row.cookies > 0)
+    .map(
+      (row) =>
+        `${row.origin} (localStorage=${row.localStorage}, sessionStorage=${row.sessionStorage}, cookies=${row.cookies})`,
+    );
+  return new SessionSyncError(
+    "DESTINATION_NOT_EMPTY",
+    `Refusing to import into a nonempty destination: ${nonempty.join("; ")}. ` +
+      "Nothing was written; existing origin storage and cookies are untouched. " +
+      "Use an empty profile or clear the destination origin deliberately first.",
+  );
+}
+
+/**
+ * Read-only preflight: inspects the destination's selected origins and refuses when any origin
+ * storage (or cookie, when cookies would be written) is already nonempty. It never calls a write
+ * or clear CDP method, so existing destination storage is never silently wiped.
+ */
+export async function preflightSessionImport(
+  cdpSend: CdpSend,
+  bundleInput: SessionBundle,
+  options: ImportSessionOptions = {},
+): Promise<SessionImportPreflight> {
+  if (typeof cdpSend !== "function") {
+    throw new SessionSyncError("CDP_FAILED", "preflightSessionImport needs a CDP send function");
+  }
+  const bundle = validateSessionBundle(bundleInput);
+  const plan = planImport(bundle, options);
+  const preflight = emptyPreflight(plan);
+  const checkStorage = storageWouldWrite(plan, options);
+  const checkCookies = cookiesWouldWrite(plan, options);
+  if (checkStorage) await inspectDestinationStorage(cdpSend, plan, preflight);
+  if (checkCookies) await inspectDestinationCookies(cdpSend, plan, preflight);
+  const refusal = destinationNonEmpty(preflight);
+  if (refusal) throw refusal;
+  return preflight;
+}
+
 /**
  * Write a bundle into a running Chrome profile over CDP. `dryRun` reports the
- * counts it would write and performs no CDP write calls at all.
+ * counts it would write and performs no CDP write calls at all. A real import
+ * runs the non-mutating preflight first and refuses a nonempty destination.
  */
 export async function importSessionViaCdp(
   cdpSend: CdpSend,
@@ -364,6 +532,7 @@ export async function importSessionViaCdp(
   const bundle = validateSessionBundle(bundleInput);
   const plan = planImport(bundle, options);
   if (options.dryRun) return plan.summary;
+  await preflightSessionImport(cdpSend, bundle, options);
   const includeCookies = options.includeCookies ?? true;
   const includeStorage = options.includeStorage ?? true;
   if (includeCookies && plan.cookiesToWrite.length > 0) {

@@ -552,12 +552,28 @@ export function __readProbe() {
     }
   };
   walk(document);
+  var loading =
+    document.readyState === "loading" ||
+    [
+      ...document.querySelectorAll(
+        '[aria-busy="true"], [role=progressbar], [class*=spinner i], [class*=skeleton i]',
+      ),
+    ].some(visible) ||
+    (() => {
+      var body = document.body ? document.body.innerText.replace(/\s+/g, " ").trim() : "";
+      return (
+        body.length > 0 &&
+        body.length < 300 &&
+        /\b(loading|please wait|fetching|one moment)\b/i.test(body)
+      );
+    })();
   return {
     rows,
     scrollers,
     frames: document.querySelectorAll("iframe, frame").length,
     windowScrolls: page.scrollHeight > window.innerHeight + 200,
     bodyChars: document.body ? document.body.innerText.trim().length : 0,
+    loading,
     shadows: shadows.slice(0, 30),
   };
 }

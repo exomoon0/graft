@@ -12,6 +12,13 @@ import {
 } from "./profile-chrome-io.js";
 import { profileNotRunningHint } from "./hints.js";
 import {
+  assessLiveEntry,
+  extensionNextStep,
+  withReadiness,
+  type ProfileReadiness,
+} from "./profile-readiness.js";
+export type { ProfileReadiness } from "./profile-readiness.js";
+import {
   assertProxyRoutingMatches,
   persistedProxyRouting,
   requestedProxyRouting,
@@ -54,6 +61,12 @@ export type ProfileStatus = "running" | "stopped";
 
 export interface ProfileEntry extends ManagedProfile {
   status: ProfileStatus;
+  /** How far the managed profile has come: process, extension, or daemon control channel. */
+  readiness: ProfileReadiness;
+  extensionConnected?: boolean;
+  controlReady?: boolean;
+  /** The exact next command or action when the profile is not yet control-ready. */
+  nextStep?: string;
   reused?: boolean;
   restarted?: boolean;
 }
@@ -98,6 +111,8 @@ export interface ProfileDeps {
   ownerToken?: () => string;
   /** Other-process lifecycle lock wait, in ms (default 10s; then the operation is busy). */
   lockTimeoutMs?: number;
+  /** Whether the daemon lists this extension instance as connected for control. */
+  controlReady?: (clientInstanceId: string) => Promise<boolean>;
 }
 
 const STATE_FILE = "profiles.json";
@@ -127,10 +142,6 @@ export function preferredPort(name: string): number {
   let hash = 0;
   for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   return PORT_BASE + (hash % PORT_SPAN);
-}
-
-export function profileNotRunning(name: string): string {
-  return profileNotRunningHint(name);
 }
 
 export class ProfileManager {
@@ -232,7 +243,7 @@ export class ProfileManager {
       assertProxyRoutingMatches(checked, requested, persistedProxyRouting(entry));
       // Headless reuse is quiet: never focus a headless profile's window.
       if (!options.headless) await this.focus(entry).catch(() => undefined);
-      return { ...this.withStatus(entry), reused: true };
+      return { ...(await this.assessLive(entry, checked)), reused: true };
     }
     const routing = requested ?? persistedProxyRouting(entry);
     const port = await this.allocatePort(entry, options.port);
@@ -291,13 +302,58 @@ export class ProfileManager {
   ): Promise<ProfileEntry> {
     await this.waitForChrome(entry, options.waitMs ?? 10_000);
     const instanceId = await this.deps.readInstanceId(entry.port).catch(() => undefined);
-    if (!instanceId) return this.withStatus(entry);
+    if (!instanceId)
+      return this.withStatus(entry, "process_started", {
+        extensionConnected: false,
+        controlReady: false,
+        nextStep: extensionNextStep(checked, entry),
+      });
     const bound: ManagedProfile = { ...entry, clientInstanceId: instanceId };
     const fresh = await this.readState();
     if (fresh.profiles[checked]) fresh.profiles[checked] = bound;
     await this.writeState(fresh);
     await bindBrowserName(this.deps.dataDir, instanceId, checked).catch(() => undefined);
-    return this.withStatus(bound);
+    return this.liveReadiness(bound, checked, instanceId);
+  }
+
+  /**
+   * Live readiness for a profile whose Chrome process answers: extension id read from its
+   * service worker, then (when the CLI provides a daemon check) control channel readiness.
+   * Only process_started is returned when the extension is absent; never a false "running".
+   */
+  private async assessLive(entry: ManagedProfile, name: string): Promise<ProfileEntry> {
+    const alive = entry.pid !== undefined && this.deps.isAlive(entry.pid);
+    return assessLiveEntry({
+      name,
+      entry,
+      alive,
+      isReady: () => this.isReady(entry),
+      readInstanceId: () => this.deps.readInstanceId(entry.port),
+      ...(this.deps.controlReady ? { controlReady: this.deps.controlReady } : {}),
+      onInstance: async (instanceId) => {
+        const fresh = await this.readState();
+        if (fresh.profiles[name]) {
+          fresh.profiles[name] = { ...entry, clientInstanceId: instanceId };
+          await this.writeState(fresh);
+        }
+        await bindBrowserName(this.deps.dataDir, instanceId, name).catch(() => undefined);
+      },
+    });
+  }
+
+  private async liveReadiness(
+    entry: ManagedProfile,
+    name: string,
+    instanceId: string,
+  ): Promise<ProfileEntry> {
+    return assessLiveEntry({
+      name,
+      entry,
+      alive: true,
+      isReady: async () => true,
+      readInstanceId: async () => instanceId,
+      ...(this.deps.controlReady ? { controlReady: this.deps.controlReady } : {}),
+    });
   }
 
   /**
@@ -451,7 +507,8 @@ export class ProfileManager {
       await assertManagedProfileDir(this.deps.dataDir, checked, listed.userDataDir);
       await this.verifyOwnership(listed, listed.pid);
       assertProxyRoutingMatches(checked, requested, persistedProxyRouting(listed));
-      if (await this.isReady(listed)) return { ...this.withStatus(listed), reused: true };
+      if (await this.isReady(listed))
+        return { ...(await this.assessLive(listed, checked)), reused: true };
       // Alive but unresponsive: stop only this managed pid, then relaunch below.
       const stopped = await this.stopLocked(checked, STOP_GRACE_MS);
       if (!stopped.stopped)
@@ -588,11 +645,13 @@ export class ProfileManager {
       await fetchJson(`http://127.0.0.1:${entry.port}/json/activate/${page.id}`, { method: "PUT" });
   }
 
-  private withStatus(entry: ManagedProfile): ProfileEntry {
-    return {
-      ...entry,
-      status: entry.pid !== undefined && this.deps.isAlive(entry.pid) ? "running" : "stopped",
-    };
+  private withStatus(
+    entry: ManagedProfile,
+    readiness?: ProfileReadiness,
+    extra: Partial<Pick<ProfileEntry, "extensionConnected" | "controlReady" | "nextStep">> = {},
+  ): ProfileEntry {
+    const alive = entry.pid !== undefined && this.deps.isAlive(entry.pid);
+    return withReadiness(entry, alive, readiness, extra);
   }
 
   private async readPidFile(entry: ManagedProfile): Promise<number | undefined> {

@@ -60,6 +60,8 @@ export interface SemanticTree {
   nodes: TreeNode[];
   /** Where the snapshot is scoped (main, or body when main is inert) and what lies outside. */
   scopeNote?: string;
+  /** The page still showed loading state (spinner, aria-busy, unfinished document) when read. */
+  loading?: boolean;
 }
 
 export interface ClickableHit {
@@ -81,6 +83,10 @@ export interface PageScan {
   text: string;
   clickables: ClickableHit[];
   offscreen: string[];
+  /** A loading timeline/spinner/aria-busy state was visible. */
+  loading?: boolean;
+  /** A visible dialog/alertdialog was open. */
+  dialog?: boolean;
 }
 
 export const INTERACTIVE_ROLES = new Set([

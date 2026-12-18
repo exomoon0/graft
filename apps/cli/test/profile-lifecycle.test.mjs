@@ -25,6 +25,8 @@ function fakeChrome(overrides = {}) {
     ready: true, // the /json/version readiness answer (after launch)
     launching: false, // while true, readiness always answers (waitForChrome)
     gracefulGate: null, // optional promise gracefulClose waits on (concurrency tests)
+    extensionConnected: true, // the extension's service worker answers with an instance id
+    controlReady: undefined, // optional daemon control-channel check result
     ...overrides,
   };
   const deps = (dataDir) => ({
@@ -43,7 +45,8 @@ function fakeChrome(overrides = {}) {
     probePort: async () => true,
     findChrome: async () => "/fake/chrome",
     extensionDir: async () => "/fake/extension",
-    readInstanceId: async () => INSTANCE_ID,
+    readInstanceId: async () => (state.extensionConnected ? INSTANCE_ID : undefined),
+    controlReady: async () => state.controlReady === true,
     fetchJson: async (url) => {
       fetchUrls.push(url);
       if (url.includes("/json/version") && !state.launching && !state.ready)
@@ -317,4 +320,66 @@ test("ensureRunning and stop never touch a user-owned (outside-root) profile", a
     assert.deepEqual(spawned, [], "nothing launched into the user-owned folder");
     assert.ok(alive.has(31337));
   });
+});
+
+test("ensureRunning distinguishes process_started from extension_connected and control_ready", async () => {
+  await withManager(async ({ manager, spawned, killed, state, launch }) => {
+    state.extensionConnected = false;
+    const launched = await launch(manager, "eval", { headless: true });
+    assert.equal(launched.readiness, "process_started");
+    assert.equal(launched.extensionConnected, false);
+    assert.match(launched.nextStep, /Graft extension is not connected/);
+    assert.match(launched.nextStep, /graft browsers ensure eval/);
+    const ensured = await manager.ensureRunning("eval", { headless: true });
+    assert.equal(ensured.readiness, "process_started");
+    assert.equal(ensured.reused, true);
+    assert.equal(ensured.extensionConnected, false);
+    assert.match(ensured.nextStep, /chrome:\/\/extensions/);
+    assert.equal(spawned.length, 1, "a live process is not silently killed or relaunched");
+    assert.deepEqual(killed, []);
+  });
+});
+
+test("ensureRunning reports extension_connected with a daemon next step when control is not ready", async () => {
+  await withManager(async ({ manager, spawned, state, launch }) => {
+    state.controlReady = false;
+    const launched = await launch(manager, "eval", { headless: true });
+    assert.equal(launched.readiness, "extension_connected");
+    assert.equal(launched.controlReady, false);
+    assert.match(launched.nextStep, /graft status/);
+    const ensured = await manager.ensureRunning("eval", { headless: true });
+    assert.equal(ensured.readiness, "extension_connected");
+    assert.equal(ensured.extensionConnected, true);
+    assert.equal(ensured.controlReady, false);
+    assert.match(ensured.nextStep, /Graft daemon does not list it as control-ready/);
+    assert.equal(spawned.length, 1);
+  });
+});
+
+test("ensureRunning reports control_ready when the daemon sees the extension instance", async () => {
+  await withManager(async ({ manager, state, launch }) => {
+    state.controlReady = true;
+    const launched = await launch(manager, "eval", { headless: true });
+    assert.equal(launched.readiness, "control_ready");
+    assert.equal(launched.extensionConnected, true);
+    assert.equal(launched.controlReady, true);
+    assert.equal(launched.nextStep, undefined);
+    const ensured = await manager.ensureRunning("eval", { headless: true });
+    assert.equal(ensured.readiness, "control_ready");
+    assert.equal(ensured.reused, true);
+  });
+});
+
+test("managed profile listing shows the readiness level for a running profile", async () => {
+  const { formatProfile } = await import("../dist/browsers.js");
+  const line = formatProfile({
+    name: "eval",
+    userDataDir: "/tmp/eval",
+    port: 21000,
+    pid: 123,
+    status: "running",
+    readiness: "process_started",
+    createdAt: 1,
+  });
+  assert.match(line, /^eval\s+running \(process_started\) pid 123/);
 });

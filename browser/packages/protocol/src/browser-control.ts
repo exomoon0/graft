@@ -258,6 +258,24 @@ const SemanticObservationSchema = z
     text: z.string().max(20000).optional(),
     /** Snapshot v2 text. The node list is unchanged and still addresses every id. */
     view: z.string().max(40_000).optional(),
+    /** The page still showed loading state (delayed feed/spinner/aria-busy) when this read ran. */
+    loading: z.boolean().optional(),
+    /** Opt-in guard findings: route-triggered feed loads behind a dialog or settings-like route. */
+    implicitFeedLoads: z
+      .array(
+        z
+          .object({
+            url: z.string().max(2000),
+            method: z.string().max(16).optional(),
+            evidence: z.string().max(300),
+            reason: z.enum(["route-triggered-feed", "dialog-background-feed", "known-destination"]),
+            destination: z.string().max(500),
+            knownDestination: z.boolean().optional(),
+          })
+          .strict(),
+      )
+      .max(10)
+      .optional(),
     /** Refs whose node was replaced in place this read (a remount): the id still works. */
     replacedRefs: z.array(z.string().max(40)).max(220).optional(),
     diff: z

@@ -13,6 +13,7 @@ import { AUTOFILL_KEY } from "./native-browser-autofill.js";
 import { SWEEPER_KEY } from "./native-browser-sweeper.js";
 import { BACKGROUND_MODE_KEY } from "./native-browser-focus.js";
 import { PARK_IDLE_MINUTES_KEY } from "./native-browser-park.js";
+import { IMPLICIT_FEED_GUARD_KEY } from "./observe/implicit-feed.js";
 
 // browser.settings(): read or change how agents look and run in this browser, when the user asks
 // ("always use split view", "close idle tabs after half an hour"). Presentation and run settings
@@ -120,6 +121,13 @@ registerSetting("backgroundMode", {
   values: [true, false],
   read: stored(BACKGROUND_MODE_KEY, true),
   write: store(BACKGROUND_MODE_KEY),
+});
+registerSetting("implicitFeedGuard", {
+  about:
+    "Opt-in guard that surfaces route-triggered feed/timeline loads behind a dialog or settings-like route, and remembers destinations known to load feeds implicitly. Off by default",
+  values: [true, false],
+  read: stored(IMPLICIT_FEED_GUARD_KEY, false),
+  write: store(IMPLICIT_FEED_GUARD_KEY),
 });
 registerSetting("overlaySweeper", {
   about:

@@ -11,11 +11,12 @@ import {
   type PageScan,
   type ResolvedClickable,
 } from "./types.js";
+import { pageStateFlags } from "./page-state.js";
 
 const SCAN = { clickables: true, cap: CLICKABLE_CAP, ms: CLICKABLE_MS, nodeLimit: 4000 };
 
 export function emptyScan(): PageScan {
-  return { text: "", clickables: [], offscreen: [] };
+  return { text: "", clickables: [], offscreen: [], loading: false, dialog: false };
 }
 
 export async function readPageScan(debuggee: chrome.debugger.Debuggee): Promise<PageScan> {
@@ -109,6 +110,7 @@ function scanExpression(): string {
     canvasLabel,
     ownOverlayHost,
     ownMarked,
+    pageStateFlags,
     armed,
     isScrollable,
     outsideViewport,
@@ -120,7 +122,7 @@ function scanExpression(): string {
   ]
     .map((fn) => fn.toString())
     .join("\n");
-  return `(() => {\n${helpers}\nvar OWN_MARKER = Symbol.for('graft.own.node');\nlet text = ""; let extra = { clickables: [], offscreen: [] }; try { text = ${text}; } catch (e) {}\ntry { extra = ${extra}; } catch (e) {}\nreturn { text: text, clickables: extra.clickables || [], offscreen: extra.offscreen || [] };\n})()`;
+  return `(() => {\n${helpers}\nvar OWN_MARKER = Symbol.for('graft.own.node');\nlet text = ""; let extra = { clickables: [], offscreen: [] }; let state = { loading: false, dialog: false }; try { text = ${text}; } catch (e) {}\ntry { extra = ${extra}; } catch (e) {}\ntry { state = pageStateFlags(document); } catch (e) {}\nreturn { text: text, clickables: extra.clickables || [], offscreen: extra.offscreen || [], loading: state.loading === true, dialog: state.dialog === true };\n})()`;
 }
 
 function asScan(value: unknown): PageScan {
@@ -134,6 +136,8 @@ function asScan(value: unknown): PageScan {
     offscreen: Array.isArray(record.offscreen)
       ? record.offscreen.filter((item): item is string => typeof item === "string").slice(0, 80)
       : [],
+    loading: record.loading === true,
+    dialog: record.dialog === true,
   };
 }
 

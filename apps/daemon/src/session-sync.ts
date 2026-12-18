@@ -36,11 +36,13 @@ export {
 export {
   exportSessionViaCdp,
   importSessionViaCdp,
+  preflightSessionImport,
   type CdpSend,
   type ExportSessionOptions,
   type ExportSessionResult,
   type ImportSessionOptions,
   type ImportSessionSummary,
+  type SessionImportPreflight,
 } from "./session-sync-cdp.js";
 
 export interface ScryptParams {
@@ -289,6 +291,31 @@ function asBlob(input: EncryptedSessionBlob | string | Buffer | Uint8Array): Enc
     ciphertext,
     createdAt: typeof input.createdAt === "number" ? input.createdAt : 0,
     meta: blobMeta(input.meta),
+  };
+}
+
+export interface SessionBlobFormat {
+  version: number;
+  cipher: string;
+  kdf: string;
+  createdAt: number;
+  meta: SessionBlobMeta;
+}
+
+/**
+ * Validate an encrypted blob's format without decrypting it. A mismatched version, cipher or
+ * KDF fails clearly before any import or credential handling; no secret values are returned.
+ */
+export function inspectSessionBlobFormat(
+  blobInput: EncryptedSessionBlob | string | Buffer | Uint8Array,
+): SessionBlobFormat {
+  const blob = asBlob(blobInput);
+  return {
+    version: blob.version,
+    cipher: blob.cipher,
+    kdf: blob.kdf,
+    createdAt: blob.createdAt,
+    meta: blob.meta,
   };
 }
 

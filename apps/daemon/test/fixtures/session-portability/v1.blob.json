@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "cipher": "aes-256-gcm",
+  "kdf": "scrypt",
+  "kdfParams": {
+    "N": 1024,
+    "r": 8,
+    "p": 1,
+    "keyLen": 32
+  },
+  "salt": "3WGkRPuiqTic+EYlf9YR1g==",
+  "iv": "i+B0shC4PDDiwNYc",
+  "authTag": "o6EsLJqhhWTVaWkEdPfQ5A==",
+  "ciphertext": "2XzJGsDQse62WHUmyNRnglcBXKxMfqcxZLNWqTqxgQCYGV61J8iFsgut2JDHWTexeM8xmQCjLgrC0sGBLOkLylei+bCumwTPzdlbeXTjthFb1nqVzx0OUiBCqslSzxB7mO9F72j5xtALZDNzHI1oOvO5XO3ITjJXmPKg3Cvlw9FG1LIlBJQjM7NKFGIZ7FJaWb/xI0oFrrvV0kU/ASAigQ6ApJVn8pxsTK+fFfN092CBjV/uqNP1aovF5pTkFfH0tYVrtHGPQw3zQyT1h8/AC7bTdP9BJ/r446iUI+rJnJRGPpvff25T6BLJxRje7FfWa9G5DGYEJ2i9aP649Bt9r73LZ1zz3XKUOq2ufS4bsrwxxQ9zV8nXYphB2G1kQ3qOEkjV6118g6atHCvSZWSTHn2WlcW8J88SFMB+42BaX07N0G7D59ucTbksW2im+vDITRAOv7kdgqE9GhEP6QC20aMoaZS95hac5JfxxxWSNALTL7MlkPfibYxeXiNKgo/ET2auDJvCF9ZWW9D4jTH+agfPiLXuNFSf8acruWJOQhPaueY+6Up5/7t8TPZ3uJ/sHplkuQV7uWoNQHC+Yz4OtCPLEssGYNUtF1mWY6LYvceaX9SklfjVFBBQucFbKYgrtkqYfhs//kbLYiGjYyT8BBn4XkB+Kl1ilUG5bQwrDBKgm+GLtzcfpHan7WwU51Y7HFME+nEOIs0=",
+  "createdAt": 1700000000000,
+  "meta": {
+    "originCount": 2,
+    "cookieCount": 1,
+    "localStorageEntries": 2,
+    "sessionStorageEntries": 1
+  }
+}

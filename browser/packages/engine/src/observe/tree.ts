@@ -2,7 +2,14 @@ import type { BrowserSemanticNode } from "@browserkit/protocol";
 import type { AxNode } from "../native-browser-common.js";
 import { textValue } from "../native-browser-common.js";
 import { headedRowText, isHeaderRow, tableColumns } from "./table-columns.js";
-import { framesOutsideMain, mainScopeNote, unusableMainIds, usableMain } from "./usable-main.js";
+import {
+  dialogPresent,
+  framesOutsideMain,
+  loadingPresent,
+  mainScopeNote,
+  unusableMainIds,
+  usableMain,
+} from "./usable-main.js";
 import {
   CELL_ROLES,
   CONTAINER_ROLES,
@@ -23,6 +30,9 @@ export function buildSemanticTree(input: {
   offscreen?: readonly string[];
   /** Frame URLs by frame id, so iframes outside main are named by origin. */
   frameUrls?: ReadonlyMap<string, string>;
+  /** Page-side loading/dialog flags; when omitted they are read from the accessibility tree. */
+  loading?: boolean;
+  dialog?: boolean;
 }): SemanticTree {
   const byId = indexById(input.ax);
   const kids = childrenOf(input.ax);
@@ -39,16 +49,20 @@ export function buildSemanticTree(input: {
   });
   const main = usableMain(nodes, input.ax);
   appendClickables(nodes, input.clickables ?? [], main);
+  const loading = input.loading === true || loadingPresent(input.ax);
+  const dialog = input.dialog === true || dialogPresent(input.ax);
   const note = mainScopeNote(
     main ? "main" : "body",
     unusableMainIds(input.ax).size > 0,
     framesOutsideMain(input.ax, main?.axId, input.frameUrls),
+    { dialog, loading },
   );
   return {
     url: input.url,
     title: titleOf(input.ax, input.title),
     nodes,
     ...(note ? { scopeNote: note } : {}),
+    ...(loading ? { loading: true } : {}),
   };
 }
 

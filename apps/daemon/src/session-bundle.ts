@@ -46,7 +46,9 @@ export type SessionSyncErrorCode =
   | "UNSUPPORTED_VERSION"
   | "INSECURE_ORIGIN"
   | "DECRYPT_FAILED"
-  | "CDP_FAILED";
+  | "CDP_FAILED"
+  | "DESTINATION_NOT_EMPTY"
+  | "PREFLIGHT_FAILED";
 
 export class SessionSyncError extends Error {
   readonly code: SessionSyncErrorCode;
