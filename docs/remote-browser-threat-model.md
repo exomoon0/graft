@@ -111,17 +111,22 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
     Another host refuses (`HOST_MISMATCH`), an unauthorized profile is denied, and an offline
     browser or missing tab fails closed (`BROWSER_OFFLINE`). `graft tab send` stays sanitized
     context-only when reopening elsewhere and keeps the source tab until the remote receipt.
-16. **Truthful destination readiness without credential copy.** For an explicit site/account
-    scope, `graft remote readiness`/`doctor`/MCP `graft_remote_readiness` reports
-    `READY_REMOTE_PROFILE`, `READY_DELEGATED_AUTH`, `NEEDS_ONE_TIME_REMOTE_SIGNIN`,
+16. **Truthful destination readiness + explicit scoped carryover + live fallback.** For an
+    explicit site/account scope, `graft remote readiness`/`doctor`/MCP `graft_remote_readiness`
+    reports `READY_REMOTE_PROFILE`, `READY_DELEGATED_AUTH`, `NEEDS_ONE_TIME_REMOTE_SIGNIN`,
     `BLOCKED_OFFLINE_HOST` or `UNSUPPORTED_CARRYOVER` from an owner-only 0600 carryover policy plus
-    verified host/profile reachability. It never extracts/copies/replays live cookies or tokens,
-    never switches profiles, fails safe to manual exact-tab `/remote-view` handoff, and keeps
-    `graft tab send` context-only. A loopback fixture proves delegated-auth independence and a
-    device-bound web session resuming via the durable continuation journal with zero duplicate
-    writes. Framing is groundwork + fallback, not parity: browser-wide automatic sign-in
-    continuity (carrying an arbitrary site's Mac Chrome sign-in to the remote host with the Mac
-    asleep without a second interactive login or cookie/token copy) remains unresolved.
+    verified host/profile reachability. The only credential path is explicit, approval-gated
+    scoped per-site carryover (`graft remote carryover --approve` / MCP
+    `graft_remote_carryover`): single approved site + auth subdomains, never a full profile dump,
+    explicit exclusion list fail-closed, ephemeral X25519 + AES-256-GCM envelope with AAD binding
+    host/profile/site/account/requestId/operation, zero plaintext on disk/logs/agent/MCP,
+    bounded counts/values, CDP import/reload + observed account verification, and automatic Layer
+    2 live hand-off fallback on DBSC/rejected cookies/2FA with a redacted structured receipt.
+    Readiness/tab-send stay non-credential; profiles never switch silently. Live hand-off links
+    support HTTPS `--public-url` (path prefix preserved) and a viewer-cookie reconnect grace
+    window with clean HTML status pages. A loopback fixture proves delegated-auth independence
+    and a device-bound web session resuming via the durable continuation journal with zero
+    duplicate writes. Readiness framing remains groundwork + fallback for the broader goal.
 
 ## 3. Audit of merged A/B/C/D/E code
 

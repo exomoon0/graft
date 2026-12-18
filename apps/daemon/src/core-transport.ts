@@ -15,16 +15,17 @@ import type { AttentionRuntime } from "./attention-runtime.js";
 import type { ProductionRuntime } from "./production-runtime.js";
 import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
-import type { ApprovalsServer, ApprovalsViewer } from "./approvals.js";
+import type { ApprovalsServer } from "./approvals.js";
 import { startApprovalsInbox } from "./approvals-mount.js";
 import { registerApprovalsUrl } from "./approvals-url.js";
 import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./patches-server.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
 import { handleCoreHandoff } from "./tab-handoff.js";
+import { coreCarryoverDeps, handleCoreCarryover } from "./core-carryover.js";
 import { startRemoteViewServer, type RemoteViewServer } from "./remote-view-server.js";
 import { wireRequestRecords } from "./request-records.js";
-import { REMOTE_REQUEST_ID } from "./remote-session-token.js";
+
 import { useChangeSets, useLiveViews } from "./host-requests.js";
 import { handleBlockedSites } from "./core-blocked-sites.js";
 import { handleWaitingMessage } from "./core-waiting.js";
@@ -45,8 +46,10 @@ import { hostIdentity } from "./host-identity.js";
 import {
   appendCoreEvent,
   approvalCoreDeps,
+  approvalsViewerFor,
   coreTransportLinks,
   handleSettings,
+  startSqliteHygiene,
   writeCoreConnection,
   type CoreRouteExtras,
 } from "./core-support.js";
@@ -115,21 +118,16 @@ export async function startCoreTransport(
   const extras: CoreRouteExtras = { hostName };
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
+  browser
+    .tabHandoffs()
+    .setPublicUrl(process.env.GRAFT_HANDOFF_PUBLIC_URL ?? process.env.GRAFT_PUBLIC_URL);
   useLiveViews(liveViewCall);
   const changeSets = new SqliteChangeSetsStore(directory);
   useChangeSets(changeSets);
   // The append-only event log: this daemon's epoch fences out any older owner's late writes.
   const events = new SqliteEventLog(directory);
   appendCoreEvent(events, "core.start", { pid: process.pid, epoch: events.epoch });
-  // SQLite upkeep every 6 h: checkpoint, optimize, prune, vacuum when a quarter is free.
-  const hygiene = setInterval(
-    () => {
-      events.maintain();
-      changeSets.maintain();
-    },
-    6 * 60 * 60 * 1000,
-  );
-  hygiene.unref();
+  const hygiene = startSqliteHygiene(events, changeSets);
   const server = new WebSocketServer({
     host: "127.0.0.1",
     port: 0,
@@ -166,14 +164,7 @@ export async function startCoreTransport(
   const remoteView = await startRemoteViewMount(directory, browser, hostName);
   const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
   wireRequestRecords(directory, deps.waiting);
-  const viewer: ApprovalsViewer | undefined = remoteView
-    ? {
-        viewerUrlFor: (entry) =>
-          REMOTE_REQUEST_ID.test(entry.id)
-            ? `${remoteView.origin}/remote-view/requests/${entry.id}`
-            : undefined,
-      }
-    : undefined;
+  const viewer = approvalsViewerFor(remoteView);
   const approvals = await startApprovalsInbox(directory, browser, deps.waiting, viewer, hostName);
   if (deps.waiting)
     extras.approvals = approvalCoreDeps({
@@ -649,6 +640,18 @@ function routeAuthenticated(
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
     () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),
+    () =>
+      handleCoreCarryover(
+        socket,
+        candidate,
+        coreCarryoverDeps({
+          browser,
+          directory,
+          hostName: extras.hostName ?? hostIdentity(),
+          ...(deps.waiting ? { waiting: deps.waiting } : {}),
+          ...(allowedProfiles ? { allowedProfiles } : {}),
+        }),
+      ),
     () =>
       handleCoreTabReceive(socket, candidate, browser, directory, deps.mcpBridge, allowedProfiles),
     () => handleBrowserRun(socket, candidate, browser, directory, deps.mcpBridge),

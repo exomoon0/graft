@@ -47,6 +47,7 @@ import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "
 import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text } from "./mcp-reply.js";
 import { assessRemoteReadiness } from "./remote-readiness.js";
+import { GRAFT_REMOTE_CARRYOVER_TOOL, remoteCarryoverCall } from "./mcp-carryover.js";
 import { projectTimeline } from "./execution-timeline.js";
 import { GRAFT_REQUESTS_TOOL, graftRequestsCall } from "./mcp-requests.js";
 import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
@@ -146,6 +147,7 @@ const tools = [
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
+  GRAFT_REMOTE_CARRYOVER_TOOL,
 ];
 
 const CHAT_TOOLS = new Set([
@@ -686,6 +688,7 @@ async function callTool(
 ): Promise<unknown> {
   if (name === "graft_timeline") return timelineCall(args);
   if (name === "graft_remote_readiness") return remoteReadinessCall(args);
+  if (name === "graft_remote_carryover") return remoteCarryoverCall(args);
   if (name === "graft_requests") return graftRequestsCall(args, graft);
   if (name === "graft_routine")
     return toolValue(await graft(), "routine", args, "routine", defaultSession, signal);

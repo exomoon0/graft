@@ -1,8 +1,11 @@
 # Remote sign-in compatibility: password managers, screencast and passkeys
 
 This is the public compatibility matrix for signing in to a remote Chrome profile with Graft.
-Graft never copies cookies, session storage, tokens or passwords between hosts. The remote
-Chrome's own authorized password manager or the person at the hand-off completes the sign-in.
+Graft never automatically copies cookies, session storage, tokens or passwords between hosts.
+The only credential path is explicit, approval-gated scoped per-site carryover (single site +
+auth subdomains, encrypted ephemeral envelope, exclusions fail closed, observed verification and
+automatic live hand-off fallback). Otherwise the remote Chrome's own authorized password manager
+or the person at the hand-off completes the sign-in.
 
 ## 1. Screencast visibility matrix
 
@@ -126,10 +129,12 @@ wires this as an explicit opt-in:
 The personal agent can open and guide a remote tab through existing structured CLI/MCP
 surfaces; every action returns JSON for scripts and agents:
 
-- `graft handoff <tabId> [--json]` opens a single-use live viewer for one exact tab; while it is
-  open agent steps on that tab pause. `graft handoff list [--json]` and `graft handoff stop <id>`
-  manage it. The viewer shows the page (including in-page overlays and the hand-off card) and
-  only adds the agent cursor plus that card.
+- `graft handoff <tabId> [--public-url <https-base>] [--reconnect-grace <seconds>] [--json]`
+  opens a single-use live viewer for one exact tab; while it is open agent steps on that tab
+  pause. `graft handoff list [--json]` and `graft handoff stop <id>` manage it. The viewer shows
+  the page (including in-page overlays and the hand-off card) and only adds the agent cursor plus
+  that card. HTTPS public links enable secure-context WebAuthn/password-manager relay; a viewer
+  cookie keeps refresh/prefetch/short socket blips alive inside the grace window.
 - `graft approvals [list|check|open|takeover|handback|approve|deny] [--json]` and
   `graft attention [list|check|open|takeover|handback|approve|deny|resolve <id> [--dismiss]]`
   drive the same unified request lifecycle. `resolve` answers done/cancel; structured choices
@@ -140,10 +145,19 @@ surfaces; every action returns JSON for scripts and agents:
   `graft remote doctor <name> [--site <site> --account <account>] [--json]` and MCP
   `graft_remote_readiness` report truthful destination readiness for an explicit site/account
   scope; they never copy cookies or tokens and never switch profiles silently.
+- `graft remote carryover <name> --request <id> --site <site> --account <account> --profile
+  <localProfile> --approve [--json]` and MCP `graft_remote_carryover` perform explicit,
+  approval-gated, per-site scoped carryover (cookies + DOMStorage only, auth subdomains included,
+  excluded sites fail closed, ephemeral AES-256-GCM envelope, truthful observed-account
+  verification, automatic live hand-off fallback on DBSC/rejection/2FA); receipts are redacted.
+  `graft remote exclude|unexclude|exclusions` manage the fail-closed site-exclusion list.
 
 ## 5. Honest limits
 
-- No cross-host cookie, token, password or session copy or replay.
+- No automatic or silent cross-host cookie/token/session copy. The only credential path is the
+  explicit, approval-gated scoped per-site carryover above (single site + auth subdomains, never
+  a full profile dump, encrypted ephemeral envelope, exclusions fail closed, observed verification
+  and automatic live hand-off fallback when a site is DBSC-bound, rejects cookies or asks for 2FA).
 - No CDP capture of browser-chrome popups, Chrome-native dialogs or OS prompts.
 - No automatic discovery of a password manager's UI or extension id; a manager whose menu
   cannot be enumerated stops for a human choice rather than guessing.

@@ -8,7 +8,7 @@
 //   awaiting-viewer|live --browser drops--> browser-disconnected (agent stays paused)
 //   browser-disconnected --browser returns--> live (viewer still attached) or awaiting-viewer
 //   any paused state --hand-back | viewer close | expiry | stop--> running (agent resumes)
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -20,6 +20,13 @@ import { targetIdentity } from "./browser-control-values.js";
 import { validateHandoffBind, type HandoffBind } from "./tab-handoff-bind.js";
 import { ensureTunnelBinary, spawnEphemeralTunnel } from "./tab-handoff-tunnel.js";
 import { tabHandoffHtml } from "./tab-handoff-html.js";
+import {
+  handoffTokenFromPath,
+  hostMatchesPublicBase,
+  parseHandoffPublicUrl,
+  type HandoffPublicBase,
+} from "./handoff-public-url.js";
+import { handoffViewerCookie, handoffViewerSetCookie, safeEqualCookie } from "./handoff-cookies.js";
 import {
   cssViewportByMetrics,
   frameGeometry,
@@ -33,6 +40,24 @@ import {
   type HandoffGateState,
   type HandoffTicket,
 } from "./tab-handoff-state.js";
+import {
+  clampReconnectGraceSeconds,
+  clampTtl,
+  positiveNumber,
+  resolveReconnectGraceMs,
+} from "./tab-handoff-config.js";
+import { refuseSocket, sendStatusPage } from "./tab-handoff-http.js";
+import { handleOf, requestedBind, serverBase } from "./tab-handoff-handle.js";
+import type { HandoffHandle } from "./tab-handoff-handle.js";
+export type { HandoffHandle } from "./tab-handoff-handle.js";
+export {
+  HANDOFF_DEFAULT_RECONNECT_GRACE_MS,
+  HANDOFF_DEFAULT_TTL_MS,
+  HANDOFF_MAX_RECONNECT_GRACE_MS,
+  HANDOFF_MAX_TTL_MS,
+  HANDOFF_MIN_TTL_MS,
+} from "./tab-handoff-config.js";
+export { handleCoreHandoff } from "./tab-handoff-core.js";
 
 export {
   HandoffPauseGate,
@@ -43,9 +68,6 @@ export {
   type HandoffBind,
 };
 
-export const HANDOFF_DEFAULT_TTL_MS = 10 * 60_000;
-export const HANDOFF_MAX_TTL_MS = 60 * 60_000;
-export const HANDOFF_MIN_TTL_MS = 5_000;
 const HANDOFF_MAX_SESSIONS = 8;
 const SWEEP_MS = 5_000;
 
@@ -93,17 +115,11 @@ export interface TabHandoffDeps {
   spawnTunnel?: TunnelSpawner;
   /** The daemon data directory whose `bin` holds a downloaded tunnel binary. */
   dataDirectory?: string;
-}
-
-export interface HandoffHandle {
-  id: string;
-  tabId: number;
-  title: string;
-  url: string;
-  expiresAt: number;
-  bind: string;
-  tunnel?: string;
-  tunnelError?: string;
+  /** Public HTTPS base URL used for printed links and Host checks (reverse proxy/Tailscale). */
+  publicUrl?: string;
+  /** Reconnect grace after a viewer socket drops; 0 ends immediately. */
+  reconnectGraceMs?: number;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface HandoffSummary {
@@ -126,6 +142,11 @@ interface Session {
   startedAt: number;
   bind: string;
   viewer: WebSocket | null;
+  viewerCookie: string;
+  reconnectGraceMs: number;
+  graceTimer: ReturnType<typeof setTimeout> | undefined;
+  graceUntil: number | undefined;
+  publicUrl?: string;
   viewport: HandoffViewport;
   cssViewport?: { width: number; height: number };
   casting: boolean;
@@ -150,10 +171,18 @@ export class TabHandoffHub {
   private serverClose: Promise<void> | undefined;
   private sweeper: ReturnType<typeof setInterval> | undefined;
   private readonly unsubscribe: () => void;
+  private publicUrl: HandoffPublicBase | undefined;
+  private readonly knownPublicBases = new Map<string, HandoffPublicBase>();
+  private readonly publicPrefixes = new Set<string>();
+  private readonly reconnectGraceMs: number;
 
   constructor(private readonly deps: TabHandoffDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.tokens = new HandoffTokenStore(this.now);
+    const env = deps.env ?? process.env;
+    const configured = deps.publicUrl ?? env.GRAFT_HANDOFF_PUBLIC_URL ?? env.GRAFT_PUBLIC_URL;
+    this.setPublicUrl(configured);
+    this.reconnectGraceMs = resolveReconnectGraceMs(deps.reconnectGraceMs, env);
     this.unsubscribe = deps.cdp.onEvent((clientId, tabId, method, params, sessionId) =>
       this.frame(clientId, tabId, method, params, sessionId),
     );
@@ -166,6 +195,8 @@ export class TabHandoffHub {
     ttlSeconds?: number;
     bind?: string;
     tunnel?: boolean;
+    publicUrl?: string;
+    reconnectGraceSeconds?: number;
   }): Promise<HandoffHandle> {
     const resolved = await this.deps.resolveTarget(options.tabId, options.browser);
     const key = targetIdentity(resolved.target);
@@ -180,6 +211,12 @@ export class TabHandoffHub {
     const bind = requestedBind(options.bind);
     const server = await this.ensureServer(bind.listen);
     const ttlMs = clampTtl(options.ttlSeconds);
+    const publicUrl = options.publicUrl ? parseHandoffPublicUrl(options.publicUrl) : this.publicUrl;
+    this.rememberPublicBase(publicUrl);
+    const reconnectGraceMs =
+      options.reconnectGraceSeconds !== undefined
+        ? clampReconnectGraceSeconds(options.reconnectGraceSeconds)
+        : this.reconnectGraceMs;
     const id = randomUUID().slice(0, 8);
     const ticket = this.tokens.issue(id, key, ttlMs);
     const session: Session = {
@@ -191,6 +228,11 @@ export class TabHandoffHub {
       startedAt: this.now(),
       bind: bind.display,
       viewer: null,
+      viewerCookie: randomBytes(32).toString("base64url"),
+      reconnectGraceMs,
+      graceTimer: undefined,
+      graceUntil: undefined,
+      ...(publicUrl ? { publicUrl: publicUrl.url } : {}),
       viewport: { width: 1280, height: 720 },
       casting: false,
       ended: false,
@@ -204,9 +246,8 @@ export class TabHandoffHub {
     this.ensureSweeper();
     const loopbackUrl = `${serverBase(server, bind.display)}/handoff/${ticket.token}`;
     if (options.tunnel) await this.openTunnel(session, loopbackUrl);
-    return handleOf(session, loopbackUrl);
+    return handleOf({ ...session, tabId: session.target.tabId }, loopbackUrl);
   }
-
   list(): HandoffSummary[] {
     return [...this.sessions.values()].map((session) => ({
       id: session.id,
@@ -255,7 +296,6 @@ export class TabHandoffHub {
       );
     }
   }
-
   async closeAll(): Promise<void> {
     for (const session of [...this.sessions.values()]) this.teardown(session);
     this.unsubscribe();
@@ -302,13 +342,23 @@ export class TabHandoffHub {
     if (this.serverClose) await this.serverClose;
   }
 
+  /** Sets or clears the public HTTPS base URL (from daemon config or a new hand-off). */
+  setPublicUrl(raw: string | undefined): void {
+    this.publicUrl = parseHandoffPublicUrl(raw);
+    this.rememberPublicBase(this.publicUrl);
+  }
+
+  private rememberPublicBase(base: HandoffPublicBase | undefined): void {
+    if (!base) return;
+    this.knownPublicBases.set(base.url, base);
+    if (base.pathPrefix) this.publicPrefixes.add(base.pathPrefix);
+  }
+
   /** The daemon data directory, set at startup so the tunnel cache lands beside daemon data. */
   setDataDirectory(directory: string): void {
     this.dataDirectory = directory;
   }
-
   private dataDirectory: string | undefined;
-
   private async openTunnel(session: Session, loopbackUrl: string): Promise<void> {
     const spawner = this.deps.spawnTunnel ?? ((url: string) => this.spawnTunnelWithBinary(url));
     try {
@@ -333,13 +383,16 @@ export class TabHandoffHub {
     });
     return spawnEphemeralTunnel(url, resolved.command);
   }
-
-  private sessionUrl(session: Session): string {
-    if (session.tunnel) return `${session.tunnel.publicUrl}/handoff/${session.ticket.token}`;
-    if (!this.server) return "";
-    return `${serverBase(this.server, session.bind)}/handoff/${session.ticket.token}`;
+  private sessionBase(session: Session): string | undefined {
+    if (session.tunnel) return session.tunnel.publicUrl;
+    if (session.publicUrl) return session.publicUrl;
+    if (!this.server) return undefined;
+    return serverBase(this.server, session.bind);
   }
-
+  private sessionUrl(session: Session): string {
+    const base = this.sessionBase(session);
+    return base ? `${base}/handoff/${session.ticket.token}` : "";
+  }
   private ensureSweeper(): void {
     this.sweeper ??= setInterval(() => this.sweep(), SWEEP_MS);
     this.sweeper.unref?.();
@@ -348,15 +401,20 @@ export class TabHandoffHub {
   /** Expires sessions whose link or viewer session ran out; returns the ids ended. */
   sweep(): string[] {
     const ended: string[] = [];
-    for (const session of [...this.sessions.values()])
-      if (!session.ended && this.now() >= session.ticket.expiresAt) {
+    for (const session of [...this.sessions.values()]) {
+      const expired = this.now() >= session.ticket.expiresAt;
+      const graceOver =
+        session.viewer === null &&
+        session.graceUntil !== undefined &&
+        this.now() >= session.graceUntil;
+      if (!session.ended && (expired || graceOver)) {
         this.teardown(session);
         ended.push(session.id);
       }
+    }
     this.tokens.sweep();
     return ended;
   }
-
   private async ensureServer(listen: string): Promise<RelayServer> {
     // Lazy rebind: the relay stays bound at zero sessions (spent links answer 401/410,
     // never ECONNREFUSED) and is closed + rebound only here, when a new hand-off wants a
@@ -389,36 +447,144 @@ export class TabHandoffHub {
     this.server = { http, sockets, bind: listen, port };
     return this.server;
   }
-
+  private tokenFromRequest(req: IncomingMessage): string | undefined {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    return handoffTokenFromPath(pathname, [...this.publicPrefixes]);
+  }
+  private sessionByToken(token: string): Session | undefined {
+    for (const session of this.sessions.values()) {
+      if (session.ended || session.ticket.token !== token) continue;
+      if (this.now() >= session.ticket.expiresAt) {
+        this.teardown(session);
+        return undefined;
+      }
+      return session;
+    }
+    return undefined;
+  }
+  private ticketUnspent(token: string): boolean {
+    return this.tokens.peek(token) !== undefined;
+  }
+  private secureRequest(req: IncomingMessage, session: Session): boolean {
+    const base = parseHandoffPublicUrl(session.publicUrl ?? this.publicUrl?.url);
+    if (base?.protocol === "https:") return true;
+    return String(req.headers["x-forwarded-proto"] ?? "").toLowerCase() === "https";
+  }
+  private pageTarget(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): { session: Session; token: string; unspent: boolean } | undefined {
+    if (!this.hostAllowed(req)) {
+      sendStatusPage(
+        res,
+        421,
+        "Wrong host for this link",
+        "This hand-off link must be opened on the host it was created for.",
+      );
+      return undefined;
+    }
+    const token = this.tokenFromRequest(req);
+    const session = token ? this.sessionByToken(token) : undefined;
+    if (!session) {
+      sendStatusPage(
+        res,
+        410,
+        "This hand-off link has expired or been used",
+        "Ask Graft for a new link if you still need to take over the tab.",
+      );
+      return undefined;
+    }
+    const cookie = handoffViewerCookie(req);
+    if (cookie && !safeEqualCookie(session.viewerCookie, cookie)) {
+      sendStatusPage(
+        res,
+        403,
+        "This hand-off belongs to another session",
+        "Open the link from the browser that first opened it, or ask Graft for a new link.",
+      );
+      return undefined;
+    }
+    const unspent = token ? this.ticketUnspent(token) : false;
+    if (!unspent && !cookie) {
+      sendStatusPage(
+        res,
+        410,
+        "This hand-off link has already been opened",
+        "Refresh from the browser that opened it, or ask Graft for a new link.",
+      );
+      return undefined;
+    }
+    return { session, token: token ?? "", unspent };
+  }
   private page(req: IncomingMessage, res: ServerResponse): void {
     // Read-only peek: the URL token is the capability, and a clicked sent link arrives cross-site.
     // Serve a valid-token GET navigation (mode `navigate`, or none); host/socket/mutations strict.
-    if (!this.hostAllowed(req))
-      return sendJson(res, 421, { error: "wrong host for this hand-off link" });
-    const token = handoffToken(new URL(req.url ?? "/", "http://127.0.0.1").pathname);
-    const session = token ? this.sessionForToken(token, false) : undefined;
-    if (!session)
-      return sendJson(res, 410, { error: "this hand-off link has expired or been used" });
+    const target = this.pageTarget(req, res);
+    if (!target) return;
     const mode = req.headers["sec-fetch-mode"];
     const navigation = req.method === "GET" && (mode === undefined || mode === "navigate");
     if (req.headers["sec-fetch-site"] === "cross-site" && !navigation)
-      return sendJson(res, 403, { error: "cross-site request refused" });
+      return sendStatusPage(
+        res,
+        403,
+        "Cross-site request refused",
+        "Open this hand-off link as a page navigation in your browser.",
+      );
+    if (req.method !== "GET")
+      return sendStatusPage(
+        res,
+        405,
+        "Method not allowed",
+        "Open this hand-off link in a browser tab.",
+      );
+    const remaining = Math.max(1, Math.ceil((target.session.ticket.expiresAt - this.now()) / 1000));
     res.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
+      "set-cookie": handoffViewerSetCookie(
+        target.session.viewerCookie,
+        remaining,
+        this.secureRequest(req, target.session),
+      ),
     });
-    res.end(tabHandoffHtml(session.title));
+    res.end(tabHandoffHtml(target.session.title));
   }
-
+  private refuseUpgrade(socket: Duplex, message: string): undefined {
+    refuseSocket(socket, 401, message);
+    return undefined;
+  }
+  private spendUpgrade(
+    session: Session,
+    token: string,
+    cookie: string,
+    socket: Duplex,
+  ): Session | undefined {
+    if (cookie && !safeEqualCookie(session.viewerCookie, cookie))
+      return this.refuseUpgrade(socket, "this hand-off belongs to another session");
+    const ticket = this.tokens.consume(token);
+    if (!ticket || ticket.sessionId !== session.id)
+      return this.refuseUpgrade(socket, "this hand-off link has expired or been used");
+    return session;
+  }
+  private upgradeSession(req: IncomingMessage, socket: Duplex): Session | undefined {
+    const token = this.tokenFromRequest(req);
+    const session = token ? this.sessionByToken(token) : undefined;
+    if (!session || !this.server)
+      return this.refuseUpgrade(socket, "this hand-off link has expired or been used");
+    const cookie = handoffViewerCookie(req);
+    const unspent = token ? this.ticketUnspent(token) : false;
+    if (unspent) return this.spendUpgrade(session, token ?? "", cookie, socket);
+    if (!cookie || !safeEqualCookie(session.viewerCookie, cookie))
+      return this.refuseUpgrade(socket, "this hand-off link has expired or been used");
+    return session;
+  }
   private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const refused = this.refusal(req);
-    const token = handoffToken(new URL(req.url ?? "/", "http://127.0.0.1").pathname);
     if (refused) return refuseSocket(socket, refused.status, refused.error);
-    const session = token ? this.sessionForToken(token, true) : undefined;
-    if (!session || !this.server)
-      return refuseSocket(socket, 401, "this hand-off link has expired or been used");
+    const session = this.upgradeSession(req, socket);
+    if (!session || !this.server) return;
     this.server.sockets.handleUpgrade(
       req,
       socket,
@@ -426,27 +592,23 @@ export class TabHandoffHub {
       (ws) => void this.connectViewer(session, ws),
     );
   }
-
-  /** peek=false reads the ticket for the page; peek=true spends it for the socket upgrade. */
-  private sessionForToken(token: string, spend: boolean): Session | undefined {
-    const ticket = spend ? this.tokens.consume(token) : this.tokens.peek(token);
-    if (!ticket) return undefined;
-    const session = this.sessions.get(ticket.sessionId);
-    if (!session || session.ended) return undefined;
-    return session;
-  }
-
   private async connectViewer(session: Session, ws: WebSocket): Promise<void> {
-    session.viewer = ws;
+    if (session.graceTimer) {
+      clearTimeout(session.graceTimer);
+      session.graceTimer = undefined;
+    }
+    session.graceUntil = undefined;
     const key = targetIdentity(session.target);
+    const previous = session.viewer;
+    session.viewer = ws;
+    if (previous && previous !== ws && previous.readyState === WebSocket.OPEN)
+      previous.close(1000, "replaced");
     this.gate.viewerConnected(key);
     ws.on("message", (data) => this.viewerMessage(session, data.toString()));
-    ws.on("close", () => {
-      if (session.viewer === ws) this.teardown(session);
-    });
+    ws.on("close", () => this.viewerClosed(session, ws));
     ws.on("error", () => undefined);
     try {
-      await this.startCast(session);
+      if (!session.casting) await this.startCast(session);
       this.send(session, { type: "state", state: this.gate.state(key) });
     } catch (error) {
       this.send(session, {
@@ -456,8 +618,22 @@ export class TabHandoffHub {
       this.teardown(session);
     }
   }
-
-  /** Focus emulation keeps a background tab painting without activating it (the cast's bracket). */
+  private viewerClosed(session: Session, ws: WebSocket): void {
+    if (session.viewer !== ws) return;
+    session.viewer = null;
+    if (session.ended) return;
+    this.gate.viewerDisconnected(targetIdentity(session.target));
+    if (session.reconnectGraceMs <= 0) {
+      this.teardown(session);
+      return;
+    }
+    session.graceUntil = this.now() + session.reconnectGraceMs;
+    session.graceTimer = setTimeout(() => {
+      session.graceTimer = undefined;
+      if (!session.ended && session.viewer === null) this.teardown(session);
+    }, session.reconnectGraceMs);
+    session.graceTimer.unref?.();
+  }
   private async startCast(session: Session): Promise<void> {
     await this.deps.cdp.command(session.target, "Emulation.setFocusEmulationEnabled", {
       enabled: true,
@@ -476,7 +652,6 @@ export class TabHandoffHub {
     });
     session.casting = true;
   }
-
   private viewerMessage(session: Session, raw: string): void {
     if (session.ended) return;
     let candidate: unknown;
@@ -502,7 +677,6 @@ export class TabHandoffHub {
     for (const command of commands)
       this.deps.cdp.fire(session.target, command.method, command.params);
   }
-
   private frame(
     clientInstanceId: string,
     tabId: number,
@@ -517,7 +691,6 @@ export class TabHandoffHub {
       this.forwardFrame(session, params, sessionId);
     }
   }
-
   private forwardFrame(
     session: Session,
     params: Record<string, unknown>,
@@ -550,7 +723,6 @@ export class TabHandoffHub {
       });
     this.ack(session, frameSessionId);
   }
-
   private ack(session: Session, sessionId: unknown): void {
     if (sessionId === undefined || sessionId === null) return;
     this.deps.cdp.fire(session.target, "Page.screencastFrameAck", { sessionId });
@@ -560,6 +732,11 @@ export class TabHandoffHub {
   private teardown(session: Session): void {
     if (session.ended) return;
     session.ended = true;
+    if (session.graceTimer) {
+      clearTimeout(session.graceTimer);
+      session.graceTimer = undefined;
+    }
+    session.graceUntil = undefined;
     this.tokens.revoke(session.ticket.token);
     this.tokens.revokeTarget(targetIdentity(session.target));
     this.sessions.delete(session.id);
@@ -581,7 +758,6 @@ export class TabHandoffHub {
     // Last session gone: the relay stays bound (see ensureServer lazy rebind) so the spent
     // link answers 401/410 cleanly instead of refusing the connection outright.
   }
-
   private send(session: Session, body: Record<string, unknown>): void {
     if (session.viewer?.readyState === WebSocket.OPEN) session.viewer.send(JSON.stringify(body));
   }
@@ -593,109 +769,14 @@ export class TabHandoffHub {
       return { status: 403, error: "cross-site request refused" };
     return undefined;
   }
-
   private hostAllowed(req: IncomingMessage): boolean {
     if ([...this.sessions.values()].some((session) => session.tunnel)) return true;
     const host = String(req.headers.host ?? "").toLowerCase();
+    for (const base of this.knownPublicBases.values())
+      if (hostMatchesPublicBase(host, base)) return true;
     if (!this.server) return false;
     const { port, bind } = this.server;
     const names = bind === "127.0.0.1" ? ["127.0.0.1", "localhost", "[::1]"] : [bind];
     return names.some((name) => host === `${name}:${port}`);
   }
-}
-
-const clampTtl = (ttlSeconds: unknown): number => {
-  const seconds = typeof ttlSeconds === "number" && Number.isFinite(ttlSeconds) ? ttlSeconds : 0;
-  const ms = seconds > 0 ? seconds * 1000 : HANDOFF_DEFAULT_TTL_MS;
-  return Math.min(HANDOFF_MAX_TTL_MS, Math.max(HANDOFF_MIN_TTL_MS, Math.round(ms)));
-};
-
-const positiveNumber = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
-
-function handoffToken(pathname: string): string | undefined {
-  return /^\/handoff\/([^/]+)$/.exec(pathname)?.[1];
-}
-
-function serverBase(server: RelayServer, displayBind: string): string {
-  const host = displayBind === "::1" ? "[::1]" : displayBind;
-  return `http://${host}:${server.port}`;
-}
-
-function handleOf(session: Session, loopbackUrl: string): HandoffHandle {
-  const handle: HandoffHandle = {
-    id: session.id,
-    tabId: session.target.tabId,
-    title: session.title,
-    url: session.tunnel
-      ? `${session.tunnel.publicUrl}/handoff/${session.ticket.token}`
-      : loopbackUrl,
-    expiresAt: session.ticket.expiresAt,
-    bind: session.bind,
-    ...(session.tunnel ? { tunnel: session.tunnel.publicUrl } : {}),
-    ...(session.tunnelError ? { tunnelError: session.tunnelError } : {}),
-  };
-  return handle;
-}
-
-const requestedBind = (address: string | undefined): HandoffBind => validateHandoffBind(address);
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
-  });
-  res.end(JSON.stringify(body));
-}
-
-function refuseSocket(socket: Duplex, status: number, message: string): void {
-  const reason = status === 403 ? "Forbidden" : status === 421 ? "Misdirected" : "Unauthorized";
-  const body = JSON.stringify({ error: message });
-  socket.write(
-    `HTTP/1.1 ${status} ${reason}\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
-  );
-  socket.destroy();
-}
-
-type RequestBody = Record<string, unknown>;
-
-/** `{handoff: 'start'|'stop'|'list', ...}` over the authenticated core socket. */
-export function handleCoreHandoff(
-  socket: WebSocket,
-  candidate: unknown,
-  hub: TabHandoffHub,
-): boolean {
-  const request = candidate as RequestBody | null;
-  if (request?.kind !== "core.handoff" || typeof request.requestId !== "string") return false;
-  if (typeof request.handoff !== "string") return false;
-  const requestId = request.requestId;
-  const send = (body: RequestBody) =>
-    socket.send(JSON.stringify({ kind: "core.handoff.result", requestId, ...body }));
-  void runHandoffCall(request, hub).then(
-    (result) => send({ result }),
-    (error: unknown) => send({ error: error instanceof Error ? error.message : String(error) }),
-  );
-  return true;
-}
-
-async function startHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
-  const tabId = Number(request.tabId);
-  if (!Number.isSafeInteger(tabId) || tabId < 0) throw new Error("Usage: graft handoff <tabId>");
-  return hub.start({
-    tabId,
-    ...(typeof request.browser === "string" && request.browser ? { browser: request.browser } : {}),
-    ...(typeof request.ttlSeconds === "number" ? { ttlSeconds: request.ttlSeconds } : {}),
-    ...(typeof request.bind === "string" && request.bind ? { bind: request.bind } : {}),
-    ...(request.tunnel === true ? { tunnel: true } : {}),
-  });
-}
-
-async function runHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
-  const action = request.handoff as string;
-  if (action === "start") return startHandoffCall(request, hub);
-  if (action === "stop")
-    return { id: String(request.id ?? ""), stopped: hub.stop(String(request.id ?? "")) };
-  if (action === "list") return hub.list();
-  throw new Error(`UNSUPPORTED: handoff.${action}; use start, stop or list`);
 }

@@ -7,7 +7,7 @@ import { terminalQr } from "./qr-terminal.js";
 // single-use link. While it is open the agent pauses on that tab; Hand Back in the viewer (or
 // stop, expiry, or closing the viewer) ends the link and resumes the agent on the same tab.
 
-export const HANDOFF_HELP = `Usage: graft handoff <tabId> [--ttl <seconds>] [--bind <addr>] [--tunnel] [--qr] [--browser <id-prefix>] [--json]
+export const HANDOFF_HELP = `Usage: graft handoff <tabId> [--ttl <seconds>] [--bind <addr>] [--public-url <https-url>] [--reconnect-grace <seconds>] [--tunnel] [--qr] [--browser <id-prefix>] [--json]
        graft handoff list [--json]
        graft handoff stop <id>
 
@@ -32,6 +32,17 @@ that. Security implication: anyone holding the link can drive the tab until it i
 expires, from anywhere the tunnel reaches, so share it like a password and prefer loopback
 or a private bind unless you need the reach. If the download or verification fails, the
 hand-off still works on its bind address and the error says why.
+
+--public-url names the HTTPS base URL the link is served on behind Tailscale Serve or a reverse
+proxy (for example https://host.tailnet.ts.net or https://host/graft-prefix). The relay still
+listens on --bind; the printed link uses this base and a path prefix is preserved, so Chrome
+WebAuthn/Touch ID relay and password-manager autofill run in a secure context. An invalid URL,
+credentials, a query/fragment or a non-loopback http URL is refused.
+
+--reconnect-grace keeps an open hand-off paused for the given seconds (default 60) after the
+viewer socket drops, so a tab refresh, link prefetch or short WebSocket blip reconnects with the
+same viewer cookie instead of ending the session. Hand Back, TTL expiry and stop still end it at
+once.
 
 --qr also prints the link as a terminal QR code (zero dependencies), for scanning the
 hand-off onto a phone instead of copying the URL.`;
@@ -104,6 +115,35 @@ function printQr(url: string): void {
   }
 }
 
+interface StartHandoffBody {
+  handoff: "start";
+  tabId: number;
+  ttlSeconds?: number;
+  bind?: string;
+  browser?: string;
+  publicUrl?: string;
+  reconnectGraceSeconds?: number;
+  tunnel?: boolean;
+}
+
+function startHandoffBody(args: Args, tabId: number): StartHandoffBody {
+  const ttl = flag(args, "ttl");
+  const bind = flag(args, "bind");
+  const browser = flag(args, "browser");
+  const publicUrl = flag(args, "public-url");
+  const reconnectGrace = flag(args, "reconnect-grace");
+  return {
+    handoff: "start",
+    tabId,
+    ...(ttl ? { ttlSeconds: Number(ttl) } : {}),
+    ...(bind ? { bind } : {}),
+    ...(browser ? { browser } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
+    ...(reconnectGrace !== undefined ? { reconnectGraceSeconds: Number(reconnectGrace) } : {}),
+    ...(has(args, "tunnel") ? { tunnel: true } : {}),
+  };
+}
+
 async function startHandoff(host: DaemonHost, args: Args, json: boolean): Promise<number> {
   const [action] = args.positional;
   const tabId = Number(action);
@@ -111,18 +151,8 @@ async function startHandoff(host: DaemonHost, args: Args, json: boolean): Promis
     process.stderr.write(HANDOFF_HELP + "\n");
     return 2;
   }
-  const ttl = flag(args, "ttl");
-  const bind = flag(args, "bind");
-  const browser = flag(args, "browser");
   const client = await host.connect();
-  const handle = (await client.handoff({
-    handoff: "start",
-    tabId,
-    ...(ttl ? { ttlSeconds: Number(ttl) } : {}),
-    ...(bind ? { bind } : {}),
-    ...(browser ? { browser } : {}),
-    ...(has(args, "tunnel") ? { tunnel: true } : {}),
-  })) as Json;
+  const handle = (await client.handoff(startHandoffBody(args, tabId))) as Json;
   if (json) process.stdout.write(JSON.stringify(handle, null, 2) + "\n");
   else {
     process.stdout.write(

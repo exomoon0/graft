@@ -1,0 +1,485 @@
+// Scoped per-site session carryover CLI/MCP orchestration and exclusion policy: explicit
+// approval gating, redacted structured receipts, fallback visibility, and excluded-site fail
+// closed. No daemon, Chrome or live credentials.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { WebSocketServer } from "ws";
+import { SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
+import { graftCommands } from "../dist/commands.js";
+import { startMcpServer } from "../dist/mcp.js";
+import { addRemote } from "../dist/remotes.js";
+import { formatRemoteCarryover, runRemoteCarryover } from "../dist/remote-carryover.js";
+import {
+  carryoverPolicyPath,
+  evaluateRemoteReadiness,
+  excludeCarryoverSite,
+  readCarryoverExclusions,
+  readCarryoverPolicies,
+  unexcludeCarryoverSite,
+  writeCarryoverPolicies,
+} from "../dist/remote-readiness.js";
+
+const run = promisify(execFile);
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const REQUEST_ID = "w0123456789abcdef0123";
+const PUBLIC_KEY = "A".repeat(43);
+const BINDING = {
+  version: 1,
+  operation: "site-carryover",
+  host: "box-host",
+  profile: "eval",
+  site: "x.com",
+  account: "@acct",
+  requestId: REQUEST_ID,
+};
+const ENVELOPE = {
+  version: 1,
+  cipher: "aes-256-gcm",
+  kdf: "x25519-hkdf-sha256",
+  publicKey: "B".repeat(43),
+  iv: Buffer.alloc(12, 1).toString("base64"),
+  authTag: Buffer.alloc(16, 2).toString("base64"),
+  ciphertext: Buffer.from("ciphertext-only-no-plaintext").toString("base64"),
+  createdAt: 42,
+  meta: { origins: 1, cookies: 2, localStorageEntries: 1, sessionStorageEntries: 0 },
+};
+const SUMMARY = {
+  origins: 1,
+  cookies: 2,
+  localStorageEntries: 1,
+  sessionStorageEntries: 0,
+  importedCookies: 2,
+};
+
+async function tempDir(t, prefix = "graft-cli-carryover-") {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function fakeClient(handlers) {
+  const calls = [];
+  return {
+    calls,
+    client: {
+      async carryover(body) {
+        calls.push(body);
+        const handler = handlers[body.action];
+        if (!handler) throw new Error(`unexpected carryover action ${body.action}`);
+        return await handler(body);
+      },
+    },
+  };
+}
+
+function happyHandlers(overrides = {}) {
+  return {
+    prepare: (body) => ({
+      ok: true,
+      result: {
+        sessionId: "session-1",
+        publicKey: PUBLIC_KEY,
+        binding: BINDING,
+        expiresAt: 1_800_000_060_000,
+        targetHost: "box-host",
+        profile: "eval",
+        tabId: 7,
+      },
+      ...(overrides.prepare ? overrides.prepare(body) : {}),
+    }),
+    export: (body) => ({
+      ok: true,
+      result: {
+        publicKey: ENVELOPE.publicKey,
+        envelope: ENVELOPE,
+        binding: BINDING,
+        summary: {
+          origins: 1,
+          cookies: 2,
+          localStorageEntries: 1,
+          sessionStorageEntries: 0,
+          skippedCookies: 1,
+        },
+      },
+      ...(overrides.export ? overrides.export(body) : {}),
+    }),
+    import: (body) => ({
+      ok: true,
+      result: {
+        version: 1,
+        ok: true,
+        operation: "site-carryover",
+        outcome: "verified-signed-in",
+        binding: BINDING,
+        summary: SUMMARY,
+        observed: { signedIn: true, account: "@acct", evidence: ["account text observed"] },
+        verifiedAccount: "@acct",
+        requestResolved: true,
+      },
+      ...(overrides.import ? overrides.import(body) : {}),
+    }),
+  };
+}
+
+function runInput(local, remote, overrides = {}) {
+  return {
+    local: local.client,
+    remote: remote.client,
+    remoteName: "box",
+    requestId: REQUEST_ID,
+    site: "x.com",
+    account: "@acct",
+    profile: "mac-profile",
+    approve: true,
+    dataDir: overrides.dataDir ?? join(tmpdir(), "graft-cli-carryover-absent"),
+    ...overrides,
+  };
+}
+
+test("carryover requires explicit approval before any daemon call", async () => {
+  const local = fakeClient({});
+  const remote = fakeClient({});
+  await assert.rejects(
+    () => runRemoteCarryover(runInput(local, remote, { approve: false })),
+    /CARRYOVER_APPROVAL_REQUIRED/,
+  );
+  assert.equal(local.calls.length, 0);
+  assert.equal(remote.calls.length, 0);
+});
+
+test("excluded site fails closed before prepare/export/import", async (t) => {
+  const dir = await tempDir(t);
+  await writeFile(
+    join(dir, "remote-carryover.json"),
+    JSON.stringify({ version: 1, scopes: [], excludedSites: ["x.com"] }),
+    { mode: 0o600 },
+  );
+  const local = fakeClient({});
+  const remote = fakeClient({});
+  await assert.rejects(
+    () => runRemoteCarryover(runInput(local, remote, { dataDir: dir })),
+    /SITE_EXCLUDED/,
+  );
+  assert.equal(local.calls.length, 0);
+  assert.equal(remote.calls.length, 0);
+});
+
+test("happy path orchestrates prepare -> export -> import and returns a redacted receipt", async () => {
+  const local = fakeClient(happyHandlers());
+  const remote = fakeClient(happyHandlers());
+  const receipt = await runRemoteCarryover(runInput(local, remote));
+  assert.equal(receipt.outcome, "verified-signed-in");
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.verifiedAccount, "@acct");
+  assert.equal(receipt.requestResolved, true);
+  assert.deepEqual(
+    remote.calls.map((call) => call.action),
+    ["prepare", "import"],
+  );
+  assert.deepEqual(
+    local.calls.map((call) => call.action),
+    ["export"],
+  );
+  assert.equal(remote.calls[0].approve, true);
+  assert.equal(remote.calls[0].host, "box");
+  assert.equal(local.calls[0].approve, true);
+  assert.equal(local.calls[0].sourceProfile, "mac-profile");
+  assert.equal(local.calls[0].host, "box");
+  assert.equal(remote.calls[1].approve, true);
+  assert.equal(remote.calls[1].sessionId, "session-1");
+  const text = JSON.stringify(receipt);
+  assert.equal(text.includes("ciphertext-only-no-plaintext"), false);
+  assert.equal(text.includes("envelope"), false);
+  const line = formatRemoteCarryover(receipt);
+  assert.match(line, /verified signed-in/);
+  assert.match(line, /x\.com/);
+  assert.equal(line.includes("ciphertext"), false);
+});
+
+test("fallback receipt is visible, non-successful and points at the live hand-off", async () => {
+  const fallbackReceipt = {
+    version: 1,
+    ok: false,
+    operation: "site-carryover",
+    outcome: "fallback",
+    binding: BINDING,
+    summary: SUMMARY,
+    observed: { signedIn: false, challenge: "two-factor", evidence: ["two-factor wording"] },
+    fallback: {
+      kind: "live-handoff",
+      reason: "two-factor",
+      url: "https://box.tailnet.ts.net/handoff/live-1",
+      requestPath: `/remote-view/requests/${REQUEST_ID}`,
+    },
+    detail: "carried session was not verified (two-factor); opened a live hand-off view instead",
+  };
+  const local = fakeClient(happyHandlers());
+  const remote = fakeClient(happyHandlers({ import: () => ({ result: fallbackReceipt }) }));
+  const receipt = await runRemoteCarryover(runInput(local, remote));
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.outcome, "fallback");
+  assert.equal(receipt.fallback.kind, "live-handoff");
+  assert.equal(receipt.fallback.reason, "two-factor");
+  assert.match(receipt.fallback.url, /^https:\/\/box\.tailnet\.ts\.net\/handoff\//);
+  const line = formatRemoteCarryover(receipt);
+  assert.match(line, /fallback \(two-factor\)/);
+  assert.match(line, /live hand-off: https:\/\/box\.tailnet\.ts\.net\/handoff\//);
+});
+
+test("remote error messages are scrubbed and never echo the envelope", async () => {
+  const local = fakeClient(happyHandlers());
+  const remote = fakeClient(
+    happyHandlers({
+      prepare: () => ({ ok: false, error: "SITE_EXCLUDED: x.com Bearer top-secret-token-value" }),
+    }),
+  );
+  await assert.rejects(
+    () => runRemoteCarryover(runInput(local, remote)),
+    (error) => {
+      assert.match(error.message, /SITE_EXCLUDED/);
+      assert.equal(error.message.includes("top-secret-token-value"), false);
+      return true;
+    },
+  );
+});
+
+test("exclusion policy list round-trips, preserves declarations and enforces 0600", async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeCarryoverPolicies(
+    [{ site: "x.com", account: "@acct", mode: "web-session", host: "box", profile: "eval" }],
+    dir,
+  );
+  const excluded = await excludeCarryoverSite("google.com", dir);
+  assert.deepEqual(excluded, ["google.com"]);
+  assert.deepEqual(await readCarryoverExclusions(dir), ["google.com"]);
+  assert.deepEqual(await readCarryoverPolicies(dir), [
+    { site: "x.com", account: "@acct", mode: "web-session", host: "box", profile: "eval" },
+  ]);
+  const path = carryoverPolicyPath(dir);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  const stored = JSON.parse(await readFile(path, "utf8"));
+  assert.deepEqual(stored.excludedSites, ["google.com"]);
+  assert.equal(stored.scopes.length, 1);
+  assert.deepEqual(await excludeCarryoverSite("https://mail.google.com/inbox", dir), [
+    "google.com",
+    "mail.google.com",
+  ]);
+  assert.deepEqual(await unexcludeCarryoverSite("google.com", dir), ["mail.google.com"]);
+  const report = evaluateRemoteReadiness({
+    scope: { site: "mail.google.com", account: "owner@example.test" },
+    destination: {
+      remote: "box",
+      hostReachable: true,
+      profile: "eval",
+      profileConnected: true,
+      healthOk: true,
+    },
+    excludedSites: await readCarryoverExclusions(dir),
+  });
+  assert.equal(report.status, "UNSUPPORTED_CARRYOVER");
+  assert.match(report.reason, /exclusion list/);
+});
+
+test("CLI help and exclusion subcommands are wired without a daemon", async (t) => {
+  const command = graftCommands({}).find((item) => item.name === "remote");
+  assert.match(command.help, /graft remote carryover/);
+  assert.match(command.help, /graft remote exclude/);
+  assert.match(command.help, /--approve/);
+  const home = await tempDir(t);
+  const env = {
+    ...process.env,
+    GRAFT_DATA_DIR: join(home, "data"),
+    SITE_TO_API_HOME: join(home, "sites"),
+    BROWSERKIT_HOME: join(home, "bk"),
+  };
+  const excluded = await run(process.execPath, [cli, "remote", "exclude", "google.com", "--json"], {
+    env,
+  });
+  assert.equal(JSON.parse(excluded.stdout).excludedSites[0], "google.com");
+  const listed = await run(process.execPath, [cli, "remote", "exclusions", "--json"], { env });
+  assert.deepEqual(JSON.parse(listed.stdout).excludedSites, ["google.com"]);
+  const removed = await run(
+    process.execPath,
+    [cli, "remote", "unexclude", "google.com", "--json"],
+    {
+      env,
+    },
+  );
+  assert.deepEqual(JSON.parse(removed.stdout).excludedSites, []);
+});
+
+function fakeCoreDaemon(t, { token, handler }) {
+  const server = new WebSocketServer({
+    host: "127.0.0.1",
+    port: 0,
+    ...(token
+      ? {
+          verifyClient: (info, callback) => {
+            if (info.req.headers.authorization !== `Bearer ${token}`)
+              return callback(false, 401, "No");
+            callback(true);
+          },
+        }
+      : {}),
+  });
+  server.on("connection", (socket) => {
+    const invite = randomBytes(24).toString("base64url");
+    if (token) socket.send(JSON.stringify({ kind: "core.invite", token: invite }));
+    socket.on("message", (raw) => {
+      const message = JSON.parse(String(raw));
+      if (message.kind === "core.hello") {
+        if (token && message.token !== invite) return socket.close(1008, "AUTHENTICATION_FAILED");
+        socket.send(
+          JSON.stringify({ kind: "core.ready", protocolVersion: SUPPORTED_PROTOCOL_VERSION }),
+        );
+        return;
+      }
+      if (message.kind === "core.carryover") {
+        const reply = handler(message);
+        socket.send(
+          JSON.stringify({
+            kind: "core.carryover.result",
+            requestId: message.requestId,
+            ...reply,
+          }),
+        );
+      }
+    });
+  });
+  return new Promise((resolve) => {
+    server.once("listening", () =>
+      resolve({
+        url: `ws://127.0.0.1:${server.address().port}/core/v1`,
+        close: async () => {
+          for (const socket of server.clients) socket.terminate();
+          await new Promise((done) => server.close(done));
+        },
+      }),
+    );
+  });
+}
+
+async function mcpCarryoverFixture(t) {
+  const home = await tempDir(t, "graft-cli-carryover-mcp-");
+  const dataDir = join(home, "data");
+  const previous = process.env.GRAFT_DATA_DIR;
+  process.env.GRAFT_DATA_DIR = dataDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GRAFT_DATA_DIR;
+    else process.env.GRAFT_DATA_DIR = previous;
+  });
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const local = await fakeCoreDaemon(t, {
+    handler: (message) => ({
+      ok: true,
+      action: message.action,
+      result: {
+        publicKey: ENVELOPE.publicKey,
+        envelope: ENVELOPE,
+        binding: BINDING,
+        summary: {
+          origins: 1,
+          cookies: 2,
+          localStorageEntries: 1,
+          sessionStorageEntries: 0,
+          skippedCookies: 1,
+        },
+      },
+    }),
+  });
+  t.after(() => local.close());
+  await writeFile(
+    join(dataDir, "core-connection.json"),
+    JSON.stringify({
+      protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+      endpoint: local.url,
+      token: "local-core-token",
+      pid: 1,
+    }),
+    { mode: 0o600 },
+  );
+  const SECRET_TOKEN = "mcp-remote-secret-token";
+  const remote = await fakeCoreDaemon(t, {
+    token: SECRET_TOKEN,
+    handler: (message) => {
+      if (message.action === "prepare")
+        return {
+          ok: true,
+          action: message.action,
+          result: {
+            sessionId: "session-1",
+            publicKey: PUBLIC_KEY,
+            binding: BINDING,
+            expiresAt: 1_800_000_060_000,
+            targetHost: "box-host",
+            profile: "eval",
+            tabId: 7,
+          },
+        };
+      return {
+        ok: true,
+        action: message.action,
+        result: {
+          version: 1,
+          ok: true,
+          operation: "site-carryover",
+          outcome: "verified-signed-in",
+          binding: BINDING,
+          summary: SUMMARY,
+          observed: { signedIn: true, account: "@acct", evidence: ["account text observed"] },
+          verifiedAccount: "@acct",
+          requestResolved: true,
+        },
+      };
+    },
+  });
+  t.after(() => remote.close());
+  await addRemote({ name: "box", url: remote.url, token: SECRET_TOKEN }, dataDir);
+  const sent = [];
+  const server = await startMcpServer({ surface: "full" }, (message) => sent.push(message));
+  t.after(() => server.close());
+  return { sent, server, secret: SECRET_TOKEN };
+}
+
+test("MCP graft_remote_carryover returns the redacted structured receipt", async (t) => {
+  const { sent, server, secret } = await mcpCarryoverFixture(t);
+  await server.receive(
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "graft_remote_carryover",
+        arguments: {
+          remote: "box",
+          requestId: REQUEST_ID,
+          site: "x.com",
+          account: "@acct",
+          profile: "mac-profile",
+          approve: true,
+        },
+      },
+    },
+    (message) => sent.push(message),
+  );
+  for (let i = 0; i < 300 && !sent.some((message) => message.id === 1); i++)
+    await new Promise((done) => setTimeout(done, 10));
+  const reply = sent.find((message) => message.id === 1);
+  assert.equal(reply.error, undefined);
+  const parsed = JSON.parse(reply.result.content[0].text);
+  assert.equal(parsed.outcome, "verified-signed-in");
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.verifiedAccount, "@acct");
+  const wire = JSON.stringify(sent);
+  assert.equal(wire.includes(secret), false);
+  assert.equal(wire.includes("ciphertext-only"), false);
+  assert.equal(wire.includes("envelope"), false);
+});

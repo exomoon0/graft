@@ -10,6 +10,6 @@
   (check required, no model); `list|run|pause|resume|remove|events` manage it.
 - `graft patches list|show|enable|disable|open` covers lasting page upgrades: single-site Boosts
   and local Patch pages.
-- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` handle requests
-  waiting on the user.
+- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` (`--public-url`,
+  `--reconnect-grace`) handle them.
 - `graft trace <session>` shows the last tool calls for a session (no arguments or secrets).

@@ -23,9 +23,9 @@ const target = (tabId) => ({
   tabIncarnation: INCARNATION,
 });
 
-function viewerSocket(url) {
+function viewerSocket(url, options) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url);
+    const socket = new WebSocket(url, options);
     const messages = [];
     socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
     socket.on("error", reject);
@@ -175,6 +175,39 @@ test("end to end over the browser socket: cast, input, pause, hand-back, resume"
       /401|410/,
       "the spent link cannot upgrade again",
     );
+  } finally {
+    await hub.closeAll();
+    extension.close();
+    harness.browserSocket.close();
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
+test("reconnect grace keeps a held step paused across a viewer socket blip", async () => {
+  const harness = await createHarness();
+  const { service, extension, operations } = harness;
+  const tabTarget = target(19);
+  const hub = service.tabHandoffs();
+  try {
+    const handle = await hub.start({ tabId: 19, reconnectGraceSeconds: 60 });
+    const page = await fetch(handle.url);
+    const cookie = String(page.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    assert.match(cookie, /^graft_handoff_viewer=/);
+    const step = service.execute("55555555-5555-4555-8555-555555555555", "tool-reconnect", {
+      steps: [{ op: "observe", target: tabTarget, kind: "semantic" }],
+    });
+    const wsUrl = handle.url.replace("http://", "ws://");
+    const first = await viewerSocket(wsUrl, { headers: { cookie } });
+    await nextMessage(first.messages, "state");
+    first.socket.close();
+    await wait(80);
+    assert.equal(operations.length, 0, "the held agent step stays paused in the grace window");
+    const second = await viewerSocket(wsUrl, { headers: { cookie } });
+    await nextMessage(second.messages, "state");
+    second.socket.send(JSON.stringify({ type: "handback" }));
+    const outcome = JSON.parse(await step);
+    assert.equal(outcome.steps[0].disposition, "completed", "hand-back after reconnect resumes");
+    assert.equal(operations.length, 1);
   } finally {
     await hub.closeAll();
     extension.close();

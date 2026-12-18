@@ -143,7 +143,26 @@ function parsePolicyRow(value: unknown, index: number): CarryoverPolicy {
   };
 }
 
-function parsePolicyRoot(text: string, path: string): unknown[] {
+function parsePolicyExcludedSites(value: unknown, path: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value))
+    throw new Error(`Invalid carryover policy in ${path}: excludedSites must be a list.`);
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string")
+      throw new Error(
+        `Invalid carryover policy in ${path}: excludedSites entries must be strings.`,
+      );
+    const site = normalizeCarryoverExclusionSite(item);
+    if (!out.includes(site)) out.push(site);
+  }
+  return out;
+}
+
+function parsePolicyRoot(
+  text: string,
+  path: string,
+): { scopes: unknown[]; excludedSites: string[] } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
@@ -156,9 +175,18 @@ function parsePolicyRoot(text: string, path: string): unknown[] {
   if (root.version !== 1 || !Array.isArray(root.scopes))
     throw new Error(`Invalid carryover policy in ${path}: expected version 1 and scopes[].`);
   for (const key of Object.keys(root))
-    if (!["version", "scopes"].includes(key))
+    if (!["version", "scopes", "excludedSites"].includes(key))
       throw new Error(`Invalid carryover policy in ${path}: unknown field "${key}".`);
-  return root.scopes as unknown[];
+  return {
+    scopes: root.scopes as unknown[],
+    excludedSites: parsePolicyExcludedSites(root.excludedSites, path),
+  };
+}
+
+/** Normalizes one site-exclusion entry to a bare lowercase hostname (no port). */
+export function normalizeCarryoverExclusionSite(raw: string | undefined): string {
+  const site = normalizeCarryoverSite(raw);
+  return site.replace(/:\d+$/, "");
 }
 
 function policyKey(policy: Pick<CarryoverPolicy, "site" | "account" | "host" | "profile">): string {
@@ -177,15 +205,52 @@ function assertUniquePolicies(policies: CarryoverPolicy[], path: string): void {
   }
 }
 
+async function readPolicyDocument(
+  dataDir: string,
+): Promise<{ scopes: CarryoverPolicy[]; excludedSites: string[] }> {
+  const path = carryoverPolicyPath(dataDir);
+  const text = await readPolicyFile(path);
+  if (text === undefined) return { scopes: [], excludedSites: [] };
+  const parsed = parsePolicyRoot(text, path);
+  const scopes = parsed.scopes.map(parsePolicyRow);
+  assertUniquePolicies(scopes, path);
+  return { scopes, excludedSites: parsed.excludedSites };
+}
+
 export async function readCarryoverPolicies(
   dataDir: string = dataDirectory(),
 ): Promise<CarryoverPolicy[]> {
+  return (await readPolicyDocument(dataDir)).scopes;
+}
+
+/** Explicit site-exclusion list from the same 0600 carryover policy file. */
+export async function readCarryoverExclusions(
+  dataDir: string = dataDirectory(),
+): Promise<string[]> {
+  return (await readPolicyDocument(dataDir)).excludedSites;
+}
+
+async function writePolicyDocument(
+  scopes: readonly CarryoverPolicy[],
+  excludedSites: readonly string[],
+  dataDir: string,
+): Promise<string> {
+  const validated = scopes.map((policy, index) => parsePolicyRow(policy, index));
+  assertUniquePolicies(validated, carryoverPolicyPath(dataDir));
   const path = carryoverPolicyPath(dataDir);
-  const text = await readPolicyFile(path);
-  if (text === undefined) return [];
-  const policies = parsePolicyRoot(text, path).map(parsePolicyRow);
-  assertUniquePolicies(policies, path);
-  return policies;
+  const excluded = [...new Set(excludedSites.map((site) => normalizeCarryoverExclusionSite(site)))];
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const body = {
+    version: 1,
+    scopes: validated,
+    ...(excluded.length ? { excludedSites: excluded } : {}),
+  };
+  await writeFile(temporary, JSON.stringify(body, null, 2) + "\n", { mode: 0o600 });
+  if (process.platform !== "win32") await chmod(temporary, 0o600);
+  await rename(temporary, path);
+  if (process.platform !== "win32") await chmod(path, 0o600);
+  return path;
 }
 
 /** Writes validated declarations atomically with mode 0600 (never hand-edited JSON). */
@@ -193,18 +258,42 @@ export async function writeCarryoverPolicies(
   policies: readonly CarryoverPolicy[],
   dataDir: string = dataDirectory(),
 ): Promise<string> {
-  const validated = policies.map((policy, index) => parsePolicyRow(policy, index));
-  assertUniquePolicies(validated, carryoverPolicyPath(dataDir));
-  const path = carryoverPolicyPath(dataDir);
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temporary, JSON.stringify({ version: 1, scopes: validated }, null, 2) + "\n", {
-    mode: 0o600,
-  });
-  if (process.platform !== "win32") await chmod(temporary, 0o600);
-  await rename(temporary, path);
-  if (process.platform !== "win32") await chmod(path, 0o600);
-  return path;
+  const existing = await readCarryoverExclusions(dataDir).catch(() => []);
+  return writePolicyDocument(policies, existing, dataDir);
+}
+
+/** Writes the explicit site-exclusion list while preserving declarations. */
+export async function writeCarryoverExclusions(
+  excludedSites: readonly string[],
+  dataDir: string = dataDirectory(),
+): Promise<string[]> {
+  const existing = await readCarryoverPolicies(dataDir);
+  const normalized = [
+    ...new Set(excludedSites.map((site) => normalizeCarryoverExclusionSite(site))),
+  ];
+  await writePolicyDocument(existing, normalized, dataDir);
+  return normalized;
+}
+
+export async function excludeCarryoverSite(
+  site: string,
+  dataDir: string = dataDirectory(),
+): Promise<string[]> {
+  const normalized = normalizeCarryoverExclusionSite(site);
+  const existing = await readCarryoverExclusions(dataDir);
+  return writeCarryoverExclusions([...existing, normalized], dataDir);
+}
+
+export async function unexcludeCarryoverSite(
+  site: string,
+  dataDir: string = dataDirectory(),
+): Promise<string[]> {
+  const normalized = normalizeCarryoverExclusionSite(site);
+  const existing = await readCarryoverExclusions(dataDir);
+  return writeCarryoverExclusions(
+    existing.filter((item) => item !== normalized),
+    dataDir,
+  );
 }
 
 /** Adds or replaces one exact host+profile+site+account declaration without hand-editing JSON. */

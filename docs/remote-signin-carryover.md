@@ -1,21 +1,29 @@
 # Remote sign-in carryover assessment and truthful destination readiness
 
-**PR 1 framing: GROUNDWORK + FALLBACK — NOT parity.** The product brief is browser-wide sign-in
-continuity across paired devices: an agent hits a login on Oracle, emits a generic site-agnostic
-request for access to the account already signed in on the Mac, the owner approves, and the same
-account is usable on Oracle without a second interactive sign-in while the Mac sleeps. This PR
-ships only the groundwork and a manual fallback; it does **not** solve browser-wide automatic
-session transfer. See sections 2 and 5 below for the explicit shipped scope and the unresolved gap and tradeoffs.
-
-Graft moves work between a laptop and an always-on remote host without copying browser
-credentials. This document records the public research behind that boundary, the readiness
-statuses Graft now reports for an explicit site/account scope, and the controlled loopback
-service used to prove the behavior without live credentials.
+**Readiness framing: GROUNDWORK + FALLBACK — NOT parity.** The product brief is browser-wide
+sign-in continuity across paired devices: an agent hits a login on Oracle, emits a generic
+site-agnostic request for access to the account already signed in on the Mac, the owner approves,
+and the same account is usable on Oracle without a second interactive sign-in while the Mac
+sleeps. Readiness reports and the request/approval lifecycle remain groundwork + manual fallback
+for that broader goal. On top of them, Graft now ships **scoped, explicitly approved per-site
+session carryover** (Layer 1) with an automatic **live hand-off fallback** (Layer 2): only the
+approved site's cookies + DOMStorage (plus its auth subdomains) are exported, sealed in an
+ephemeral AES-256-GCM envelope over the authenticated daemon link, imported/reloaded/verified on
+the destination, and never written to disk, logged or returned to an agent. Sensitive sites can be
+excluded and fail closed; DBSC/rejected-cookie/2FA outcomes automatically fall back to a live
+hand-off view with a truthful structured receipt. This document records the public research
+behind that boundary, the readiness statuses, and the controlled loopback verification without
+live credentials.
 
 ## 1. Firm boundary
 
-- Graft never extracts, copies, replays, or tests live cookies, session storage, tokens or
-  passwords between hosts. There is no automatic cross-device login, session sync or cookie sync.
+- Graft never automatically extracts, copies, replays, or tests live cookies, session storage,
+  tokens or passwords between hosts. The only credential path is explicit, approval-gated scoped
+  per-site carryover (Layer 1): one approved site + its auth subdomains, bounded, encrypted with
+  ephemeral AES-256-GCM keys whose AAD binds host/profile/site/account/requestId/operation, zero
+  plaintext to disk/logs/agent/MCP, exclusion list fail-closed, and truthful observed-account
+  verification with automatic Layer 2 live hand-off fallback on DBSC/rejection/2FA. There is no
+  silent or full-profile cookie sync.
 - `graft tab send` stays strictly sanitized context-only (URLs, titles/group names, public site
   abilities/notes). Auth is never part of a tab send.
 - Tailscale/private-network reachability is only reachability, never profile consent. An
@@ -36,8 +44,13 @@ service used to prove the behavior without live credentials.
 - Truthful destination readiness for an explicit site/account scope (`graft remote readiness`,
   `graft remote doctor --site --account`, MCP `graft_remote_readiness`) that reports whether the
   destination host/profile can proceed, needs one manual sign-in, is offline, is unsupported, or
-  has a declared delegated-auth/remote-profile path. It never copies cookies/tokens/storage,
-  never switches profiles and fails safe to manual handoff.
+  has a declared delegated-auth/remote-profile path. Readiness itself never copies
+  cookies/tokens/storage, never switches profiles and fails safe to manual handoff.
+- Scoped on-demand carryover (`graft remote carryover ... --approve`, MCP
+  `graft_remote_carryover`): explicit approval per step, single-site cookies + DOMStorage scope
+  with auth subdomains, explicit exclusion list (`graft remote exclude`), ephemeral encrypted
+  envelope, CDP import + reload + observed account verification, and automatic Layer 2 live
+  hand-off fallback on DBSC/rejected cookies/2FA with a structured receipt.
 - Manual `/remote-view` fallback: when continuity needs a human, Graft names the exact-tab
   one-tap `/remote-view/requests/<id>` handoff, the expected site/account, and the durable
   continuation request id so the job resumes after one manual sign-in without duplicate writes.
@@ -144,7 +157,7 @@ continuity.
 | `READY_DELEGATED_AUTH` | Site/account is declared delegated-auth; destination can authorize independently. | Run the site's official OAuth/device-flow/API-token authorization on the destination, then continue. |
 | `NEEDS_ONE_TIME_REMOTE_SIGNIN` | Cookie-bound web session (or no declaration); destination is online but needs one manual sign-in. | Open the site on the destination profile, call `bu.handoff(message, {wait: true})` for the one-tap exact-tab `/remote-view` link, sign in once, Hand Back, resume with the same durable request id. |
 | `BLOCKED_OFFLINE_HOST` | Destination host is unreachable, its extension/engine is unhealthy, or the authorized profile is not connected. | Reconnect the private route/daemon/profile; never switch profiles. |
-| `UNSUPPORTED_CARRYOVER` | Owner declared this exact site/account unsupported for carryover (for example device-bound). | Keep the task on the source host or use supported delegated auth/API; never copy cookies or replay tokens. |
+| `UNSUPPORTED_CARRYOVER` | Owner declared this exact site/account unsupported for carryover (for example device-bound), or the site is on the explicit exclusion list. | Keep the task on the source host or use supported delegated auth/API; carryover fails closed. |
 
 A profile-denied or ambiguous multi-profile request is a fail-closed refusal
 (`REMOTE_PROFILE_DENIED` / `REMOTE_PROFILE_REQUIRED`), not a silent fallback. Every JSON report
@@ -210,12 +223,14 @@ blocking.
 
 ## 8. Residual gaps
 
-- **Browser-wide automatic sign-in continuity remains unresolved:** there is no implementation in
-  this PR that carries an arbitrary site's Mac Chrome sign-in to Oracle with the Mac asleep without
-  a second interactive login and without extracting/replaying live cookies or tokens. The generic
-  request/approval lifecycle + manual `/remote-view` handoff are groundwork + fallback only.
-- Graft does not verify a destination account's signed-in state by reading cookies; `remote-profile`
-  relies on the owner's declaration plus host/profile reachability.
+- **Browser-wide automatic sign-in continuity remains unresolved:** there is no silent/automatic
+  browser-wide transfer without explicit per-request approval. Scoped, approval-gated per-site
+  carryover (Layer 1) is implemented with encrypted ephemeral envelopes, exclusions and observed
+  verification; the readiness/request lifecycle framing and manual `/remote-view` fallback remain
+  groundwork + fallback for the broader goal.
+- Readiness does not verify a destination account's signed-in state by reading cookies;
+  `remote-profile` relies on the owner's declaration plus host/profile reachability. Scoped
+  carryover verifies by observing the destination page/account, never by inferring success.
 - There is no automated discovery of a site's auth capabilities; the owner declares the exact
   site/account mode in `remote-carryover.json`.
 - The readiness report names the exact-tab `/remote-view` handoff shape and next step but does not
