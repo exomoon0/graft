@@ -128,7 +128,7 @@ var siteMapper=Object.freeze({
   },
   sites:()=>__call({siteMapper:'sites'}),
   operations:site=>__call({siteMapper:'operations', ...(__siteObject(site) || {site})}),
-  call:(site,operation,params={})=>__call({siteMapper:'call', ...(__siteObject(site) || {site,operation,params})}),
+  call:(site,operation,params={},options={})=>__call({siteMapper:'call', ...(__siteObject(site) || {site,operation,params, ...options})}),
   heal:(site,operation,params={},options={})=>__call({siteMapper:'heal', ...(__siteObject(site) || {site,operation,params,options})}),
   undo:(site,operation,params={})=>__call({siteMapper:'undo', ...(__siteObject(site) || {site,operation,params})}),
   write:(site,operation,params={})=>__call({siteMapper:'write', ...(__siteObject(site) || {site,operation,params})}),
@@ -269,8 +269,39 @@ var __siteAbilities = {
 };
 // site.form/site.fillForm are page.form/page.fillForm on the last tab this chat used: one
 // implementation, reached identically from browser_code, the REPL/CLI cells and MCP browser_code.
+// Saved output shapes for mapped site operations (shapes.json beside the site's model):
+// site.shape.set(op, name, fields, {site}) saves a compact projection, .get/.list/.delete inspect
+// or remove, and site.shape(op, name, fields, {site}) saves (or gets when fields are omitted).
+// Apply one with siteMapper.call(site, op, params, {shape: name}).
+var __shapeRequest = async (action, operation, name, fields, options = {}) => {
+  var host = await __siteHostName(options && options.site);
+  var body = {action, site: host};
+  if (operation !== undefined) body.operation = String(operation);
+  if (name !== undefined) body.name = String(name);
+  if (fields !== undefined) body.fields = fields;
+  return __call({shape: body});
+};
+var __shapeFor = (host) => {
+  var opts = (options = {}) => host ? ({...options, site: host}) : {...options};
+  var call = (operation, name, fields, options = {}) => {
+    if (typeof name !== 'string' || !name) throw Error('site.shape needs (operation, name, fields?, {site?})');
+    if (fields === undefined) return __shapeRequest('get', operation, name, undefined, opts(options));
+    return __shapeRequest('set', operation, name, fields, opts(options));
+  };
+  Object.assign(call, {
+    set: (operation, name, fields, options = {}) => {
+      if (typeof name !== 'string' || !name) return Promise.reject(Error('site.shape.set needs (operation, name, fields, {site?})'));
+      return __shapeRequest('set', operation, name, fields, opts(options));
+    },
+    get: (operation, name, options = {}) => __shapeRequest('get', operation, name, undefined, opts(options)),
+    list: (operation, options = {}) => __shapeRequest('list', operation, undefined, undefined, opts(options)),
+    delete: (operation, name, options = {}) => __shapeRequest('delete', operation, name, undefined, opts(options)),
+  });
+  return call;
+};
+var __shapeBase = __shapeFor(undefined);
 var __siteFormPage = () => { if (!__lastTarget) throw Error('NO_TAB: open a tab before using site.form'); return browser.page(__lastTarget); };
-var __siteBase = {tools: __siteToolGroup('tool'), pageTools: __siteToolGroup('pageTool'), capabilities: __siteCapabilities, run: __siteAbilities.run, test: __siteAbilities.test, remove: __siteAbilities.remove, save: __saveAbility, list: __siteAbilities.list, notes: __siteAbilities.notes, diff: (op, params = {}, options = {}) => typeof __atlasSiteDiff === 'function' ? __atlasSiteDiff(op, params, options) : Promise.reject(Error('site.diff is unavailable in this runtime')), form: (options = {}) => __siteFormPage().form(options), fillForm: (values, options = {}) => __siteFormPage().fillForm(values, options)};
+var __siteBase = {tools: __siteToolGroup('tool'), pageTools: __siteToolGroup('pageTool'), capabilities: __siteCapabilities, run: __siteAbilities.run, test: __siteAbilities.test, remove: __siteAbilities.remove, save: __saveAbility, list: __siteAbilities.list, notes: __siteAbilities.notes, shape: __shapeBase, diff: (op, params = {}, options = {}) => typeof __atlasSiteDiff === 'function' ? __atlasSiteDiff(op, params, options) : Promise.reject(Error('site.diff is unavailable in this runtime')), form: (options = {}) => __siteFormPage().form(options), fillForm: (values, options = {}) => __siteFormPage().fillForm(values, options)};
 // site('reddit.com') is the same API bound to one site: site('reddit.com').run(name, inputs).
 var __siteFor = (host) => ({
   run: (name, inputs = {}, options = {}) => __siteAbilities.run(name, inputs, {...options, site: host}),
@@ -278,6 +309,7 @@ var __siteFor = (host) => ({
   list: () => __siteAbilities.list(host),
   notes: (fact) => __siteAbilities.notes(host, fact),
   capabilities: () => __siteCapabilities(host),
+  shape: __shapeFor(host),
   diff: (op, params = {}, options = {}) => __siteBase.diff(op, params, {...options, site: host}),
   form: (options = {}) => __siteFormPage().form(options),
   fillForm: (values, options = {}) => __siteFormPage().fillForm(values, options),

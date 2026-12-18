@@ -10,7 +10,7 @@ GRAFT_MCP_HTTP_TOKEN='<a long random secret>' graft mcp --http            # loop
 graft mcp --http --port 4791                                               # another port
 ```
 
-It prints `MCP (Streamable HTTP) at http://127.0.0.1:4790/mcp`. For a one-command public URL,
+It prints `MCP (Streamable HTTP) at http://127.0.0.1:4790/mcp`. Add `--site <domain>` to serve only that one mapped site's operations and saved abilities as short typed tools (no `browser_code`, `catalog_search` or other sites), with the same bearer/OAuth, Host/Origin, confirmation and receipt rules; it fails cleanly if the site is unmapped or has nothing to serve. For a one-command public URL,
 `graft mcp --http --tunnel` starts a temporary quick tunnel and `graft mcp --http --funnel`
 uses a permanent Tailscale Funnel URL; see [remote-mcp.md](./remote-mcp.md) for those and
 for custom-domain reverse proxies. One `/mcp` endpoint handles

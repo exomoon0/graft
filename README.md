@@ -25,6 +25,7 @@ It does not run in a sandbox, a cloud VM or a headless copy. It drives the Chrom
 graft map https://shop.example  # record a flow once, build its API
 graft ops shop.example          # what it can do, with typed inputs
 graft call shop.example search '{"q":"iphone 16"}'
+graft call shop.example search '{"q":"lamp"}' --shape compact  # project through a saved output shape
 graft heal shop.example --repair # probe every operation for drift, sign-out or a bot wall
 ```
 
@@ -60,12 +61,13 @@ graft abilities            # list, run, test and version saved abilities
 graft doctor               # check every piece; names the one fix if something is missing; shows raw per-site request counters
 graft mcp                  # stdio MCP server
 graft mcp --http           # the same server over Streamable HTTP, for web clients (docs/web-mcp.md)
+graft mcp --site example.com  # one mapped site only: its operations and saved abilities as typed tools (stdio or --http/--tunnel/--funnel)
 graft auth-proxy --allow example.com,*.example.com --browser <profile>   # localhost proxy into one signed-in Chrome profile (127.0.0.1, token required, reads only unless --allow-write; --browser is required, see graft browsers)
 graft compile example.com --lang py   # a typed Python client that calls graft auth-proxy
 graft read https://example.com/story   # a page as clean Markdown, in a hidden background tab
 ```
 
-The MCP server's default surface is strictly two tools: `browser_code` runs JavaScript in the user's Chrome to completion (a cell that needs the user waits in Chrome until they finish, then continues), and `catalog_search` finds a mapped operation or saved ability to call from code. `--tools legacy` (alias `five`) serves the older three-tool surface (`browser_code`, `graft_find`, `graft_call`); `--tools full` (alias `all`) adds every browser tool (`browser_tabs`, `browser_context`, `crawl`, `site_mapper`), `send_feedback`, `graft_timeline`, `graft_remote_readiness`, `graft_remote_carryover` and one tool per mapped operation; `--tools data` (alias `memory`, or `--memory`) is read-only over browser data / history: tabs, history, bookmarks, downloads, top sites and saved sites. `graft mcp --help` prints the tool list generated from the surface registry. Calls with the same `session` share variables, tabs and files. `graft status` shows the unified execution timeline and raw observed per-site request counters (recent success, 429/error counts and median latency; facts only, also in `graft doctor` and their `--json` output), and `graft status <execution-id>` shows one execution's events (also MCP `graft_timeline` on the full surface).
+The MCP server's default surface is strictly two tools: `browser_code` runs JavaScript in the user's Chrome to completion (a cell that needs the user waits in Chrome until they finish, then continues), and `catalog_search` finds a mapped operation or saved ability to call from code. `--tools legacy` (alias `five`) serves the older three-tool surface (`browser_code`, `graft_find`, `graft_call`); `--tools full` (alias `all`) adds every browser tool (`browser_tabs`, `browser_context`, `crawl`, `site_mapper`), `send_feedback`, `graft_timeline`, `graft_remote_readiness`, `graft_remote_carryover` and one tool per mapped operation; `--tools data` (alias `memory`, or `--memory`) is read-only over browser data / history: tabs, history, bookmarks, downloads, top sites and saved sites. `graft mcp --help` prints the tool list generated from the surface registry. `graft mcp --site <domain>` (or the positional site form) serves only that mapped site's operations and saved abilities as short typed tools — no `browser_code`, no `catalog_search` and no other site — over stdio or `--http`/`--tunnel`/`--funnel` with the same auth, confirmation and receipts. Mapped calls accept `--shape <name>` (CLI) or `{shape:'name'}` (code/MCP) to return a saved output projection (`graft sites shape set <site> <op> <name> --fields id,title,items.*.name`). Calls with the same `session` share variables, tabs and files. `graft status` shows the unified execution timeline and raw observed per-site request counters (recent success, 429/error counts and median latency; facts only, also in `graft doctor` and their `--json` output), and `graft status <execution-id>` shows one execution's events (also MCP `graft_timeline` on the full surface).
 
 ### Add Graft to your agent
 
