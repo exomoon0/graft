@@ -112,7 +112,6 @@ test("tabMode: each of the three modes maps onto its space", async () => {
   clearMode();
 });
 
-
 test("tabMode ungrouped maps onto tabGroups off and stays in the user's window", async () => {
   clearMode();
   await writeTabMode("ungrouped");

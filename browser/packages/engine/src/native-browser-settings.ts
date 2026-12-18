@@ -74,7 +74,11 @@ registerSetting("tabGroups", {
     "How agents' tabs are grouped at the start of the tab strip, collapsed unless in use: one shared group for every agent, one per chat, or off",
   values: ["shared", "chat", "off"],
   read: async () =>
-    (await agentTabGroupingEnabled()) ? ((await groupMode()) === "chat" ? "chat" : "shared") : "off",
+    (await agentTabGroupingEnabled())
+      ? (await groupMode()) === "chat"
+        ? "chat"
+        : "shared"
+      : "off",
   write: async (value) => {
     const enabled = value !== "off";
     await setAgentTabGrouping(enabled);
