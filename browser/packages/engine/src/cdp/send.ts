@@ -7,6 +7,7 @@
 import { beginLazyDomain, setDomainFailureNote } from "./domains.js";
 import { engineConfig } from "../engine-config.js";
 import { noteLateInput, noteLateInputLanded } from "../native-browser-receipts.js";
+import { loopbackActive, loopbackCommand } from "../native-browser-loopback.js";
 
 export type CallClass = "read" | "input" | "eval" | "nav" | "attach" | "emulate" | "capture";
 
@@ -113,9 +114,12 @@ export function sendWake<T = unknown>(
  */
 export function bringTabForward(tabId: number): void {
   try {
-    void Promise.resolve(
-      chrome.debugger.sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" }),
-    ).catch(() => undefined);
+    const wake = loopbackActive(tabId)
+      ? loopbackCommand(tabId, "Page.setWebLifecycleState", { state: "active" })
+      : Promise.resolve(
+          chrome.debugger.sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" }),
+        );
+    void wake.catch(() => undefined);
   } catch {
     // The wake is best-effort. The read's own deadline still applies.
   }
@@ -204,7 +208,12 @@ function issued<T>(
   meta: Meta,
   ms: number | undefined,
 ): Promise<T> {
-  return chrome.debugger.sendCommand(d, method, commandBody(params, meta.cls, ms)) as Promise<T>;
+  const body = commandBody(params, meta.cls, ms);
+  // A tab blocked by another extension's frame runs over the local runtime's raw loopback CDP
+  // connection; the rest of the engine still sees the same send/single-flight path.
+  if (d.tabId !== undefined && loopbackActive(d.tabId))
+    return loopbackCommand(d.tabId, method, body) as Promise<T>;
+  return chrome.debugger.sendCommand(d, method, body) as Promise<T>;
 }
 
 function commandBody(

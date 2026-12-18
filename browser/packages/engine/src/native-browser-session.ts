@@ -1,6 +1,8 @@
 import { removeAgentCursor, showAgentBadge, showAgentGlow } from "./native-browser-cursor.js";
 import {
+  attachBlockHint,
   attachBlockKind,
+  attachBlockedByFrame,
   forgetDebuggerBlock,
   renewAttach,
 } from "./native-browser-attach-block.js";
@@ -18,7 +20,20 @@ import {
 import { ensureFedCm, forgetFedCm } from "./native-browser-fedcm.js";
 import { withLock } from "./native-browser-scheduler.js";
 import { trackBrowserActivity, forgetBrowserActivity } from "./native-browser-navigation.js";
-import { restrictedPage, restrictedPageError } from "./native-browser-common.js";
+import {
+  BrowserActionError,
+  restrictedPage,
+  restrictedPageError,
+} from "./native-browser-common.js";
+import {
+  diagnoseExtensionFrames,
+  forgetExtensionFrameOutcome,
+  recordExtensionFrameOutcome,
+  type ExtensionFrameKind,
+} from "./native-browser-extension-frame-diagnosis.js";
+import { leaveLoopback, useLoopback } from "./native-browser-loopback.js";
+import { requestPasswordManagerHandoff } from "./native-browser-extension-frame-handoff.js";
+import { engineDebug } from "./native-debug-log.js";
 import { forgetDomains } from "./cdp/domains.js";
 import { forgetTrees } from "./native-browser-tree-baselines.js";
 import { bounded, send, sendWake } from "./cdp/send.js";
@@ -257,6 +272,7 @@ export async function withBrowserDebugger<T>(
   const before = await chrome.tabs.get?.(tabId).catch(() => undefined);
   if (before?.url && restrictedPage(before.url)) throw restrictedPageError(before.url);
   let evicted = 0;
+  let looped = false;
   for (let attempt = 0; ; attempt++) {
     try {
       return await runWithBrowserDebugger(tabId, action);
@@ -264,6 +280,31 @@ export async function withBrowserDebugger<T>(
       const text = String(error instanceof Error ? error.message : error);
       // On a web page the same errors mean another extension's frame: remove it and attach again.
       if (FOREIGN_FRAME.test(text) && (await webPage(tabId))) {
+        const diagnosis = await diagnoseExtensionFrames(tabId).catch(() => undefined);
+        engineDebug("debugger", "foreign-frame", {
+          tab: tabId,
+          kind: diagnosis?.kind,
+          text: text.slice(0, 160),
+          evicted,
+        });
+        // A login page's manager frame (visible popup or suspected) is the user's own menu and
+        // is never evicted: a managed profile's loopback fallback drives the tab, and without
+        // one the step fails honestly with one hand-off card so the sign-in goes to the user.
+        if (
+          diagnosis?.kind === "popup_confirmed" ||
+          diagnosis?.kind === "extension_frame_suspected" ||
+          diagnosis?.kind === "none"
+        ) {
+          if (!looped && (await useLoopback(tabId))) {
+            looped = true;
+            continue;
+          }
+          if (diagnosis?.kind === "popup_confirmed" || diagnosis?.kind === "extension_frame_suspected") {
+            recordExtensionFrameOutcome(tabId, diagnosis.kind);
+            void requestPasswordManagerHandoff(tabId).catch(() => "cancelled");
+          }
+          throw error;
+        }
         if (evicted >= 2) throw protectedUiError();
         evicted += 1;
         await evictForeignFrames(tabId);
@@ -380,6 +421,8 @@ function forget(tabId: number): void {
   forgetFedCm(tabId);
   forgetDiagnostics(tabId);
   forgetBrowserActivity(tabId);
+  forgetExtensionFrameOutcome(tabId);
+  leaveLoopback(tabId);
   void chrome.action.setBadgeText({ tabId, text: "" }).catch(() => undefined);
   void chrome.action.setTitle({ tabId, title: engineConfig.idleTitle }).catch(() => undefined);
 }
@@ -389,9 +432,7 @@ function forget(tabId: number): void {
 // (Page.setWebLifecycleState); one that still does not answer is TAB_UNRESPONSIVE.
 const ATTACH_MS = 10_000;
 
-async function attach(tabId: number): Promise<void> {
-  // Memory Saver discards background tabs, agent tabs first: load it back before driving it.
-  await reviveDiscardedTab(tabId);
+async function attachOnce(tabId: number): Promise<void> {
   try {
     await renewAttach(tabId, () =>
       bounded(tabId, chrome.debugger.attach({ tabId }, "1.3"), ATTACH_MS, "attach"),
@@ -416,6 +457,61 @@ async function attach(tabId: number): Promise<void> {
       ),
     );
   }
+}
+
+/** The honest, inspection-backed failure for an extension-frame attach block with no way around it. */
+async function honestAttachBlock(
+  tabId: number,
+  error: unknown,
+  kind: ExtensionFrameKind | undefined,
+): Promise<Error> {
+  const outcome =
+    kind === "popup_confirmed" || kind === "extension_frame_suspected" ? kind : undefined;
+  if (outcome) {
+    recordExtensionFrameOutcome(tabId, outcome);
+    // Pause cleanly with one honest hand-off card (deduped per tab): the step fails with what
+    // the inspection actually saw, and the person signs in with their manager, then returns
+    // control. Never awaited here, so the failing step still reports at once.
+    void requestPasswordManagerHandoff(tabId).catch(() => "cancelled");
+  }
+  const autofillOn = await engineConfig
+    .allowPasswordManagerAutofill()
+    .then((value) => value === true)
+    .catch(() => false);
+  const cause = error instanceof BrowserActionError ? error.detail : String(error);
+  return new BrowserActionError(
+    "DEBUGGER_DETACHED",
+    `Tab ${tabId} is blocked by another extension (${attachBlockHint("extension-frame", autofillOn, outcome)}); it stays yours and the next step retries. Cause: ${cause.slice(0, 300)}`,
+  );
+}
+
+async function attach(tabId: number, repairs = 0): Promise<void> {
+  // Memory Saver discards background tabs, agent tabs first: load it back before driving it.
+  await reviveDiscardedTab(tabId);
+  let loopback = false;
+  try {
+    await attachOnce(tabId);
+  } catch (error) {
+    if (!attachBlockedByFrame(error)) throw error;
+    const diagnosis = await diagnoseExtensionFrames(tabId).catch(() => undefined);
+    // A signed-in dashboard can carry a manager's invisible background frame with no login
+    // form at all: that stray frame is safe to remove (even with passwordManagerAutofill on)
+    // and the attach is retried at once, so ordinary browsing keeps working.
+    if (repairs < 1 && diagnosis?.kind === "stray_extension_frame") {
+      const removed = await evictForeignFrames(tabId, { keepManagers: false }).catch(() => 0);
+      if (removed > 0) {
+        recordExtensionFrameOutcome(tabId, "stray_extension_frame_evicted");
+        engineDebug("debugger", "stray-extension-frame-evicted", { tab: tabId, removed });
+        return attach(tabId, repairs + 1);
+      }
+    }
+    // A login page whose manager frame genuinely blocks chrome.debugger.attach: a managed
+    // profile's loopback DevTools endpoint can still drive the tab; a stock Chrome cannot.
+    if (await useLoopback(tabId)) loopback = true;
+    else throw await honestAttachBlock(tabId, error, diagnosis?.kind);
+  }
+  if (!loopback) leaveLoopback(tabId);
+  forgetDebuggerBlock(tabId);
   trackBrowserActivity(tabId);
   await enablePage(tabId);
   armDiagnostics(tabId);

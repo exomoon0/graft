@@ -18,7 +18,7 @@ export async function syncPasswordSaving(
 
 /** The daemon's browser control: tidies on startup and syncs password saving on each connect. */
 export function browserControlFor(dataRoot: string): BrowserControlService {
-  const browserControl = new BrowserControlService();
+  const browserControl = new BrowserControlService(dataRoot);
   browserControl.enableStartupTidy();
   browserControl.onBrowserConnected(
     (id, socket) => void syncPasswordSaving(dataRoot, id, socket).catch(() => undefined),

@@ -107,7 +107,13 @@ export async function scanDeep<T extends Scanned>(
   tabId: number,
   expression: string,
 ): Promise<T | undefined> {
-  const top = (await evaluate(tabId, expression).catch(() => undefined)) as T | undefined;
+  // A blocked attach (another extension's frame, no loopback fallback) must reach the caller as
+  // its honest DEBUGGER_DETACHED, not be swallowed into a long "no sign-in form" wait.
+  const top = (await evaluate(tabId, expression).catch((error: unknown) => {
+    if (String(error instanceof Error ? error.message : error).startsWith("DEBUGGER_DETACHED"))
+      throw error;
+    return undefined;
+  })) as T | undefined;
   formFrames.delete(tabId);
   if (!top || typeof top !== "object" || hasFields(top) || top.captcha) return top;
   const topSite = siteOfHost(hostOf(top.url ?? ""));

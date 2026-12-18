@@ -22,11 +22,10 @@ export function escapeHtml(value: string): string {
 const PAGE_HEADERS: Record<string, string> = {
   "cache-control": "no-store",
   pragma: "no-cache",
-  "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   "x-frame-options": "DENY",
   "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
+  // Same-origin, not no-referrer: real Chrome submits a no-referrer page's form with `Origin: null`.
+  "referrer-policy": "same-origin",
 };
 
 const PAGE_STYLE =
@@ -34,8 +33,31 @@ const PAGE_STYLE =
   "code{overflow-wrap:anywhere}button{font:inherit;padding:.5rem 1rem;margin-right:.5rem}" +
   ".actions{margin-top:1.5rem}";
 
-export function htmlHeaders(cors: Record<string, string> = {}): Record<string, string> {
-  return { ...PAGE_HEADERS, ...cors };
+// The consent form posts to this server and is answered with a 302 to the client's registered
+// redirect_uri. Chrome enforces form-action on that redirect too, so the CSP must name the
+// validated redirect origin next to 'self' or the approval click is silently blocked.
+export function consentFormAction(redirectUri: string): string {
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    return "'self'";
+  }
+  if (url.protocol === "http:" || url.protocol === "https:") return `'self' ${url.origin}`;
+  return `'self' ${url.protocol}`;
+}
+
+export function htmlHeaders(
+  cors: Record<string, string> = {},
+  formAction?: string,
+): Record<string, string> {
+  const directive = formAction ? ` form-action ${formAction};` : "";
+  return {
+    ...PAGE_HEADERS,
+    "content-security-policy":
+      `default-src 'none'; style-src 'unsafe-inline';${directive} frame-ancestors 'none'; base-uri 'none'`,
+    ...cors,
+  };
 }
 
 export function renderConsentPage(input: ConsentPageInput): string {

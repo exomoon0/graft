@@ -1,4 +1,3 @@
-import { approvalsUrl } from "./approvals-url.js";
 import {
   BrowserExecutorHeartbeatReplySchema,
   BrowserExecutorHeartbeatSchema,
@@ -54,7 +53,6 @@ export function attachNativeExecutor(
     if (handleBlockedSitesReply(candidate)) return;
     if (handleCompanionMessage(socket, candidate)) return;
     if (browserControl.handleHealthReply(candidate)) return;
-    if (handlePopupApprovalsRequest(socket, candidate)) return;
     // An extension from before the slim-down still sends removed core.* messages (its first
     // core.attention.watch lands before any heartbeat). Closing 1008 here would kill the link
     // before the reload flow could ever fire, stranding the old extension on a manual Reload
@@ -93,21 +91,6 @@ export function legacyCoreReloadReply(
     browserRunId: executor.browserRunId,
     reload: true,
   });
-}
-
-/** The toolbar popup asks for the approvals inbox link (its token never leaves loopback). */
-function handlePopupApprovalsRequest(socket: WebSocket, candidate: unknown): boolean {
-  const request = candidate as { kind?: unknown; requestId?: unknown } | null;
-  if (request?.kind !== "graft.popup.approvals" || typeof request.requestId !== "string")
-    return false;
-  socket.send(
-    JSON.stringify({
-      kind: "graft.popup.approvals.result",
-      requestId: request.requestId,
-      url: approvalsUrl() ?? null,
-    }),
-  );
-  return true;
 }
 
 function handleExecutorHeartbeat(

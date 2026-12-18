@@ -14,7 +14,9 @@ import {
   initializeMessage,
   issueTokens,
   mcpPost,
+  pkcePair,
   registerClient,
+  startAuthorization,
   startOAuthServer,
   tempDir,
 } from "./oauth-test-helpers.mjs";
@@ -135,9 +137,15 @@ test("--public-url / GRAFT_MCP_PUBLIC_URL sets the advertised origin and stays f
   assert.equal(config.publicUrl, "https://public.example.com");
   assert.ok(config.allowedHosts.has("public.example.com"));
 
+  const subpath = await resolveHttpMcpConfig(
+    { publicUrl: "https://public.example.com/graft-mcp/", tokensDirectory: home },
+    { GRAFT_MCP_HTTP_TOKEN: SECRET },
+  );
+  assert.equal(subpath.publicUrl, "https://public.example.com/graft-mcp");
+  assert.ok(subpath.allowedHosts.has("public.example.com"));
   await assert.rejects(
     resolveHttpMcpConfig(
-      { publicUrl: "https://public.example.com/path", tokensDirectory: home },
+      { publicUrl: "https://public.example.com/path?x=1", tokensDirectory: home },
       { GRAFT_MCP_HTTP_TOKEN: SECRET },
     ),
     /Invalid public URL/,
@@ -170,6 +178,83 @@ test("--public-url / GRAFT_MCP_PUBLIC_URL sets the advertised origin and stays f
   );
 });
 
+test("--public-url subpath serves MCP at that path with matching discovery, resource and well-known paths", async (t) => {
+  const ctx = await startOAuthServer(t, { publicUrl: "https://host.example/graft-mcp" });
+  const host = "host.example";
+  const resource = await httpReq(ctx.port, "/.well-known/oauth-protected-resource", { host });
+  assert.equal(resource.status, 200);
+  assert.equal(resource.json.resource, "https://host.example/graft-mcp");
+  assert.deepEqual(resource.json.authorization_servers, ["https://host.example/graft-mcp"]);
+  const pathWellKnown = await httpReq(ctx.port, "/.well-known/oauth-protected-resource/graft-mcp", {
+    host,
+  });
+  assert.equal(pathWellKnown.status, 200);
+  assert.equal(pathWellKnown.json.resource, "https://host.example/graft-mcp");
+  const authWellKnown = await httpReq(
+    ctx.port,
+    "/.well-known/oauth-authorization-server/graft-mcp",
+    { host },
+  );
+  assert.equal(authWellKnown.status, 200);
+  assert.equal(authWellKnown.json.issuer, "https://host.example/graft-mcp");
+  assert.equal(
+    authWellKnown.json.authorization_endpoint,
+    "https://host.example/graft-mcp/oauth/authorize",
+  );
+  const metadata = await httpReq(ctx.port, "/.well-known/oauth-authorization-server", { host });
+  assert.equal(metadata.json.token_endpoint, "https://host.example/graft-mcp/oauth/token");
+  // A reverse proxy that does not strip the public subpath is routed too.
+  const prefixed = await httpReq(ctx.port, "/graft-mcp/.well-known/oauth-protected-resource", {
+    host,
+  });
+  assert.equal(prefixed.status, 200);
+  assert.equal(prefixed.json.resource, "https://host.example/graft-mcp");
+  const unauth = await mcpPost(ctx.port, initializeMessage, { host });
+  assert.equal(unauth.status, 401);
+  assert.match(
+    unauth.headers["www-authenticate"] ?? "",
+    /resource_metadata="https:\/\/host\.example\/\.well-known\/oauth-protected-resource\/graft-mcp"/,
+  );
+
+  const client = await registerClient(
+    ctx.port,
+    { redirect_uris: ["https://client.example/callback"] },
+    { host },
+  );
+  assert.equal(client.status, 201);
+  const pkce = pkcePair();
+  const started = await startAuthorization(
+    ctx.port,
+    client.json.client_id,
+    "https://client.example/callback",
+    pkce,
+    { host, resource: "https://host.example/graft-mcp", headers: { origin: "https://host.example" } },
+  );
+  assert.equal(started.response.status, 200, started.response.text);
+  assert.match(
+    started.response.headers["content-security-policy"],
+    /form-action 'self' https:\/\/client\.example;/,
+  );
+  const prefixedAuthorize = await httpReq(
+    ctx.port,
+    `/graft-mcp/oauth/authorize?${new URLSearchParams(started.params).toString()}`,
+    { host },
+  );
+  assert.equal(prefixedAuthorize.status, 200, prefixedAuthorize.text);
+  const wrong = await startAuthorization(
+    ctx.port,
+    client.json.client_id,
+    "https://client.example/callback",
+    pkce,
+    { host, resource: "https://host.example/other" },
+  );
+  assert.equal(wrong.response.status, 302);
+  assert.equal(
+    new URL(wrong.response.headers.location).searchParams.get("error"),
+    "invalid_target",
+  );
+});
+
 test("CLI --public-url validates, refuses no-token exposure and advertises the configured origin", async (t) => {
   const home = await tempDir(t);
   const env = {
@@ -179,7 +264,7 @@ test("CLI --public-url validates, refuses no-token exposure and advertises the c
   };
   const bad = spawnSync(
     process.execPath,
-    [cli, "mcp", "--http", "--public-url", "https://example.com/path", "--port", "0"],
+    [cli, "mcp", "--http", "--public-url", "https://example.com/path?x=1", "--port", "0"],
     { encoding: "utf8", timeout: 20_000, env: { ...env, GRAFT_MCP_HTTP_TOKEN: SECRET } },
   );
   assert.notEqual(bad.status, 0);

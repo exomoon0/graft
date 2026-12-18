@@ -122,6 +122,31 @@ test("arguments: flags keep their values, and boolean flags do not swallow a URL
   assert.equal(parseArgs(["--filter=a=b=c"]).flags.filter, "a=b=c");
 });
 
+test("value flags that are boolean in other commands still take their value", () => {
+  // Regression: `site` was in BOOLEAN, so `--site <value>` became `true` + a positional.
+  const site = parseArgs(["remote", "readiness", "oracle", "--site", "example.com", "--json"]);
+  assert.equal(site.flags.site, "example.com");
+  assert.equal(site.flags.json, true);
+  assert.deepEqual(site.positional, ["remote", "readiness", "oracle"]);
+  // `recipe import --site <site>` in the shared browserkit parser.
+  const recipe = parseArgs(["recipe", "import", "pack.json", "--site", "example.com"]);
+  assert.equal(recipe.flags.site, "example.com");
+  assert.deepEqual(recipe.positional, ["recipe", "import", "pack.json"]);
+  // `status` is a value for network filters and a boolean for `cdp --status`.
+  const status = parseArgs(["network", "list", "--status", "200", "--json"]);
+  assert.equal(status.flags.status, "200");
+  assert.equal(parseArgs(["cdp", "--status"]).flags.status, true);
+  assert.equal(parseArgs(["session", "example.com", "--status"]).flags.status, true);
+  // `values` is JSON for `pdf fill --values`, a boolean for cookies/forms.
+  assert.equal(parseArgs(["pdf", "fill", "a.pdf", "--values", '{"name":"x"}']).flags.values, '{"name":"x"}');
+  assert.equal(parseArgs(["cookies", "list", "--values", "--json"]).flags.values, true);
+  // `wait` takes seconds for `otp fill --wait`.
+  assert.equal(parseArgs(["otp", "fill", "--wait", "30"]).flags.wait, "30");
+  // Booleans at the end stay true and never swallow the next flag.
+  assert.equal(parseArgs(["crawl", "https://example.com", "--site"]).flags.site, true);
+  assert.equal(parseArgs(["crawl", "https://example.com", "--site", "--json"]).flags.site, true);
+});
+
 test("help lists every command, and each command has its own help", async () => {
   const home = await mkdtemp(join(tmpdir(), "browserkit-cli-"));
   try {

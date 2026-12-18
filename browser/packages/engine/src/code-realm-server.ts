@@ -12,6 +12,23 @@ export interface RealmSocket {
   send(text: string): void;
 }
 const OPEN = 1;
+
+/** A `loopbackCdp` realm operation: the engine's fallback when another extension's frame blocks
+ * chrome.debugger.attach and the browser profile has its own loopback DevTools endpoint. */
+export interface LoopbackCdpRequest {
+  action?: unknown;
+  tabId?: unknown;
+  targetId?: unknown;
+  method?: unknown;
+  params?: unknown;
+}
+
+/** The Node runtime's handler for those operations (the daemon resolves the managed profile's
+ * port; the bridge may use its own). Without one, probes answer unavailable honestly. */
+export interface LoopbackCdpHandler {
+  (request: LoopbackCdpRequest): Promise<unknown>;
+  close?: () => void;
+}
 /** A realm worker's heap: a runaway script fails at 128 MB instead of taking the daemon with it. */
 type Frame = Record<string, unknown>;
 
@@ -25,7 +42,10 @@ export class BrowserRealmServer {
   private opSequence = 0;
   private eventSequence = 0;
 
-  constructor(private readonly workerUrl = new URL("./code-realm-worker.js", import.meta.url)) {}
+  constructor(
+    private readonly workerUrl = new URL("./code-realm-worker.js", import.meta.url),
+    private readonly loopback?: LoopbackCdpHandler,
+  ) {}
 
   /** Handles browser.realm.* frames from the extension. Returns false for anything else. */
   handle(candidate: unknown, socket: RealmSocket): boolean {
@@ -66,6 +86,7 @@ export class BrowserRealmServer {
 
   /** Ends the worker and every realm in it. */
   async close(): Promise<void> {
+    this.loopback?.close?.();
     const worker = this.worker;
     if (!worker) return;
     this.fail(worker, "the browser code runtime was restarted");
@@ -93,11 +114,35 @@ export class BrowserRealmServer {
       reply({ value: true });
       return;
     }
+    if (op.kind === "loopbackCdp") {
+      // The engine's loopback debugger fallback: served here, not in the realm worker, because
+      // it needs the runtime's own raw WebSocket to the browser's loopback DevTools endpoint.
+      reply(await this.loopbackOp(op));
+      return;
+    }
     if (op.kind === "cell" && typeof op.cellId === "string") this.owners.set(op.cellId, socket);
     if (op.kind === "job" && typeof op.jobId === "string") this.owners.set(op.jobId, socket);
     const answer = await this.toWorker(op);
     if (op.kind === "cell" && typeof op.cellId === "string") this.owners.delete(op.cellId);
     reply(answer);
+  }
+
+  /** One loopback CDP operation, answered honestly when no handler is configured. */
+  private async loopbackOp(op: Frame): Promise<Frame> {
+    const request = op as unknown as LoopbackCdpRequest;
+    if (this.loopback) {
+      try {
+        return { value: await this.loopback(request) };
+      } catch (error) {
+        return { error: String(error instanceof Error ? error.message : error) };
+      }
+    }
+    if (String(request.action ?? "") === "probe") return { value: { available: false } };
+    if (String(request.action ?? "") === "release") return { value: { released: false } };
+    return {
+      error:
+        "LOOPBACK_CDP_UNAVAILABLE: this runtime has no loopback debugging endpoint for the browser",
+    };
   }
 
   private toWorker(op: Frame): Promise<Frame> {

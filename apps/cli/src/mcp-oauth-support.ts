@@ -32,18 +32,20 @@ const OAUTH_ENDPOINT_PATHS = new Set([
   "/oauth/disconnect",
 ]);
 
-export function isProtectedResourcePath(pathname: string): boolean {
-  return PROTECTED_RESOURCE_PATHS.has(pathname);
+export function isProtectedResourcePath(pathname: string, publicPath = ""): boolean {
+  if (PROTECTED_RESOURCE_PATHS.has(pathname)) return true;
+  return Boolean(publicPath) && pathname === `/.well-known/oauth-protected-resource${publicPath}`;
 }
 
-export function isAuthServerPath(pathname: string): boolean {
-  return AUTH_SERVER_PATHS.has(pathname);
+export function isAuthServerPath(pathname: string, publicPath = ""): boolean {
+  if (AUTH_SERVER_PATHS.has(pathname)) return true;
+  return Boolean(publicPath) && pathname === `/.well-known/oauth-authorization-server${publicPath}`;
 }
 
-export function isOAuthPath(pathname: string): boolean {
+export function isOAuthPath(pathname: string, publicPath = ""): boolean {
   return (
-    isProtectedResourcePath(pathname) ||
-    isAuthServerPath(pathname) ||
+    isProtectedResourcePath(pathname, publicPath) ||
+    isAuthServerPath(pathname, publicPath) ||
     OAUTH_ENDPOINT_PATHS.has(pathname)
   );
 }
@@ -136,10 +138,11 @@ export function sendHtml(
   status: number,
   html: string,
   cors: Record<string, string> = {},
+  formAction?: string,
 ): void {
   response.writeHead(status, {
     "content-type": "text/html; charset=utf-8",
-    ...htmlHeaders(cors),
+    ...htmlHeaders(cors, formAction),
   });
   response.end(html);
 }

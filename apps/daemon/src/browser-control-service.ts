@@ -25,6 +25,7 @@ import type { SiteScriptService } from "./site-script-service.js";
 import { BrowserCdpLink, HANDOFF_PAUSED_DETAIL } from "./browser-cdp-link.js";
 import type { TabHandoffHub } from "./tab-handoff.js";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
+import { createManagedLoopbackHandler } from "./loopback-cdp.js";
 import { HealthPings, type HealthReport } from "./health-ping.js";
 import { reportedExtensionBuild } from "./extension-build.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
@@ -88,6 +89,7 @@ export class BrowserControlService {
   private readonly cells = new BrowserCodeCells((chatId, target) =>
     this.setAssociation(chatId, target, "agent-created", "agent-open"),
   );
+  constructor(private readonly dataRoot?: string) {}
   useSiteScripts(scripts: SiteScriptService): void {
     this.scripts = scripts;
   }
@@ -234,7 +236,14 @@ export class BrowserControlService {
     else this.scriptClients.delete(clientInstanceId);
     this.executors.set(clientInstanceId, socket);
     this.cells.rebind(clientInstanceId, socket);
-    const realms = this.realmServers.get(clientInstanceId) ?? new BrowserRealmServer();
+    const realms =
+      this.realmServers.get(clientInstanceId) ??
+      new BrowserRealmServer(
+        undefined,
+        this.dataRoot
+          ? createManagedLoopbackHandler(this.dataRoot, clientInstanceId)
+          : undefined,
+      );
     this.realmServers.set(clientInstanceId, realms);
     this.realmOf.set(socket, realms);
     this.resyncScripts(clientInstanceId);

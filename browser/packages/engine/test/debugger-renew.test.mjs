@@ -42,7 +42,7 @@ test("a password-manager frame is told apart from another debugger, with its own
   );
   assert.equal(attachBlockKind(new Error("Another debugger is already attached")), "debugger");
   assert.equal(attachBlockKind(new Error("No tab with given id 1")), undefined);
-  assert.match(attachBlockHint("extension-frame"), /password manager menu/);
+  assert.match(attachBlockHint("extension-frame"), /another extension put a chrome-extension/);
   assert.match(attachBlockHint("extension-frame"), /passwordManagerAutofill=true/);
   assert.match(attachBlockHint("debugger"), /DevTools/);
   await assert.rejects(
@@ -51,7 +51,7 @@ test("a password-manager frame is told apart from another debugger, with its own
     }),
     (error) => {
       assert.equal(error.message, "DEBUGGER_DETACHED");
-      assert.match(error.detail, /password manager menu \(Proton Pass, 1Password, Bitwarden/);
+      assert.match(error.detail, /another extension put a chrome-extension:\/\/ frame on this tab/);
       assert.match(error.detail, /passwordManagerAutofill=true/);
       assert.doesNotMatch(error.detail, /another debugger \(for example DevTools\) is already/);
       return true;
@@ -86,8 +86,7 @@ test("a blocked attach is recognised through a coded error's detail, not just it
 test("with password-manager autofill already on, the hint says so and never asks to turn it on", async () => {
   const on = attachBlockHint("extension-frame", true);
   assert.match(on, /passwordManagerAutofill is already on/);
-  assert.match(on, /cannot click inside another extension's menu without attaching/);
-  assert.match(on, /Chrome's own saved logins/);
+  assert.match(on, /loopback debugger/);
   assert.doesNotMatch(on, /turn on passwordManagerAutofill/);
   const off = attachBlockHint("extension-frame", false);
   assert.match(
@@ -95,6 +94,15 @@ test("with password-manager autofill already on, the hint says so and never asks
     /turn on passwordManagerAutofill \(graft settings set passwordManagerAutofill=true\)/,
   );
   assert.match(attachBlockHint("debugger", true), /DevTools/);
+});
+
+test("an inspected outcome names only what the inspection actually showed", () => {
+  const confirmed = attachBlockHint("extension-frame", true, "popup_confirmed");
+  assert.match(confirmed, /a visible extension popup was confirmed on this sign-in page/);
+  assert.doesNotMatch(confirmed, /another extension put a chrome-extension/);
+  const suspected = attachBlockHint("extension-frame", true, "extension_frame_suspected");
+  assert.match(suspected, /no visible popup menu was confirmed/);
+  assert.doesNotMatch(suspected, /visible extension popup was confirmed/);
 });
 
 test("renewAttach reads the current autofill setting for its hint", async () => {

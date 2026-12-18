@@ -41,7 +41,12 @@ import { noteIsolatedBridgeSocket } from "./native-browser-isolated-contexts.js"
 import { noteAgentText } from "./native-browser-password-lock.js";
 import { scrubError } from "./native-browser-secrets.js";
 import { releaseCall, releaseStep, sealCallResult, sealStepResult } from "./code-runtime-seal.js";
-import { browserRun, browserSessionOwner, noteWaitingForUser } from "./native-browser-session.js";
+import {
+  bindBrowserSession,
+  browserRun,
+  browserSessionOwner,
+  noteWaitingForUser,
+} from "./native-browser-session.js";
 import { sendToBridge as send } from "./code-runtime-socket.js";
 import { currentInventoryTabs } from "./native-inventory-client.js";
 import { notePreviewActivity } from "./native-browser-preview.js";
@@ -659,6 +664,10 @@ function authorizedTarget(cell: Cell, target: unknown): BrowserTargetKey {
   const parsed = BrowserStepSchema.safeParse({ op: "observe", kind: "semantic", target });
   if (!parsed.success || parsed.data.op !== "observe") throw new Error("INVALID_TARGET");
   authorize(cell, parsed.data);
+  // An effect (sign-in, code fill, hand-off) acting in a tab owns that tab exactly as a step
+  // does; without this, a cell whose first call is bu.signIn() on an allowed target failed with
+  // CLAIM_CONFLICT inside the attach path instead of signing in.
+  bindBrowserSession(parsed.data.target.tabId, cell.run.chatId);
   return parsed.data.target;
 }
 

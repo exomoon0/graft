@@ -16,8 +16,6 @@ const STATIC_FILES = [
   "graft-icon.svg",
   ...[16, 32, 48, 128].map((size) => "graft-icon-" + size + ".png"),
   "code-offscreen.html",
-  "popup.html",
-  "popup.css",
 ];
 
 export async function buildExtension() {
@@ -38,7 +36,6 @@ export async function buildExtension() {
   };
   const entries = [
     [join(appRoot, "src/native-worker.ts"), "service-worker.js"],
-    [join(appRoot, "src/popup-page.ts"), "popup.js"],
     [engine("code-offscreen"), "code-offscreen.js"],
   ];
   await buildEntries(shared, output, entries);

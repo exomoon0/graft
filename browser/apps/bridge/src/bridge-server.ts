@@ -7,6 +7,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { dataDirectory, statePath, type BridgeState } from "./paths.js";
 import { BrowserLevelSession, answerBrowserLevel } from "./browser-level.js";
 import { CdpServer } from "@browserkit/cdp";
+import { createBridgeLoopbackHandler } from "./loopback-cdp.js";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
 import { isSiteSkillRequest, siteSkillCall } from "./site-skills.js";
 import { migrateAllAbilities } from "@browserkit/site-mapper";
@@ -389,7 +390,7 @@ export class Bridge {
     const id = executor.clientInstanceId;
     const existing = this.realms.get(id);
     if (existing) return existing;
-    const created = new BrowserRealmServer();
+    const created = new BrowserRealmServer(undefined, createBridgeLoopbackHandler());
     this.realms.set(id, created);
     return created;
   }

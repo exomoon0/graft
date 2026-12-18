@@ -51,6 +51,11 @@ export function isPasswordManagerFrame(url: string): boolean {
   return Boolean(passwordManagerOf(url));
 }
 
+/** Any extension URL (used for a manager whose extension id is not on the known-host list). */
+export function isExtensionFrame(url: string): boolean {
+  return /^chrome-extension:\/\//i.test(url);
+}
+
 /** The frame-url marks the page side uses to leave a manager's menu in place. */
 export const PASSWORD_MANAGER_MARKS: readonly string[] = MANAGER_HOSTS.map(
   (host) => host.match.source,
@@ -69,7 +74,10 @@ export function pickAutofillMenu(
   const maxOffset = options.maxOffset ?? 320;
   const fieldRight = field.left + field.width;
   const picks = candidates.flatMap((candidate) => {
-    const provider = passwordManagerOf(candidate.url);
+    // A real manager is recognised by host; any other anchored chrome-extension:// frame is
+    // still another extension's suggestion menu (the generic fixture extension, or a manager
+    // whose id is not on the known list), so it is clickable under the same geometry checks.
+    const provider = passwordManagerOf(candidate.url) ?? (isExtensionFrame(candidate.url) ? "extension" : undefined);
     if (!provider || candidate.width < 40 || candidate.height < 24) return [];
     const offset = candidate.top - field.top;
     if (offset < -12 || offset > maxOffset) return [];
@@ -99,26 +107,25 @@ export function mayClickAutofill(
   return settings.allowed === true && Boolean(menu);
 }
 
-/** Why a pick did not happen although the user opted in: the menu itself blocks attach. */
-export const AUTOFILL_BLOCKED_REASON = "MANAGER_MENU_BLOCKS_ATTACH";
+/** Why a pick did not happen although the user opted in: an extension frame blocks attach. */
+export const AUTOFILL_BLOCKED_REASON = "EXTENSION_FRAME_BLOCKS_ATTACH";
 
-export type AutofillPickPlan = "overlay" | "blocked";
+export type AutofillPickPlan = "overlay" | "loopback" | "blocked";
 
 /**
- * How an opted-in pick may proceed. Both real paths (the protocol overlay click and the
- * coordinate click on the menu) travel over an attached debugger session, so when Chrome
- * refuses attach because the manager's own frame is in the tab, neither can act: the plan is
- * the truthful blocked fallback, never a promise to click through the block. With attach
- * working, the overlay path goes first (it clicks the suggestion node itself, hit-tested);
- * the coordinate click stays as its fallback.
+ * How an opted-in pick may proceed. With attach working, the overlay path goes first (it clicks
+ * the suggestion node itself, hit-tested). When Chrome refuses attach because the manager's own
+ * frame is in the tab, a managed profile's loopback CDP fallback can still deliver the click; a
+ * stock Chrome without one is the truthful blocked fallback, never a promise to click through.
  */
 export function autofillPickPlan(
   settings: { allowed: boolean },
   menu: AutofillPick | undefined,
   attachBlocked: boolean,
+  loopbackAvailable = false,
 ): AutofillPickPlan | undefined {
   if (!settings.allowed) return undefined;
-  if (attachBlocked) return "blocked";
+  if (attachBlocked) return loopbackAvailable && menu ? "loopback" : "blocked";
   return menu ? "overlay" : undefined;
 }
 

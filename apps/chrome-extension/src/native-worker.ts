@@ -29,7 +29,6 @@ import {
 } from "@browserkit/engine/native-executor-lifecycle";
 import { withConnectionTimeout } from "./connection-timeout.js";
 import { installBrowserPopupGuard } from "@browserkit/engine/native-browser-popup";
-import { controlledTabIds, stopTabControl } from "@browserkit/engine/native-browser-stop";
 import {
   BrowserExecutorHeartbeatReplySchema,
   AuthHelloSchema,
@@ -120,11 +119,6 @@ registerSetting("notificationEvents", {
   read: () => readAgentFlag(NOTIFICATION_EVENTS_KEY),
   write: (value) => chrome.storage.local.set({ [NOTIFICATION_EVENTS_KEY]: value === true }),
 });
-// The worker's own handler is registered before anything else starts: one surface that fails
-// to install must not leave the extension unable to answer a page at all.
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) =>
-  handleRuntimeMessage(request, sender, sendResponse),
-);
 // Pages that can't connect ask which part of the worker failed to start.
 chrome.runtime.onMessage.addListener((request: { kind?: unknown } | null, sender, reply) => {
   if (request?.kind !== "graft.native.health" || sender.id !== chrome.runtime.id) return;
@@ -159,104 +153,6 @@ function attempt(name: string, install: () => void): void {
     startupFailures.push(name);
     console.error("Graft: " + name + " failed to start", error);
   }
-}
-
-/**
- * The toolbar popup: are we connected, how many tabs are open, and the approvals inbox link.
- * The popup never talks to the daemon itself; the worker asks over the executor socket.
- */
-function handleRuntimeMessage(
-  candidate: unknown,
-  sender: chrome.runtime.MessageSender,
-  sendResponse: (response?: unknown) => void,
-): boolean | void {
-  const request = candidate as { kind?: unknown; tabId?: unknown } | null;
-  if (sender.id !== chrome.runtime.id) return;
-  if (request?.kind === "graft.popup.stop") {
-    if (
-      typeof request.tabId !== "number" ||
-      !Number.isSafeInteger(request.tabId) ||
-      request.tabId < 0
-    ) {
-      sendResponse({ ok: false, error: "INVALID_TARGET" });
-      return true;
-    }
-    const tabId = request.tabId;
-    void stopTabControl(tabId).then(
-      (result) => sendResponse({ ok: true, ...result }),
-      (error: unknown) =>
-        sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
-    );
-    return true;
-  }
-  if (request?.kind !== "graft.popup.status") return;
-  void popupStatus().then(sendResponse, () =>
-    sendResponse({ connected: false, tabs: 0, approvalsUrl: null, controlled: [] }),
-  );
-  return true;
-}
-
-interface ControlledTabInfo {
-  tabId: number;
-  title: string;
-  url: string;
-}
-
-async function controlledTabs(): Promise<ControlledTabInfo[]> {
-  const ids = await controlledTabIds().catch(() => [] as number[]);
-  const rows: ControlledTabInfo[] = [];
-  for (const tabId of ids) {
-    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-    if (tab?.id === undefined) continue;
-    rows.push({
-      tabId: tab.id,
-      title: (tab.title ?? "").slice(0, 120),
-      url: (tab.url ?? "").slice(0, 200),
-    });
-  }
-  return rows;
-}
-
-async function popupStatus(): Promise<{
-  connected: boolean;
-  tabs: number;
-  approvalsUrl: string | null;
-  controlled: ControlledTabInfo[];
-}> {
-  const tabs = (await chrome.tabs.query({}).catch(() => [])).length;
-  const controlled = await controlledTabs();
-  const connection = await ensureExecutor().catch(() => undefined);
-  if (!connection || connection.socket.readyState !== WebSocket.OPEN)
-    return { connected: false, tabs, approvalsUrl: null, controlled };
-  return { connected: true, tabs, approvalsUrl: await askApprovalsUrl(connection), controlled };
-}
-
-const approvalsWaiters = new Map<string, (url: string | null) => void>();
-
-function askApprovalsUrl(connection: ExecutorConnection): Promise<string | null> {
-  const requestId = crypto.randomUUID();
-  return new Promise((resolve) => {
-    const timer = globalThis.setTimeout(() => {
-      approvalsWaiters.delete(requestId);
-      resolve(null);
-    }, 3_000);
-    approvalsWaiters.set(requestId, (url) => {
-      globalThis.clearTimeout(timer);
-      resolve(url);
-    });
-    connection.socket.send(JSON.stringify({ kind: "graft.popup.approvals", requestId }));
-  });
-}
-
-function handlePopupApprovalsResult(candidate: unknown): boolean {
-  const reply = candidate as { kind?: unknown; requestId?: unknown; url?: unknown } | null;
-  if (reply?.kind !== "graft.popup.approvals.result" || typeof reply.requestId !== "string")
-    return false;
-  const resolve = approvalsWaiters.get(reply.requestId);
-  if (!resolve) return true;
-  approvalsWaiters.delete(reply.requestId);
-  resolve(typeof reply.url === "string" ? reply.url : null);
-  return true;
 }
 
 listenToCompanions(async () => (await ensureExecutor()).socket);
@@ -343,10 +239,6 @@ async function sendNativeBootstrap(identity: BrowserIdentity) {
   return parsed.data;
 }
 
-/** Messages core sends on its own: companion results and the popup's approvals answer. */
-function handleCoreMessage(candidate: unknown): boolean {
-  return handlePopupApprovalsResult(candidate) || handleCompanionResult(candidate);
-}
 
 /** Settings the daemon or CLI sets: agent flags, blocked sites, Chrome's own password saving. */
 function handleNativeSettings(candidate: unknown, socket: WebSocket): boolean {
@@ -418,7 +310,7 @@ function handleExecutorMessage(connection: ExecutorConnection, data: unknown): v
     return;
   }
   ackBrowserCodeRun(connection.socket, candidate);
-  if (handleCoreMessage(candidate)) return;
+  if (handleCompanionResult(candidate)) return;
   if (handleNativeSettings(candidate, connection.socket)) return;
   if (handleTriggerSync(candidate)) return;
   if (handleHeartbeatMessage(connection, candidate)) return;

@@ -7,6 +7,8 @@ import {
   hostAllowed,
   hostnameOf,
   originAllowedAt,
+  protectedResourceMetadataUrl,
+  publicBasePath,
   resolveHttpMcpConfig,
   type HttpAuthMode,
   type HttpMcpConfig,
@@ -449,7 +451,7 @@ class McpHttpEndpoint {
     if (!client) {
       const base = publicOrigin ?? derivePublicOrigin(this.config, request);
       const challenge = base
-        ? `Bearer realm="graft-mcp", resource_metadata="${base}/.well-known/oauth-protected-resource"`
+        ? `Bearer realm="graft-mcp", resource_metadata="${protectedResourceMetadataUrl(base)}"`
         : 'Bearer realm="graft-mcp"';
       sendJson(
         response,
@@ -474,8 +476,13 @@ class McpHttpEndpoint {
     } catch {
       return sendRpcError(response, 400, -32600, "Invalid Request", {});
     }
+    const basePath = publicBasePath(this.config.publicUrl);
+    // A reverse proxy may forward the public subpath unstripped (/graft-mcp/oauth/authorize)
+    // or stripped (/oauth/authorize); accept either.
+    if (basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`)))
+      pathname = pathname.slice(basePath.length) || "/";
     if (pathname === "/mcp") return this.handleMcp(request, response);
-    if (!isOAuthPath(pathname)) return sendJson(response, 404, { error: "Not found" }, {});
+    if (!isOAuthPath(pathname, basePath)) return sendJson(response, 404, { error: "Not found" }, {});
     return this.handleOAuth(request, response, pathname);
   }
 
@@ -488,7 +495,14 @@ class McpHttpEndpoint {
     const cors = corsHeaders(this.config, request.headers, publicOrigin);
     if (!hostAllowed(this.config, request.headers))
       return sendJson(response, 403, { error: "Forbidden" }, cors);
-    if (!originAllowedAt(this.config, request.headers, publicOrigin))
+    // Real Chrome sends `Origin: null` for a form submitted from a page whose referrer policy is
+    // no-referrer (older consent pages, or an extension/sandbox wrapper). Only the CSRF-token
+    // validated consent POST may pass with it; every other null-origin request stays refused.
+    const nullOriginConsent =
+      request.method === "POST" &&
+      pathname === "/oauth/authorize" &&
+      request.headers.origin === "null";
+    if (!nullOriginConsent && !originAllowedAt(this.config, request.headers, publicOrigin))
       return sendJson(response, 403, { error: "Forbidden origin" }, cors);
     if (request.method === "OPTIONS")
       return this.preflight(request, response, cors, publicOrigin, "GET, POST, OPTIONS");
