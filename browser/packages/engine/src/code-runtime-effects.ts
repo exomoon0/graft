@@ -288,6 +288,22 @@ function signUpEffects(host: EffectHost): Effect<Cell>[] {
   ];
 }
 
+async function bestEffortCore(host: EffectHost, cell: Cell, request: unknown): Promise<void> {
+  try {
+    await host.callCore(cell, request);
+  } catch {
+    // The shared limiter is additive: an older host or a failed call never blocks a fetch.
+  }
+}
+
+function retryAfterHeaderOf(headers: unknown): string | undefined {
+  if (!headers || typeof headers !== "object") return undefined;
+  for (const [name, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (name.toLowerCase() === "retry-after" && typeof value === "string") return value;
+  }
+  return undefined;
+}
+
 async function guardedFetch(host: EffectHost, cell: Cell, value: Value): Promise<unknown> {
   const request = value.fetch as { url?: unknown; expectMissing?: unknown };
   const url = String(request.url);
@@ -295,14 +311,35 @@ async function guardedFetch(host: EffectHost, cell: Cell, value: Value): Promise
   // A host that just answered with a bot wall or a throttle stays quiet until its cooldown ends:
   // another request now would only extend the block.
   hostIncidents.assertClear(url);
+  await bestEffortCore(host, cell, { rateLimit: "acquire", url });
   let result: Value;
   try {
     result = (await fetchCall(value, await host.fetchHops?.(cell))) as Value;
   } catch (error) {
-    if (error instanceof PortalBlockError) hostIncidents.note(error.block, url);
+    if (error instanceof PortalBlockError) {
+      hostIncidents.note(error.block, url);
+      if (error.block.code === "RATE_LIMITED") {
+        await bestEffortCore(host, cell, {
+          rateLimit: "record",
+          url,
+          status: 429,
+          ...(error.block.retryAfterMs !== undefined
+            ? { retryAfterMs: error.block.retryAfterMs }
+            : {}),
+        });
+      }
+    }
     throw error;
   }
-  noteFetchStatus(chatId, url, Number(result.status), request.expectMissing === true);
+  const status = Number(result.status);
+  const retryAfter = retryAfterHeaderOf(result.headers);
+  await bestEffortCore(host, cell, {
+    rateLimit: "record",
+    url,
+    status: Number.isFinite(status) ? status : 0,
+    ...(retryAfter ? { retryAfter } : {}),
+  });
+  noteFetchStatus(chatId, url, status, request.expectMissing === true);
   const mapped = await mappedNotice(chatId, url, (site) =>
     host.callCore(cell, { siteMapper: "operations", site }),
   );

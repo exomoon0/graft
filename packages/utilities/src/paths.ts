@@ -24,6 +24,15 @@ export function defaultLeaseQueuePath(
   return envPath(env.GRAFT_LEASE_QUEUE_DB, fallback, cwd);
 }
 
+/** Default SQLite file for the shared per-origin rate limiter, overridable with GRAFT_RATE_LIMIT_DB. */
+export function defaultRateLimiterPath(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd = process.cwd(),
+): string {
+  const fallback = resolve(graftDataDirectory({ env }), "utilities", "rate-limit.sqlite");
+  return envPath(env.GRAFT_RATE_LIMIT_DB, fallback, cwd);
+}
+
 /** Default snapshot directory for the bundle-diff radar, overridable with GRAFT_BUNDLE_RADAR_DIR. */
 export function defaultBundleRadarRoot(
   env: NodeJS.ProcessEnv = process.env,

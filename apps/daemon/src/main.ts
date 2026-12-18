@@ -11,6 +11,8 @@ import { NativeBootstrapResponseSchema, SUPPORTED_PROTOCOL_VERSION } from "@graf
 import type { BrowserControlService } from "./browser-control-service.js";
 import { isSupervisorHealthLine, supervisorHealthLine } from "./health-ping.js";
 import { reportManagedFailure } from "./start-report.js";
+import { sharedDispatcherGuard, stopSharedDispatcherGuard } from "./dispatcher-guard.js";
+import { resetDaemonConnections } from "./wake-reset.js";
 
 async function main(): Promise<void> {
   const mode = process.argv[2];
@@ -66,6 +68,7 @@ async function runManagedDaemon(): Promise<void> {
   let transport: Awaited<ReturnType<typeof startNativeTransport>> | undefined;
   let coreTransport: Awaited<ReturnType<typeof startCoreTransport>> | undefined;
   let input: ReturnType<typeof createInterface> | undefined;
+  let stopWakeReset: () => void = () => undefined;
   try {
     phase("runtime");
     runtime = createProductionRuntime(dataDirectory);
@@ -75,6 +78,7 @@ async function runManagedDaemon(): Promise<void> {
     transport = await startNativeTransport(extensionOrigin, runtime.browserControl);
     phase("core");
     coreTransport = await startCoreTransport(dataDirectory, runtime, runtime.activity);
+    stopWakeReset = startWakeGuard(runtime, coreTransport);
     phase("ready");
     writeReply("GRAFT_DAEMON_READY\n");
     input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -87,6 +91,8 @@ async function runManagedDaemon(): Promise<void> {
   } finally {
     input?.close();
     try {
+      stopWakeReset();
+      await stopSharedDispatcherGuard();
       await coreTransport?.close();
       await transport?.close();
       await runtime?.close();
@@ -94,6 +100,18 @@ async function runManagedDaemon(): Promise<void> {
       await unlock();
     }
   }
+}
+
+function startWakeGuard(
+  runtime: ReturnType<typeof createProductionRuntime>,
+  core: Awaited<ReturnType<typeof startCoreTransport>>,
+): () => void {
+  const guard = sharedDispatcherGuard();
+  const stop = guard.subscribe(() => {
+    resetDaemonConnections(runtime, core);
+  });
+  guard.start();
+  return stop;
 }
 
 async function handleSupervisorLine(

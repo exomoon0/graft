@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import type { IncomingMessage, ServerResponse } from "node:http";
 
 // Explicit opt-in remote Core listener. The default daemon stays on 127.0.0.1 only (see
 // loopback-guard.ts); a remote listener exists only when the operator asks for it with
@@ -386,4 +387,22 @@ export async function resolveRemoteListenConfig(
     ...(readToken !== undefined ? { readToken } : {}),
     ...(profiles !== undefined ? { profiles } : {}),
   };
+}
+
+export function writeRemoteReply(response: ServerResponse, status: number, error: string): void {
+  const headers: Record<string, string> = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  };
+  if (status === 401) headers["www-authenticate"] = "Bearer";
+  response.writeHead(status, headers);
+  response.end(JSON.stringify({ error }));
+}
+
+export function upgradePath(request: IncomingMessage): string | undefined {
+  try {
+    return new URL(request.url ?? "/", "http://localhost").pathname;
+  } catch {
+    return undefined;
+  }
 }

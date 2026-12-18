@@ -4,6 +4,7 @@ import {
   type HostSiteRules,
 } from "@browserkit/tools/host";
 import type { ModelLike } from "@browserkit/tools/site-to-api";
+import { rateLimitRequest } from "./origin-rate-limit.js";
 
 // Graft's side of the one host handler: credentials, site rules and mapped-site calls are
 // browserkit's; Graft adds only its own storage (workspace, site skills, saved reads) through
@@ -133,6 +134,7 @@ export function createGraftHostHandler(
     ...(siteRules ? { siteRules: (context: HostRequestContext) => siteRules(context.scope) } : {}),
     ...(options.siteMapper ? { siteMapper: options.siteMapper } : {}),
     extra: (request, context) =>
+      rateLimitRequest(request) ??
       liveViewRequest(request) ??
       watcherHistoryRequest(request) ??
       changeSetsRequest(request, `chat:${context.scope}`) ??

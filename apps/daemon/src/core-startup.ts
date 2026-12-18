@@ -13,7 +13,12 @@ import { startCoreTransport } from "./core-transport.js";
 import { parseRemoteFlags, resolveRemoteListenConfig } from "./remote-bind.js";
 import { clearOwner, serveOwner, type OwnerOptions } from "./core-owner.js";
 import { startSessionKeepalive, type SessionKeepalive } from "./session-keepalive.js";
-import { sharedGuardedFetch, stopSharedDispatcherGuard } from "./dispatcher-guard.js";
+import {
+  sharedDispatcherGuard,
+  sharedGuardedFetch,
+  stopSharedDispatcherGuard,
+} from "./dispatcher-guard.js";
+import { resetDaemonConnections } from "./wake-reset.js";
 
 export async function acquireCoreLock(
   directory: string,
@@ -51,11 +56,17 @@ export async function startStandaloneCore(): Promise<void> {
   let runtime: ReturnType<typeof createProductionRuntime> | undefined;
   let core: Awaited<ReturnType<typeof startCoreTransport>> | undefined;
   let keepalive: SessionKeepalive | undefined;
+  let stopWakeReset: (() => void) | undefined;
   try {
     runtime = createProductionRuntime(directory);
     await runtime.ready;
     const activity = runtime.activity;
     core = await startCoreTransport(directory, runtime, activity, remote ? { remote } : {});
+    const guard = sharedDispatcherGuard();
+    stopWakeReset = guard.subscribe(() => {
+      resetDaemonConnections(runtime, core);
+    });
+    guard.start();
     const origin = process.env.GRAFT_BROWSER_ORIGIN;
     if (origin)
       throw new Error(
@@ -72,6 +83,7 @@ export async function startStandaloneCore(): Promise<void> {
   } finally {
     try {
       keepalive?.stop();
+      stopWakeReset?.();
       await stopSharedDispatcherGuard();
       await core?.close();
       await runtime?.close();

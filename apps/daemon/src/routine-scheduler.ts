@@ -19,6 +19,7 @@ import {
 } from "./routine-listeners.js";
 import { isLive, liveCheckCode, siteHost } from "./routine-listen.js";
 import { countBusyRoutines } from "./daemon-activity.js";
+import type { OriginRateLimiter } from "@graft/utilities";
 import { deliverRoutineWebhook } from "./routine-webhook.js";
 import {
   isNotificationRoutine,
@@ -37,6 +38,7 @@ export class RoutineScheduler {
   private ticking = false;
   /** What a listening routine heard, waiting for the run it triggered. */
   private readonly heard = new Map<string, unknown>();
+  private rateLimiter: OriginRateLimiter | undefined;
   private readonly listeners = new RoutineListeners({
     routines: () => this.store.listRoutines(),
     available: (routine) =>
@@ -75,6 +77,11 @@ export class RoutineScheduler {
     private readonly store: GraftProductStore,
     private readonly browser: BrowserControlService,
   ) {}
+
+  /** Share the daemon-wide per-origin limiter with watcher checks. */
+  useOriginRateLimiter(limiter: OriginRateLimiter | undefined): void {
+    this.rateLimiter = limiter;
+  }
 
   /** The browser a routine created in this chat runs its checks in (see BrowserControlService). */
   browserForChat(chatId: string): string | undefined {
@@ -335,6 +342,7 @@ export class RoutineScheduler {
       routine.requiredBrowserInstanceId ?? this.browser.browserForChat(routine.chatId);
     if (browser) this.browser.pinChat(checkRealm(routine.routineId), browser);
     const realm = checkRealm(routine.routineId);
+    const rateUrls = await this.acquireRateLimit(routine);
     let raw: string;
     try {
       raw = await this.runCheckCell(
@@ -344,11 +352,48 @@ export class RoutineScheduler {
         timeoutMs,
         host,
       );
+    } catch (error) {
+      this.recordCheckRateLimit(rateUrls, error instanceof Error ? error.message : String(error));
+      throw error;
     } finally {
       // A timed-out cell never reaches its own `finally`: close the check's tabs from here.
       this.browser.closeChatTabs(realm);
     }
-    return readCheckResult(raw);
+    const result = readCheckResult(raw);
+    this.recordCheckRateLimit(rateUrls, result.error);
+    return result;
+  }
+
+  private async acquireRateLimit(routine: RoutineRecord): Promise<string[]> {
+    const limiter = this.rateLimiter;
+    if (!limiter) return [];
+    const urls = new Set<string>();
+    for (const site of routine.sites ?? []) {
+      const candidate = site.trim();
+      if (!candidate) continue;
+      try {
+        const url = new URL(candidate.includes("://") ? candidate : `https://${candidate}`);
+        if (url.protocol === "http:" || url.protocol === "https:") urls.add(url.href);
+      } catch {
+        // An invalid site entry is ignored; the check itself reports it.
+      }
+    }
+    const list = [...urls];
+    for (const url of list) await limiter.acquire(url);
+    return list;
+  }
+
+  private recordCheckRateLimit(urls: readonly string[], error: string | undefined): void {
+    if (!this.rateLimiter || !urls.length) return;
+    const limited = error !== undefined && /RATE_LIMITED|HTTP 429|\b429\b/i.test(error);
+    if (error !== undefined && !limited) return;
+    for (const url of urls) {
+      try {
+        this.rateLimiter.recordResponse(url, limited ? 429 : 200);
+      } catch {
+        // A limiter write must never change a watcher's result.
+      }
+    }
   }
 
   private runCheckCell(
