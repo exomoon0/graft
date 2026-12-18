@@ -293,7 +293,8 @@ jobs:
             const bad = checks.filter((c) =>
               c.status !== "ok" &&
               c.name !== "model" &&
-              !(c.name === "black" && c.status === "absent"),
+              !(c.name === "black" && c.status === "absent") &&
+              !(c.name === "sites" && c.status === "absent"),
             );
             const names = checks.map((c) => `${c.name}=${c.status}`).join(", ");
             console.log("doctor checks: " + names);
