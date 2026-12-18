@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Delayed feed (no modal)</title>
+<!--
+  A delayed timeline: the profile shell has loaded, <main> is still busy/hidden while the feed
+  loads, and no dialog is open. Graft must report this as a loading timeline, not as an empty
+  feed or a page blocked behind a dialog. After a short delay the posts appear and the loading
+  marker clears. Local fixture only; no account data.
+-->
+<style>
+  main[aria-hidden="true"] {
+    visibility: hidden;
+  }
+  [role="progressbar"] {
+    width: 240px;
+    height: 12px;
+  }
+</style>
+<main id="feed" aria-busy="true" aria-hidden="true">
+  <div role="progressbar" aria-label="Loading timeline"></div>
+  <p>Loading timeline…</p>
+</main>
+<script>
+  setTimeout(() => {
+    const main = document.getElementById("feed");
+    main.removeAttribute("aria-busy");
+    main.removeAttribute("aria-hidden");
+    main.querySelector('[role="progressbar"]')?.remove();
+    main.innerHTML =
+      "<article><h2>First post</h2><p>Delayed feed item one.</p></article>" +
+      "<article><h2>Second post</h2><p>Delayed feed item two.</p></article>" +
+      "<article><h2>Third post</h2><p>Delayed feed item three.</p></article>";
+  }, 800);
+</script>

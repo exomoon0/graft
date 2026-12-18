@@ -32,11 +32,18 @@ export function formatBrowser(browser: Browser): string {
 export function formatProfile(entry: ProfileEntry): string {
   const pid = entry.pid !== undefined ? String(entry.pid) : "-";
   const id = entry.clientInstanceId ? `  ${entry.clientInstanceId.slice(0, 8)}` : "";
-  return `${entry.name.padEnd(16)} ${entry.status.padEnd(7)} pid ${pid}  port ${entry.port}${id}`;
+  const readiness =
+    entry.status === "running" && entry.readiness && entry.readiness !== "stopped"
+      ? ` (${entry.readiness})`
+      : "";
+  return `${entry.name.padEnd(16)} ${entry.status.padEnd(7)}${readiness} pid ${pid}  port ${entry.port}${id}`;
 }
 
-function manager(): ProfileManager {
-  return new ProfileManager({ dataDir: dataDirectory() });
+function manager(controlReady?: (clientInstanceId: string) => Promise<boolean>): ProfileManager {
+  return new ProfileManager({
+    dataDir: dataDirectory(),
+    ...(controlReady ? { controlReady } : {}),
+  });
 }
 
 /**
@@ -70,44 +77,80 @@ async function managedList(args: Args): Promise<number> {
   return 0;
 }
 
-async function managedOne(action: string, target: string | undefined, args: Args): Promise<number> {
-  const profiles = manager();
-  const name = validateProfileName(target);
-  if (action === "create") {
-    const entry = await profiles.create(name);
-    out(
-      has(args, "json")
-        ? JSON.stringify(entry)
-        : `Profile ${entry.name} ready (${entry.userDataDir}). Launch it: graft browsers launch ${entry.name}.`,
-    );
-    return 0;
+async function controlReadyFor(host: DaemonHost, clientInstanceId: string): Promise<boolean> {
+  try {
+    const reply = await host.browsers();
+    const list = (reply.browsers as Browser[] | undefined) ?? [];
+    return list.some((browser) => browser.clientInstanceId === clientInstanceId);
+  } catch {
+    return false;
   }
-  if (action === "stop") {
-    const stopped = await profiles.stop(name);
-    out(
-      has(args, "json")
-        ? JSON.stringify(stopped)
-        : stopped.wasRunning
-          ? `Stopped profile ${name}.`
-          : `Profile ${name} is not running.`,
-    );
-    return 0;
-  }
-  if (action === "ensure") return ensureManaged(args, name, profiles);
+}
+
+async function createManaged(args: Args, name: string, profiles: ProfileManager): Promise<number> {
+  const entry = await profiles.create(name);
+  out(
+    has(args, "json")
+      ? JSON.stringify(entry)
+      : `Profile ${entry.name} ready (${entry.userDataDir}). Launch it: graft browsers launch ${entry.name}.`,
+  );
+  return 0;
+}
+
+async function stopManaged(args: Args, name: string, profiles: ProfileManager): Promise<number> {
+  const stopped = await profiles.stop(name);
+  out(
+    has(args, "json")
+      ? JSON.stringify(stopped)
+      : stopped.wasRunning
+        ? `Stopped profile ${name}.`
+        : `Profile ${name} is not running.`,
+  );
+  return 0;
+}
+
+function launchLine(name: string, entry: ProfileEntry): string {
+  if (entry.readiness === "process_started")
+    return `Profile ${name} process started (pid ${entry.pid}, port ${entry.port}) but is not control-ready. ${entry.nextStep ?? ""}`.trim();
+  return entry.reused
+    ? `Profile ${name} is already running (pid ${entry.pid}, port ${entry.port}); reusing it.`
+    : `Launched profile ${name} (pid ${entry.pid}, port ${entry.port}). Use it with --browser ${name}.`;
+}
+
+async function launchManaged(args: Args, name: string, profiles: ProfileManager): Promise<number> {
   const port = args.flags.port !== undefined ? Number(args.flags.port) : undefined;
   const entry = await profiles.launch(name, {
     headless: has(args, "headless"),
     port,
     ...proxyRoutingFromArgs(args),
   });
-  out(
-    has(args, "json")
-      ? JSON.stringify(entry)
-      : entry.reused
-        ? `Profile ${name} is already running (pid ${entry.pid}, port ${entry.port}); reusing it.`
-        : `Launched profile ${name} (pid ${entry.pid}, port ${entry.port}). Use it with --browser ${name}.`,
-  );
-  return 0;
+  out(has(args, "json") ? JSON.stringify(entry) : launchLine(name, entry));
+  return entry.readiness === "process_started" ? 1 : 0;
+}
+
+function ensureLine(name: string, entry: ProfileEntry): string {
+  const how = entry.restarted ? " (restarted)" : entry.reused ? " (reused)" : "";
+  const at = `pid ${entry.pid}, port ${entry.port}`;
+  if (entry.readiness === "control_ready") return `Profile ${name} control-ready (${at})${how}.`;
+  if (entry.readiness === "extension_connected")
+    return `Profile ${name} extension connected but not control-ready (${at})${how}. ${entry.nextStep ?? ""}`.trim();
+  if (entry.readiness === "process_started")
+    return `Profile ${name} process started only (${at}); extension not connected. ${entry.nextStep ?? ""}`.trim();
+  return `Profile ${name} is ${entry.status}.`;
+}
+
+async function managedOne(
+  host: DaemonHost,
+  action: string,
+  target: string | undefined,
+  args: Args,
+): Promise<number> {
+  const profiles = action === "ensure" ? manager((id) => controlReadyFor(host, id)) : manager();
+  const name = validateProfileName(target);
+  if (action === "create") return createManaged(args, name, profiles);
+  if (action === "stop") return stopManaged(args, name, profiles);
+  if (action === "ensure") return ensureManaged(args, name, profiles);
+  return launchManaged(args, name, profiles);
 }
 
 /** `graft browsers ensure <name>`: quiet reuse or relaunch of a managed profile. */
@@ -118,13 +161,8 @@ async function ensureManaged(args: Args, name: string, profiles: ProfileManager)
     port,
     ...proxyRoutingFromArgs(args),
   });
-  const how = entry.restarted ? " (restarted)" : entry.reused ? " (reused)" : "";
-  out(
-    has(args, "json")
-      ? JSON.stringify(entry)
-      : `Profile ${name} is running (pid ${entry.pid}, port ${entry.port})${how}.`,
-  );
-  return 0;
+  out(has(args, "json") ? JSON.stringify(entry) : ensureLine(name, entry));
+  return entry.readiness === "control_ready" ? 0 : 1;
 }
 
 const MANAGED_ACTIONS = new Set(["list", "create", "launch", "open", "stop", "ensure"]);
@@ -162,7 +200,7 @@ async function browsers(host: DaemonHost, args: Args): Promise<number> {
   const [action, target, name] = args.positional;
   if (action === "sandbox") return sandboxAction(args, target, name);
   if (action === "list") return managedList(args);
-  if (action && MANAGED_ACTIONS.has(action)) return managedOne(action, target, args);
+  if (action && MANAGED_ACTIONS.has(action)) return managedOne(host, action, target, args);
   if (action && action !== "name")
     throw new Error("Usage: graft browsers [name <id|name> <new name>]");
   if (action === "name" && (!target || name === undefined))
@@ -213,7 +251,9 @@ Graft extension loaded. Same account, parallel work: one profile, separate --ses
 Different accounts on one site: graft browsers create <name>, graft browsers launch <name>,
 then --browser <name>. Launching a running profile reuses it; stop ends only that profile.
 ensure quietly reuses a running, answering profile (never focusing it) or relaunches a stopped
-or crashed managed one; user-owned profiles are never stopped by it.
+or crashed managed one; user-owned profiles are never stopped by it. It reports readiness as
+control_ready, extension_connected or process_started, with the exact next step when only the
+Chrome process is live. --json includes readiness, extensionConnected, controlReady and nextStep.
 Proxy routing is per managed profile: pass --proxy-server <scheme://host:port> (scheme http,
 https, socks4 or socks5, with a port) or --proxy-pac-url <url> (http/https PAC URL), never
 both. The chosen routing is stored on the profile: later launches that omit the flags reuse

@@ -43,6 +43,14 @@ import { CLICKABLE_NODE_LIMIT, type ResolvedClickable, type TreeNode } from "./o
 import { SignatureIndex, type RefReplacement } from "./observe/ref-signatures.js";
 import { isScopedRead, readScopeKey, shouldDiffOnReread } from "./observe/read-scopes.js";
 import { ownHosts } from "./observe/own-markers.js";
+import { dialogPresent, loadingPresent } from "./observe/usable-main.js";
+import {
+  implicitFeedGuardForTab,
+  implicitFeedGuardNote,
+  type ImplicitFeedLoad,
+} from "./observe/implicit-feed.js";
+import { engineConfig } from "./engine-config.js";
+import { recorderOf } from "./native-browser-network.js";
 import {
   forgetSnapshots,
   registerLookupSnapshot,
@@ -116,6 +124,8 @@ interface PageCapture {
   text: string;
   clickables: ResolvedClickable[];
   offscreen: string[];
+  loading: boolean;
+  dialog: boolean;
 }
 
 export async function observeSemantic(
@@ -133,7 +143,8 @@ export async function observeSemantic(
   );
   const scoped = await scopeAx(captured.ax, request, target);
   await revalidateTarget(request, target.tabId);
-  return semanticResult(request, target, current, tab, scoped, captured);
+  const loads = await implicitFeedLoadsFor(target.tabId, tab.url ?? current.url, captured);
+  return semanticResult(request, target, current, tab, scoped, captured, loads);
 }
 
 async function collectPage(
@@ -163,7 +174,39 @@ async function collectPage(
     ax.length > CLICKABLE_NODE_LIMIT
       ? []
       : await resolveClickables(debuggee, scan.clickables).catch(() => []);
-  return { ax, text: scan.text, clickables, offscreen: scan.offscreen };
+  return {
+    ax,
+    text: scan.text,
+    clickables,
+    offscreen: scan.offscreen,
+    loading: scan.loading === true || loadingPresent(ax),
+    dialog: scan.dialog === true || dialogPresent(ax),
+  };
+}
+
+async function implicitFeedLoadsFor(
+  tabId: number,
+  routeUrl: string | undefined,
+  captured: PageCapture,
+): Promise<ImplicitFeedLoad[]> {
+  const enabled = await engineConfig.implicitFeedGuard?.().catch(() => false);
+  if (!enabled || !routeUrl) return [];
+  const entries = recorderOf(tabId)?.entries.values();
+  const requests = entries
+    ? [...entries].map((entry) => ({
+        url: entry.url,
+        method: entry.method,
+        ...(entry.type ? { type: entry.type } : {}),
+        ...(entry.requestBody ? { requestBody: entry.requestBody } : {}),
+        ...(entry.startedAt !== undefined ? { startedAt: entry.startedAt } : {}),
+      }))
+    : [];
+  return implicitFeedGuardForTab(tabId).inspect({
+    enabled,
+    routeUrl,
+    dialogOpen: captured.dialog,
+    requests,
+  });
 }
 
 /** Subtrees under an overlay marker: Graft UI the extension still tags, plus hosts known here. */
@@ -205,6 +248,7 @@ async function semanticResult(
   tab: chrome.tabs.Tab,
   scoped: AxNode[],
   captured: PageCapture,
+  implicitFeedLoads: readonly ImplicitFeedLoad[] = [],
 ): Promise<BrowserExecutorResult> {
   const step = request.step.op === "observe" ? request.step : undefined;
   const options = step ?? {};
@@ -294,6 +338,20 @@ async function semanticResult(
       offscreen: captured.offscreen,
       ...(tab.title ? { title: tab.title } : {}),
     });
+    const baseView = viewOf(
+      step,
+      scoped,
+      fullNodes,
+      semantic,
+      captured,
+      url,
+      tab.title,
+      delta,
+      hints,
+    );
+    const view = implicitFeedLoads.length
+      ? `${baseView}\n[${implicitFeedGuardNote(implicitFeedLoads)}]`.slice(0, 40_000)
+      : baseView;
     return BrowserExecutorResultSchema.parse({
       kind: "semantic",
       source: "website",
@@ -305,7 +363,9 @@ async function semanticResult(
       nodes: semantic.nodes,
       truncated: semantic.truncated,
       text: captured.text,
-      view: viewOf(step, scoped, fullNodes, semantic, captured, url, tab.title, delta, hints),
+      view,
+      ...(captured.loading ? { loading: true } : {}),
+      ...(implicitFeedLoads.length ? { implicitFeedLoads: [...implicitFeedLoads] } : {}),
       ...(diff ? { diff } : {}),
       ...(semantic.replaced.size ? { replacedRefs: [...semantic.replaced.keys()] } : {}),
     });
@@ -399,6 +459,8 @@ function viewOf(
     url,
     clickables: clickableHits(semantic.nodes),
     offscreen: captured.offscreen,
+    loading: captured.loading,
+    dialog: captured.dialog,
     truncated: semantic.truncated,
     hints,
     ...(title ? { title } : {}),

@@ -23,6 +23,37 @@ function isMain(node: AxNode): boolean {
   return textValue(node.role?.value).toLowerCase() === "main";
 }
 
+function roleOf(node: AxNode): string {
+  return textValue(node.role?.value).toLowerCase();
+}
+
+/** A reachable dialog is open in the accessibility tree. */
+export function dialogPresent(ax: readonly AxNode[]): boolean {
+  return ax.some((node) => {
+    if (node.ignored === true) return false;
+    const role = roleOf(node);
+    return role === "dialog" || role === "alertdialog";
+  });
+}
+
+const LOADING_WORDING = /\b(loading|please wait|fetching|one moment)\b/i;
+
+/** The accessibility tree itself shows a loading state (progressbar, busy region, loading text). */
+export function loadingPresent(ax: readonly AxNode[]): boolean {
+  for (const node of ax) {
+    if (node.ignored === true) continue;
+    const role = roleOf(node);
+    if (role === "progressbar") return true;
+    const busy = prop(node, "busy");
+    if (busy === true || busy === "true") return true;
+    if (["status", "statictext", "paragraph", "heading"].includes(role)) {
+      const name = textValue(node.name?.value).replace(/\s+/g, " ").trim();
+      if (name && name.length <= 120 && LOADING_WORDING.test(name)) return true;
+    }
+  }
+  return false;
+}
+
 /** AX ids of every main landmark that sits in (or is) an inert or aria-hidden subtree. */
 export function unusableMainIds(ax: readonly AxNode[]): Set<string> {
   const byId = new Map(ax.flatMap((node) => (node.nodeId ? [[node.nodeId, node] as const] : [])));
@@ -128,6 +159,7 @@ export function mainScopeNote(
   scope: "main" | "body",
   hadInertMain: boolean,
   outside: readonly OutsideFrame[],
+  state: { dialog?: boolean; loading?: boolean } = {},
 ): string | undefined {
   const named = outside.filter((frame) => frame.origin);
   const list = named
@@ -136,7 +168,14 @@ export function mainScopeNote(
   const frames = list.length
     ? `; outside it: ${outside.length} iframe${outside.length === 1 ? "" : "s"} (${list.join(", ")})`
     : "";
-  if (scope === "body")
-    return hadInertMain ? "Scoped to body: main is inert or hidden behind a dialog" : undefined;
+  if (scope === "body") {
+    if (!hadInertMain)
+      return state.loading ? "Page is still loading; content may be incomplete" : undefined;
+    if (state.loading && !state.dialog)
+      return "Scoped to body: main is hidden while the page is still loading (wait, then read again)";
+    if (state.dialog) return "Scoped to body: main is inert or hidden behind a dialog";
+    return "Scoped to body: main is hidden or inert";
+  }
+  if (state.loading) return "Page is still loading; content may be incomplete";
   return frames ? `Scoped to main${frames}` : undefined;
 }

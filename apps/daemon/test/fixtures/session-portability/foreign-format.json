@@ -1,0 +1,7 @@
+{
+  "format": "foreign-session-format",
+  "version": 2,
+  "cipher": "xchacha20-poly1305",
+  "kdf": "argon2id",
+  "note": "Synthetic incompatible format fixture; contains no credentials."
+}

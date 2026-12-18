@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Account settings</title>
+<!--
+  A settings-like route opens a password confirmation dialog while the single-page app also
+  fetches its default home timeline behind the dialog. No feed navigation was issued. Local
+  fixture only; generic placeholder origin, no account data.
+-->
+<main>
+  <h1>Account settings</h1>
+  <p data-route="/settings/account">Manage account preferences.</p>
+</main>
+<dialog open aria-label="Confirm your password">
+  <form method="dialog">
+    <label>Password <input type="password" autocomplete="current-password" /></label>
+    <button type="submit">Continue</button>
+  </form>
+</dialog>
+<script>
+  fetch("/api/timeline/home?count=20", { method: "GET", credentials: "same-origin" });
+</script>

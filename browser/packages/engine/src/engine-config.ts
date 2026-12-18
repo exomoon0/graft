@@ -65,6 +65,11 @@ export interface EngineConfig {
    */
   allowPasswordManagerAutofill: () => Promise<boolean>;
   /**
+   * Opt-in guard that surfaces route-triggered feed/timeline loads behind a dialog or a
+   * settings-like route and remembers destinations known to do it. Off by default.
+   */
+  implicitFeedGuard?: () => Promise<boolean>;
+  /**
    * Multiplier for CDP time limits. 1 is the table. Raise it on a slow machine; there is no
    * automatic read retry, because a retry would hit the single-flight rule and fail at once.
    */
@@ -122,6 +127,13 @@ export const engineConfig: EngineConfig = {
         .get("graft-allow-password-manager-autofill")
         .catch(() => ({}))) as Record<string, unknown>
     )["graft-allow-password-manager-autofill"] === true,
+  implicitFeedGuard: async () =>
+    (
+      (await chrome.storage.local.get("graft-implicit-feed-guard").catch(() => ({}))) as Record<
+        string,
+        unknown
+      >
+    )["graft-implicit-feed-guard"] === true,
   defaultSpace: () => "tabs",
   cdpLimitFactor: 1,
 };

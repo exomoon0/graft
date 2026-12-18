@@ -197,6 +197,7 @@ async function __readFinish(base, target, options, run) {
     ...(more.note ? [more.note] : []),
     ...(more.wall && more.wall.length ? ['auto-scroll skipped: a ' + more.wall.map((c) => c.kind + ' (' + c.provider + ')').join(', ') + ' is on this page; handing off or waiting it out reads more than scrolling into it'] : []),
     ...(more.feed && !more.feed.complete ? ['the feed was still loading more when the time budget ran out'] : []),
+    ...(probe.loading === true ? ['page was still loading when read; a delayed feed or spinner may not be complete yet'] : []),
   ].map(__cleanNote);
   var partial = !!(markdown.partial || (batch.data && batch.data.partial) || (list && list.partial) || waited.partial || more.partial || panels.some((panel) => !panel.complete) || (more.feed && !more.feed.complete));
   var redactUrl = (value) =>
@@ -213,6 +214,7 @@ async function __readFinish(base, target, options, run) {
   var result = {
     url: redactUrl(batch.url),
     title: batch.title,
+    ...(probe.loading === true ? { loading: true } : {}),
     data: batch.data,
     list: __cleanListLinks(list),
     markdown: typeof __cleanMarkdownLinks === 'function' ? __cleanMarkdownLinks(String(markdown.markdown || '')) : markdown.markdown,

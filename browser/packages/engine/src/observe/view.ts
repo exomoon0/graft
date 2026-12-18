@@ -19,6 +19,8 @@ export interface CaptureTree {
   title?: string;
   clickables: readonly ResolvedClickable[];
   offscreen: readonly string[];
+  loading?: boolean;
+  dialog?: boolean;
 }
 
 export function attachClickables(
@@ -86,6 +88,8 @@ function semanticTree(input: CaptureTree) {
     ...(input.title ? { title: input.title } : {}),
     clickables: input.clickables,
     offscreen: input.offscreen,
+    ...(input.loading ? { loading: true } : {}),
+    ...(input.dialog ? { dialog: true } : {}),
   });
 }
 
