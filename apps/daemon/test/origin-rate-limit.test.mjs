@@ -5,7 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { OriginRateLimiter } from "@graft/utilities";
 import { createGraftHostHandler } from "../dist/host-requests.js";
-import { stopSharedDispatcherGuard } from "../dist/dispatcher-guard.js";
+import { coreReliabilityFields } from "../dist/core-reliability.js";
+import { sharedDispatcherGuard, stopSharedDispatcherGuard } from "../dist/dispatcher-guard.js";
 import {
   closeSharedOriginRateLimiter,
   originRateLimiterStatus,
@@ -56,6 +57,12 @@ test("daemon host request records Retry-After and blocks the next acquire", asyn
     const afterStatus = await rateLimitRequest({ rateLimit: "status" });
     assert.equal(afterStatus.status.origins, 1);
     assert.equal(afterStatus.status.blocked, 0);
+    const guard = sharedDispatcherGuard();
+    await guard.checkNow();
+    const fields = coreReliabilityFields();
+    assert.equal(fields.rateLimiter.origins, 1);
+    assert.equal(fields.wakeGuard.checks, 1);
+    assert.equal(fields.wakeGuard.resets, 0);
   } finally {
     useOriginRateLimiter(undefined);
     limiter.close();
