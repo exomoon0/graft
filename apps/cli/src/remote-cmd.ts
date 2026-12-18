@@ -13,7 +13,11 @@ import {
   validateRemoteName,
 } from "./remotes.js";
 import { runRemoteDoctor } from "./remote-doctor.js";
-import { assessRemoteReadiness, formatRemoteReadiness } from "./remote-readiness.js";
+import {
+  assessRemoteReadiness,
+  declareCarryoverPolicy,
+  formatRemoteReadiness,
+} from "./remote-readiness.js";
 
 const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token TOKEN] [--profile <name> | --profiles <a,b>]
        graft remote list [--json]
@@ -22,6 +26,7 @@ const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token T
        graft remote test <name> [--json]
        graft remote doctor <name> [--profile <name|clientId>] [--site <site> --account <account>] [--json]
        graft remote readiness <name> --site <site> --account <account> [--profile <name|clientId>] [--json]
+       graft remote declare <name> --site <site> --account <account> --mode <mode> --profile <profile> [--json]
 
 Remotes are named Graft daemons reached over a private network (for example Tailscale).
 <url> is ws://host:port/core/v1 or wss://... . Tokens come from --token-env <ENV> at connect
@@ -52,6 +57,7 @@ export async function remoteCommand(args: Args): Promise<number> {
   if (action === "test") return testAction(args, first);
   if (action === "doctor") return doctorAction(args, first);
   if (action === "readiness") return readinessAction(args, first);
+  if (action === "declare") return declareAction(args, first);
   throw new Error(USAGE);
 }
 
@@ -255,6 +261,31 @@ async function readinessAction(args: Args, rawName: string | undefined): Promise
   });
   process.stdout.write(formatRemoteReadiness(report, has(args, "json")));
   return report.ok ? 0 : 1;
+}
+
+async function declareAction(args: Args, rawName: string | undefined): Promise<number> {
+  if (!rawName) throw new Error(USAGE);
+  const site = siteFlag(args);
+  const account = flag(args, "account");
+  const mode = flag(args, "mode");
+  const profile = profileFlag(args, "profile");
+  if (!site || !account || !mode || !profile)
+    throw new Error(
+      "Usage: graft remote declare <name> --site <hostname> --account <account> --mode remote-profile|delegated-auth|web-session|unsupported --profile <profile> [--json]",
+    );
+  const policy = await declareCarryoverPolicy({
+    name: rawName,
+    site,
+    account,
+    mode: mode as import("./remote-readiness.js").CarryoverMode,
+    profile,
+  });
+  if (has(args, "json")) printJson(policy);
+  else
+    out(
+      `Declared ${policy.mode} for ${policy.site} (${policy.account}) on ${policy.host}${policy.profile ? ` profile ${policy.profile}` : ""}.`,
+    );
+  return 0;
 }
 
 function reportTestSuccess(

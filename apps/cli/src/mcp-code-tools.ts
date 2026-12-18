@@ -9,6 +9,7 @@ import { callCatalogResult, type CatalogTool } from "./catalog.js";
 import type { TaskContext } from "./mcp-tasks.js";
 import { errorResult } from "./mcp-code-mode.js";
 import { sendFeedbackCall, stripIntent } from "./mcp-feedback.js";
+import { graftRequestsCall } from "./mcp-requests.js";
 
 // The handlers behind the code-surface tools: browser_code and catalog_search by default, plus
 // the local send_feedback report, and the older five with --tools five.
@@ -49,6 +50,7 @@ export async function codeSurfaceCall(
     if (name === "browser_code") return await browserCode(clean, deps);
     if (name === "send_feedback") return await sendFeedbackCall(clean, intent);
     if (name === "catalog_search") return await catalogSearch(clean, deps);
+    if (name === "graft_requests") return text(await graftRequestsCall(clean, deps.graft));
     if (name === "graft_find") return text(await find(clean, deps));
     if (name === "graft_call") return await call(clean, deps);
     return errorResult(new Error(`Unknown tool ${name}`));

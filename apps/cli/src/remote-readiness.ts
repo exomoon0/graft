@@ -1,11 +1,32 @@
 // Truthful destination readiness for carrying a task across hosts. It never copies cookies,
-// tokens or browser storage: the owner declares an exact site+account carryover mode in a 0600
-// policy file, and Graft verifies only that the authorized destination host/profile is online.
-// Missing declarations fail safe to a one-time manual /remote-view sign-in.
-import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+// tokens or browser storage: the owner declares an exact host+profile+site+account carryover
+// mode in a 0600 policy file (or via `graft remote declare`), and Graft verifies transport,
+// browser, authorization and the real observed account state separately. Missing declarations
+// and unobserved accounts fail safe to a one-time manual /remote-view sign-in.
 import { scrubSecretText } from "@graft/protocol";
 import { GraftClient, dataDirectory } from "./client.js";
+import {
+  CARRYOVER_MODES,
+  carryoverPolicyPath,
+  declareCarryoverPolicy,
+  normalizeCarryoverAccount,
+  normalizeCarryoverSite,
+  readCarryoverPolicies,
+  writeCarryoverPolicies,
+  type CarryoverMode,
+  type CarryoverPolicy,
+} from "./remote-carryover-policy.js";
+export {
+  CARRYOVER_MODES,
+  carryoverPolicyPath,
+  declareCarryoverPolicy,
+  normalizeCarryoverAccount,
+  normalizeCarryoverSite,
+  readCarryoverPolicies,
+  writeCarryoverPolicies,
+  type CarryoverMode,
+  type CarryoverPolicy,
+};
 import {
   redactSecrets,
   resolveHostTarget,
@@ -23,23 +44,20 @@ export const READINESS_STATUSES = [
 ] as const;
 export type RemoteReadinessStatus = (typeof READINESS_STATUSES)[number];
 
-export const CARRYOVER_MODES = [
-  "remote-profile",
-  "delegated-auth",
-  "web-session",
-  "unsupported",
-] as const;
-export type CarryoverMode = (typeof CARRYOVER_MODES)[number];
-
-export interface CarryoverPolicy {
-  site: string;
-  account: string;
-  mode: CarryoverMode;
-}
+export const READINESS_STATES = ["Available", "Verified", "Needs attention", "Unknown"] as const;
+export type ReadinessState = (typeof READINESS_STATES)[number];
 
 export interface RemoteReadinessScope {
   site: string;
   account: string;
+}
+
+export interface ObservedSiteAccountFacts {
+  signedIn: boolean | "unknown";
+  account?: string;
+  accounts?: string[];
+  evidence?: string[];
+  observedAt?: string;
 }
 
 export interface DestinationFacts {
@@ -47,7 +65,37 @@ export interface DestinationFacts {
   hostReachable: boolean;
   profile?: string;
   profileConnected: boolean;
+  healthOk?: boolean;
   detail?: string;
+  /** Real observed site-account facts from the destination profile, when available. */
+  observedAccount?: ObservedSiteAccountFacts;
+}
+
+export interface ReadinessDimension {
+  state: ReadinessState;
+  detail: string;
+}
+
+export interface RemoteReadinessDimensions {
+  transport: ReadinessDimension;
+  browser: ReadinessDimension;
+  authorization: ReadinessDimension;
+  account: ReadinessDimension;
+}
+
+export interface RemoteReadinessBinding {
+  host: string;
+  profile?: string;
+  site: string;
+  account: string;
+}
+
+export interface RemoteReadinessDeclaration {
+  mode: CarryoverMode;
+  host?: string;
+  profile?: string;
+  /** True when the declaration names the exact host+profile+site+account. */
+  bound: boolean;
 }
 
 export interface RemoteReadinessHandoff {
@@ -72,12 +120,17 @@ export interface RemoteReadinessReport {
     profile?: string;
     hostReachable: boolean;
     profileConnected: boolean;
+    healthOk?: boolean;
+    observedAccount?: ObservedSiteAccountFacts;
   };
   status: RemoteReadinessStatus;
   reason: string;
   nextStep: string;
   policySource: "declared" | "default";
   declaredMode?: CarryoverMode;
+  declaration?: RemoteReadinessDeclaration;
+  binding: RemoteReadinessBinding;
+  dimensions: RemoteReadinessDimensions;
   framing: typeof READINESS_FRAMING;
   unresolvedGap: string;
   handoff?: RemoteReadinessHandoff;
@@ -93,129 +146,6 @@ export interface RemoteReadinessOptions {
   timeoutMs?: number | undefined;
 }
 
-const SITE_PATTERN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/;
-
-export function normalizeCarryoverSite(raw: string | undefined): string {
-  const value = String(raw ?? "").trim();
-  if (!value) throw new Error("Readiness needs an explicit --site <hostname>.");
-  if (/^https?:\/\//i.test(value)) {
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      throw new Error(`Invalid site URL: ${value}`);
-    }
-    if (url.username || url.password) throw new Error("Site scope must not include credentials.");
-    return normalizeSiteHost(url.host);
-  }
-  if (/\s/.test(value) || value.includes("/") || value.includes("?"))
-    throw new Error("Site scope must be a bare hostname (or an http(s) origin without a path).");
-  return normalizeSiteHost(value);
-}
-
-function normalizeSiteHost(value: string): string {
-  const site = value.trim().toLowerCase().replace(/\.$/, "");
-  if (!site || site.length > 253 || site.includes("..") || !SITE_PATTERN.test(site))
-    throw new Error(
-      `Invalid site scope "${scrubSecretText(value)}": use a hostname with an optional port.`,
-    );
-  return site;
-}
-
-export function normalizeCarryoverAccount(raw: string | undefined): string {
-  const account = String(raw ?? "")
-    .trim()
-    .replace(/\s+/g, " ");
-  if (!account) throw new Error("Readiness needs an explicit --account <account>.");
-  if (account.length > 200) throw new Error("Account scope must be 200 characters or fewer.");
-  for (const char of account) {
-    const code = char.charCodeAt(0);
-    if (code < 32 || code === 127)
-      throw new Error("Account scope must be printable text without control characters.");
-  }
-  return scrubSecretText(account);
-}
-
-export function carryoverPolicyPath(dataDir: string = dataDirectory()): string {
-  return join(dataDir, "remote-carryover.json");
-}
-
-async function readPolicyFile(path: string): Promise<string | undefined> {
-  let info;
-  try {
-    info = await lstat(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new Error(`Could not read carryover policy ${path}.`, { cause: error });
-  }
-  if (info.isSymbolicLink()) throw new Error(`Refusing ${path}: it is a symbolic link.`);
-  if (!info.isFile()) throw new Error(`Refusing ${path}: it is not a regular file.`);
-  if (process.platform !== "win32" && (info.mode & 0o077) !== 0)
-    throw new Error(
-      `Refusing ${path}: mode ${(info.mode & 0o777).toString(8)} is readable by others; it must be 600.`,
-    );
-  return readFile(path, "utf8");
-}
-
-function parsePolicyRow(value: unknown, index: number): CarryoverPolicy {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error(`Invalid carryover policy scopes[${index}]: expected an object.`);
-  const row = value as Record<string, unknown>;
-  for (const key of Object.keys(row))
-    if (!["site", "account", "mode"].includes(key))
-      throw new Error(`Invalid carryover policy scopes[${index}]: unknown field "${key}".`);
-  const site = normalizeCarryoverSite(typeof row.site === "string" ? row.site : undefined);
-  const account = normalizeCarryoverAccount(
-    typeof row.account === "string" ? row.account : undefined,
-  );
-  const mode = typeof row.mode === "string" ? row.mode : "";
-  if (!CARRYOVER_MODES.includes(mode as CarryoverMode))
-    throw new Error(
-      `Invalid carryover policy scopes[${index}].mode "${scrubSecretText(mode)}": ` +
-        `use ${CARRYOVER_MODES.join(", ")}.`,
-    );
-  return { site, account, mode: mode as CarryoverMode };
-}
-
-function parsePolicyRoot(text: string, path: string): unknown[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    throw new Error(`Invalid carryover policy in ${path}: not valid JSON.`);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    throw new Error(`Invalid carryover policy in ${path}: expected an object.`);
-  const root = parsed as Record<string, unknown>;
-  if (root.version !== 1 || !Array.isArray(root.scopes))
-    throw new Error(`Invalid carryover policy in ${path}: expected version 1 and scopes[].`);
-  for (const key of Object.keys(root))
-    if (!["version", "scopes"].includes(key))
-      throw new Error(`Invalid carryover policy in ${path}: unknown field "${key}".`);
-  return root.scopes as unknown[];
-}
-
-function assertUniquePolicies(policies: CarryoverPolicy[], path: string): void {
-  const seen = new Set<string>();
-  for (const policy of policies) {
-    const key = `${policy.site}\u0000${policy.account}`;
-    if (seen.has(key))
-      throw new Error(`Invalid carryover policy in ${path}: duplicate scope ${policy.site}.`);
-    seen.add(key);
-  }
-}
-
-export async function readCarryoverPolicies(
-  dataDir: string = dataDirectory(),
-): Promise<CarryoverPolicy[]> {
-  const path = carryoverPolicyPath(dataDir);
-  const text = await readPolicyFile(path);
-  if (text === undefined) return [];
-  const policies = parsePolicyRoot(text, path).map(parsePolicyRow);
-  assertUniquePolicies(policies, path);
-  return policies;
-}
-
 function handoffFor(scope: RemoteReadinessScope): RemoteReadinessHandoff {
   return {
     kind: "remote-view",
@@ -227,33 +157,201 @@ function handoffFor(scope: RemoteReadinessScope): RemoteReadinessHandoff {
   };
 }
 
-function readyReport(
+function policyApplies(
+  policy: CarryoverPolicy | undefined,
   scope: RemoteReadinessScope,
   destination: DestinationFacts,
-  status: RemoteReadinessStatus,
-  reason: string,
-  nextStep: string,
+): CarryoverPolicy | undefined {
+  if (!policy) return undefined;
+  // Declarations bind the exact host+profile+site+account; unbound legacy rows fail safe.
+  if (!policy.host || !policy.profile) return undefined;
+  if (policy.site !== scope.site || policy.account !== scope.account) return undefined;
+  if (policy.host !== destination.remote.toLowerCase()) return undefined;
+  if (policy.profile !== destination.profile) return undefined;
+  return policy;
+}
+
+function accountDimension(
+  scope: RemoteReadinessScope,
+  observed: ObservedSiteAccountFacts | undefined,
+): ReadinessDimension {
+  if (!observed)
+    return {
+      state: "Unknown",
+      detail: `No observed sign-in fact for ${scope.site} on the destination profile.`,
+    };
+  if (observed.signedIn === "unknown")
+    return {
+      state: "Unknown",
+      detail: observed.evidence?.length
+        ? `Sign-in state could not be observed (${observed.evidence.join("; ")}).`
+        : `Sign-in state for ${scope.site} could not be observed.`,
+    };
+  if (observed.signedIn === false)
+    return {
+      state: "Needs attention",
+      detail: `The destination profile is signed out of ${scope.site}.`,
+    };
+  const wanted = scope.account.trim().toLowerCase();
+  const seen = [observed.account, ...(observed.accounts ?? [])]
+    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
+    .map((value) => value.trim());
+  if (seen.length) {
+    const matched = seen.some(
+      (value) => value.toLowerCase() === wanted || value.toLowerCase().includes(wanted),
+    );
+    return matched
+      ? {
+          state: "Verified",
+          detail: `Observed ${scope.site} signed in as ${scope.account} on the destination profile.`,
+        }
+      : {
+          state: "Needs attention",
+          detail: `Observed ${scope.site} account ${seen.join(", ")}, expected ${scope.account}.`,
+        };
+  }
+  return {
+    state: "Available",
+    detail: `Observed ${scope.site} signed in, but the account could not be matched to ${scope.account}.`,
+  };
+}
+
+function authorizationDimension(policy: CarryoverPolicy | undefined): ReadinessDimension {
+  if (!policy)
+    return {
+      state: "Unknown",
+      detail: "No carryover declaration matches this exact host, profile, site and account.",
+    };
+  if (policy.mode === "unsupported")
+    return {
+      state: "Needs attention",
+      detail: "Declared unsupported for carryover without brittle cookie copying.",
+    };
+  return {
+    state: "Verified",
+    detail: `Declared ${policy.mode} bound to ${policy.host}/${policy.profile}/${policy.site}/${policy.account}.`,
+  };
+}
+
+function reportBase(
+  scope: RemoteReadinessScope,
+  destination: DestinationFacts,
   policy: CarryoverPolicy | undefined,
-): RemoteReadinessReport {
-  const declared = Boolean(policy);
+  dimensions: RemoteReadinessDimensions,
+): Omit<RemoteReadinessReport, "ok" | "status" | "reason" | "nextStep" | "handoff"> {
+  const binding: RemoteReadinessBinding = {
+    host: destination.remote,
+    ...(destination.profile ? { profile: destination.profile } : {}),
+    site: scope.site,
+    account: scope.account,
+  };
+  const declaration: RemoteReadinessDeclaration | undefined = policy
+    ? {
+        mode: policy.mode,
+        ...(policy.host ? { host: policy.host } : {}),
+        ...(policy.profile ? { profile: policy.profile } : {}),
+        bound: true,
+      }
+    : undefined;
   return {
     version: 1,
-    ok: status === "READY_REMOTE_PROFILE" || status === "READY_DELEGATED_AUTH",
     scope,
     destination: {
       remote: destination.remote,
       ...(destination.profile ? { profile: destination.profile } : {}),
       hostReachable: destination.hostReachable,
       profileConnected: destination.profileConnected,
+      ...(destination.healthOk !== undefined ? { healthOk: destination.healthOk } : {}),
+      ...(destination.observedAccount ? { observedAccount: destination.observedAccount } : {}),
     },
-    status,
-    reason,
-    nextStep,
-    policySource: declared ? "declared" : "default",
-    ...(policy ? { declaredMode: policy.mode } : {}),
+    policySource: policy ? "declared" : "default",
+    ...(policy?.mode ? { declaredMode: policy.mode } : {}),
+    ...(declaration ? { declaration } : {}),
+    binding,
+    dimensions,
     framing: READINESS_FRAMING,
     unresolvedGap: UNRESOLVED_CONTINUITY_GAP,
-    ...(status === "NEEDS_ONE_TIME_REMOTE_SIGNIN" ? { handoff: handoffFor(scope) } : {}),
+  };
+}
+
+interface StatusDecision {
+  status: RemoteReadinessStatus;
+  reason: string;
+  nextStep: string;
+}
+
+function offlineDecision(
+  scope: RemoteReadinessScope,
+  destination: DestinationFacts,
+  dimensions: RemoteReadinessDimensions,
+): StatusDecision | undefined {
+  if (!destination.hostReachable)
+    return {
+      status: "BLOCKED_OFFLINE_HOST",
+      reason: dimensions.transport.detail,
+      nextStep: `Reconnect "${destination.remote}" (private route and daemon), then rerun readiness; do not switch profiles or hosts.`,
+    };
+  if (!destination.profile || !destination.profileConnected || destination.healthOk === false)
+    return {
+      status: "BLOCKED_OFFLINE_HOST",
+      reason: dimensions.browser.detail,
+      nextStep: `Connect the authorized Chrome profile on "${destination.remote}" (or fix --profile), then rerun readiness.`,
+    };
+  return undefined;
+}
+
+function declaredModeDecision(
+  scope: RemoteReadinessScope,
+  destination: DestinationFacts,
+  policy: CarryoverPolicy | undefined,
+  dimensions: RemoteReadinessDimensions,
+): StatusDecision | undefined {
+  const mode = policy?.mode;
+  const profile = destination.profile ?? "(unresolved)";
+  if (mode === "unsupported")
+    return {
+      status: "UNSUPPORTED_CARRYOVER",
+      reason: `${scope.site} (${scope.account}) is declared unsupported for carryover without brittle cookie copying (for example a device-bound session).`,
+      nextStep:
+        "Keep the task on the source host, or use the site's supported delegated auth/API on the destination; never copy cookies or replay tokens.",
+    };
+  if (mode === "delegated-auth")
+    return {
+      status: "READY_DELEGATED_AUTH",
+      reason: `${scope.site} (${scope.account}) is declared delegated-auth; the destination can authorize independently without copying cookies.`,
+      nextStep: `Run the site's official OAuth/device-flow/API-token authorization on ${destination.remote} (profile ${profile}), then continue with the exact host/profile route.`,
+    };
+  if (mode === "remote-profile" && dimensions.account.state === "Verified")
+    return {
+      status: "READY_REMOTE_PROFILE",
+      reason: `${dimensions.account.detail} Host and authorized profile are reachable.`,
+      nextStep: `Proceed with --host ${destination.remote} --browser ${profile}@${destination.remote}; no second login is needed.`,
+    };
+  return undefined;
+}
+
+function statusDecision(
+  scope: RemoteReadinessScope,
+  destination: DestinationFacts,
+  policy: CarryoverPolicy | undefined,
+  dimensions: RemoteReadinessDimensions,
+): StatusDecision {
+  const offline = offlineDecision(scope, destination, dimensions);
+  if (offline) return offline;
+  const declared = declaredModeDecision(scope, destination, policy, dimensions);
+  if (declared) return declared;
+  const profile = destination.profile ?? "(unresolved)";
+  const mode = policy?.mode;
+  const reason =
+    mode === "remote-profile"
+      ? `Owner declared a persistent sign-in for ${scope.site} (${scope.account}) on the destination profile, but the account is not verified (${dimensions.account.detail})`
+      : policy
+        ? `${scope.site} (${scope.account}) is a cookie-bound web session; Graft never copies cookies, so the online destination needs one manual sign-in.`
+        : `No delegated-auth declaration exists for ${scope.site} (${scope.account}); treating it as a cookie-bound web session that needs one manual sign-in on the destination.`;
+  return {
+    status: "NEEDS_ONE_TIME_REMOTE_SIGNIN",
+    reason,
+    nextStep: `Open ${scope.site} on ${destination.remote} (profile ${profile}), call bu.handoff(message, {wait: true}) to get the one-tap /remote-view exact-tab link, sign in once on the destination, Hand Back, then resume the durable continuation with the same request id.`,
   };
 }
 
@@ -262,68 +360,56 @@ export function evaluateRemoteReadiness(input: {
   destination: DestinationFacts;
   policy?: CarryoverPolicy | undefined;
 }): RemoteReadinessReport {
-  const { scope, destination, policy } = input;
-  if (!destination.hostReachable) {
-    const detail = destination.detail ? `: ${scrubSecretText(destination.detail)}` : ".";
-    return readyReport(
-      scope,
-      destination,
-      "BLOCKED_OFFLINE_HOST",
-      `Destination host "${destination.remote}" is unreachable${detail}`,
-      `Reconnect "${destination.remote}" (private route and daemon), then rerun readiness; do not switch profiles or hosts.`,
-      policy,
-    );
-  }
-  if (!destination.profile || !destination.profileConnected) {
-    const profile = destination.profile ?? "(unresolved)";
-    return readyReport(
-      scope,
-      destination,
-      "BLOCKED_OFFLINE_HOST",
-      `Destination profile "${profile}" is not connected on "${destination.remote}"; refusing to fall back to another profile.`,
-      `Connect the authorized Chrome profile on "${destination.remote}" (or fix --profile), then rerun readiness.`,
-      policy,
-    );
-  }
-  const mode = policy?.mode ?? "web-session";
-  const profileLabel = destination.profile;
-  if (mode === "remote-profile")
-    return readyReport(
-      scope,
-      destination,
-      "READY_REMOTE_PROFILE",
-      `Owner declared a persistent sign-in for ${scope.site} (${scope.account}) on the destination profile; host and profile are reachable.`,
-      `Proceed with --host ${destination.remote} --browser ${profileLabel}@${destination.remote}; no second login is needed.`,
-      policy,
-    );
-  if (mode === "delegated-auth")
-    return readyReport(
-      scope,
-      destination,
-      "READY_DELEGATED_AUTH",
-      `${scope.site} (${scope.account}) is declared delegated-auth; the destination can authorize independently without copying cookies.`,
-      `Run the site's official OAuth/device-flow/API-token authorization on ${destination.remote} (profile ${profileLabel}), then continue with the exact host/profile route.`,
-      policy,
-    );
-  if (mode === "unsupported")
-    return readyReport(
-      scope,
-      destination,
-      "UNSUPPORTED_CARRYOVER",
-      `${scope.site} (${scope.account}) is declared unsupported for carryover without brittle cookie copying (for example a device-bound session).`,
-      "Keep the task on the source host, or use the site's supported delegated auth/API on the destination; never copy cookies or replay tokens.",
-      policy,
-    );
-  return readyReport(
-    scope,
-    destination,
-    "NEEDS_ONE_TIME_REMOTE_SIGNIN",
-    policy
-      ? `${scope.site} (${scope.account}) is a cookie-bound web session; Graft never copies cookies, so the online destination needs one manual sign-in.`
-      : `No delegated-auth declaration exists for ${scope.site} (${scope.account}); treating it as a cookie-bound web session that needs one manual sign-in on the destination.`,
-    `Open ${scope.site} on ${destination.remote} (profile ${profileLabel}), call bu.handoff(message, {wait: true}) to get the one-tap /remote-view exact-tab link, sign in once on the destination, Hand Back, then resume the durable continuation with the same request id.`,
-    policy,
-  );
+  const { scope, destination } = input;
+  const policy = policyApplies(input.policy, scope, destination);
+  const transport: ReadinessDimension = destination.hostReachable
+    ? { state: "Available", detail: `Destination host "${destination.remote}" answered.` }
+    : {
+        state: "Needs attention",
+        detail: `Destination host "${destination.remote}" is unreachable${
+          destination.detail ? `: ${scrubSecretText(destination.detail)}` : "."
+        }`,
+      };
+  const dimensions: RemoteReadinessDimensions = {
+    transport,
+    browser: browserDimension(destination),
+    authorization: authorizationDimension(policy),
+    account: accountDimension(scope, destination.observedAccount),
+  };
+  const base = reportBase(scope, destination, policy, dimensions);
+  const decision = statusDecision(scope, destination, policy, dimensions);
+  return {
+    ...base,
+    ok: decision.status === "READY_REMOTE_PROFILE" || decision.status === "READY_DELEGATED_AUTH",
+    status: decision.status,
+    reason: decision.reason,
+    nextStep: decision.nextStep,
+    ...(decision.status === "NEEDS_ONE_TIME_REMOTE_SIGNIN" ? { handoff: handoffFor(scope) } : {}),
+  };
+}
+
+function browserDimension(destination: DestinationFacts): ReadinessDimension {
+  if (!destination.hostReachable)
+    return {
+      state: "Unknown",
+      detail: "Browser state could not be observed while the host is offline.",
+    };
+  if (!destination.profile)
+    return { state: "Needs attention", detail: "No authorized profile was resolved." };
+  if (destination.healthOk === false)
+    return {
+      state: "Needs attention",
+      detail: "Destination daemon answered, but its extension/engine is not healthy.",
+    };
+  if (destination.profileConnected)
+    return {
+      state: "Available",
+      detail: `Profile "${destination.profile}" is connected on "${destination.remote}".`,
+    };
+  return {
+    state: "Needs attention",
+    detail: `Profile "${destination.profile}" is not connected on "${destination.remote}"; refusing to fall back to another profile.`,
+  };
 }
 
 function profileEntryMatches(
@@ -361,10 +447,41 @@ function requireReadinessProfile(
   );
 }
 
+function observedSignedIn(value: unknown): boolean | "unknown" {
+  if (value === true) return true;
+  if (value === false) return false;
+  return "unknown";
+}
+
+function observedStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = value.filter((item): item is string => typeof item === "string").slice(0, 20);
+  return list.length ? list : undefined;
+}
+
+function parseObservedAccount(value: unknown): ObservedSiteAccountFacts | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const accounts = observedStringList(record.accounts);
+  const evidence = observedStringList(record.evidence);
+  const account =
+    typeof record.account === "string" ? scrubSecretText(record.account).slice(0, 200) : undefined;
+  const observedAt =
+    typeof record.observedAt === "string" ? record.observedAt.slice(0, 60) : undefined;
+  return {
+    signedIn: observedSignedIn(record.signedIn),
+    ...(account ? { account } : {}),
+    ...(accounts ? { accounts } : {}),
+    ...(evidence ? { evidence } : {}),
+    ...(observedAt ? { observedAt } : {}),
+  };
+}
+
 async function destinationFacts(
   name: string,
   target: ResolvedRemoteTarget,
   profile: string,
+  scope: RemoteReadinessScope,
   timeoutMs: number,
 ): Promise<DestinationFacts> {
   let client: GraftClient | undefined;
@@ -383,9 +500,21 @@ async function destinationFacts(
         hostReachable: true,
         profile,
         profileConnected: false,
+        healthOk: false,
         detail: "the destination daemon answered but its extension/engine is not healthy",
       };
-    return { remote: name, hostReachable: true, profile, profileConnected: connected };
+    const observed = await client
+      .siteAccount({ site: scope.site, account: scope.account, profile }, timeoutMs)
+      .then((reply) => (reply.ok === true ? parseObservedAccount(reply.observed) : undefined))
+      .catch(() => undefined);
+    return {
+      remote: name,
+      hostReachable: true,
+      profile,
+      profileConnected: connected,
+      healthOk: true,
+      ...(observed ? { observedAccount: observed } : {}),
+    };
   } catch (error) {
     return {
       remote: name,
@@ -410,12 +539,22 @@ export async function assessRemoteReadiness(
   };
   const name = validateRemoteName(options.name);
   const policies = await readCarryoverPolicies(dataDir);
-  const policy = policies.find(
-    (entry) => entry.site === scope.site && entry.account === scope.account,
-  );
   const target = await resolveHostTarget(name, { dataDir, env });
   const profile = requireReadinessProfile(target, options.profile);
-  const destination = await destinationFacts(name, target, profile, options.timeoutMs ?? 5000);
+  const policy = policies.find(
+    (entry) =>
+      entry.site === scope.site &&
+      entry.account === scope.account &&
+      entry.host === name &&
+      entry.profile === profile,
+  );
+  const destination = await destinationFacts(
+    name,
+    target,
+    profile,
+    scope,
+    options.timeoutMs ?? 5000,
+  );
   return evaluateRemoteReadiness({ scope, destination, policy });
 }
 
@@ -442,8 +581,14 @@ export function readinessCheckFromReport(report: RemoteReadinessReport): {
 export function formatRemoteReadiness(report: RemoteReadinessReport, json: boolean): string {
   if (json) return JSON.stringify(report, null, 2) + "\n";
   const profile = report.destination.profile ? ` profile ${report.destination.profile}` : "";
+  const dims = report.dimensions;
   const lines = [
     `${report.ok ? "ok" : "not-ready"} remote ${report.destination.remote}${profile}: ${report.status}`,
+    `  binding: host ${report.binding.host}${report.binding.profile ? ` profile ${report.binding.profile}` : ""} site ${report.binding.site} account ${report.binding.account}`,
+    `  transport: ${dims.transport.state} — ${dims.transport.detail}`,
+    `  browser: ${dims.browser.state} — ${dims.browser.detail}`,
+    `  authorization: ${dims.authorization.state} — ${dims.authorization.detail}`,
+    `  account: ${dims.account.state} — ${dims.account.detail}`,
     `  scope: ${report.scope.site} account ${report.scope.account} (${report.policySource} policy${report.declaredMode ? `: ${report.declaredMode}` : ""})`,
     `  framing: ${report.framing} (not parity; ${report.unresolvedGap})`,
     `  why: ${report.reason}`,

@@ -25,6 +25,13 @@ export interface GraftStatus {
   browsers: number;
 }
 
+/** Explicit ownership of one SDK connection: where work runs and where definitions came from. */
+export interface SdkExecutionOwnership {
+  executionHost: string;
+  browserIdentity?: string;
+  definitionSource: "local" | "remote";
+}
+
 export interface BrowserSummary {
   clientInstanceId: string;
   name?: string;
@@ -58,6 +65,7 @@ export interface SitesOptions {
 
 interface DaemonConnection {
   browsers(): Promise<Record<string, unknown>>;
+  sites(): Promise<Record<string, unknown>>;
   browserRun(
     body: {
       code: string;
@@ -91,7 +99,33 @@ export class GraftClient {
   private constructor(
     private readonly daemon: DaemonConnection,
     private readonly defaultBrowser: string | undefined,
+    private readonly hostLabel: string,
+    private readonly definitionSourceValue: "local" | "remote",
   ) {}
+
+  /** Where this client's browser work runs: "local" or the selected remote name/URL. */
+  get executionHost(): string {
+    return this.hostLabel;
+  }
+
+  /** The profile this client defaults to (from browser / --browser), when one was chosen. */
+  get browserIdentity(): string | undefined {
+    return this.defaultBrowser;
+  }
+
+  /** Where this client's mapped-site definitions come from: the local registry or remote daemon. */
+  get definitionSource(): "local" | "remote" {
+    return this.definitionSourceValue;
+  }
+
+  /** Explicit ownership snapshot for callers that want all three facts in one object. */
+  ownership(): SdkExecutionOwnership {
+    return {
+      executionHost: this.hostLabel,
+      ...(this.defaultBrowser ? { browserIdentity: this.defaultBrowser } : {}),
+      definitionSource: this.definitionSourceValue,
+    };
+  }
 
   /** Opens one connection to the running Graft daemon. */
   static async connect(options: ConnectOptions = {}): Promise<GraftClient> {
@@ -107,13 +141,13 @@ export class GraftClient {
         token: target.token,
         invite: target.invite,
       });
-      return new GraftClient(daemon, browser);
+      return new GraftClient(daemon, browser, target.name ?? target.endpoint, "remote");
     }
     const daemon = await DaemonClient.connect({
       ...(options.daemonUrl !== undefined ? { endpoint: options.daemonUrl } : {}),
       ...(options.token !== undefined ? { token: options.token } : {}),
     });
-    return new GraftClient(daemon, options.browser);
+    return new GraftClient(daemon, options.browser, "local", "local");
   }
 
   /** Whether this client's connection was closed. */
@@ -135,14 +169,28 @@ export class GraftClient {
     return browserList(reply.browsers);
   }
 
-  /** Mapped sites from the local Site -> API registry (filtered like graft sites). */
+  /** Mapped sites from the selected source (remote daemon for host, else local registry). */
   async sites(options: SitesOptions = {}): Promise<SiteSummary[]> {
     this.assertOpen();
-    const [{ listSites }, { visibleSites }] = await Promise.all([
-      import("@browserkit/tools/site-to-api"),
-      import("./sites-cmd.js"),
-    ]);
-    const listed = visibleSites(await listSites(), options.all === true);
+    const { visibleSites } = await import("./sites-cmd.js");
+    let raw: unknown;
+    if (this.definitionSourceValue === "remote") {
+      const reply = await this.daemon.sites();
+      if (typeof reply.error === "string") throw new Error(reply.error);
+      raw = reply.sites;
+    } else {
+      const { listSites } = await import("@browserkit/tools/site-to-api");
+      raw = await listSites();
+    }
+    const listed = visibleSites(
+      (Array.isArray(raw) ? raw : []) as {
+        site: string;
+        operations: number;
+        updated: string;
+        abilities: string[];
+      }[],
+      options.all === true,
+    );
     return listed.map((entry) => ({
       site: entry.site,
       operations: entry.operations,

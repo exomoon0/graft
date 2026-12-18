@@ -18,8 +18,21 @@ export const HumanRequestExpectedSchema = z
     url: z.string().max(2048).optional(),
     origin: z.string().max(300).optional(),
     account: z.string().max(200).optional(),
+    /** Observable confirmation text/signal for a destructive (cliff-edge) request. */
+    confirmation: z.string().max(300).optional(),
   })
   .strict();
+
+/** The canonical actions shared by CLI, MCP and the approvals/remote-view surfaces. */
+export const HUMAN_REQUEST_ACTIONS = [
+  "open",
+  "takeover",
+  "handback",
+  "approve",
+  "deny",
+  "check",
+] as const;
+export type HumanRequestAction = (typeof HUMAN_REQUEST_ACTIONS)[number];
 
 export const HumanRequestStateSchema = z.enum([
   "waiting",
@@ -53,6 +66,8 @@ export const HumanRequestSchema = z
     host: z.string().min(1).max(120).optional(),
     group: HumanRequestGroupSchema.optional(),
     expected: HumanRequestExpectedSchema.optional(),
+    /** What the user is approving on a cliff-edge request ("Pay $42.10", "Delete 3 files"). */
+    actionLabel: z.string().max(80).optional(),
     expiresAt: z.string().max(60).optional(),
     previewPath: z.string().max(200).optional(),
   })

@@ -20,7 +20,7 @@ import {
 } from "../dist/mcp-tokens.js";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const CODE = ["browser_code", "catalog_search", "send_feedback"];
+const CODE = ["browser_code", "catalog_search", "send_feedback", "graft_requests"];
 const FIVE = ["browser_code", "graft_find", "graft_call"];
 const BUDGET = 3.5 * 1024;
 

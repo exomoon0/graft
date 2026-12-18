@@ -12,13 +12,22 @@ import { join } from "node:path";
 // --dismiss cancels it), and the waiting run resumes. With no daemon running, the list the daemon
 // last wrote is shown.
 
-export const attentionUsage = `Usage: graft attention [list] [--json]
+export const attentionUsage = `Usage: graft attention [list|check [<id>]] [--json]
+       graft attention open [<id>]
+       graft attention takeover <id>
+       graft attention handback <id>
+       graft attention approve <id>
+       graft attention deny <id>
        graft attention resolve <id> [--dismiss] [--json]
 
-  list     the chats, routines and sweeps waiting on you: id, what they ask, the page, since when,
-           and automations whose last run failed
-  resolve  mark one done (you finished the check in the tab) so its run resumes; --dismiss
-           cancels it instead`;
+  list      the requests waiting on you: id, what they ask, the page, since when, and failing
+            automations; --json carries each unified HumanRequest
+  check     inspect one request (or the list) without changing it
+  open      open the request's live-tab link (or the list without an id)
+  takeover  take control of the live tab (human takes control; pauses the agent)
+  handback  return control to the agent (human returns control)
+  approve   mark one done so its run resumes (alias: resolve)
+  deny      cancel one so its waiting run stops (alias: resolve --dismiss)`;
 
 export interface WaitingEntry {
   id: string;
@@ -30,6 +39,8 @@ export interface WaitingEntry {
   chatId?: string;
   routineId?: string;
   routineTitle?: string;
+  /** The one typed HumanRequest shared by approvals, NDJSON, MCP and remote-view. */
+  request?: Record<string, unknown>;
 }
 
 function ago(since: string, now: number): string {
@@ -119,7 +130,8 @@ async function list(host: DaemonHost, args: Args): Promise<number> {
   let reply: { entries?: unknown };
   try {
     reply = await host.waiting({ action: "list" });
-  } catch {
+  } catch (error) {
+    if (host.hasRemoteTarget()) throw error;
     print(savedList(), args, true);
     return 0;
   }
@@ -127,16 +139,73 @@ async function list(host: DaemonHost, args: Args): Promise<number> {
   return 0;
 }
 
-async function resolve(host: DaemonHost, args: Args): Promise<number> {
+const REQUEST_ACTIONS = new Set(["open", "takeover", "handback", "approve", "deny", "check"]);
+
+function viewerLink(reply: Record<string, unknown>): string | undefined {
+  const result = reply.result;
+  if (result && typeof result === "object") {
+    const url = (result as { viewerUrl?: unknown }).viewerUrl;
+    if (typeof url === "string" && url) return url;
+  }
+  const url = reply.viewerUrl;
+  return typeof url === "string" && url ? url : undefined;
+}
+
+function handbackText(id: string | undefined, reply: Record<string, unknown>): string {
+  const result = reply.result;
+  const released =
+    result && typeof result === "object" && (result as { released?: unknown }).released === false;
+  return `Handed back ${id} to the agent${released ? " (no human lease held)" : ""}.`;
+}
+
+function takeoverText(id: string | undefined, reply: Record<string, unknown>): string {
+  const link = viewerLink(reply);
+  return `Took over ${id}${link ? `: ${link}` : ""}.`;
+}
+
+const ACTION_TEXTS: Record<
+  string,
+  (id: string | undefined, reply: Record<string, unknown>) => string
+> = {
+  approve: (id) => `Done: ${id} resumes.`,
+  deny: (id) => `Denied: ${id}.`,
+  handback: handbackText,
+  takeover: takeoverText,
+  open: (id, reply) => viewerLink(reply) ?? `Opened ${id ?? "waiting requests"}.`,
+  check: (_id, reply) => JSON.stringify(reply.result ?? reply.entries ?? reply, null, 2),
+};
+
+function requestActionText(
+  action: string,
+  id: string | undefined,
+  reply: Record<string, unknown>,
+): string {
+  const format = ACTION_TEXTS[action];
+  return format ? format(id, reply) : JSON.stringify(reply);
+}
+
+async function requestAction(
+  host: DaemonHost,
+  args: Args,
+  action: "open" | "takeover" | "handback" | "approve" | "deny" | "check",
+): Promise<number> {
   const id = args.positional[1];
-  if (!id) throw new Error("Usage: graft attention resolve <id> [--dismiss]");
-  const answer = has(args, "dismiss") ? "cancelled" : "done";
-  const reply = await host.waiting({ action: "resolve", id, answer });
-  if (has(args, "json")) printJson(reply);
-  else if (reply.resolved === true)
-    out(answer === "done" ? `Done: ${id} resumes.` : `Dismissed: ${id}.`);
-  else out(String(reply.error ?? `Nothing is waiting with id ${id}.`));
-  return reply.resolved === true ? 0 : 1;
+  if (!id && action !== "open" && action !== "check") {
+    throw new Error(`Usage: graft attention ${action} <id> [--json]`);
+  }
+  const client = await host.connect();
+  const reply = await client.approvals({ action, ...(id ? { id } : {}) });
+  if (reply.ok !== true) throw new Error(String(reply.error ?? `attention ${action} failed`));
+  if (has(args, "json")) {
+    printJson(reply);
+    return 0;
+  }
+  out(requestActionText(action, id, reply));
+  return 0;
+}
+
+async function resolve(host: DaemonHost, args: Args): Promise<number> {
+  return requestAction(host, args, has(args, "dismiss") ? "deny" : "approve");
 }
 
 export function attentionCommand(host: DaemonHost): Command {
@@ -149,6 +218,12 @@ export function attentionCommand(host: DaemonHost): Command {
       const action = args.positional[0] ?? "list";
       if (action === "list") return list(host, args);
       if (action === "resolve") return resolve(host, args);
+      if (REQUEST_ACTIONS.has(action))
+        return requestAction(
+          host,
+          args,
+          action as "open" | "takeover" | "handback" | "approve" | "deny" | "check",
+        );
       out(attentionUsage);
       return Promise.resolve(1);
     },

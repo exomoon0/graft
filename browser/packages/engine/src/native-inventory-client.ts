@@ -76,6 +76,11 @@ function handoffField(tabId: number | undefined): {
           ...(status.chatId ? { chatId: status.chatId } : {}),
           ...(status.order ? { order: status.order } : {}),
           ...(status.previousTotal ? { previousTotal: status.previousTotal } : {}),
+          ...(status.actionLabel ? { actionLabel: status.actionLabel } : {}),
+          ...(status.expectedAccount ? { expectedAccount: status.expectedAccount } : {}),
+          ...(status.confirmation ? { confirmation: status.confirmation } : {}),
+          ...(status.expectedUrl ? { expectedUrl: status.expectedUrl } : {}),
+          ...(status.expectedOrigin ? { expectedOrigin: status.expectedOrigin } : {}),
         },
       }
     : {};

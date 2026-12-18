@@ -1,11 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, writeFile, rename, unlink } from "node:fs/promises";
+import { writeFile, rename, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { once } from "node:events";
 import {
   CoreHelloSchema,
-  CoreSettingsRequestSchema,
   CoreToolRequestSchema,
   SUPPORTED_PROTOCOL_VERSION,
 } from "@graft/protocol";
@@ -16,7 +15,6 @@ import type { AttentionRuntime } from "./attention-runtime.js";
 import type { ProductionRuntime } from "./production-runtime.js";
 import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
-import { relayAgentSettings } from "./agent-settings.js";
 import type { ApprovalsServer, ApprovalsViewer } from "./approvals.js";
 import { startApprovalsInbox } from "./approvals-mount.js";
 import { registerApprovalsUrl } from "./approvals-url.js";
@@ -34,7 +32,23 @@ import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
 import { sessionChatId } from "./site-browser.js";
 import { handleBrowserRun } from "./core-browser.js";
 import { handleCoreTabReceive } from "./remote-tab-send.js";
+import { observeTabFacts } from "./site-account-observer.js";
+import {
+  handleCoreApprovals,
+  handleCorePatches,
+  handleCoreSiteAccount,
+  handleCoreSites,
+  handleCoreTriggers,
+} from "./core-targets.js";
 import { hostIdentity } from "./host-identity.js";
+import {
+  appendCoreEvent,
+  approvalCoreDeps,
+  coreTransportLinks,
+  handleSettings,
+  writeCoreConnection,
+  type CoreRouteExtras,
+} from "./core-support.js";
 import { coreIngressRefusal } from "./trusted-proxy.js";
 import { handleCdpRequest } from "./core-cdp.js";
 import { handleCoreHealth, handleCorePing } from "./core-health.js";
@@ -87,6 +101,8 @@ export async function startCoreTransport(
   options: CoreTransportOptions = {},
 ): Promise<CoreTransport> {
   const browser = deps.browserControl;
+  const hostName = hostIdentity();
+  const extras: CoreRouteExtras = { hostName };
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
   useLiveViews(liveViewCall);
@@ -116,7 +132,9 @@ export async function startCoreTransport(
       else callback(true);
     },
   });
-  server.on("connection", (socket) => authenticate(socket, token, deps, directory, activity));
+  server.on("connection", (socket) =>
+    authenticate(socket, token, deps, directory, activity, {}, extras),
+  );
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Core endpoint unavailable");
@@ -129,13 +147,12 @@ export async function startCoreTransport(
   }
   let remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
   try {
-    remote = await startRemoteIfConfigured(options.remote, deps, directory, activity);
+    remote = await startRemoteIfConfigured(options.remote, deps, directory, activity, extras);
   } catch (error) {
     await unlink(path).catch(() => undefined);
     server.close();
     throw error;
   }
-  const hostName = hostIdentity();
   const remoteView = await startRemoteViewMount(directory, browser, hostName);
   const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
   wireRequestRecords(directory, deps.waiting);
@@ -148,6 +165,14 @@ export async function startCoreTransport(
       }
     : undefined;
   const approvals = await startApprovalsInbox(directory, browser, deps.waiting, viewer, hostName);
+  if (deps.waiting)
+    extras.approvals = approvalCoreDeps({
+      browser,
+      waiting: deps.waiting,
+      hostName,
+      viewer,
+      remoteView,
+    });
   registerApprovalsUrl(approvals?.url);
   const patches = await startPatchesMount(directory);
   return {
@@ -174,48 +199,10 @@ async function startRemoteIfConfigured(
   deps: CoreDeps,
   directory: string,
   activity: () => ActivityCounts,
+  extras: CoreRouteExtras,
 ): Promise<Awaited<ReturnType<typeof startRemoteListener>> | undefined> {
   if (!config) return undefined;
-  return startRemoteListener(config, deps, directory, activity);
-}
-
-function coreTransportLinks(
-  approvals: ApprovalsServer | undefined,
-  patches: PatchesServer | undefined,
-  remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined,
-  remoteView: RemoteViewServer | undefined,
-): Pick<CoreTransport, "approvalsUrl" | "patchesUrl" | "remote" | "remoteViewUrl"> {
-  return {
-    ...(approvals ? { approvalsUrl: approvals.url } : {}),
-    ...(patches ? { patchesUrl: patches.url } : {}),
-    ...(remote
-      ? { remote: { endpoint: remote.endpoint, host: remote.host, port: remote.port } }
-      : {}),
-    ...(remoteView ? { remoteViewUrl: remoteView.url } : {}),
-  };
-}
-
-function appendCoreEvent(events: SqliteEventLog, kind: string, body: unknown): void {
-  try {
-    events.append(kind, body);
-  } catch {
-    // A fenced (replaced) daemon stops logging; its work is ending anyway.
-  }
-}
-
-async function writeCoreConnection(path: string, token: string, port: number): Promise<void> {
-  await mkdir(join(path, ".."), { recursive: true });
-  await writeFile(
-    path + ".tmp",
-    JSON.stringify({
-      protocolVersion: SUPPORTED_PROTOCOL_VERSION,
-      endpoint: `ws://127.0.0.1:${port}/core/v1`,
-      token,
-      pid: process.pid,
-    }),
-    { mode: 0o600 },
-  );
-  await rename(path + ".tmp", path);
+  return startRemoteListener(config, deps, directory, activity, extras);
 }
 
 interface CoreCleanup {
@@ -283,6 +270,13 @@ async function startRemoteViewMount(
     gate: browser.tabHandoffs().gate,
     directory,
     hostName,
+    observe: (session, lease) =>
+      observeTabFacts(browser, directory, {
+        tabId: lease.tabId,
+        profile: lease.clientInstanceId,
+        ...(lease.expectedAccount ? { expectedAccount: lease.expectedAccount } : {}),
+        ...(lease.confirmation ? { confirmation: lease.confirmation } : {}),
+      }),
   }).catch(() => undefined);
   if (!remoteView) return undefined;
   const connectionPath = join(directory, "remote-view-connection.json");
@@ -394,6 +388,7 @@ async function startRemoteListener(
   deps: CoreDeps,
   directory: string,
   activity: () => ActivityCounts,
+  extras: CoreRouteExtras,
 ): Promise<RemoteListener> {
   const wss = new WebSocketServer({
     noServer: true,
@@ -406,7 +401,7 @@ async function startRemoteListener(
     const scope = scopes.get(request) ?? "full";
     const invite = randomBytes(32).toString("base64url");
     socket.send(JSON.stringify({ kind: "core.invite", token: invite }));
-    authenticate(socket, invite, deps, directory, activity, { scope });
+    authenticate(socket, invite, deps, directory, activity, { scope }, extras);
   });
   const http = createServer((request, response) => {
     const access = remoteAccessOf(request, config, listenPort);
@@ -515,6 +510,7 @@ function authenticate(
   directory: string,
   activity: () => ActivityCounts,
   options: AuthenticateOptions = {},
+  extras: CoreRouteExtras = {},
 ): void {
   const scope = options.scope ?? "full";
   const timer = setTimeout(() => socket.close(1008, "AUTHENTICATION_TIMEOUT"), 3000);
@@ -559,7 +555,7 @@ function authenticate(
       } catch {
         return;
       }
-      routeAuthenticated(socket, candidate, deps, directory, activity, scope);
+      routeAuthenticated(socket, candidate, deps, directory, activity, scope, extras);
     });
   };
   socket.on("message", onMessage);
@@ -598,6 +594,7 @@ function routeAuthenticated(
   directory: string,
   activity: () => ActivityCounts,
   scope: RemoteScope = "full",
+  extras: CoreRouteExtras = {},
 ): boolean {
   const browser = deps.browserControl;
   if (scope !== "full") {
@@ -611,6 +608,11 @@ function routeAuthenticated(
     }
   }
   const routes = [
+    () => handleCoreSiteAccount(socket, candidate, browser, directory),
+    () => handleCoreApprovals(socket, candidate, extras.approvals),
+    () => handleCorePatches(socket, candidate, directory),
+    () => handleCoreTriggers(socket, candidate, directory),
+    () => handleCoreSites(socket, candidate),
     () => handleCoreActivity(socket, candidate, activity),
     () => handleWaitingMessage(socket, candidate, deps.waiting),
     () => handleSettings(socket, candidate, browser),
@@ -633,20 +635,6 @@ function routeAuthenticated(
   return routes.some((route) => route());
 }
 
-/** `graft settings`: read or change the agent settings in every connected Chrome. */
-function handleSettings(
-  socket: WebSocket,
-  candidate: unknown,
-  browser: BrowserControlService,
-): boolean {
-  const request = CoreSettingsRequestSchema.safeParse(candidate);
-  if (!request.success) return false;
-  const { requestId, set } = request.data;
-  void relayAgentSettings(browser.executorSockets(), set).then((browsers) =>
-    socket.send(JSON.stringify({ kind: "core.settings.result", requestId, browsers })),
-  );
-  return true;
-}
 /** External tool calls still running, by request id, so a core.tool.cancel can stop one. */
 const runningTools = new Map<string, AbortController>();
 

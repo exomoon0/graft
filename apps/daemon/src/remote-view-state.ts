@@ -1,7 +1,12 @@
 // Public state/summary builders for remote-view sessions, kept out of the hub so its lease,
 // fencing and lifecycle code stays within the source size limit.
 import type { HandoffViewport } from "./tab-handoff-input.js";
+import { profileAllowed } from "./remote-view-profile.js";
+import type { RemoteViewPrincipal } from "./remote-view-auth.js";
+import type { RemoteViewLease } from "./remote-view-lease.js";
 import type {
+  RemoteViewExpectations,
+  RemoteViewHubDeps,
   RemoteViewSessionSummary,
   RemoteViewStateMessage,
   RemoteViewTab,
@@ -65,4 +70,94 @@ export function sameViewport(left: HandoffViewport, right: HandoffViewport): boo
 
 export function drainingError(action: { kind: string }): string {
   return action.kind === "takeover" ? "tab is busy" : "agent work is draining";
+}
+
+export function tabsForPrincipal(
+  deps: Pick<RemoteViewHubDeps, "listTabs">,
+  principal: RemoteViewPrincipal,
+  browser?: string,
+): RemoteViewTab[] {
+  return deps.listTabs(browser).filter((tab) => {
+    if (principal.tabs && !principal.tabs.includes(tab.tabId)) return false;
+    if (principal.profiles && !profileAllowed(principal.profiles, tab.browser ?? "", tab.profile))
+      return false;
+    return true;
+  });
+}
+
+export function tabsForSession(
+  deps: Pick<RemoteViewHubDeps, "listTabs">,
+  session: Session,
+): RemoteViewTab[] {
+  return deps
+    .listTabs(session.browserClientId)
+    .filter((tab) => tabAllowed(deps, session, tab.tabId));
+}
+
+export function tabAllowed(
+  deps: Pick<RemoteViewHubDeps, "listTabs">,
+  session: Session,
+  tabId: number,
+): boolean {
+  if (session.allowedTabs && !session.allowedTabs.includes(tabId)) return false;
+  if (session.allowedProfiles && !profileAllowed(session.allowedProfiles, session.browserClientId))
+    return false;
+  return deps.listTabs(session.browserClientId).some((tab) => tab.tabId === tabId);
+}
+
+export function selectTab(
+  tabs: RemoteViewTab[],
+  requested: number | undefined,
+): RemoteViewTab | undefined {
+  if (requested !== undefined) {
+    if (!Number.isSafeInteger(requested) || requested < 0) return undefined;
+    return tabs.find((tab) => tab.tabId === requested);
+  }
+  return tabs.find((tab) => tab.active) ?? tabs[0];
+}
+
+export function expectationFields(
+  expectations: RemoteViewExpectations | undefined,
+): Partial<Session> {
+  if (!expectations) return {};
+  return {
+    ...(expectations.kind ? { kind: expectations.kind } : {}),
+    ...(expectations.expectedAccount ? { expectedAccount: expectations.expectedAccount } : {}),
+    ...(expectations.confirmation ? { confirmation: expectations.confirmation } : {}),
+    ...(expectations.actionLabel ? { actionLabel: expectations.actionLabel } : {}),
+    ...(expectations.requestId ? { requestId: expectations.requestId } : {}),
+  };
+}
+
+export function leaseFromSession(
+  session: Session,
+  key: string,
+  hostName: string | undefined,
+  acquiredAt: number,
+): RemoteViewLease {
+  let expectedOrigin: string | undefined;
+  try {
+    const parsed = new URL(session.url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") expectedOrigin = parsed.origin;
+  } catch {
+    expectedOrigin = undefined;
+  }
+  return {
+    targetKey: key,
+    ...(hostName ? { host: hostName } : {}),
+    clientInstanceId: session.target.clientInstanceId,
+    tabId: session.target.tabId,
+    title: session.title,
+    url: session.url,
+    expectedUrl: session.url,
+    ...(expectedOrigin ? { expectedOrigin } : {}),
+    ...(session.kind ? { kind: session.kind } : {}),
+    ...(session.expectedAccount ? { expectedAccount: session.expectedAccount } : {}),
+    ...(session.confirmation ? { confirmation: session.confirmation } : {}),
+    ...(session.actionLabel ? { actionLabel: session.actionLabel } : {}),
+    ...(session.requestId ? { requestId: session.requestId } : {}),
+    acquiredAt,
+    sessionId: session.id,
+    pausedKeys: [key],
+  };
 }

@@ -633,3 +633,129 @@ export const CoreWaitingRequestSchema = z
   })
   .strict();
 export type CoreWaitingRequest = z.infer<typeof CoreWaitingRequestSchema>;
+
+/** Observed site-account facts on one browser profile (no cookies or tokens). */
+export const SiteAccountObservationSchema = z
+  .object({
+    site: z.string().max(253),
+    signedIn: z.union([z.boolean(), z.literal("unknown")]),
+    account: z.string().max(200).optional(),
+    accounts: z.array(z.string().max(200)).max(20).optional(),
+    evidence: z.array(z.string().max(200)).max(20).optional(),
+    observedAt: z.string().max(60).optional(),
+  })
+  .strict();
+export type SiteAccountObservation = z.infer<typeof SiteAccountObservationSchema>;
+
+/** Truthful observed account facts for one destination host/profile/site scope. */
+export const CoreSiteAccountRequestSchema = z
+  .object({
+    kind: z.literal("core.site-account"),
+    requestId: z.string().uuid(),
+    site: z.string().min(1).max(253),
+    account: z.string().max(200).optional(),
+    profile: z.string().max(100).optional(),
+  })
+  .strict();
+export const CoreSiteAccountResultSchema = z
+  .object({
+    kind: z.literal("core.site-account.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    site: z.string().max(253),
+    account: z.string().max(200).optional(),
+    observed: SiteAccountObservationSchema.optional(),
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+export type CoreSiteAccountRequest = z.infer<typeof CoreSiteAccountRequestSchema>;
+
+/** Unified HumanRequest lifecycle actions over Core (approvals/attention/remote-view). */
+export const CoreApprovalsRequestSchema = z
+  .object({
+    kind: z.literal("core.approvals"),
+    requestId: z.string().uuid(),
+    action: z.enum(["state", "open", "takeover", "handback", "approve", "deny", "check"]),
+    id: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+export const CoreApprovalsResultSchema = z
+  .object({
+    kind: z.literal("core.approvals.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    action: z.string().max(40).optional(),
+    entries: z.array(z.unknown()).optional(),
+    count: z.number().int().nonnegative().optional(),
+    result: z.unknown().optional(),
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+export type CoreApprovalsRequest = z.infer<typeof CoreApprovalsRequestSchema>;
+
+/** Daemon-owned Patches slugs/links for `graft patches --host`. */
+export const CorePatchesRequestSchema = z
+  .object({
+    kind: z.literal("core.patches"),
+    requestId: z.string().uuid(),
+    action: z.enum(["list", "url", "open"]),
+    slug: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+export const CorePatchesResultSchema = z
+  .object({
+    kind: z.literal("core.patches.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    url: z.string().max(2048).optional(),
+    origin: z.string().max(2048).optional(),
+    patches: z.array(z.object({ slug: z.string().max(64), url: z.string().max(2048) })).optional(),
+    slug: z.string().max(64).optional(),
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+export type CorePatchesRequest = z.infer<typeof CorePatchesRequestSchema>;
+
+/** Daemon-owned triggers for `graft trigger --host` (the bridge watches that daemon's file). */
+export const CoreTriggersRequestSchema = z
+  .object({
+    kind: z.literal("core.triggers"),
+    requestId: z.string().uuid(),
+    action: z.enum(["create", "list", "delete"]),
+    on: z.enum(["url", "dom", "ws", "download"]).optional(),
+    match: z.string().max(1000).optional(),
+    run: z.string().max(20000).optional(),
+    webhook: z.string().max(2000).optional(),
+    id: z.string().min(1).max(100).optional(),
+  })
+  .strict();
+export const CoreTriggersResultSchema = z
+  .object({
+    kind: z.literal("core.triggers.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    triggers: z.array(z.unknown()).optional(),
+    trigger: z.unknown().optional(),
+    removed: z.boolean().optional(),
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+export type CoreTriggersRequest = z.infer<typeof CoreTriggersRequestSchema>;
+
+/** The selected daemon's mapped-site registry (never silently the controller's local file). */
+export const CoreSitesRequestSchema = z
+  .object({
+    kind: z.literal("core.sites"),
+    requestId: z.string().uuid(),
+  })
+  .strict();
+export const CoreSitesResultSchema = z
+  .object({
+    kind: z.literal("core.sites.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    sites: z.array(z.unknown()).optional(),
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+export type CoreSitesRequest = z.infer<typeof CoreSitesRequestSchema>;

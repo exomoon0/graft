@@ -160,34 +160,71 @@ test("cancel answers cancelled to the tab's browser and ends the queue entry", a
   }
 });
 
-test("hand back focuses the tab and keeps the entry waiting (fallback, no viewer)", async () => {
+test("takeover focuses the tab and keeps the entry waiting (fallback, no viewer)", async () => {
   const fx = await fixture();
   try {
     const [{ id }] = fx.runtime.queue.list();
-    const res = await fx.post({ id, action: "handback" });
+    const res = await fx.post({ id, action: "takeover" });
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { ok: true, action: "handback", focused: true });
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      action: "takeover",
+      focused: true,
+      humanControl: true,
+    });
     assert.deepEqual(fx.focused, [id]);
-    assert.deepEqual(fx.answers, [], "handing back answers nothing");
-    assert.equal(fx.runtime.queue.list().length, 1, "still waiting after hand back");
+    assert.deepEqual(fx.answers, [], "takeover answers nothing");
+    assert.equal(fx.runtime.queue.list().length, 1, "still waiting after takeover");
   } finally {
     await fx.close();
   }
 });
 
-test("with a viewer relay wired, rows carry its link and hand back returns it without focusing", async () => {
+test("handback returns control to the agent without resolving the request", async () => {
+  const released = [];
+  const fx = await fixture();
+  try {
+    const [{ id }] = fx.runtime.queue.list();
+    const server = await startApprovalsServer({
+      waiting: fx.runtime,
+      now: () => NOW,
+      releaseLease: async (requestId) => (released.push(requestId), { released: true }),
+    });
+    const res = await fetch(`${server.origin}/approvals/action`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-graft-approvals-token": server.token },
+      body: JSON.stringify({ id, action: "handback" }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      action: "handback",
+      resolved: false,
+      released: true,
+    });
+    assert.deepEqual(released, [id]);
+    assert.deepEqual(fx.answers, [], "handback does not answer the hand-off");
+    assert.equal(fx.runtime.queue.list().length, 1);
+    await server.close();
+  } finally {
+    await fx.close();
+  }
+});
+
+test("with a viewer relay wired, rows carry its link and takeover returns it without focusing", async () => {
   const fx = await fixture({
     viewer: { viewerUrlFor: (entry) => `http://127.0.0.1:9/view/${entry.tabId}` },
   });
   try {
     const { body } = await fx.state();
     assert.equal(body.entries[0].viewerUrl, "http://127.0.0.1:9/view/12");
-    const res = await fx.post({ id: body.entries[0].id, action: "handback" });
+    const res = await fx.post({ id: body.entries[0].id, action: "takeover" });
     assert.deepEqual(await res.json(), {
       ok: true,
-      action: "handback",
+      action: "takeover",
       focused: false,
       viewerUrl: "http://127.0.0.1:9/view/12",
+      humanControl: true,
     });
     assert.deepEqual(fx.focused, [], "the viewer path never focuses a local tab");
     assert.equal(fx.runtime.queue.list().length, 1);
@@ -292,7 +329,7 @@ test("actions need the token, a JSON body and a same-site origin; unknown ids ar
     const unknown = await fx.post({ id: "wnope", action: "approve" });
     assert.equal(unknown.status, 404);
     assert.match((await unknown.json()).error, /NOT_WAITING/);
-    const unknownBack = await fx.post({ id: "wnope", action: "handback" });
+    const unknownBack = await fx.post({ id: "wnope", action: "takeover" });
     assert.equal(unknownBack.status, 404);
     assert.deepEqual(fx.answers, []);
     assert.deepEqual(fx.focused, []);

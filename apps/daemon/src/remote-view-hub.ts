@@ -14,11 +14,15 @@ import {
   type RemoteViewPrincipal,
   type RemoteViewSessionPayload,
 } from "./remote-view-auth.js";
-import { parseRemoteViewMessage, type RemoteViewFence } from "./remote-view-input.js";
+import type { RemoteViewFence } from "./remote-view-input.js";
+import {
+  dispatchControlFor,
+  dispatchInputFor,
+  parseViewerActionFor,
+} from "./remote-view-dispatch.js";
 import type { RemoteViewRecord } from "./remote-view-store.js";
 import {
   assertTokenProfileAllowed,
-  originOf,
   profileAllowed,
   requestPrincipalFor,
 } from "./remote-view-profile.js";
@@ -28,6 +32,7 @@ import {
   leaseKeys,
   loadLeases,
   recheckLeaseTarget,
+  releaseLeaseWithoutSession,
   saveLeases,
   updateLeaseState,
   type RemoteViewLease,
@@ -43,19 +48,19 @@ import {
   type Session,
   type StateOverride,
 } from "./remote-view-types.js";
-import {
-  navigateHistory,
-  navigateTo,
-  reloadPage,
-  switchRemoteTab,
-  type RemoteViewNavigationHost,
-} from "./remote-view-navigation.js";
+import type { RemoteViewNavigationHost } from "./remote-view-navigation.js";
 import {
   drainingError,
+  expectationFields,
+  leaseFromSession,
   positiveNumber,
   sameViewport,
+  selectTab,
   sessionStateMessage,
   sessionSummary,
+  tabAllowed as tabAllowedFor,
+  tabsForPrincipal as tabsForPrincipalOf,
+  tabsForSession as tabsForSessionOf,
 } from "./remote-view-state.js";
 
 export class RemoteViewHub {
@@ -110,6 +115,7 @@ export class RemoteViewHub {
     principal: RemoteViewPrincipal;
     tabId?: number;
     browser?: string;
+    expectations?: import("./remote-view-types.js").RemoteViewExpectations;
   }): Promise<RemoteViewCreated> {
     const principal = input.principal;
     this.assertCreateAllowed(principal);
@@ -139,6 +145,7 @@ export class RemoteViewHub {
       chatId: context.resolved.chatId,
       title: context.resolved.title ?? context.selected.title,
       url: context.selected.url,
+      ...expectationFields(input.expectations),
       mode: context.lease ? "user" : "agent",
       pausedBySession: Boolean(context.lease),
       viewer: null,
@@ -192,13 +199,47 @@ export class RemoteViewHub {
       | "profile"
       | "profileName"
       | "host"
+      | "kind"
       | "expectedUrl"
       | "expectedOrigin"
+      | "expectedAccount"
+      | "confirmation"
+      | "actionLabel"
       | "expiresAt"
     >,
   ): Promise<RemoteViewCreated> {
     const principal = await requestPrincipalFor(this.deps, this.config, record);
-    return this.createSession({ principal, tabId: record.tabId, browser: record.profile });
+    return this.createSession({
+      principal,
+      tabId: record.tabId,
+      browser: record.profile,
+      expectations: {
+        requestId: record.requestId,
+        kind: record.kind,
+        ...(record.expectedAccount ? { expectedAccount: record.expectedAccount } : {}),
+        ...(record.confirmation ? { confirmation: record.confirmation } : {}),
+        ...(record.actionLabel ? { actionLabel: record.actionLabel } : {}),
+      },
+    });
+  }
+
+  async releaseLeaseForRequest(requestId: string): Promise<{ released: boolean; detail?: string }> {
+    const lease = [...this.leases.values()].find((item) => item.requestId === requestId);
+    if (!lease) return { released: false, detail: "no human lease is held for this request" };
+    const session = [...this.sessions.values()].find((item) => item.id === lease.sessionId);
+    if (session) {
+      await this.handback(session);
+      if (this.leases.has(lease.targetKey))
+        return { released: false, detail: "handback recheck failed" };
+      return { released: true };
+    }
+    return releaseLeaseWithoutSession({
+      lease,
+      listTabs: this.deps.listTabs,
+      gate: this.deps.gate,
+      deleteLease: (key) => void this.leases.delete(key),
+      save: () => saveLeases(this.leaseStore, this.leases),
+    });
   }
   private assertCreateAllowed(principal: RemoteViewPrincipal): void {
     if (principal.kind !== "bearer" || !hasRemoteViewScope(principal, "view"))
@@ -266,7 +307,7 @@ export class RemoteViewHub {
   }
 
   listTabsForPrincipal(principal: RemoteViewPrincipal, browser?: string): RemoteViewTab[] {
-    return this.tabsForPrincipal(principal, browser);
+    return tabsForPrincipalOf(this.deps, principal, browser);
   }
 
   listLeases(): RemoteViewLease[] {
@@ -324,7 +365,9 @@ export class RemoteViewHub {
     if (raw.length > this.config.maxMessageBytes)
       return this.sendError(session, "message too large");
     this.touch(session.id);
-    const action = this.parseViewerAction(session, raw);
+    const action = parseViewerActionFor(session, raw, (message) =>
+      this.sendError(session, message),
+    );
     if (!action) return;
     if (action.kind === "ping") {
       if (action.fence.seq !== undefined && !this.acceptFence(session, action.fence, true)) return;
@@ -332,59 +375,17 @@ export class RemoteViewHub {
     }
     if (!this.acceptFence(session, action.fence, false)) return;
     if (session.draining) return this.sendError(session, drainingError(action));
-    if (action.kind === "input") return this.dispatchInput(session, action.commands);
-    if (!hasRemoteViewScope(session, "control")) return this.sendError(session, "control required");
-    this.dispatchControl(session, action);
-  }
-
-  private dispatchInput(
-    session: Session,
-    commands: readonly { method: string; params: Record<string, unknown> }[],
-  ): void {
-    if (!hasRemoteViewScope(session, "control")) return this.sendError(session, "control required");
-    for (const command of commands)
-      this.deps.cdp.fire(session.target, command.method, command.params);
-  }
-
-  private parseViewerAction(
-    session: Session,
-    raw: string,
-  ): ReturnType<typeof parseRemoteViewMessage> | undefined {
-    let candidate: unknown;
-    try {
-      candidate = JSON.parse(raw) as unknown;
-    } catch {
-      this.sendError(session, "invalid input");
-      return undefined;
-    }
-    try {
-      return parseRemoteViewMessage(candidate, session.viewport);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      this.sendError(
-        session,
-        message.startsWith("INVALID_REMOTE_VIEW_INPUT:") ? message : "invalid input",
+    if (action.kind === "input")
+      return dispatchInputFor(session, action.commands, this.deps.cdp, (message) =>
+        this.sendError(session, message),
       );
-      return undefined;
-    }
-  }
-
-  private dispatchControl(
-    session: Session,
-    action: Exclude<ReturnType<typeof parseRemoteViewMessage>, { kind: "input" | "ping" }>,
-  ): void {
-    if (action.kind === "takeover") return void this.takeover(session);
-    if (action.kind === "handback") return void this.handback(session);
-    if (action.kind === "tab-switch") {
-      void switchRemoteTab(this.navHost(), session, action.tabId).catch(() => {
-        if (!session.locked) this.sendError(session, "tab switch failed");
-      });
-      return;
-    }
-    if (action.kind === "navigate") return void navigateTo(this.navHost(), session, action.url);
-    if (action.kind === "back" || action.kind === "forward")
-      return void navigateHistory(this.navHost(), session, action.kind === "back" ? -1 : 1);
-    void reloadPage(this.navHost(), session);
+    if (!hasRemoteViewScope(session, "control")) return this.sendError(session, "control required");
+    dispatchControlFor(session, action, {
+      takeover: () => void this.takeover(session),
+      handback: () => void this.handback(session),
+      navHost: () => this.navHost(),
+      sendError: (message) => this.sendError(session, message),
+    });
   }
 
   sweep(now = this.now()): string[] {
@@ -524,20 +525,7 @@ export class RemoteViewHub {
     session.mode = "user";
     session.pausedBySession = true;
     session.draining = true;
-    const expectedOrigin = originOf(session.url);
-    this.leases.set(key, {
-      targetKey: key,
-      ...(this.deps.hostName ? { host: this.deps.hostName } : {}),
-      clientInstanceId: session.target.clientInstanceId,
-      tabId: session.target.tabId,
-      title: session.title,
-      url: session.url,
-      expectedUrl: session.url,
-      ...(expectedOrigin ? { expectedOrigin } : {}),
-      acquiredAt: this.now(),
-      sessionId: session.id,
-      pausedKeys,
-    });
+    this.leases.set(key, leaseFromSession(session, key, this.deps.hostName, this.now()));
     saveLeases(this.leaseStore, this.leases);
     this.safeLog(`remote-view: human lease acquired tab=${session.target.tabId}`);
     await this.drainTakeover(key);
@@ -751,40 +739,22 @@ export class RemoteViewHub {
   }
 
   private tabsForPrincipal(principal: RemoteViewPrincipal, browser?: string): RemoteViewTab[] {
-    const tabs = this.deps.listTabs(browser);
-    return tabs.filter((tab) => {
-      if (principal.tabs && !principal.tabs.includes(tab.tabId)) return false;
-      if (principal.profiles && !profileAllowed(principal.profiles, tab.browser ?? "", tab.profile))
-        return false;
-      return true;
-    });
+    return tabsForPrincipalOf(this.deps, principal, browser);
   }
 
   private tabsForSession(session: Session): RemoteViewTab[] {
-    return this.deps
-      .listTabs(session.browserClientId)
-      .filter((tab) => this.tabAllowed(session, tab.tabId));
+    return tabsForSessionOf(this.deps, session);
   }
 
   private tabAllowed(session: Session, tabId: number): boolean {
-    if (session.allowedTabs && !session.allowedTabs.includes(tabId)) return false;
-    if (
-      session.allowedProfiles &&
-      !profileAllowed(session.allowedProfiles, session.browserClientId)
-    )
-      return false;
-    return this.deps.listTabs(session.browserClientId).some((tab) => tab.tabId === tabId);
+    return tabAllowedFor(this.deps, session, tabId);
   }
 
   private selectTab(
     tabs: RemoteViewTab[],
     requested: number | undefined,
   ): RemoteViewTab | undefined {
-    if (requested !== undefined) {
-      if (!Number.isSafeInteger(requested) || requested < 0) return undefined;
-      return tabs.find((tab) => tab.tabId === requested);
-    }
-    return tabs.find((tab) => tab.active) ?? tabs[0];
+    return selectTab(tabs, requested);
   }
 
   private ensureSweeper(): void {

@@ -72,7 +72,23 @@ export function tabStatus(tabId: number): {
   const handoff = handoffFor(tabId);
   const detached = debuggerBlocked(tabId);
   return {
-    ...(handoff ? { handoff: { message: handoff.message, startedAt: handoff.startedAt } } : {}),
+    ...(handoff
+      ? {
+          handoff: {
+            message: handoff.message,
+            startedAt: handoff.startedAt,
+            ...(handoff.kind ? { kind: handoff.kind } : {}),
+            ...(handoff.chatId ? { chatId: handoff.chatId } : {}),
+            ...(handoff.order ? { order: handoff.order } : {}),
+            ...(handoff.previousTotal ? { previousTotal: handoff.previousTotal } : {}),
+            ...(handoff.actionLabel ? { actionLabel: handoff.actionLabel } : {}),
+            ...(handoff.expectedAccount ? { expectedAccount: handoff.expectedAccount } : {}),
+            ...(handoff.confirmation ? { confirmation: handoff.confirmation } : {}),
+            ...(handoff.expectedUrl ? { expectedUrl: handoff.expectedUrl } : {}),
+            ...(handoff.expectedOrigin ? { expectedOrigin: handoff.expectedOrigin } : {}),
+          },
+        }
+      : {}),
     ...(detached ? { detached } : {}),
   };
 }

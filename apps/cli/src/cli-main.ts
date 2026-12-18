@@ -11,6 +11,7 @@ import { applyCliTarget } from "./remote-cli.js";
 import { unknownCommandLine } from "./suggest.js";
 import { exitCodeFor } from "./exit-codes.js";
 import { runBlack } from "./black.js";
+import { assertRemoteCommandAllowed } from "./execution-location.js";
 
 // The full command line: the chat commands, and everything browserkit's command line can do, through Graft's daemon
 // and the user's own Chrome. Exit codes match browserkit's: 2 needs input, 3 signed out, 4 no
@@ -80,6 +81,8 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   await applyCommandTarget(name, args);
+  const remote = host.remoteLabel;
+  if (remote && !OWNS_TARGET_FLAGS.has(name)) assertRemoteCommandAllowed(name, remote);
   return command.run({ ...args, positional: rest });
 }
 

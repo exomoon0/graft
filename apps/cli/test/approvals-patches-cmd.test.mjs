@@ -79,7 +79,12 @@ test("approvals list reads /approvals/state with the token header; approve/deny 
   const deny = harness({ fetchImpl, loadConnection });
   assert.equal(await runApprovals(args(["deny", "w1"]), deny.deps), 0);
   assert.match(deny.io.stdout, /Denied w1/);
-  assert.deepEqual(JSON.parse(calls[2].init.body), { id: "w1", action: "cancel" });
+  assert.deepEqual(JSON.parse(calls[2].init.body), { id: "w1", action: "deny" });
+
+  const legacyCancel = harness({ fetchImpl, loadConnection });
+  assert.equal(await runApprovals(args(["cancel", "w1"]), legacyCancel.deps), 0);
+  assert.match(legacyCancel.io.stderr, /cancel is deprecated; use deny/);
+  assert.deepEqual(JSON.parse(calls[3].init.body), { id: "w1", action: "deny" });
 
   const open = harness({ fetchImpl, loadConnection });
   assert.equal(await runApprovals(args(["open"]), open.deps), 0);
@@ -143,7 +148,7 @@ test("patches list/url/open print links from patches-connection.json", async () 
   assert.match(missing.io.stderr, /not running/);
 });
 
-test("approvals watch NDJSON and handback carry the same typed request id", async () => {
+test("approvals watch NDJSON and takeover carry the same typed request id", async () => {
   const request = {
     version: 1,
     id: "w0123456789abcdef0123",
@@ -180,7 +185,8 @@ test("approvals watch NDJSON and handback carry the same typed request id", asyn
       status: 200,
       json: {
         ok: true,
-        action: "handback",
+        action: "takeover",
+        humanControl: true,
         viewerUrl: "http://127.0.0.1:9/remote-view/requests/w0123456789abcdef0123",
       },
     };
@@ -200,10 +206,14 @@ test("approvals watch NDJSON and handback carry the same typed request id", asyn
   assert.equal(line.profile, "browser-a");
   assert.equal(line.request.id, request.id);
 
+  const takeover = harness({ fetchImpl, loadConnection });
+  assert.equal(await runApprovals(args(["takeover", request.id]), takeover.deps), 0);
+  assert.match(takeover.io.stdout, /Took over w0123456789abcdef0123/);
+  assert.match(takeover.io.stdout, /remote-view\/requests\/w0123456789abcdef0123/);
+  const actionCall = calls.find((call) => String(call.url).endsWith("/approvals/action"));
+  assert.deepEqual(JSON.parse(actionCall.init.body), { id: request.id, action: "takeover" });
+
   const handback = harness({ fetchImpl, loadConnection });
   assert.equal(await runApprovals(args(["handback", request.id]), handback.deps), 0);
-  assert.match(handback.io.stdout, /Handed back w0123456789abcdef0123/);
-  assert.match(handback.io.stdout, /remote-view\/requests\/w0123456789abcdef0123/);
-  const actionCall = calls.find((call) => String(call.url).endsWith("/approvals/action"));
-  assert.deepEqual(JSON.parse(actionCall.init.body), { id: request.id, action: "handback" });
+  assert.match(handback.io.stdout, /Handed back w0123456789abcdef0123 to the agent/);
 });

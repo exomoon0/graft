@@ -148,12 +148,12 @@ function act(id, action, card) {
     body: JSON.stringify({ id, action }),
   }).then(async (res) => {
     const body = await res.json().catch(() => ({}));
-    if (action === "handback" && body.viewerUrl) window.open(body.viewerUrl, "_blank", "noopener");
+    if (action === "takeover" && body.viewerUrl) window.open(body.viewerUrl, "_blank", "noopener");
     if (!res.ok) throw new Error(body.error || ("request failed (" + res.status + ")"));
-    if (action === "handback") {
+    if (action === "takeover") {
       buttons.forEach((b) => { b.disabled = false; });
       const sub = card.querySelector(".sub");
-      if (sub) sub.textContent = (sub.textContent ? sub.textContent + " · " : "") + "handed back to you in its tab";
+      if (sub) sub.textContent = (sub.textContent ? sub.textContent + " · " : "") + "you took over in its tab";
       return;
     }
     card.remove();
@@ -191,8 +191,8 @@ function render(entries) {
       const view = el("a", "Open Live Tab", "btn"); view.href = e.viewerUrl; view.target = "_blank"; view.rel = "noopener";
       actions.append(view);
     } else {
-      const back = el("button", "Hand Back"); back.type = "button";
-      back.addEventListener("click", () => act(e.id, "handback", card));
+      const back = el("button", "Take Over"); back.type = "button";
+      back.addEventListener("click", () => act(e.id, "takeover", card));
       actions.append(back);
     }
     const cancel = el("button", "Cancel", "cancel"); cancel.type = "button";
