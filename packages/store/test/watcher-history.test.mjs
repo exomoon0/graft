@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Database from "better-sqlite3";
 import { migrate } from "../dist/migrations.js";
-import { SqliteWatcherHistoryStore } from "../dist/sqlite-watcher-history-store.js";
+import {
+  SqliteWatcherHistoryStore,
+  WATCHER_HISTORY_MAX_TEXT,
+} from "../dist/sqlite-watcher-history-store.js";
 
 // A temp in-memory database migrated to the current schema, with one watcher row so the
 // history foreign key is real. No daemon, no filesystem.
 
-function fixture(t) {
+function fixture(t, options = {}) {
   const database = new Database(":memory:");
   migrate(database);
   database
@@ -23,7 +26,7 @@ function fixture(t) {
     )
     .run();
   t.after(() => database.close());
-  return new SqliteWatcherHistoryStore(database);
+  return new SqliteWatcherHistoryStore(database, options);
 }
 
 const T0 = 1_700_000_000_000;
@@ -179,4 +182,111 @@ test("prune deletes only older points", (t) => {
   assert.equal(store.prune(T0 + 5000), 6, "five price points plus the stock point at T0+500");
   assert.equal(store.history({ watcherId: "watcher-1" }).points.length, 5);
   assert.equal(store.prune(T0, "watcher-1"), 0);
+});
+
+test("entries group a check's fields with outcome, summary, explicit diff and changes", (t) => {
+  const store = fixture(t);
+  store.recordCheck(
+    "watcher-1",
+    { met: true, value: { price: 100, summary: "Lamp", diff: { price: -5 } } },
+    { ts: T0, site: "example.com", watcherName: "Lamp price" },
+  );
+  store.recordCheck(
+    "watcher-1",
+    { met: false, value: { price: 90, summary: "Lamp" } },
+    { ts: T0 + 60_000, site: "example.com", watcherName: "Lamp price" },
+  );
+  store.recordCheck(
+    "watcher-1",
+    { met: false, error: "CHECK_FAILED: timeout" },
+    { ts: T0 + 120_000, site: "example.com", watcherName: "Lamp price" },
+  );
+  const result = store.entries({ watcherId: "watcher-1" });
+  assert.equal(result.kind, "entries");
+  assert.equal(result.entries.length, 3);
+  const [first, second, third] = result.entries;
+  assert.equal(first.watcherName, "Lamp price");
+  assert.equal(first.outcome, "fired");
+  assert.equal(first.met, true);
+  assert.equal(first.at, new Date(T0).toISOString());
+  assert.deepEqual(first.values, { price: 100, summary: "Lamp", diff: '{"price":-5}' });
+  assert.equal(first.summary, "Lamp");
+  assert.deepEqual(first.diff, { price: -5 });
+  assert.equal(second.outcome, "unmet");
+  assert.deepEqual(second.changes, { price: { before: 100, after: 90 } });
+  assert.deepEqual(second.diff, { price: { before: 100, after: 90 } });
+  assert.equal(third.outcome, "failed");
+  assert.equal(third.error, "CHECK_FAILED: timeout");
+  assert.deepEqual(
+    store.entries({ watcherId: "watcher-1", lastN: 1 }).entries.map((entry) => entry.ts),
+    [T0 + 120_000],
+  );
+  assert.deepEqual(
+    store
+      .entries({ watcherId: "watcher-1", sinceMs: T0 + 60_000, untilMs: T0 + 120_000 })
+      .entries.map((entry) => entry.ts),
+    [T0 + 60_000],
+  );
+});
+
+test("secret-named fields, tokens, cards and oversized values are redacted and clipped", (t) => {
+  const store = fixture(t);
+  store.recordCheck(
+    "watcher-1",
+    {
+      met: true,
+      value: {
+        price: 100,
+        password: "hunter2",
+        token: "Bearer abcdefghijkl",
+        cookie: "sid=secret",
+        apiKey: "sk-abcdefghijklmnop",
+        note: "card 4111 1111 1111 1111",
+        nested: { authorization: "Bearer zzzzzzzzzzzz", safe: "ok" },
+        big: "x".repeat(2000),
+      },
+    },
+    { ts: T0, watcherName: "Lamp" },
+  );
+  store.recordCheck("watcher-1", { met: false, error: "token=supersecret" }, { ts: T0 + 1 });
+  const all = store.history({ watcherId: "watcher-1" });
+  const text = JSON.stringify(all);
+  for (const secret of [
+    "hunter2",
+    "abcdefghijkl",
+    "sid=secret",
+    "sk-abcdefghijklmnop",
+    "4111",
+    "zzzzzzzzzzzz",
+    "supersecret",
+  ])
+    assert.equal(text.includes(secret), false, `${secret} must not reach SQLite`);
+  assert.equal(
+    store.history({ watcherId: "watcher-1", field: "password" }).points[0].valueText,
+    "<redacted>",
+  );
+  const big = store.history({ watcherId: "watcher-1", field: "big" }).points[0];
+  assert.equal(big.valueText.length, WATCHER_HISTORY_MAX_TEXT);
+  const nested = store.history({ watcherId: "watcher-1", field: "nested" }).points[0];
+  assert.match(nested.valueText, /<redacted>/);
+  assert.match(nested.valueText, /"safe":"ok"/);
+});
+
+test("retention prunes old points and caps points per watcher on write", (t) => {
+  const store = fixture(t, { retentionMs: 5000, maxPointsPerWatcher: 5 });
+  for (let i = 0; i < 8; i += 1)
+    store.recordPoint({
+      watcherId: "watcher-1",
+      field: "price",
+      ts: T0 + i * 1000,
+      value: 100 + i,
+    });
+  const points = store.history({ watcherId: "watcher-1" }).points;
+  assert.deepEqual(
+    points.map((point) => point.valueNum),
+    [103, 104, 105, 106, 107],
+    "older than the retention window and beyond the cap are pruned",
+  );
+  assert.equal(store.pruneRetention(T0 + 100_000), 5);
+  assert.equal(store.history({ watcherId: "watcher-1" }).points.length, 0);
 });

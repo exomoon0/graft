@@ -22,6 +22,7 @@ import { browserChangesApi } from "./code-api-changes-store.js";
 import { browserProfilesApi } from "./code-api-profiles.js";
 import { browserTimingApi } from "./code-api-timing.js";
 import { browserTablesApi } from "./code-api-tables.js";
+import { browserWatcherApi } from "./code-api-watcher.js";
 import { browserHelpApi } from "./code-api-help.js";
 import { browserControlsApi } from "./code-api-controls.js";
 import { browserFormApi } from "./code-api-form.js";
@@ -72,6 +73,7 @@ export function realmRuntimeSource(evaluate: (source: string) => unknown): void 
       browserChangesApi,
       browserProfilesApi,
       browserTablesApi,
+      browserWatcherApi,
       browserHelpApi,
       browserFastApi,
       browserCapabilityApi,

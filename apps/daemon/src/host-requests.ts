@@ -73,6 +73,23 @@ export function decisionRequest(request: unknown, owner: string): Promise<unknow
   );
 }
 
+/** The daemon's watcher-history query handler, for watcher.history() from browser code. */
+type WatcherHistoryHandler = (request: Record<string, unknown>) => Promise<unknown> | unknown;
+let watcherHistoryHandler: WatcherHistoryHandler | undefined;
+
+export function useWatcherHistory(handler: WatcherHistoryHandler | undefined): void {
+  watcherHistoryHandler = handler;
+}
+
+/** `{watcherHistory: 'history', name, limit?, since?, until?, ...}` from watcher.history(). */
+export function watcherHistoryRequest(request: unknown): Promise<unknown> | undefined {
+  const value = request as { watcherHistory?: unknown } | null;
+  if (value?.watcherHistory !== "history") return undefined;
+  if (!watcherHistoryHandler)
+    return Promise.reject(new Error("UNSUPPORTED: watcher history runs in the Graft daemon"));
+  return Promise.resolve(watcherHistoryHandler(value as Record<string, unknown>));
+}
+
 /** Where browser.changes() keeps its sets: the daemon's SQLite store. */
 export interface ChangeSetsStore {
   get(owner: string, name: string): Array<[string, unknown]> | undefined;
@@ -117,6 +134,7 @@ export function createGraftHostHandler(
     ...(options.siteMapper ? { siteMapper: options.siteMapper } : {}),
     extra: (request, context) =>
       liveViewRequest(request) ??
+      watcherHistoryRequest(request) ??
       changeSetsRequest(request, `chat:${context.scope}`) ??
       decisionRequest(request, context.scope) ??
       extra?.(request, context),

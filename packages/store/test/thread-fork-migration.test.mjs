@@ -17,7 +17,7 @@ test("schema 3 fork intents migrate without losing rows and allow terminal failu
 
   migrate(database);
 
-  assert.equal(STORE_SCHEMA_VERSION, 15);
+  assert.equal(STORE_SCHEMA_VERSION, 16);
   assert.equal(
     database.prepare("SELECT MAX(version) AS version FROM schema_migrations").get().version,
     STORE_SCHEMA_VERSION,
@@ -48,6 +48,12 @@ test("schema 3 fork intents migrate without losing rows and allow terminal failu
     .all()
     .map((column) => column.name);
   assert.ok(runColumns.includes("webhook_delivery_json"));
+  const historyColumns = database
+    .prepare("PRAGMA table_info(watcher_history)")
+    .all()
+    .map((column) => column.name);
+  assert.ok(historyColumns.includes("watcher_name"));
+  assert.ok(historyColumns.includes("outcome"));
 });
 
 function createSchemaThreeForkTables(database) {

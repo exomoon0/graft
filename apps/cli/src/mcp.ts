@@ -61,12 +61,20 @@ const tools = [
   {
     name: "graft_routine",
     description:
-      "Create, list, pause or delete a Graft watcher routine. Its check runs on schedule with no model; when it passes, Graft alerts the user and POSTs the webhook if set. Only routines this origin created are listed or changed.",
+      "Create, list, pause, resume, run, delete or read the history of a Graft watcher. Its check runs on schedule with no model; when it passes, Graft alerts the user and POSTs the webhook if set. Only watchers this origin created are listed or changed; run, failing and history see every watcher. history reads SQLite time-series entries by watcher name or id: timestamp, outcome (fired/unmet/failed), extracted values, summary/diff; secrets are redacted and retention is bounded.",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["create", "list", "pause", "delete"] },
+        action: {
+          type: "string",
+          enum: ["create", "list", "pause", "resume", "delete", "run", "failing", "history"],
+        },
         routineId: { type: "string", maxLength: 100 },
+        name: {
+          type: "string",
+          maxLength: 200,
+          description: "Watcher name or routine id, for history.",
+        },
         chatId: { type: "string", maxLength: 100 },
         title: { type: "string", maxLength: 120 },
         instruction: { type: "string", maxLength: 20000 },
@@ -81,6 +89,19 @@ const tools = [
         webhookOnly: { type: "boolean" },
         browser: { type: "string", maxLength: 80 },
         effect: { type: "string", enum: ["read", "write", "irreversible"] },
+        since: {
+          anyOf: [{ type: "string", maxLength: 40 }, { type: "number" }],
+          description: "History lower bound (inclusive): ISO time or epoch milliseconds.",
+        },
+        until: {
+          anyOf: [{ type: "string", maxLength: 40 }, { type: "number" }],
+          description: "History upper bound (exclusive): ISO time or epoch milliseconds.",
+        },
+        field: { type: "string", maxLength: 100, description: "History: one extracted field." },
+        limit: { type: "integer", minimum: 1, maximum: 1000 },
+        lastN: { type: "integer", minimum: 1, maximum: 1000 },
+        bucketMs: { type: "integer", minimum: 1 },
+        raw: { type: "boolean", description: "History: raw points instead of grouped entries." },
       },
       required: ["action"],
       additionalProperties: false,
