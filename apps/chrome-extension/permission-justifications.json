@@ -21,6 +21,7 @@
   "privacy": "Reads and toggles Chrome's password-saving setting so the password vault captures logins.",
   "clipboardRead": "The paste step saves the user's clipboard before it pastes and restores it after, in the background.",
   "clipboardWrite": "The paste step writes text and HTML to the clipboard for editors that only accept paste.",
+  "webAuthenticationProxy": "Opt-in relay of remote WebAuthn/passkey create and get requests to a connected local Graft client; off unless the user turns it on.",
   "host_permissions:http://*/*": "The agent works on any site the user asks for: scripting, cookies and fetch on that site.",
   "host_permissions:https://*/*": "The agent works on any site the user asks for: scripting, cookies and fetch on that site."
 }

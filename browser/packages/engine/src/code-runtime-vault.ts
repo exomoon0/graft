@@ -28,7 +28,7 @@ import {
 /** A hand-off started ahead of its cell (see code-runtime-host.ts), as the vault reads it. */
 export interface StartedHandoff {
   token: object;
-  run: Promise<"done" | "cancelled">;
+  run: Promise<"done" | "cancelled" | { choice: string }>;
   cellId: string;
   protect: { meta: HandoffMeta; field?: unknown };
 }

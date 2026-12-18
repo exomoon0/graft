@@ -45,9 +45,22 @@ export { handoffFor };
 const POLL_MS = 600;
 const MAX_WAIT_MS = 30 * 60_000;
 
+/** What a hand-off wait resolves to: done, cancelled, or one of the request's explicit choices. */
+export type HandoffOutcome = "done" | "cancelled" | { choice: string };
+export type HandoffAnswerResult = HandoffOutcome | { answer: string };
+
+function validChoice(tabId: number, value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const choice = value.replace(/\s+/g, " ").trim().slice(0, 120);
+  if (!choice) return undefined;
+  const allowed = handoffFor(tabId)?.choices;
+  if (allowed?.length && !allowed.includes(choice)) return undefined;
+  return choice;
+}
+
 // Answers given from the chat's hand-off card or from the cursor's ask, keyed by tab; the next
 // poll picks them up.
-const answers = new Map<number, "done" | "cancelled">();
+const answers = new Map<number, HandoffOutcome>();
 onEngineInstall(() => {
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (sender.id !== chrome.runtime.id || message?.kind !== "graft.handoff.answer") return;
@@ -58,7 +71,10 @@ onEngineInstall(() => {
     if (tabId === undefined) return;
     if (message.answer === "done" || message.answer === "cancelled")
       answers.set(tabId, message.answer);
-    else if (message.answer && typeof message.answer.answer === "string") {
+    else if (message.answer && typeof message.answer.choice === "string") {
+      const choice = validChoice(tabId, message.answer.choice);
+      if (choice) answers.set(tabId, { choice });
+    } else if (message.answer && typeof message.answer.answer === "string") {
       typed.set(tabId, message.answer.answer.slice(0, 2000));
       answers.set(tabId, "done");
     }
@@ -89,6 +105,10 @@ export function handleHandoffAnswer(candidate: unknown): boolean {
   const tabId = Number(frame.tabId);
   if (!Number.isSafeInteger(tabId) || !handoffFor(tabId)) return true;
   if (frame.answer === "done" || frame.answer === "cancelled") answers.set(tabId, frame.answer);
+  else if (frame.answer && typeof frame.answer === "object") {
+    const choice = validChoice(tabId, (frame.answer as { choice?: unknown }).choice);
+    if (choice) answers.set(tabId, { choice });
+  }
   return true;
 }
 
@@ -112,7 +132,14 @@ export function handleHandoffFocus(candidate: unknown): boolean {
 
 /** The pending hand-offs with their page's site, oldest first. */
 export async function waitingList(): Promise<
-  { tabId: number; message: string; startedAt: number; kind?: string; site: string }[]
+  {
+    tabId: number;
+    message: string;
+    startedAt: number;
+    kind?: string;
+    site: string;
+    choices?: string[];
+  }[]
 > {
   const rows = [];
   for (const item of pendingHandoffs().sort((a, b) => a.startedAt - b.startedAt)) {
@@ -128,6 +155,7 @@ export async function waitingList(): Promise<
       message: item.message.slice(0, 300),
       startedAt: item.startedAt,
       ...(item.kind ? { kind: item.kind } : {}),
+      ...(item.choices?.length ? { choices: item.choices } : {}),
       site,
     });
   }
@@ -149,9 +177,13 @@ function takeTypedAnswer(tabId: number): string | undefined {
  */
 export async function answeredHandoff(
   tabId: number,
-  outcome: "done" | "cancelled",
+  outcome: HandoffOutcome,
   protect: { meta?: HandoffMeta; field?: unknown } = {},
-): Promise<"done" | "cancelled" | { answer: string }> {
+): Promise<HandoffAnswerResult> {
+  if (typeof outcome === "object") {
+    takeTypedAnswer(tabId);
+    return outcome;
+  }
   const answer = outcome === "done" ? takeTypedAnswer(tabId) : undefined;
   if (answer === undefined) return outcome;
   const meta = protect.meta ?? {};
@@ -221,7 +253,7 @@ export async function handOffToUser(
   active: () => boolean,
   spotlight?: { x: number; y: number; width: number; height: number },
   meta: HandoffMeta = {},
-): Promise<"done" | "cancelled"> {
+): Promise<HandoffOutcome> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab) throw new Error("TARGET_LOST");
   // One record per tab, cleared in the single finally below: continue, timeout, cancel and tab
@@ -237,6 +269,7 @@ export async function handOffToUser(
     ...(meta.actionLabel ? { actionLabel: meta.actionLabel } : {}),
     ...(meta.expectedAccount ? { expectedAccount: meta.expectedAccount } : {}),
     ...(meta.confirmation ? { confirmation: meta.confirmation } : {}),
+    ...(meta.choices?.length ? { choices: meta.choices } : {}),
     ...(tab.url ? { expectedUrl: tab.url } : {}),
     ...(expectedOrigin ? { expectedOrigin } : {}),
   });
@@ -275,7 +308,7 @@ async function waitOnUser(
   startedAt: number,
   spotlight?: { x: number; y: number; width: number; height: number },
   meta: HandoffMeta = {},
-): Promise<"done" | "cancelled"> {
+): Promise<HandoffOutcome> {
   engineDebug("handoff", "start", { tab: tabId, window: tab.windowId });
   // A hand-off is a genuine foreground switch: the person must see the tab. The banner says why.
   await switchToForeground(tabId, tab.windowId, "handoff", message);

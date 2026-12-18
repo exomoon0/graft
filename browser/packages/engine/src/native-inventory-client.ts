@@ -11,6 +11,10 @@ import {
 import { isUuid, type BrowserIdentity } from "./native-worker-identity.js";
 import { graftUiPage } from "./native-browser-common.js";
 import { handoffFor } from "./native-browser-handoff-state.js";
+import {
+  WEBAUTHN_PROXY_CAPABILITY,
+  webAuthenticationProxySupported,
+} from "./native-browser-webauthn-proxy.js";
 
 export type TabIdentity = { tabIncarnation: string; documentEpoch: number };
 
@@ -81,6 +85,7 @@ function handoffField(tabId: number | undefined): {
           ...(status.confirmation ? { confirmation: status.confirmation } : {}),
           ...(status.expectedUrl ? { expectedUrl: status.expectedUrl } : {}),
           ...(status.expectedOrigin ? { expectedOrigin: status.expectedOrigin } : {}),
+          ...(status.choices?.length ? { choices: status.choices } : {}),
         },
       }
     : {};
@@ -347,6 +352,7 @@ async function buildFullInventory(session: InventorySession) {
       "browser-runtime-v4",
       "browser-code-v1",
       "trigger-sync-v1",
+      ...(webAuthenticationProxySupported() ? ([WEBAUTHN_PROXY_CAPABILITY] as const) : []),
     ],
     windows,
     tabs: inventoryTabs,

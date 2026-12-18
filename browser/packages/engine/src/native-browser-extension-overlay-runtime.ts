@@ -9,10 +9,12 @@ import { rootFramePoint } from "./native-browser-frames.js";
 import { overlayBackendIds } from "./native-browser-overlay.js";
 import { withBrowserDebugger, withFocusEmulation } from "./native-browser-session.js";
 import {
+  clickAutofillOverlayChoiceWith,
   clickExtensionOverlayWith,
   detectAutofillOverlayWith,
   discoverOverlayFrames,
   evictAutofillOverlayWith,
+  listAutofillOverlayChoicesWith,
   type OverlaySessionHint,
 } from "./native-browser-extension-overlay.js";
 import type {
@@ -178,5 +180,37 @@ export async function evictAutofillOverlayInTab(tabId: number): Promise<Eviction
     const frames = await framesFor(debuggee, tabId);
     const own = await overlayBackendIds(debuggee).catch(() => new Set<number>());
     return evictAutofillOverlayWith(overlayRuntime(tabId, debuggee), frames, own);
+  });
+}
+
+/** The visible suggestion labels in the password manager's open menu, read via protocol only. */
+export async function autofillChoicesInTab(
+  tabId: number,
+): Promise<{ present: boolean; provider?: string; choices: string[] }> {
+  return withBrowserDebugger(tabId, async (debuggee) => {
+    const frames = await framesFor(debuggee, tabId);
+    const own = await overlayBackendIds(debuggee).catch(() => new Set<number>());
+    const listed = await listAutofillOverlayChoicesWith(
+      overlayRuntime(tabId, debuggee),
+      frames,
+      own,
+    );
+    return {
+      present: listed.detection.present,
+      ...(listed.detection.provider ? { provider: listed.detection.provider } : {}),
+      choices: listed.choices,
+    };
+  });
+}
+
+/** Clicks the named suggestion in the password manager's open menu, never the page underneath. */
+export async function clickAutofillChoiceInTab(
+  tabId: number,
+  choice: string,
+): Promise<ClickOverlayResult> {
+  return withBrowserDebugger(tabId, async (debuggee) => {
+    const frames = await framesFor(debuggee, tabId);
+    const own = await overlayBackendIds(debuggee).catch(() => new Set<number>());
+    return clickAutofillOverlayChoiceWith(overlayRuntime(tabId, debuggee), frames, choice, own);
   });
 }

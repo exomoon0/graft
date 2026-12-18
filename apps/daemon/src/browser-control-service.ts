@@ -43,6 +43,7 @@ import {
   namedOpenStep,
   targetIdentity,
   sameTarget,
+  type HandoffAnswer,
 } from "./browser-control-values.js";
 type TargetedStep = Exclude<BrowserStep, { op: "listTabs" | "openTab" | "attachTab" }>;
 type Ownership = "borrowed" | "agent-created";
@@ -158,7 +159,7 @@ export class BrowserControlService {
     );
   }
   /** Answers a pending hand-off for the user; false when that browser is not connected. */
-  answerHandoff(clientInstanceId: string, tabId: number, answer: "done" | "cancelled"): boolean {
+  answerHandoff(clientInstanceId: string, tabId: number, answer: HandoffAnswer): boolean {
     const socket = this.executors.get(clientInstanceId);
     if (socket?.readyState !== WebSocket.OPEN) return false;
     socket.send(JSON.stringify({ kind: "browser.code.handoff-answer", tabId, answer }));
@@ -692,7 +693,6 @@ export class BrowserControlService {
       tab.documentEpoch,
     );
   }
-
   private async claimedDispatch(
     socket: WebSocket,
     chatId: string,

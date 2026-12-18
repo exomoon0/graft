@@ -30,8 +30,42 @@ import {
   type BrowserIdentity,
 } from "@browserkit/engine";
 import { listenToCompanions } from "./companion.js";
+import {
+  WebAuthnProxyManager,
+  WEBAUTHN_PROXY_KEY,
+  webAuthnProxyOptIn,
+  type WebAuthnProxySender,
+} from "@browserkit/engine/native-browser-webauthn-proxy";
 
 const NATIVE_HOST = "com.browserkit.bridge";
+
+const webAuthnProxy = new WebAuthnProxyManager();
+let webAuthnSocket: WebSocket | undefined;
+
+async function syncWebAuthnProxy(connection?: Connection): Promise<void> {
+  const enabled = await webAuthnProxyOptIn();
+  const socket = connection?.socket ?? webAuthnSocket;
+  const sender: WebAuthnProxySender | undefined =
+    socket?.readyState === WebSocket.OPEN
+      ? (frame) => {
+          if (socket.readyState !== WebSocket.OPEN) return false;
+          socket.send(JSON.stringify(frame));
+          return true;
+        }
+      : undefined;
+  if (!sender) {
+    webAuthnProxy.disconnect();
+    await webAuthnProxy.setEnabled(enabled);
+    return;
+  }
+  await webAuthnProxy.setEnabled(enabled, sender);
+  await webAuthnProxy.connect(sender);
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || changes[WEBAUTHN_PROXY_KEY] === undefined) return;
+  void syncWebAuthnProxy().catch(() => undefined);
+});
 
 listenToCompanions();
 
@@ -111,6 +145,8 @@ async function connect(): Promise<Connection> {
   socket.addEventListener("message", (event) => onMessage(current, event.data));
   socket.addEventListener("close", () => drop(current), { once: true });
   connection = current;
+  webAuthnSocket = socket;
+  void syncWebAuthnProxy(current).catch(() => undefined);
   current.heartbeatTimer = startExecutorHeartbeat(socket, identity);
   void synchronizeBrowserInventory(socket, identity)
     .then(() => installBrowserPopupGuard(socket))
@@ -159,6 +195,7 @@ function onMessage(current: Connection, data: unknown): void {
         stage: "received",
       }),
     );
+  if (webAuthnProxy.handleResult(candidate)) return;
   if (BrowserExecutorHeartbeatReplySchema.safeParse(candidate).success) return;
   if (BrowserInventoryReplySchema.safeParse(candidate).success) return;
   if (handleBrowserCodeMessage(current, current.socket, candidate)) return;
@@ -171,6 +208,8 @@ function onMessage(current: Connection, data: unknown): void {
 function drop(current: Connection): void {
   if (current.heartbeatTimer !== undefined) globalThis.clearInterval(current.heartbeatTimer);
   if (connection !== current) return;
+  webAuthnProxy.disconnect();
+  webAuthnSocket = undefined;
   releaseBrowserExecutor();
   connection = undefined;
   scheduleExecutorReconnect(ensureConnection);

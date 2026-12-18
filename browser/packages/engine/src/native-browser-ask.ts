@@ -22,6 +22,8 @@ const ASK_CSS =
   "color:var(--graft-island-ink);font:inherit;font-size:var(--graft-fs-sm);outline:none}" +
   ".ask input::placeholder{color:var(--graft-island-faint)}" +
   ".ask .row{display:flex;align-items:center;gap:6px}" +
+  ".ask .choices{flex-wrap:wrap;gap:6px}" +
+  ".ask button.choice{box-shadow:inset 0 0 0 1px var(--graft-island-line-strong);color:var(--graft-island-ink)}" +
   ".ask button{border:0;border-radius:var(--graft-r-full);padding:5px 12px;cursor:pointer;background:transparent;" +
   "font:500 var(--graft-fs-sm)/16px -apple-system,BlinkMacSystemFont,system-ui,Segoe UI,sans-serif}" +
   ".ask button:hover{background:var(--graft-island-wash)}" +
@@ -39,6 +41,8 @@ interface AskDetail {
   message?: string;
   /** Names the confirm button after the commitment ("Pay $42.10") instead of "Done". */
   confirm?: string;
+  /** Explicit choices: the user picks one instead of typing an answer. */
+  choices?: string[];
 }
 
 /** Adds the ask to the tab. A closed shadow root keeps the input out of the page's DOM queries. */
@@ -61,6 +65,7 @@ export async function showHandoffAsk(
           ...(extra.box ? { box: extra.box } : {}),
           ...(extra.message ? { message: extra.message } : {}),
           ...(meta.kind === "cliff-edge" && meta.actionLabel ? { confirm: meta.actionLabel } : {}),
+          ...(meta.choices?.length ? { choices: meta.choices } : {}),
         },
       ],
     })
@@ -94,7 +99,7 @@ export function showAsk(detail: AskDetail): void {
   host.setAttribute("data-v-7f3a2c1e", "ask");
   host.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none";
   const root = host.attachShadow({ mode: "closed" });
-  function send(value: "done" | "cancelled" | { answer: string }): void {
+  function send(value: "done" | "cancelled" | { answer: string } | { choice: string }): void {
     chrome.runtime
       .sendMessage({ kind: "graft.handoff.answer", tabId: detail.tabId, answer: value })
       .catch(() => undefined);
@@ -184,11 +189,30 @@ export function showAsk(detail: AskDetail): void {
   text.textContent = String(detail.message || "Graft needs you in this tab.").slice(0, 300);
   const actions = document.createElement("div");
   actions.className = "row";
-  actions.append(
-    makeButton("done", detail.confirm ?? "I'm done", finish),
-    makeButton("cancel", "Skip", () => send("cancelled")),
-  );
-  row.append(text, field, actions);
+  const choices = Array.isArray(detail.choices)
+    ? detail.choices.filter(
+        (item): item is string => typeof item === "string" && Boolean(item.trim()),
+      )
+    : [];
+  if (choices.length) {
+    const picker = document.createElement("div");
+    picker.className = "row choices";
+    picker.setAttribute("role", "group");
+    picker.setAttribute("aria-label", "Choices");
+    for (const choice of choices.slice(0, 12))
+      picker.append(makeButton("choice", choice, () => send({ choice })));
+    actions.append(
+      picker,
+      makeButton("cancel", "Skip", () => send("cancelled")),
+    );
+    row.append(text, actions);
+  } else {
+    actions.append(
+      makeButton("done", detail.confirm ?? "I'm done", finish),
+      makeButton("cancel", "Skip", () => send("cancelled")),
+    );
+    row.append(text, field, actions);
+  }
   root.append(makeStyle(), row);
   (document.documentElement || document.body).append(host);
   place();
