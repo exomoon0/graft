@@ -4,7 +4,7 @@
 // per profile, and ensureRunning() reuses/restarts quietly (zero focus calls). All Chrome,
 // pid and clock behaviour is faked; the only real things are temp dirs and state files.
 import assert from "node:assert/strict";
-import { access, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -382,4 +382,30 @@ test("managed profile listing shows the readiness level for a running profile", 
     createdAt: 1,
   });
   assert.match(line, /^eval\s+running \(process_started\) pid 123/);
+});
+
+test("a stale lock from a dead pid is reclaimed so teardown can finish", async () => {
+  await withManager(async ({ dir, manager, launch }) => {
+    const entry = await launch(manager, "eval");
+    const lockPath = join(dir, "chrome-profiles", "eval.lock");
+    await writeFile(lockPath, "999999:stale-holder\n");
+    const removed = await manager.remove("eval");
+    assert.equal(removed.removed, true);
+    await assert.rejects(access(entry.userDataDir));
+    await assert.rejects(access(lockPath));
+  });
+});
+
+test("an old corrupt lock file is reclaimed, never a fresh one", async () => {
+  await withManager(async ({ dir, manager, launch }) => {
+    const entry = await launch(manager, "eval");
+    const lockPath = join(dir, "chrome-profiles", "eval.lock");
+    await writeFile(lockPath, "corrupt\n");
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lockPath, old, old);
+    const removed = await manager.remove("eval");
+    assert.equal(removed.removed, true);
+    await assert.rejects(access(entry.userDataDir));
+    await assert.rejects(access(lockPath));
+  });
 });

@@ -8,6 +8,7 @@ import { isPlaceholderName } from "@browserkit/site-mapper/sealed";
 import { send } from "./cdp/send.js";
 import { withBrowserDebugger } from "./native-browser-session.js";
 import { siteOf, type SealVault } from "./native-browser-seal.js";
+import { recordSiteHealth } from "./site-health.js";
 
 export interface PageCall {
   request: {
@@ -168,18 +169,37 @@ const SECRET_HEADER =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token|csrf-token|x-amz-security-token|origin|referer)$|token|secret|session|password|signature|x-.*-key$/i;
 
 /** Runs the call in the tab's page world, where the site's own fetch hooks apply. */
-export async function runPageCall(tabId: number, expression: string): Promise<unknown> {
-  const result = (await withBrowserDebugger(tabId, (debuggee) =>
-    send(
-      debuggee,
-      "Runtime.evaluate",
-      { expression, returnByValue: true, awaitPromise: true, silent: true, timeout: 115_000 },
-      { label: "pageCall", ms: 120_000 },
-    ),
-  )) as { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
-  if (result.exceptionDetails)
-    throw new Error(`NETWORK: the page call failed: ${result.exceptionDetails.text ?? "error"}`);
-  return withJson(result.result?.value);
+export async function runPageCall(
+  tabId: number,
+  expression: string,
+  siteUrl?: string,
+): Promise<unknown> {
+  const started = Date.now();
+  let status: number | null = null;
+  try {
+    const result = (await withBrowserDebugger(tabId, (debuggee) =>
+      send(
+        debuggee,
+        "Runtime.evaluate",
+        { expression, returnByValue: true, awaitPromise: true, silent: true, timeout: 115_000 },
+        { label: "pageCall", ms: 120_000 },
+      ),
+    )) as { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
+    if (result.exceptionDetails)
+      throw new Error(`NETWORK: the page call failed: ${result.exceptionDetails.text ?? "error"}`);
+    const value = withJson(result.result?.value);
+    if (
+      value &&
+      typeof value === "object" &&
+      typeof (value as { status?: unknown }).status === "number"
+    )
+      status = (value as { status: number }).status;
+    if (siteUrl) recordSiteHealth({ url: siteUrl, status, latencyMs: Date.now() - started });
+    return value;
+  } catch (error) {
+    if (siteUrl) recordSiteHealth({ url: siteUrl, status, latencyMs: Date.now() - started });
+    throw error;
+  }
 }
 
 /** A JSON answer parsed, as browser.fetch does, so its token fields are sealed like any other. */

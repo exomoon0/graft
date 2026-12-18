@@ -9,6 +9,7 @@ import {
   RemoteContinuationSchema,
 } from "./continuation.js";
 import { ProtocolVersionSchema } from "./handshake.js";
+import { SiteHealthCounterSchema } from "./site-health.js";
 
 export const CoreDiscoverySchema = z
   .object({
@@ -596,6 +597,8 @@ export const CoreHealthResultSchema = z
       )
       .max(50)
       .optional(),
+    /** Raw observed per-site request counters from the engine (no policy, no alerts). */
+    siteHealth: z.array(SiteHealthCounterSchema).max(100).optional(),
     wakeGuard: WakeGuardStatusSchema.optional(),
     rateLimiter: RateLimiterStatusSchema.optional(),
   })

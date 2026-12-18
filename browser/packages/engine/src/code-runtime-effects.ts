@@ -367,7 +367,11 @@ function webEffects(host: EffectHost): Effect<Cell>[] {
         const tab = await chrome.tabs.get(tabId);
         const vault = vaultFor(cell.run.chatId);
         await loadSessionHeaders();
-        return runPageCall(tabId, preparePageCall(vault, tab.url, call, sessionHeadersFor));
+        return runPageCall(
+          tabId,
+          preparePageCall(vault, tab.url, call, sessionHeadersFor),
+          call.request.url,
+        );
       },
     },
     {

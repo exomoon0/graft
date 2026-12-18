@@ -15,6 +15,7 @@ import { fetchInTab, ownedTabOn, redirectRefusal } from "./native-browser-fetch-
 import { detectSoftBlock, PortalBlockError, type SoftBlock } from "./portal-challenge.js";
 import { bytesHead, checkDownloadContent } from "./portal-download.js";
 import { portalHooks } from "./portal-hooks.js";
+import { recordSiteHealth } from "./site-health.js";
 
 const MAX_TEXT = 5_000_000;
 const MAX_BINARY = 16_000_000;
@@ -57,6 +58,32 @@ export type HopCheck = (url: string) => void | Promise<void>;
 const MAX_REDIRECTS = 10;
 
 export async function fetchCall(
+  value: Record<string, unknown>,
+  checkHop?: HopCheck,
+): Promise<unknown> {
+  const request = value.fetch as FetchRequest | undefined;
+  const requestedUrl = String(request?.url ?? "");
+  const started = Date.now();
+  let status: number | null = null;
+  try {
+    const result = await fetchCallOnce(value, checkHop);
+    if (
+      result &&
+      typeof result === "object" &&
+      typeof (result as { status?: unknown }).status === "number"
+    )
+      status = (result as { status: number }).status;
+    recordSiteHealth({ url: requestedUrl, status, latencyMs: Date.now() - started });
+    return result;
+  } catch (error) {
+    const observed =
+      error instanceof PortalBlockError && typeof error.status === "number" ? error.status : status;
+    recordSiteHealth({ url: requestedUrl, status: observed, latencyMs: Date.now() - started });
+    throw error;
+  }
+}
+
+async function fetchCallOnce(
   value: Record<string, unknown>,
   checkHop?: HopCheck,
 ): Promise<unknown> {
@@ -136,7 +163,7 @@ export async function fetchCall(
       body: head,
       ...(expected ? { expected } : {}),
     });
-    if (block) throw blockFailure(block, finalUrl);
+    if (block) throw blockFailure(block, finalUrl, response.status);
     if (expected) {
       const check = checkDownloadContent({
         expect: expected,
@@ -153,6 +180,7 @@ export async function fetchCall(
             retryable: false,
           },
           finalUrl,
+          response.status,
         );
       if (expected === "json") {
         try {
@@ -185,7 +213,7 @@ export async function fetchCall(
         headers: Object.fromEntries(response.headers),
         body: text.slice(0, 20_000),
       });
-      if (block) throw blockFailure(block, finalUrl);
+      if (block) throw blockFailure(block, finalUrl, response.status);
     }
   }
   return {
@@ -196,14 +224,14 @@ export async function fetchCall(
 }
 
 /** A soft block is named once and emitted, so a local listener sees the same reason. */
-function blockFailure(block: SoftBlock, url: string): PortalBlockError {
+function blockFailure(block: SoftBlock, url: string, status?: number): PortalBlockError {
   portalHooks.emitChallengeDetected({
     url,
     vendors: block.vendor ? [block.vendor] : [],
     block,
     source: "fetch",
   });
-  return new PortalBlockError(block);
+  return new PortalBlockError(block, status);
 }
 
 function base64Bytes(bytes: Uint8Array): Record<string, unknown> {

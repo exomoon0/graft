@@ -71,3 +71,63 @@ test("graft status exits promptly when the browser never answers the tab listing
   assert.deepEqual(JSON.parse(json.stdout), { running: true, browsers: 1, timeline: [] });
   assert.ok(json.ms < 2_500, `status --json took ${json.ms} ms`);
 });
+
+test("graft status surfaces raw per-site health counters in text and --json", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "graft-status-health-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const siteHealth = [
+    {
+      site: "shop.example",
+      samples: 3,
+      successCount: 2,
+      rateLimitCount: 1,
+      errorCount: 0,
+      medianLatencyMs: 85,
+    },
+  ];
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise((done) => server.once("listening", done));
+  t.after(() => new Promise((done) => server.close(done)));
+  server.on("connection", (socket) =>
+    socket.on("message", (raw) => {
+      const message = JSON.parse(String(raw));
+      if (message.kind === "core.hello") socket.send(JSON.stringify({ kind: "core.ready" }));
+      if (message.kind === "core.settings")
+        socket.send(
+          JSON.stringify({
+            kind: "core.settings.result",
+            requestId: message.requestId,
+            browsers: [],
+          }),
+        );
+      if (message.kind === "core.health")
+        socket.send(
+          JSON.stringify({
+            kind: "core.health.result",
+            requestId: message.requestId,
+            ok: true,
+            daemon: true,
+            extension: true,
+            engine: true,
+            protocolVersion: { major: 1, minor: 0 },
+            ms: 1,
+            siteHealth,
+          }),
+        );
+    }),
+  );
+  writeFileSync(
+    join(home, "core-connection.json"),
+    JSON.stringify({ endpoint: `ws://127.0.0.1:${server.address().port}`, token: "t" }),
+  );
+  const text = await timed(cli, ["status"], { ...process.env, GRAFT_DATA_DIR: home });
+  assert.match(text.stdout, /Site health \(raw observed counters\):/);
+  assert.match(text.stdout, /shop\.example: success 2, 429 1, errors 0, median 85ms \(samples 3\)/);
+  const json = await timed(cli, ["status", "--json"], { ...process.env, GRAFT_DATA_DIR: home });
+  assert.deepEqual(JSON.parse(json.stdout), {
+    running: true,
+    browsers: 0,
+    siteHealth,
+    timeline: [],
+  });
+});
