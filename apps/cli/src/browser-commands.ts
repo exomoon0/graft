@@ -43,7 +43,14 @@ async function patchesUrl(): Promise<string | undefined> {
 async function status(host: DaemonHost, args: Args): Promise<number> {
   const client = await host.connect();
   const browsers = await waitForBrowser(() => client.settings(undefined));
-  const patches = await patchesUrl();
+  const patches = host.hasRemoteTarget()
+    ? await client
+        .patches({ action: "url" })
+        .then((reply) =>
+          reply.ok === true && typeof reply.url === "string" ? reply.url : undefined,
+        )
+        .catch(() => undefined)
+    : await patchesUrl();
   if (has(args, "json")) {
     printJson({
       running: true,

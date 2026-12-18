@@ -48,12 +48,14 @@ export function requestExpiry(entry: { expiresAt?: string }): string | undefined
 }
 
 function expectedFields(entry: AttentionEntry, url: string): Record<string, unknown> {
-  const origin = originOf(entry.url);
+  const origin = entry.expected?.origin ?? originOf(entry.url);
   const account = entry.expected?.account;
+  const confirmation = entry.expected?.confirmation;
   const expected = {
     ...(url ? { url } : {}),
     ...(origin ? { origin } : {}),
     ...(account ? { account: scrubSecretText(account).slice(0, 200) } : {}),
+    ...(confirmation ? { confirmation: scrubSecretText(confirmation).slice(0, 300) } : {}),
   };
   return Object.keys(expected).length ? { expected } : {};
 }
@@ -99,9 +101,42 @@ export function humanRequestFromEntry(
     ...hostField(entry),
     ...groupField(entry),
     ...expectedFields(entry, url),
+    ...(entry.actionLabel ? { actionLabel: scrubSecretText(entry.actionLabel).slice(0, 80) } : {}),
     ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
     previewPath: `/remote-view/requests/${entry.id}`,
   });
+}
+
+function recordState(status: "pending" | "opened" | "dismissed"): HumanRequestState {
+  if (status === "opened") return "opened";
+  if (status === "dismissed") return "cancelled";
+  return "waiting";
+}
+
+function recordExpectedFields(record: {
+  expectedUrl?: string;
+  expectedOrigin?: string;
+  expectedAccount?: string;
+  confirmation?: string;
+}): Record<string, string> {
+  const expected: Record<string, string> = {};
+  if (record.expectedUrl) expected.url = record.expectedUrl;
+  if (record.expectedOrigin) expected.origin = record.expectedOrigin;
+  if (record.expectedAccount) expected.account = record.expectedAccount;
+  if (record.confirmation) expected.confirmation = record.confirmation;
+  return expected;
+}
+
+function recordGroupField(record: { groupId?: number; groupTitle?: string }): {
+  group?: { id: number; title?: string };
+} {
+  if (record.groupId === undefined) return {};
+  return {
+    group: {
+      id: record.groupId,
+      ...(record.groupTitle ? { title: record.groupTitle } : {}),
+    },
+  };
 }
 
 export function humanRequestFromRecord(record: {
@@ -120,20 +155,18 @@ export function humanRequestFromRecord(record: {
   groupTitle?: string;
   expectedUrl?: string;
   expectedOrigin?: string;
+  expectedAccount?: string;
+  confirmation?: string;
+  actionLabel?: string;
   status: "pending" | "opened" | "dismissed";
   expiresAt: string;
 }): HumanRequest {
-  const state: HumanRequestState =
-    record.status === "opened" ? "opened" : record.status === "dismissed" ? "cancelled" : "waiting";
-  const expected = {
-    ...(record.expectedUrl ? { url: record.expectedUrl } : {}),
-    ...(record.expectedOrigin ? { origin: record.expectedOrigin } : {}),
-  };
+  const expected = recordExpectedFields(record);
   return HumanRequestSchema.parse(
     scrubSecrets({
       version: 1,
       id: record.requestId,
-      state,
+      state: recordState(record.status),
       kind: record.kind,
       message: record.message,
       site: record.site,
@@ -142,15 +175,9 @@ export function humanRequestFromRecord(record: {
       tabId: record.tabId,
       profile: { id: record.profile, ...(record.profileName ? { name: record.profileName } : {}) },
       ...(record.host ? { host: record.host } : {}),
-      ...(record.groupId !== undefined
-        ? {
-            group: {
-              id: record.groupId,
-              ...(record.groupTitle ? { title: record.groupTitle } : {}),
-            },
-          }
-        : {}),
+      ...recordGroupField(record),
       ...(Object.keys(expected).length ? { expected } : {}),
+      ...(record.actionLabel ? { actionLabel: record.actionLabel } : {}),
       expiresAt: record.expiresAt,
       previewPath: `/remote-view/requests/${record.requestId}`,
     }),

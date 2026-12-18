@@ -16,6 +16,19 @@ export interface RemoteViewTab {
   active: boolean;
   browser?: string;
   profile?: string;
+  /** Optional observed facts for type-specific handback postconditions. */
+  account?: string;
+  accounts?: readonly string[];
+  confirmation?: string | boolean;
+  text?: string;
+}
+
+export interface RemoteViewExpectations {
+  requestId?: string;
+  kind?: string;
+  expectedAccount?: string;
+  confirmation?: string;
+  actionLabel?: string;
 }
 
 export interface RemoteViewViewerSocket {
@@ -36,6 +49,11 @@ export interface RemoteViewHubDeps {
   leaseStore?: RemoteViewLeaseStore;
   /** Optional agent drain hook called after the gate pauses and before human input is accepted. */
   drain?: (targetKey: string, timeoutMs: number) => Promise<void>;
+  /** Optional observed page/account facts for handback postconditions (tests or browser probe). */
+  observe?: (
+    session: Session,
+    lease: import("./remote-view-lease.js").RemoteViewLease,
+  ) => Promise<import("./remote-view-lease.js").LeaseObservedState | undefined>;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -104,6 +122,11 @@ export interface Session {
   chatId: string;
   title: string;
   url: string;
+  kind?: string;
+  expectedAccount?: string;
+  confirmation?: string;
+  actionLabel?: string;
+  requestId?: string;
   mode: "agent" | "user";
   pausedBySession: boolean;
   viewer: RemoteViewViewerSocket | null;

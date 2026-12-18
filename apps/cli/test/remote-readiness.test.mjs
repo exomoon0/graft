@@ -72,7 +72,7 @@ async function graft(home, args, env = {}) {
   }
 }
 
-async function fakeDaemon(t, { token = SECRET, browsers = [], health = {} } = {}) {
+async function fakeDaemon(t, { token = SECRET, browsers = [], health = {}, observed } = {}) {
   const connections = [];
   const server = new WebSocketServer({
     host: "127.0.0.1",
@@ -99,6 +99,26 @@ async function fakeDaemon(t, { token = SECRET, browsers = [], health = {} } = {}
       if (message.kind === "core.browsers")
         return socket.send(
           JSON.stringify({ kind: "core.browsers.result", requestId: message.requestId, browsers }),
+        );
+      if (message.kind === "core.site-account")
+        return socket.send(
+          JSON.stringify({
+            kind: "core.site-account.result",
+            requestId: message.requestId,
+            ok: true,
+            site: message.site,
+            ...(message.account ? { account: message.account } : {}),
+            observed:
+              observed === undefined
+                ? {
+                    site: message.site,
+                    signedIn: true,
+                    ...(message.account ? { account: message.account } : {}),
+                    evidence: ["test observation"],
+                    observedAt: "2026-12-18T00:00:00.000Z",
+                  }
+                : observed,
+          }),
         );
       if (message.kind === "core.health")
         return socket.send(
@@ -134,7 +154,10 @@ async function fakeDaemon(t, { token = SECRET, browsers = [], health = {} } = {}
 async function writePolicy(dataDir, scopes) {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const path = carryoverPolicyPath(dataDir);
-  await writeFile(path, JSON.stringify({ version: 1, scopes }, null, 2) + "\n", { mode: 0o600 });
+  const bound = scopes.map((entry) => ({ host: "box", profile: "eval", ...entry }));
+  await writeFile(path, JSON.stringify({ version: 1, scopes: bound }, null, 2) + "\n", {
+    mode: 0o600,
+  });
   if (process.platform !== "win32") await chmod(path, 0o600);
   return path;
 }
@@ -170,7 +193,7 @@ function postRaw(origin, path, body, headers = {}) {
   });
 }
 
-test("readiness statuses, scope normalization and handoff guidance are explicit and fail closed", async (t) => {
+test("readiness statuses, scope normalization and handoff guidance are explicit and fail closed", async () => {
   assert.equal(normalizeCarryoverSite("https://App.Example.Test/inbox"), "app.example.test");
   assert.equal(normalizeCarryoverSite("127.0.0.1:4321"), "127.0.0.1:4321");
   assert.equal(normalizeCarryoverAccount("  owner@example.test  "), "owner@example.test");
@@ -178,16 +201,26 @@ test("readiness statuses, scope normalization and handoff guidance are explicit 
   assert.throws(() => normalizeCarryoverAccount("   "), /explicit --account/);
 
   const scope = { site: "app.example.test", account: "owner@example.test" };
-  const online = { remote: "box", hostReachable: true, profile: "work", profileConnected: true };
+  const online = {
+    remote: "box",
+    hostReachable: true,
+    profile: "work",
+    profileConnected: true,
+    healthOk: true,
+    observedAccount: {
+      signedIn: true,
+      account: "owner@example.test",
+      evidence: ["account text observed"],
+      observedAt: "2026-12-18T00:00:00.000Z",
+    },
+  };
   const statusOf = (mode, destination = online) =>
     evaluateRemoteReadiness({
       scope,
       destination,
-      ...(mode ? { policy: { ...scope, mode } } : {}),
+      ...(mode ? { policy: { ...scope, mode, host: "box", profile: "work" } } : {}),
     });
 
-  assert.equal(statusOf("remote-profile").status, "READY_REMOTE_PROFILE");
-  assert.equal(statusOf("remote-profile").ok, true);
   assert.equal(statusOf("delegated-auth").status, "READY_DELEGATED_AUTH");
   const signin = statusOf("web-session");
   assert.equal(signin.status, "NEEDS_ONE_TIME_REMOTE_SIGNIN");
@@ -214,29 +247,6 @@ test("readiness statuses, scope normalization and handoff guidance are explicit 
     statusOf("remote-profile", { ...online, profileConnected: false }).reason,
     /refusing to fall back/,
   );
-
-  const dir = await tempDir(t, "graft-carryover-policy-");
-  const path = await writePolicy(dir, [{ ...scope, mode: "delegated-auth" }]);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
-  assert.deepEqual(await readCarryoverPolicies(dir), [{ ...scope, mode: "delegated-auth" }]);
-  await writeFile(path, JSON.stringify({ version: 1, scopes: [{ ...scope, mode: "bad" }] }));
-  await assert.rejects(() => readCarryoverPolicies(dir), /mode/);
-  await writeFile(
-    path,
-    JSON.stringify({
-      version: 1,
-      scopes: [
-        { ...scope, mode: "web-session" },
-        { ...scope, mode: "unsupported" },
-      ],
-    }),
-  );
-  await assert.rejects(() => readCarryoverPolicies(dir), /duplicate/);
-  if (process.platform !== "win32") {
-    await writeFile(path, JSON.stringify({ version: 1, scopes: [] }));
-    await chmod(path, 0o644);
-    await assert.rejects(() => readCarryoverPolicies(dir), /must be 600/);
-  }
 });
 
 const EVAL_BROWSERS = [
@@ -674,4 +684,108 @@ test("web-session carryover signals one manual /remote-view sign-in and resumes 
   const destCookie = await manualSignInOnDestination(service, account);
   await assertDurableContinuation(service, dataDir, destCookie);
   assert.equal(service.counts().webLogins, 2, "source once, destination once; no second login");
+});
+
+test("readiness separates observed account facts and binds declarations exactly", () => {
+  const scope = { site: "app.example.test", account: "owner@example.test" };
+  const online = {
+    remote: "box",
+    hostReachable: true,
+    profile: "work",
+    profileConnected: true,
+    healthOk: true,
+    observedAccount: {
+      signedIn: true,
+      account: "owner@example.test",
+      evidence: ["account text observed"],
+      observedAt: "2026-12-18T00:00:00.000Z",
+    },
+  };
+  const statusOf = (mode, destination = online) =>
+    evaluateRemoteReadiness({
+      scope,
+      destination,
+      ...(mode ? { policy: { ...scope, mode, host: "box", profile: "work" } } : {}),
+    });
+  const ready = statusOf("remote-profile");
+  assert.equal(ready.status, "READY_REMOTE_PROFILE");
+  assert.equal(ready.ok, true);
+  assert.equal(ready.dimensions.transport.state, "Available");
+  assert.equal(ready.dimensions.browser.state, "Available");
+  assert.equal(ready.dimensions.account.state, "Verified");
+  assert.deepEqual(ready.binding, {
+    host: "box",
+    profile: "work",
+    site: "app.example.test",
+    account: "owner@example.test",
+  });
+  const unobserved = statusOf("remote-profile", { ...online, observedAccount: undefined });
+  assert.equal(unobserved.status, "NEEDS_ONE_TIME_REMOTE_SIGNIN");
+  assert.equal(unobserved.dimensions.account.state, "Unknown");
+  const wrongAccount = statusOf("remote-profile", {
+    ...online,
+    observedAccount: { signedIn: true, account: "other@example.test" },
+  });
+  assert.equal(wrongAccount.status, "NEEDS_ONE_TIME_REMOTE_SIGNIN");
+  assert.equal(wrongAccount.dimensions.account.state, "Needs attention");
+  const signedOut = statusOf("remote-profile", {
+    ...online,
+    observedAccount: { signedIn: false },
+  });
+  assert.equal(signedOut.status, "NEEDS_ONE_TIME_REMOTE_SIGNIN");
+  assert.equal(signedOut.dimensions.account.state, "Needs attention");
+  const wrongHostPolicy = evaluateRemoteReadiness({
+    scope,
+    destination: online,
+    policy: { ...scope, mode: "delegated-auth", host: "other-box", profile: "work" },
+  });
+  assert.equal(wrongHostPolicy.policySource, "default");
+  assert.equal(wrongHostPolicy.status, "NEEDS_ONE_TIME_REMOTE_SIGNIN");
+  const boundPolicy = evaluateRemoteReadiness({
+    scope,
+    destination: online,
+    policy: { ...scope, mode: "delegated-auth", host: "box", profile: "work" },
+  });
+  assert.equal(boundPolicy.policySource, "declared");
+  assert.equal(boundPolicy.declaration.bound, true);
+  assert.equal(boundPolicy.dimensions.authorization.state, "Verified");
+});
+
+test("carryover policy file permissions, duplicates and unknown modes fail closed", async (t) => {
+  const scope = { site: "app.example.test", account: "owner@example.test" };
+  const dir = await tempDir(t, "graft-carryover-policy-");
+  const path = await writePolicy(dir, [{ ...scope, mode: "delegated-auth" }]);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.deepEqual(await readCarryoverPolicies(dir), [
+    { ...scope, mode: "delegated-auth", host: "box", profile: "eval" },
+  ]);
+  await writeFile(
+    path,
+    JSON.stringify({
+      version: 1,
+      scopes: [{ ...scope, mode: "remote-profile", host: "box", profile: "eval" }],
+    }),
+  );
+  assert.deepEqual(await readCarryoverPolicies(dir), [
+    { ...scope, mode: "remote-profile", host: "box", profile: "eval" },
+  ]);
+  await writePolicy(dir, [{ ...scope, mode: "delegated-auth" }]);
+  await writeFile(path, JSON.stringify({ version: 1, scopes: [{ ...scope, mode: "bad" }] }));
+  await assert.rejects(() => readCarryoverPolicies(dir), /mode/);
+  await writeFile(
+    path,
+    JSON.stringify({
+      version: 1,
+      scopes: [
+        { ...scope, mode: "web-session" },
+        { ...scope, mode: "unsupported" },
+      ],
+    }),
+  );
+  await assert.rejects(() => readCarryoverPolicies(dir), /duplicate/);
+  if (process.platform !== "win32") {
+    await writeFile(path, JSON.stringify({ version: 1, scopes: [] }));
+    await chmod(path, 0o644);
+    await assert.rejects(() => readCarryoverPolicies(dir), /must be 600/);
+  }
 });

@@ -9,6 +9,11 @@ export interface HandoffStatus {
   chatId?: string;
   order?: CheckoutOrder;
   previousTotal?: string;
+  actionLabel?: string;
+  expectedAccount?: string;
+  confirmation?: string;
+  expectedUrl?: string;
+  expectedOrigin?: string;
 }
 
 const CLIP = 80;

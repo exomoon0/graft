@@ -358,7 +358,11 @@ async function attachCarryoverPolicy(state: DiagnoseState): Promise<void> {
   if (!state.scope) return;
   const policies = await readCarryoverPolicies(state.dataDir);
   const policy = policies.find(
-    (entry) => entry.site === state.scope?.site && entry.account === state.scope?.account,
+    (entry) =>
+      entry.site === state.scope?.site &&
+      entry.account === state.scope?.account &&
+      entry.host === state.name &&
+      entry.profile === state.profile,
   );
   if (policy) state.carryoverPolicy = policy;
 }
@@ -471,31 +475,74 @@ function profileIsConnected(state: DiagnoseState, profile: string): boolean {
   );
 }
 
-function readinessForState(state: DiagnoseState): void {
+async function observeReadinessAccount(
+  state: DiagnoseState,
+  profile: string,
+): Promise<import("./remote-readiness.js").ObservedSiteAccountFacts | undefined> {
+  if (!state.client || !state.scope) return undefined;
+  try {
+    const reply = await state.client.siteAccount(
+      { site: state.scope.site, account: state.scope.account, profile },
+      state.timeoutMs,
+    );
+    if (reply.ok !== true || !reply.observed || typeof reply.observed !== "object")
+      return undefined;
+    return reply.observed as import("./remote-readiness.js").ObservedSiteAccountFacts;
+  } catch {
+    return undefined;
+  }
+}
+
+function readinessRefusal(state: DiagnoseState): string | undefined {
+  if (state.profileError) return state.profileError;
+  if (!state.profile)
+    return `REMOTE_PROFILE_REQUIRED: readiness needs an explicit --profile for remote "${state.name}".`;
+  return undefined;
+}
+
+function readinessDestination(
+  state: DiagnoseState,
+  profile: string,
+  hostReachable: boolean,
+  profileConnected: boolean,
+  observed: import("./remote-readiness.js").ObservedSiteAccountFacts | undefined,
+): import("./remote-readiness.js").DestinationFacts {
+  return {
+    remote: state.name,
+    hostReachable,
+    profile,
+    profileConnected,
+    ...(hostReachable
+      ? { healthOk: state.health?.extension === true && state.health?.engine === true }
+      : {}),
+    ...(observed ? { observedAccount: observed } : {}),
+    ...(hostReachable
+      ? {}
+      : { detail: state.connectError ?? state.fatalError ?? "connection failed" }),
+  };
+}
+
+async function readinessForState(state: DiagnoseState): Promise<void> {
   if (!state.scope) return;
-  if (state.profileError) {
-    state.readinessRefusal = state.profileError;
+  const refusal = readinessRefusal(state);
+  if (refusal) {
+    state.readinessRefusal = refusal;
     return;
   }
-  if (!state.profile) {
-    state.readinessRefusal = `REMOTE_PROFILE_REQUIRED: readiness needs an explicit --profile for remote "${state.name}".`;
-    return;
-  }
-  const profile = state.profile;
+  const profile = state.profile as string;
   const connected = profileIsConnected(state, profile);
   const healthOk = state.health?.extension === true && state.health?.engine === true;
   const hostReachable = Boolean(state.client);
+  const observed = await observeReadinessAccount(state, profile);
   state.readiness = evaluateRemoteReadiness({
     scope: state.scope,
-    destination: {
-      remote: state.name,
-      hostReachable,
+    destination: readinessDestination(
+      state,
       profile,
-      profileConnected: hostReachable && connected && healthOk,
-      ...(hostReachable
-        ? {}
-        : { detail: state.connectError ?? state.fatalError ?? "connection failed" }),
-    },
+      hostReachable,
+      hostReachable && connected && healthOk,
+      observed,
+    ),
     policy: state.carryoverPolicy,
   });
 }
@@ -551,7 +598,7 @@ export async function diagnoseRemote(options: RemoteDoctorOptions): Promise<Remo
   let checks: RemoteDoctorCheck[];
   try {
     checks = state.fatalError ? unresolvedChecks(state) : await connectedChecks(state);
-    readinessForState(state);
+    await readinessForState(state);
   } finally {
     state.client?.close();
   }

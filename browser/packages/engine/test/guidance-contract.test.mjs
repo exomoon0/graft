@@ -92,14 +92,19 @@ test("the agent text never tells the agent to attach a tab before using it", () 
 test("every error code named in the agent text is one the engine can raise", () => {
   // Codes come from errors.ts, sign-in reasons from the engine and the credentials package, and
   // boost save warnings from the boost engine's checks.
-  const errors = ["protocol/src", "engine/src", "credentials/src", "boosts/src/shared"]
-    .map((dir) => join(browserRoot, "packages", dir))
-    .flatMap((dir) =>
-      readdirSync(dir, { recursive: true })
-        .filter((name) => name.endsWith(".ts") && !name.endsWith("code-api-help.ts"))
-        .map((name) => read(join(dir, name))),
-    )
-    .join("\n");
+  const errors = [
+    ...["protocol/src", "engine/src", "credentials/src", "boosts/src/shared"]
+      .map((dir) => join(browserRoot, "packages", dir))
+      .flatMap((dir) =>
+        readdirSync(dir, { recursive: true })
+          .filter((name) => name.endsWith(".ts") && !name.endsWith("code-api-help.ts"))
+          .map((name) => read(join(dir, name))),
+      ),
+    // Remote readiness statuses and profile refusals are raised by Graft's CLI/daemon layer
+    // (taught by the remote skill parts), not by the browser engine.
+    read(join(repo, "apps", "cli", "src", "remote-readiness.ts")),
+    read(join(repo, "apps", "cli", "src", "remotes.ts")),
+  ].join("\n");
   const codes = new Set(
     [...agentText().matchAll(/`([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)`|\b([A-Z]+_[A-Z_]{3,})\b/g)].map(
       (match) => match[1] ?? match[2],

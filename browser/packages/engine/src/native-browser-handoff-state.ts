@@ -14,6 +14,11 @@ export function beginHandoff(
     chatId?: string;
     order?: CheckoutOrder;
     previousTotal?: string;
+    actionLabel?: string;
+    expectedAccount?: string;
+    confirmation?: string;
+    expectedUrl?: string;
+    expectedOrigin?: string;
   } = {},
 ): HandoffStatus {
   const status: HandoffStatus = {
@@ -23,6 +28,11 @@ export function beginHandoff(
     ...(extra.chatId ? { chatId: extra.chatId.slice(0, 200) } : {}),
     ...(extra.order ? { order: extra.order } : {}),
     ...(extra.previousTotal ? { previousTotal: extra.previousTotal.slice(0, 40) } : {}),
+    ...(extra.actionLabel ? { actionLabel: extra.actionLabel.slice(0, 80) } : {}),
+    ...(extra.expectedAccount ? { expectedAccount: extra.expectedAccount.slice(0, 200) } : {}),
+    ...(extra.confirmation ? { confirmation: extra.confirmation.slice(0, 300) } : {}),
+    ...(extra.expectedUrl ? { expectedUrl: extra.expectedUrl.slice(0, 2048) } : {}),
+    ...(extra.expectedOrigin ? { expectedOrigin: extra.expectedOrigin.slice(0, 300) } : {}),
   };
   pending.set(tabId, status);
   return status;

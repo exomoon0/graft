@@ -54,6 +54,15 @@ export const BrowserTabSchema = z
         order: CheckoutOrderSchema.optional(),
         /** Set when this request's total differs from a previously approved total for the tab. */
         previousTotal: z.string().max(40).optional(),
+        /** Cliff-edge commitment label ("Pay $42.10"). */
+        actionLabel: z.string().max(80).optional(),
+        /** Auth handoffs: the exact account observed on handback. */
+        expectedAccount: z.string().max(200).optional(),
+        /** Destructive handoffs: observable confirmation text/signal. */
+        confirmation: z.string().max(300).optional(),
+        /** Page URL/origin at handoff start (login redirects are tolerated for auth). */
+        expectedUrl: z.string().max(2048).optional(),
+        expectedOrigin: z.string().max(300).optional(),
       })
       .strict()
       .optional(),

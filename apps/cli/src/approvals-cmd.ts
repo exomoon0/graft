@@ -7,35 +7,47 @@ import {
   type LoopbackConnection,
 } from "./loopback-connections.js";
 import { createHeartbeat, nextBackoffMs } from "./session-recovery.js";
+import type { DaemonHost } from "./host.js";
 
 // `graft approvals`: the daemon's approvals inbox from the terminal. The inbox server
 // (loopback, token in its URL fragment) lists every tab paused on the user; approve
 // answers "done" and deny answers "cancelled" through the same runtime resolve the
 // inbox page uses, so the waiting run resumes or stops exactly as a click would.
 
-export const APPROVALS_HELP = `Usage: graft approvals [list] [--json]
-       graft approvals open
+export const APPROVALS_HELP = `Usage: graft approvals [list|check [<id>]] [--json]
+       graft approvals open [<id>]
+       graft approvals takeover <id>
+       graft approvals handback <id>
        graft approvals approve <id>
        graft approvals deny <id>
-       graft approvals handback <id>
        graft approvals watch [--interval <seconds>] [--webhook <url>]
 
-list     every tab paused on you: id, what it waits for, the page, and since when
-open     print the approvals inbox link (the page behind this command)
+list     every request paused on you: id, what it waits for, the page, and since when
+open     print the approvals inbox link (or with <id>, the request's live-tab link)
+takeover take control of the request's live tab (pause the agent; human takes control)
+handback return control to the agent (release the human lease; human returns control)
+         --legacy-handback keeps the old take-control behavior as a deprecated alias for takeover
 approve  mark one done — you finished the check in its tab — so its run resumes
-deny     cancel one, so its waiting run stops instead of resuming
-handback return one to its live tab in /remote-view (or focus it) without resolving it
+deny     cancel one, so its waiting run stops instead of resuming (alias: cancel)
+check    inspect one request's state without changing it
 watch    stream pauses as NDJSON lines ({"ts","event":"waiting"|"resolved","id","requestId",...}) on
          stdout until Ctrl+C; --interval seconds between polls (5); --webhook POSTs each
          event as JSON to the URL (for a 24/7 agent notifying a phone), failures go to stderr
 
-Ids come from list. Everything talks to the running daemon's
-loopback approvals inbox; nothing leaves this machine except a webhook you name.`;
+Ids come from list. With --host <remote>, list/actions route to that daemon's unified request
+lifecycle (never the local files); the loopback inbox page link is local-only.`;
+
+export interface ApprovalsRemote {
+  host: string;
+  request(body: Record<string, unknown>): Promise<unknown>;
+}
 
 export interface ApprovalsDeps {
   stdout(text: string): void;
   stderr(text: string): void;
   loadConnection?(): Promise<LoopbackConnection | undefined>;
+  /** Route requests to the selected remote daemon instead of local loopback files. */
+  remote?: ApprovalsRemote;
   fetchImpl?: typeof fetch;
   /** `watch` test seams: the inter-poll sleep, the stop signal, the clock, and a poll cap. */
   sleep?(ms: number, signal?: AbortSignal): Promise<void>;
@@ -68,12 +80,39 @@ function entryLine(entry: ApprovalEntry): string {
   return parts.join("  ");
 }
 
+async function remoteActionRequest(remote: ApprovalsRemote, init?: RequestInit): Promise<unknown> {
+  const body = JSON.parse(String(init?.body ?? "{}")) as { id?: string; action?: string };
+  const reply = await remote.request({
+    ...(body.id ? { id: body.id } : {}),
+    action: body.action,
+  });
+  const record = reply && typeof reply === "object" ? (reply as Record<string, unknown>) : {};
+  if (record.ok === false)
+    throw new Error(`approvals on ${remote.host} answered: ${String(record.error ?? "failed")}`);
+  const result =
+    record.result && typeof record.result === "object"
+      ? (record.result as Record<string, unknown>)
+      : {};
+  return { ...record, ...result };
+}
+
+async function remoteApprovalsRequest(
+  remote: ApprovalsRemote,
+  path: string,
+  init?: RequestInit,
+): Promise<unknown> {
+  if (path === "/approvals/state") return await remote.request({ action: "state" });
+  if (path === "/approvals/action") return await remoteActionRequest(remote, init);
+  throw new Error(`Unsupported remote approvals request: ${path}`);
+}
+
 async function approvalsRequest(
   deps: ApprovalsDeps,
   connection: LoopbackConnection,
   path: string,
   init?: RequestInit,
 ): Promise<unknown> {
+  if (deps.remote) return remoteApprovalsRequest(deps.remote, path, init);
   const fetchImpl = deps.fetchImpl ?? fetch;
   const token = tokenFromUrl(connection.url);
   const reply = await fetchImpl(`${connection.origin}${path}`, {
@@ -98,6 +137,7 @@ async function approvalsRequest(
 }
 
 async function loadOrFail(deps: ApprovalsDeps): Promise<LoopbackConnection | undefined> {
+  if (deps.remote) return { url: `remote://${deps.remote.host}/approvals`, origin: "", port: 0 };
   const connection = await (deps.loadConnection ?? (() => readConnection("approvals")))();
   if (!connection) deps.stderr(`${notRunning("approvals")}\n`);
   return connection;
@@ -118,37 +158,124 @@ async function listApprovals(
   return 0;
 }
 
+function remoteAlias(action: string): { action: string; deprecated?: string } {
+  if (action === "cancel") return { action: "deny", deprecated: "cancel is deprecated; use deny" };
+  if (action === "focus")
+    return { action: "takeover", deprecated: "focus is deprecated; use takeover" };
+  return { action };
+}
+
+const APPROVAL_ACTIONS = new Set([
+  "open",
+  "takeover",
+  "handback",
+  "approve",
+  "deny",
+  "cancel",
+  "focus",
+  "check",
+]);
+
+function recordViewerUrl(record: Record<string, unknown>): string | undefined {
+  return typeof record.viewerUrl === "string" ? record.viewerUrl : undefined;
+}
+
+function takeoverText(id: string | undefined, record: Record<string, unknown>): string {
+  const link = recordViewerUrl(record);
+  const where = link ?? (record.focused ? " in its live tab" : "");
+  return `Took over ${id}${where ? `: ${where}` : ""}.\n`;
+}
+
+function handbackText(id: string | undefined, record: Record<string, unknown>): string {
+  const detail =
+    record.released === false && typeof record.detail === "string" ? ` (${record.detail})` : "";
+  return `Handed back ${id} to the agent${detail}.\n`;
+}
+
+function openText(id: string | undefined, record: Record<string, unknown>): string {
+  const link = recordViewerUrl(record);
+  if (link) return `${link}\n`;
+  if (typeof record.liveTab === "object") return `${JSON.stringify(record.liveTab)}\n`;
+  return `Opened ${id}.\n`;
+}
+
+function checkText(record: Record<string, unknown>): string {
+  const entry = record.entry;
+  if (entry && typeof entry === "object") return `${entryLine(entry as ApprovalEntry)}\n`;
+  return `${JSON.stringify(record)}\n`;
+}
+
+const ACTION_TEXTS: Record<
+  string,
+  (id: string | undefined, record: Record<string, unknown>) => string
+> = {
+  approve: (id) => `Approved ${id}: its run resumes.\n`,
+  deny: (id) => `Denied ${id}: its waiting run stops.\n`,
+  takeover: takeoverText,
+  handback: handbackText,
+  open: openText,
+  check: (_id, record) => checkText(record),
+};
+
+function actionText(
+  action: string,
+  id: string | undefined,
+  record: Record<string, unknown>,
+): string {
+  const format = ACTION_TEXTS[action];
+  return format ? format(id, record) : `${JSON.stringify(record)}\n`;
+}
+
+function needsId(action: string): boolean {
+  return action !== "open" && action !== "check";
+}
+
 async function resolveApproval(
   deps: ApprovalsDeps,
   connection: LoopbackConnection,
   action: string,
   id: string | undefined,
   json: boolean,
+  deprecatedNote?: string,
 ): Promise<number> {
-  if (!id) {
+  const normalized = remoteAlias(action);
+  const note = deprecatedNote ?? normalized.deprecated;
+  if (note) deps.stderr(`graft approvals: ${note}\n`);
+  if (!id && needsId(normalized.action)) {
     deps.stderr(`Usage: graft approvals ${action} <id>\n`);
     return 2;
   }
+  if (normalized.action === "open" && !id) return await openInboxOnly(deps, connection);
+  if (normalized.action === "check" && !id) return await listApprovals(deps, connection, json);
+  return await postApproval(deps, connection, normalized.action, id, json);
+}
+
+async function postApproval(
+  deps: ApprovalsDeps,
+  connection: LoopbackConnection,
+  action: string,
+  id: string | undefined,
+  json: boolean,
+): Promise<number> {
   const body = await approvalsRequest(deps, connection, "/approvals/action", {
     method: "POST",
-    body: JSON.stringify({
-      id,
-      action: action === "approve" ? "approve" : action === "handback" ? "handback" : "cancel",
-    }),
+    body: JSON.stringify({ id, action }),
   });
-  const viewerUrl =
-    action === "handback" && body && typeof body === "object"
-      ? (body as { viewerUrl?: unknown }).viewerUrl
-      : undefined;
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
   deps.stdout(
-    json
-      ? `${JSON.stringify({ id, action, ...(viewerUrl ? { viewerUrl } : {}) })}\n`
-      : action === "approve"
-        ? `Approved ${id}: its run resumes.\n`
-        : action === "handback"
-          ? `Handed back ${id}${typeof viewerUrl === "string" ? `: ${viewerUrl}` : ""}.\n`
-          : `Denied ${id}: its waiting run stops.\n`,
+    json ? `${JSON.stringify({ id, action, ...record })}\n` : actionText(action, id, record),
   );
+  return 0;
+}
+
+async function openInboxOnly(deps: ApprovalsDeps, connection: LoopbackConnection): Promise<number> {
+  if (deps.remote) {
+    deps.stderr(
+      `EXECUTION_LOCATION_UNSUPPORTED: the approvals inbox page is loopback-only on ${deps.remote.host}; use --host with a request id or run open on ${deps.remote.host}.\n`,
+    );
+    return 1;
+  }
+  deps.stdout(`${connection.url}\n`);
   return 0;
 }
 
@@ -356,6 +483,51 @@ async function watchApprovals(
   }
 }
 
+async function watchWithUsage(
+  args: Args,
+  deps: ApprovalsDeps,
+  connection: LoopbackConnection,
+): Promise<number> {
+  try {
+    return await watchApprovals(args, deps, connection);
+  } catch (error) {
+    const text = message(error);
+    if (/^(Usage:|--interval must|--webhook)/.test(text)) {
+      deps.stderr(`${text}\n`);
+      return 2;
+    }
+    throw error;
+  }
+}
+
+async function dispatchApproval(
+  args: Args,
+  deps: ApprovalsDeps,
+  connection: LoopbackConnection,
+  action: string | undefined,
+  id: string | undefined,
+  json: boolean,
+): Promise<number> {
+  if (action === undefined || action === "list") return await listApprovals(deps, connection, json);
+  if (action === "watch") return await watchWithUsage(args, deps, connection);
+  if (!action || !APPROVAL_ACTIONS.has(action)) {
+    deps.stderr(`${APPROVALS_HELP}\n`);
+    return 2;
+  }
+  const legacy = action === "handback" && has(args, "legacy-handback");
+  const legacyNote = legacy
+    ? "handback now means human returns control; --legacy-handback maps to the old take-control behavior (prefer takeover)"
+    : undefined;
+  return await resolveApproval(
+    deps,
+    connection,
+    legacy ? "takeover" : action,
+    id,
+    json,
+    legacyNote,
+  );
+}
+
 /** Runs the command; 2 for usage, 1 for a failed call, 0 when the answer printed. */
 export async function runApprovals(args: Args, deps: ApprovalsDeps): Promise<number> {
   const [action, id] = args.positional;
@@ -363,35 +535,14 @@ export async function runApprovals(args: Args, deps: ApprovalsDeps): Promise<num
   try {
     const connection = await loadOrFail(deps);
     if (!connection) return 1;
-    if (action === undefined || action === "list")
-      return await listApprovals(deps, connection, json);
-    if (action === "open") {
-      deps.stdout(`${connection.url}\n`);
-      return 0;
-    }
-    if (action === "approve" || action === "deny" || action === "handback")
-      return await resolveApproval(deps, connection, action, id, json);
-    if (action === "watch") {
-      try {
-        return await watchApprovals(args, deps, connection);
-      } catch (error) {
-        const text = message(error);
-        if (/^(Usage:|--interval must|--webhook)/.test(text)) {
-          deps.stderr(`${text}\n`);
-          return 2;
-        }
-        throw error;
-      }
-    }
-    deps.stderr(`${APPROVALS_HELP}\n`);
-    return 2;
+    return await dispatchApproval(args, deps, connection, action, id, json);
   } catch (error) {
     deps.stderr(`graft approvals: ${message(error)}\n`);
     return 1;
   }
 }
 
-export function approvalsCommand(): Command {
+export function approvalsCommand(host?: DaemonHost): Command {
   return {
     name: "approvals",
     group: "Browser",
@@ -407,6 +558,17 @@ export function approvalsCommand(): Command {
           stdout: (text) => process.stdout.write(text),
           stderr: (text) => process.stderr.write(text),
           signal: controller.signal,
+          ...(host?.hasRemoteTarget()
+            ? {
+                remote: {
+                  host: host.remoteLabel ?? "remote",
+                  request: async (body) => {
+                    const client = await host.connect();
+                    return client.approvals(body as Parameters<typeof client.approvals>[0]);
+                  },
+                },
+              }
+            : {}),
         });
       } finally {
         process.removeListener("SIGINT", stop);

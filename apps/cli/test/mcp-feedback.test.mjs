@@ -234,7 +234,7 @@ test("stdio: intent is listed everywhere, calls behave identically, send_feedbac
   const tools = listed.result.tools;
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ["browser_code", "catalog_search", "send_feedback"],
+    ["browser_code", "catalog_search", "send_feedback", "graft_requests"],
   );
   assertIntentListed(tools);
 
@@ -366,7 +366,7 @@ test("Streamable HTTP: intent and send_feedback behave as on stdio", async (t) =
   const listed = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, session);
   assert.deepEqual(
     listed.body.result.tools.map((tool) => tool.name),
-    ["browser_code", "catalog_search", "send_feedback"],
+    ["browser_code", "catalog_search", "send_feedback", "graft_requests"],
   );
   assertIntentListed(listed.body.result.tools);
 

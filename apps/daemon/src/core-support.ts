@@ -1,0 +1,102 @@
+import { mkdir, writeFile, rename } from "node:fs/promises";
+import { join } from "node:path";
+import { CoreSettingsRequestSchema, SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
+import type { SqliteEventLog } from "@graft/store";
+import { WebSocket } from "ws";
+import type { BrowserControlService } from "./browser-control-service.js";
+import { relayAgentSettings } from "./agent-settings.js";
+import type { ApprovalsServer, ApprovalsViewer } from "./approvals.js";
+import type { AttentionRuntime } from "./attention-runtime.js";
+import type { CoreApprovalDeps } from "./core-targets.js";
+import type { PatchesServer } from "./patches-server.js";
+import type { RemoteViewServer } from "./remote-view-server.js";
+
+export interface CoreRouteExtras {
+  hostName?: string;
+  approvals?: CoreApprovalDeps;
+}
+
+export function approvalCoreDeps(input: {
+  browser: BrowserControlService;
+  waiting: AttentionRuntime;
+  hostName: string;
+  viewer?: ApprovalsViewer | undefined;
+  remoteView?: RemoteViewServer | undefined;
+}): CoreApprovalDeps {
+  const { browser, waiting, hostName, viewer, remoteView } = input;
+  return {
+    waiting,
+    hostName,
+    ...(viewer ? { viewer } : {}),
+    focus: (entry) => {
+      const socket = browser.executorSocket(entry.clientInstanceId);
+      if (socket?.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify({ kind: "browser.code.handoff-focus", tabId: entry.tabId }));
+      return true;
+    },
+    ...(remoteView
+      ? { releaseLease: (requestId) => remoteView.hub.releaseLeaseForRequest(requestId) }
+      : {}),
+  };
+}
+
+export function coreTransportLinks(
+  approvals: ApprovalsServer | undefined,
+  patches: PatchesServer | undefined,
+  remote: { endpoint: string; host: string; port: number } | undefined,
+  remoteView: RemoteViewServer | undefined,
+): Pick<
+  import("./core-transport.js").CoreTransport,
+  "approvalsUrl" | "patchesUrl" | "remote" | "remoteViewUrl"
+> {
+  return {
+    ...(approvals ? { approvalsUrl: approvals.url } : {}),
+    ...(patches ? { patchesUrl: patches.url } : {}),
+    ...(remote
+      ? { remote: { endpoint: remote.endpoint, host: remote.host, port: remote.port } }
+      : {}),
+    ...(remoteView ? { remoteViewUrl: remoteView.url } : {}),
+  };
+}
+
+export function appendCoreEvent(events: SqliteEventLog, kind: string, body: unknown): void {
+  try {
+    events.append(kind, body);
+  } catch {
+    // A fenced (replaced) daemon stops logging; its work is ending anyway.
+  }
+}
+
+export async function writeCoreConnection(
+  path: string,
+  token: string,
+  port: number,
+): Promise<void> {
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(
+    path + ".tmp",
+    JSON.stringify({
+      protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+      endpoint: `ws://127.0.0.1:${port}/core/v1`,
+      token,
+      pid: process.pid,
+    }),
+    { mode: 0o600 },
+  );
+  await rename(path + ".tmp", path);
+}
+
+/** `graft settings`: read or change the agent settings in every connected Chrome. */
+export function handleSettings(
+  socket: WebSocket,
+  candidate: unknown,
+  browser: BrowserControlService,
+): boolean {
+  const request = CoreSettingsRequestSchema.safeParse(candidate);
+  if (!request.success) return false;
+  const { requestId, set } = request.data;
+  void relayAgentSettings(browser.executorSockets(), set).then((browsers) =>
+    socket.send(JSON.stringify({ kind: "core.settings.result", requestId, browsers })),
+  );
+  return true;
+}

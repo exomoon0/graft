@@ -45,6 +45,7 @@ import { queueCommand } from "./queue-cmd.js";
 import { pollCommand } from "./poll-cmd.js";
 import { bundleDiffCommand } from "./bundle-diff-cmd.js";
 import { xrayCommand } from "./xray-cmd.js";
+import { executionDeclaration } from "./execution-location.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -252,7 +253,7 @@ export function graftCommands(host: DaemonHost): Command[] {
   for (const command of mcpCommands(BROWSERKIT_COMMANDS.find((item) => item.name === "map")))
     overrides.set(command.name, command);
   // Graft's `sites` hides zero-operation and ephemeral loopback/LAN clutter (see sites-cmd).
-  overrides.set("sites", sitesCliCommand());
+  overrides.set("sites", sitesCliCommand(host));
   overrides.set("cdp", {
     name: "cdp",
     group: "Browser",
@@ -306,9 +307,9 @@ restart.`,
     otpCommand(host),
     blackCommand(),
     traceCommand(),
-    triggerCommand(),
-    approvalsCommand(),
-    patchesCommand(),
+    triggerCommand(host),
+    approvalsCommand(host),
+    patchesCommand(host),
     sandboxCommand(),
     permissionsCommand(),
     ...remoteCommands(),
@@ -326,9 +327,15 @@ restart.`,
   // An override browserkit has no command for is Graft's own; keep it rather than drop it.
   const known = new Set([...taken, ...BROWSERKIT_COMMANDS.map((command) => command.name)]);
   const extra = [...overrides.values()].filter((command) => !known.has(command.name));
-  return [...own, ...extra, ...commands].map((command) =>
-    CORE.has(command.name) ? { ...command, hidden: false } : { ...command, hidden: true },
-  );
+  return [...own, ...extra, ...commands].map((command) => {
+    const declaration = executionDeclaration(command.name);
+    return {
+      ...command,
+      ...(CORE.has(command.name) ? { hidden: false } : { hidden: true }),
+      executionLocation: declaration.location,
+      executionRemote: declaration.remote,
+    };
+  });
 }
 
 /** The commands help and the README list: the launch surface. */

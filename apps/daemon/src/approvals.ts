@@ -65,13 +65,33 @@ export interface ApprovalsViewer {
 export interface ApprovalsDeps {
   /** The existing waiting runtime: queue rows in, resolve answers out. Nothing new is stored. */
   waiting: Pick<AttentionRuntime, "queue" | "resolve" | "sync">;
-  /** Brings a waiting entry's tab forward; only ever called from the Hand Back action. */
+  /** Brings a waiting entry's tab forward; only ever called from the takeover/open actions. */
   focus?: (entry: AttentionEntry) => boolean;
   viewer?: ApprovalsViewer;
+  /** Releases a durable human lease for this request (human returns control to the agent). */
+  releaseLease?: (requestId: string) => Promise<{ released: boolean; detail?: string }>;
   /** This daemon's owning host name; a request bound to another host fails closed. */
   hostName?: string;
   now?: () => number;
   port?: number;
+}
+
+/** Canonical request actions; legacy cancel/focus are deprecated aliases. */
+export type ApprovalAction = "open" | "takeover" | "handback" | "approve" | "deny" | "check";
+export interface ApprovalActionOutcome {
+  ok: true;
+  action: ApprovalAction;
+  resolved?: boolean;
+  answer?: "done" | "cancelled";
+  focused?: boolean;
+  viewerUrl?: string;
+  liveTab?: LiveTabRef;
+  liveGroup?: LiveTabGroupRef;
+  humanControl?: boolean;
+  released?: boolean;
+  detail?: string;
+  entry?: ApprovalRow;
+  deprecated?: string;
 }
 
 export interface ApprovalsServer {
@@ -232,18 +252,47 @@ function handbackRefs(request: HumanRequest): {
   };
 }
 
-function handBack(
-  ctx: Ctx,
-  id: string,
-): { focused: boolean; viewerUrl?: string; liveTab?: LiveTabRef; liveGroup?: LiveTabGroupRef } {
+function normalizeApprovalAction(raw: unknown): { action: ApprovalAction; deprecated?: string } {
+  if (raw === "cancel") return { action: "deny", deprecated: "cancel is deprecated; use deny" };
+  if (raw === "focus")
+    return { action: "takeover", deprecated: "focus is deprecated; use takeover" };
+  if (
+    raw === "open" ||
+    raw === "takeover" ||
+    raw === "handback" ||
+    raw === "approve" ||
+    raw === "deny" ||
+    raw === "check"
+  )
+    return { action: raw };
+  throw new HttpError(400, "Expected JSON {id, action: open|takeover|handback|approve|deny|check}");
+}
+
+function waitingEntry(ctx: Ctx, id: string): AttentionEntry {
   ctx.deps.waiting.sync();
   const entry = ctx.deps.waiting.queue.get(id);
   if (!entry) throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
   assertHandbackHost(entry, ctx.deps.hostName);
+  return entry;
+}
+
+function openLiveTab(
+  ctx: Ctx,
+  entry: AttentionEntry,
+  action: "open" | "takeover",
+): ApprovalActionOutcome {
   const request = entry.request ?? humanRequestFromEntry(entry);
   const refs = handbackRefs(request);
   const viewerUrl = ctx.deps.viewer?.viewerUrlFor(entry);
-  if (viewerUrl) return { focused: false, viewerUrl, ...refs };
+  if (viewerUrl)
+    return {
+      ok: true,
+      action,
+      focused: false,
+      viewerUrl,
+      ...refs,
+      ...(action === "takeover" ? { humanControl: true } : {}),
+    };
   const focused = ctx.deps.focus?.(entry) ?? false;
   if (!focused)
     throw new HttpError(
@@ -251,32 +300,77 @@ function handBack(
       "BROWSER_OFFLINE: the request's browser profile is offline or its tab is gone; " +
         "reconnect it on the owning host before continuing.",
     );
-  return { focused, ...refs };
+  return {
+    ok: true,
+    action,
+    focused,
+    ...refs,
+    ...(action === "takeover" ? { humanControl: true } : {}),
+  };
 }
 
-function serveHandback(ctx: Ctx, id: string, response: ServerResponse): void {
-  const { focused, viewerUrl, liveTab, liveGroup } = handBack(ctx, id);
-  sendJson(response, 200, {
+async function handbackAction(ctx: Ctx, id: string): Promise<ApprovalActionOutcome> {
+  waitingEntry(ctx, id);
+  const released = (await ctx.deps.releaseLease?.(id)) ?? { released: false };
+  return {
     ok: true,
     action: "handback",
-    focused,
-    ...(viewerUrl ? { viewerUrl } : {}),
-    ...(liveTab ? { liveTab } : {}),
-    ...(liveGroup ? { liveGroup } : {}),
-  });
+    resolved: false,
+    released: released.released,
+    ...(released.detail ? { detail: released.detail } : {}),
+  };
 }
 
-function serveResolve(
-  ctx: Ctx,
-  id: string,
-  action: "approve" | "cancel",
-  response: ServerResponse,
-): void {
+function resolveAction(ctx: Ctx, id: string, action: "approve" | "deny"): ApprovalActionOutcome {
   const answer = action === "approve" ? "done" : "cancelled";
   if (!ctx.deps.waiting.resolve(id, answer))
     throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
-  broadcast(ctx);
-  sendJson(response, 200, { ok: true, action, resolved: true, answer });
+  return { ok: true, action, resolved: true, answer };
+}
+
+/** One canonical action over the waiting queue, shared by the inbox HTTP API and Core. */
+export async function performApprovalAction(
+  deps: ApprovalsDeps,
+  id: string,
+  rawAction: unknown,
+  nowMs?: number,
+): Promise<ApprovalActionOutcome> {
+  const normalized = normalizeApprovalAction(rawAction);
+  if (!id) throw new HttpError(400, "An action needs a request id.");
+  const ctx = actionContext(deps);
+  const outcome = await actionOutcome(ctx, id, normalized.action, nowMs);
+  return normalized.deprecated ? { ...outcome, deprecated: normalized.deprecated } : outcome;
+}
+
+function actionContext(deps: ApprovalsDeps): Ctx {
+  return {
+    deps,
+    token: "",
+    now: deps.now ?? Date.now,
+    clients: new Set(),
+    hosts: new Set(),
+    signature: "",
+  };
+}
+
+async function actionOutcome(
+  ctx: Ctx,
+  id: string,
+  action: ApprovalAction,
+  nowMs?: number,
+): Promise<ApprovalActionOutcome> {
+  if (action === "check") {
+    const entry = waitingEntry(ctx, id);
+    return {
+      ok: true,
+      action,
+      entry: approvalRow(entry, nowMs ?? ctx.now(), ctx.deps.viewer),
+    };
+  }
+  if (action === "open" || action === "takeover")
+    return openLiveTab(ctx, waitingEntry(ctx, id), action);
+  if (action === "handback") return await handbackAction(ctx, id);
+  return resolveAction(ctx, id, action);
 }
 
 async function serveAction(
@@ -287,11 +381,9 @@ async function serveAction(
   if (!originAllowed(request.headers.origin)) throw new HttpError(403, "Origin not allowed");
   const body = await readJsonBody(request);
   const id = typeof body.id === "string" ? body.id : "";
-  const action = body.action;
-  if (!id || (action !== "approve" && action !== "cancel" && action !== "handback"))
-    throw new HttpError(400, "Expected JSON {id, action: approve|cancel|handback}");
-  if (action === "handback") return serveHandback(ctx, id, response);
-  return serveResolve(ctx, id, action, response);
+  const outcome = await performApprovalAction(ctx.deps, id, body.action, ctx.now());
+  if (outcome.resolved) broadcast(ctx);
+  sendJson(response, 200, outcome);
 }
 
 function is(request: IncomingMessage, method: string, path: string, url: URL): boolean {

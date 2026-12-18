@@ -48,6 +48,7 @@ export interface RemoteViewRouteOptions {
   directory?: string;
   leaseStore?: RemoteViewLeaseStore;
   drain?: (targetKey: string, timeoutMs: number) => Promise<void>;
+  observe?: import("./remote-view-types.js").RemoteViewHubDeps["observe"];
   now?: () => number;
   log?: (line: string) => void;
   /** Listener port when mounting on an existing server (Host guard). */
@@ -252,6 +253,30 @@ function parseCreateBody(body: Record<string, unknown>): { tabId?: number; brows
   };
 }
 
+function createHubFor(
+  options: RemoteViewRouteOptions,
+  config: RemoteViewConfig,
+  leaseStore: RemoteViewLeaseStore,
+  hostName: string,
+): RemoteViewHub {
+  const optional = {
+    ...(options.drain ? { drain: options.drain } : {}),
+    ...(options.observe ? { observe: options.observe } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.log ? { log: options.log } : {}),
+  };
+  return new RemoteViewHub({
+    cdp: options.cdp,
+    hostName,
+    resolveTarget: options.resolveTarget,
+    listTabs: options.listTabs,
+    gate: options.gate,
+    config,
+    leaseStore,
+    ...optional,
+  });
+}
+
 class RemoteViewRouter implements RemoteViewRoute {
   readonly hub: RemoteViewHub;
   readonly tickets: RemoteViewTicketStore;
@@ -274,18 +299,7 @@ class RemoteViewRouter implements RemoteViewRoute {
         options.directory ? join(options.directory, "remote-view-leases.json") : undefined,
       );
     const hostName = options.hostName ?? hostIdentity(options.env ?? process.env);
-    this.hub = new RemoteViewHub({
-      cdp: options.cdp,
-      hostName,
-      resolveTarget: options.resolveTarget,
-      listTabs: options.listTabs,
-      gate: options.gate,
-      config,
-      leaseStore,
-      ...(options.drain ? { drain: options.drain } : {}),
-      ...(options.now ? { now: options.now } : {}),
-      ...(options.log ? { log: options.log } : {}),
-    });
+    this.hub = createHubFor(options, config, leaseStore, hostName);
     this.tickets = new RemoteViewTicketStore(options.now);
     this.clock = options.now ?? (() => Date.now());
     this.wss = new WebSocketServer({ noServer: true, maxPayload: config.maxMessageBytes });

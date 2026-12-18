@@ -1,5 +1,6 @@
 import { CATALOG_SEARCH_TOOL } from "./catalog.js";
 import { SEND_FEEDBACK_TOOL } from "./mcp-feedback.js";
+import { GRAFT_REQUESTS_TOOL } from "./mcp-requests.js";
 
 // The default `graft mcp` surface: one primary tool and one discovery tool, whatever the number
 // of mapped sites.
@@ -34,6 +35,7 @@ export const CODE_SURFACE_TOOLS = [
   BROWSER_CODE_TOOL,
   CATALOG_SEARCH_TOOL,
   SEND_FEEDBACK_TOOL,
+  GRAFT_REQUESTS_TOOL,
 ] as const;
 
 /** What `graft mcp` served by default before Code Mode: kept whole behind `--tools five`. */

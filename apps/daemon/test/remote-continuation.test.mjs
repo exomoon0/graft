@@ -190,14 +190,14 @@ async function hostFixture(t, host, options = {}) {
   };
 }
 
-async function handback(fx, id) {
+async function takeover(fx, id) {
   return call(fx.approvals.origin, "/approvals/action", {
     method: "POST",
     headers: {
       "content-type": "application/json",
       "x-graft-approvals-token": fx.approvals.token,
     },
-    body: JSON.stringify({ id, action: "handback" }),
+    body: JSON.stringify({ id, action: "takeover" }),
   });
 }
 
@@ -239,12 +239,12 @@ test("both hosts emit host-bound live tab/group refs and hand back only on the o
     assert.equal(event.request.host, host.host);
     assert.deepEqual(event.request.group, { id: host.groupId, title: host.groupTitle });
 
-    const handed = await handback(fx, queued.id);
+    const handed = await takeover(fx, queued.id);
     assert.equal(handed.status, 200, handed.text);
     assert.equal(handed.json.focused, true);
     assert.deepEqual(handed.json.liveTab, ref);
     assert.equal(handed.json.liveGroup.groupId, host.groupId);
-    assert.equal(fx.runtime.queue.list().length, 1, "handback keeps the request waiting");
+    assert.equal(fx.runtime.queue.list().length, 1, "takeover keeps the request waiting");
 
     const wrongHost = await startApprovalsServer({
       waiting: fx.runtime,
@@ -252,13 +252,13 @@ test("both hosts emit host-bound live tab/group refs and hand back only on the o
       focus: () => true,
     });
     t.after(() => wrongHost.close());
-    const refused = await handback({ approvals: wrongHost }, queued.id);
+    const refused = await takeover({ approvals: wrongHost }, queued.id);
     assert.equal(refused.status, 409);
     assert.match(refused.json.error, /HOST_MISMATCH/);
 
     const offline = await hostFixture(t, host, { focusOk: false });
     const offlineEntry = offline.runtime.queue.list()[0];
-    const offlineRes = await handback(offline, offlineEntry.id);
+    const offlineRes = await takeover(offline, offlineEntry.id);
     assert.equal(offlineRes.status, 503);
     assert.match(offlineRes.json.error, /BROWSER_OFFLINE/);
   }
