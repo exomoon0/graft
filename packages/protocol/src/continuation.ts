@@ -4,6 +4,7 @@
 // optional outcome, verification verdict, document epoch, snapshot delta and retry hint. Live tab
 // references point at the owning host's tab/profile/group instead of reconstructing a tab elsewhere.
 import { z } from "zod";
+import { ExecutionReceiptStatusSchema } from "./execution-status.js";
 
 export const CheckedActionEffectSchema = z.enum([
   "confirmed",
@@ -133,9 +134,56 @@ export const RemoteContinuationSchema = z
   })
   .strict();
 
-export const RemoteTaskPhaseSchema = z.enum(["intent", "result", "outcome-unknown"]);
+export const RemoteTaskPhaseSchema = z.enum([
+  "intent",
+  "dispatched",
+  "result",
+  "outcome-unknown",
+  "reconciled",
+]);
 export const RemoteTaskKindSchema = z.enum(["tab.send", "tab.action"]);
 
+/** Durable per-operation state index (separate from the append-only history journal). */
+export const RemoteTaskOperationStateSchema = z.enum([
+  "prepared",
+  "dispatched",
+  "confirmed",
+  "failed_before_dispatch",
+  "outcome_unknown",
+  "reconciled",
+]);
+
+export const RemoteTaskOperationSchema = z
+  .object({
+    version: z.literal(1),
+    ts: z.string().max(60),
+    updatedAt: z.string().max(60),
+    taskId: z.string().min(1).max(120),
+    kind: RemoteTaskKindSchema,
+    remote: z.string().min(1).max(120),
+    requestId: z.string().uuid(),
+    state: RemoteTaskOperationStateSchema,
+    host: z.string().max(120).optional(),
+    profile: ContinuationProfileSchema.optional(),
+    summary: z
+      .record(z.string(), z.union([z.number(), z.boolean(), z.string().max(300)]))
+      .optional(),
+    error: z.string().max(300).optional(),
+    receiptStatus: ExecutionReceiptStatusSchema.optional(),
+    actionReceipt: CheckedActionReceiptSchema.optional(),
+    lastVerifiedStep: ContinuationStepSchema.optional(),
+    uncertain: ContinuationUncertainSchema.optional(),
+    liveTabs: z.array(LiveTabRefSchema).max(50).optional(),
+    liveGroups: z.array(LiveTabGroupRefSchema).max(50).optional(),
+  })
+  .strict();
+
+export const RemoteTaskIndexSchema = z
+  .object({
+    version: z.literal(1),
+    operations: z.record(z.string(), RemoteTaskOperationSchema),
+  })
+  .strict();
 /** One line in the owner-only remote task journal (no tokens, URLs, titles or note text). */
 export const RemoteTaskJournalEntrySchema = z
   .object({
@@ -174,6 +222,9 @@ export type ContinuationUncertain = z.infer<typeof ContinuationUncertainSchema>;
 export type RemoteActionRequest = z.infer<typeof RemoteActionRequestSchema>;
 export type RemoteContinuation = z.infer<typeof RemoteContinuationSchema>;
 export type RemoteTaskPhase = z.infer<typeof RemoteTaskPhaseSchema>;
+export type RemoteTaskOperationState = z.infer<typeof RemoteTaskOperationStateSchema>;
+export type RemoteTaskOperation = z.infer<typeof RemoteTaskOperationSchema>;
+export type RemoteTaskIndex = z.infer<typeof RemoteTaskIndexSchema>;
 export type RemoteTaskKind = z.infer<typeof RemoteTaskKindSchema>;
 export type RemoteTaskJournalEntry = z.infer<typeof RemoteTaskJournalEntrySchema>;
 

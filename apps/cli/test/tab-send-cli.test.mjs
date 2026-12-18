@@ -118,6 +118,7 @@ async function setup(t, options = {}) {
           url: remote.endpoint,
           token: "remote-token-secret",
           createdAt: new Date(0).toISOString(),
+          ...(options.remoteEntry ?? {}),
         },
       ],
     }),
@@ -404,6 +405,14 @@ test("a remote outcome-unknown after submit is journaled with last step/postcond
   const checked = await graft(fx.env, ["tab", "send", "--to", "laptop", "--outcome-checked"]);
   assert.notEqual(checked.code, 0);
   assert.equal(requestsBefore(), 3, "an explicitly inspected outcome may retry");
+  const reconciledIndex = JSON.parse(
+    await readFile(join(fx.data, "remote-task-index.json"), "utf8"),
+  );
+  assert.equal(
+    reconciledIndex.operations[requestId].state,
+    "reconciled",
+    "--outcome-checked reconciles the prior unresolved operation before the new attempt",
+  );
 
   const badId = await graft(fx.env, [
     "tab",
@@ -440,4 +449,112 @@ test("an explicit --request-id is sent to the remote and journaled as the idempo
   assert.equal(entries[0].requestId, requestId);
   assert.equal(entries[1].requestId, requestId);
   assert.equal(entries[1].phase, "result");
+});
+
+test("destination profile is carried explicitly and an unauthorized profile fails closed before connecting", async (t) => {
+  const echoed = (message) => ({
+    ...countHandoff(message),
+    ...(message.profile ? { profile: message.profile } : {}),
+  });
+  const fx = await setup(t, {
+    remoteResult: echoed,
+    remoteEntry: { profiles: ["work", "eval"], profile: "work" },
+  });
+  const defaulted = await graft(fx.env, ["tab", "send", "--to", "laptop", "--json"]);
+  assert.equal(defaulted.code, 0, defaulted.stderr);
+  const defaultResult = JSON.parse(defaulted.stdout);
+  assert.equal(defaultResult.profile, "work");
+  assert.equal(defaultResult.receipt.status, "verified");
+  assert.equal(defaultResult.receipt.guarantee, "durable_boundary");
+  const firstRequest = fx.remote.messages.find((message) => message.kind === "core.tab.receive");
+  assert.equal(firstRequest.profile, "work");
+  const index = JSON.parse(await readFile(join(fx.data, "remote-task-index.json"), "utf8"));
+  assert.equal(index.operations[firstRequest.requestId].state, "confirmed");
+  assert.equal(index.operations[firstRequest.requestId].receiptStatus, "verified");
+  assert.equal(index.operations[firstRequest.requestId].profile.id, "work");
+
+  const explicit = await graft(fx.env, [
+    "tab",
+    "send",
+    "--to",
+    "laptop",
+    "--browser",
+    "eval",
+    "--json",
+  ]);
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.equal(JSON.parse(explicit.stdout).profile, "eval");
+  const requests = fx.remote.messages.filter((message) => message.kind === "core.tab.receive");
+  assert.equal(requests.at(-1).profile, "eval");
+
+  const before = requests.length;
+  const denied = await graft(fx.env, ["tab", "send", "--to", "laptop", "--browser", "other"]);
+  assert.notEqual(denied.code, 0);
+  assert.match(denied.stdout + denied.stderr, /REMOTE_PROFILE_DENIED/);
+  assert.equal(
+    fx.remote.messages.filter((message) => message.kind === "core.tab.receive").length,
+    before,
+    "an unauthorized destination profile never reaches the remote",
+  );
+});
+
+test("a multi-profile remote without a default requires --browser and fails closed without it", async (t) => {
+  const fx = await setup(t, {
+    remoteEntry: { profiles: ["work", "eval"] },
+  });
+  const missing = await graft(fx.env, ["tab", "send", "--to", "laptop"]);
+  assert.notEqual(missing.code, 0);
+  assert.match(missing.stdout + missing.stderr, /REMOTE_PROFILE_REQUIRED/);
+  assert.equal(
+    fx.remote.messages.filter((message) => message.kind === "core.tab.receive").length,
+    0,
+  );
+});
+
+test("an unavailable journal fails closed before any remote request is sent", async (t) => {
+  const fx = await setup(t);
+  await mkdir(join(fx.data, "remote-task-index.json"), { recursive: true });
+  const refused = await graft(fx.env, ["tab", "send", "--to", "laptop"]);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stdout + refused.stderr, /JOURNAL_UNAVAILABLE|REMOTE_TASK_INDEX_CORRUPT/);
+  assert.equal(
+    fx.remote.messages.filter((message) => message.kind === "core.tab.receive").length,
+    0,
+    "nothing is dispatched when the durable journal cannot be persisted",
+  );
+});
+
+test("repeated receipt query after restart keeps the task and state", async (t) => {
+  const { remote, env, data } = await setup(t);
+  const requestId = "55555555-5555-4555-8555-555555555555";
+  const first = await graft(env, [
+    "tab",
+    "send",
+    "--to",
+    "laptop",
+    "--request-id",
+    requestId,
+    "--json",
+  ]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).receipt.status, "verified");
+  const second = await graft(env, [
+    "tab",
+    "send",
+    "--to",
+    "laptop",
+    "--request-id",
+    requestId,
+    "--json",
+  ]);
+  assert.equal(second.code, 0, second.stderr);
+  const index = JSON.parse(await readFile(join(data, "remote-task-index.json"), "utf8"));
+  const op = index.operations[requestId];
+  assert.equal(op.state, "confirmed");
+  assert.equal(op.taskId, JSON.parse(first.stdout).taskId ?? op.taskId);
+  assert.equal(
+    remote.messages.filter((message) => message.kind === "core.tab.receive").length,
+    2,
+    "the same request id replays the remote receipt ledger instead of creating a new operation",
+  );
 });

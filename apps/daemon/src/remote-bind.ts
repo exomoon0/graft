@@ -21,6 +21,7 @@ export interface RemoteFlags {
   remotePort?: number;
   remoteToken?: string;
   remoteReadToken?: string;
+  remoteProfiles?: string;
 }
 
 export interface BindValidation {
@@ -36,6 +37,8 @@ export interface RemoteListenConfig {
   tokenFile?: string;
   /** Optional read-only device credential: health, browser list and tool list only. */
   readToken?: string;
+  /** Optional server-side profile allowlist (names or client ids/prefixes); empty = unrestricted. */
+  profiles?: string[];
   /** Tests only: refuse a non-matching Host header even from a loopback peer. */
   strictHost?: boolean;
 }
@@ -207,6 +210,12 @@ const VALUE_FLAGS: Record<string, ValueFlag> = {
       flags.remoteReadToken = value;
     },
   },
+  "--remote-profiles": {
+    missing: "--remote-profiles needs a comma-separated list of profile names or ids.",
+    apply: (flags, value) => {
+      flags.remoteProfiles = value;
+    },
+  },
 };
 
 export function parseRemoteFlags(argv: readonly string[]): RemoteFlags {
@@ -275,6 +284,8 @@ function assertNoDanglingFlags(flags: RemoteFlags): void {
     throw new Error("--remote-read-token needs --listen-tailnet or --listen-host <address>.");
   if (flags.remotePort !== undefined)
     throw new Error("--remote-port needs --listen-tailnet or --listen-host <address>.");
+  if (flags.remoteProfiles !== undefined)
+    throw new Error("--remote-profiles needs --listen-tailnet or --listen-host <address>.");
 }
 
 function hostForFlags(
@@ -326,6 +337,30 @@ function resolveReadToken(flags: RemoteFlags, env: NodeJS.ProcessEnv): string | 
   return raw !== undefined && raw !== "" ? validateToken(raw) : undefined;
 }
 
+function validateProfileName(value: string): string {
+  const profile = value.trim();
+  if (!profile || profile.length > 80)
+    throw new Error("Remote profile must be 1-80 printable characters without commas.");
+  for (const char of profile) {
+    const code = char.charCodeAt(0);
+    if (code < 32 || code === 127 || char === ",")
+      throw new Error("Remote profile must be 1-80 printable characters without commas.");
+  }
+  return profile;
+}
+
+function resolveProfiles(flags: RemoteFlags, env: NodeJS.ProcessEnv): string[] | undefined {
+  const raw = flags.remoteProfiles ?? env.GRAFT_REMOTE_PROFILES;
+  if (raw === undefined) return undefined;
+  const profiles: string[] = [];
+  for (const part of raw.split(",")) {
+    const profile = validateProfileName(part);
+    if (!profiles.includes(profile)) profiles.push(profile);
+  }
+  if (!profiles.length) throw new Error("At least one authorized remote profile is required.");
+  return profiles;
+}
+
 /** Resolves an explicit remote listener config, or undefined when the daemon stays loopback-only. */
 export async function resolveRemoteListenConfig(
   flags: RemoteFlags,
@@ -341,6 +376,7 @@ export async function resolveRemoteListenConfig(
   const readToken = resolveReadToken(flags, options.env ?? process.env);
   if (readToken !== undefined && tokensEqual(device.token, readToken))
     throw new Error("The read-only remote token must be different from the full remote token.");
+  const profiles = resolveProfiles(flags, options.env ?? process.env);
   return {
     host: validated.host,
     port: flags.remotePort ?? DEFAULT_REMOTE_PORT,
@@ -348,5 +384,6 @@ export async function resolveRemoteListenConfig(
     tokenSource: device.tokenSource,
     ...(device.tokenFile ? { tokenFile: device.tokenFile } : {}),
     ...(readToken !== undefined ? { readToken } : {}),
+    ...(profiles !== undefined ? { profiles } : {}),
   };
 }

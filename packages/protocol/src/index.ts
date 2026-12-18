@@ -130,3 +130,5 @@ export {
   type HandoffStatus,
 } from "@browserkit/protocol";
 export * from "./write-outcome.js";
+export * from "./execution-status.js";
+export * from "./execution-receipt.js";
