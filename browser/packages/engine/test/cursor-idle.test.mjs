@@ -10,13 +10,9 @@ test("nothing shown means the cursor leaves the page", () => {
   assert.equal(cursorVisible({ cursorShown: true, opacity: "0" }), false);
 });
 
-test("a drawn cursor, a glow, a pill or a hand-off keeps the host", () => {
+test("a drawn cursor or a handoff keeps the host", () => {
   assert.equal(cursorVisible({ cursorShown: true, opacity: "1" }), true);
-  assert.equal(cursorVisible({ glow: true }), true);
-  assert.equal(cursorVisible({ pill: true }), true);
   assert.equal(cursorVisible({ spotlight: true }), true);
-  assert.equal(cursorVisible({ callout: true }), true);
-  assert.equal(cursorVisible({ keys: true }), true);
   assert.equal(cursorVisible({ needs: true }), true);
 });
 

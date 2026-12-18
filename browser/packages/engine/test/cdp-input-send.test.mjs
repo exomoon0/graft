@@ -131,7 +131,6 @@ const observation = await import("../dist/native-browser-observation.js");
 
 configureEngine({
   hideAgentCursor: async () => true,
-  agentGlow: async () => false,
 });
 engineConfig.cdpLimitFactor = 0.02;
 human.setHumanInputEnabled(false);
@@ -231,7 +230,6 @@ function resetHarness() {
   // Background mode holding it back is pinned in bring-to-front.test.mjs.
   configureEngine({
     hideAgentCursor: async () => true,
-    agentGlow: async () => false,
     backgroundMode: async () => false,
   });
 }

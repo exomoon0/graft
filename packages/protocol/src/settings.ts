@@ -152,8 +152,6 @@ const AgentSettingsFields = {
   tabMode: z.enum(["shared-group", "per-agent-group", "separate-window", "ungrouped"]),
   /** Background mode: normal runs keep their tabs in the background and never steal focus. */
   backgroundMode: z.boolean(),
-  /** Edge glow while an agent drives a tab. */
-  agentGlow: z.boolean(),
   /** Dismiss cookie banners, promo modals and onboarding tips before acting. */
   overlaySweeper: z.boolean(),
   /** Opt-in guard for route-triggered implicit feed loads behind a settings route or dialog. */
@@ -193,8 +191,7 @@ export const AgentSettingsSchema = z
     permissionMode: AgentSettingsFields.permissionMode.default("guard"),
     tabMode: AgentSettingsFields.tabMode.default("shared-group"),
     backgroundMode: AgentSettingsFields.backgroundMode.default(true),
-    agentGlow: AgentSettingsFields.agentGlow.default(true),
-    overlaySweeper: AgentSettingsFields.overlaySweeper.default(true),
+    overlaySweeper: AgentSettingsFields.overlaySweeper.default(false),
     implicitFeedGuard: AgentSettingsFields.implicitFeedGuard.default(false),
     notificationEvents: AgentSettingsFields.notificationEvents.default(false),
     idleTabMinutes: AgentSettingsFields.idleTabMinutes.default(15),

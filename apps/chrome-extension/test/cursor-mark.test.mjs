@@ -49,7 +49,7 @@ test("the page painter is the one cursor and dispatches only neutral state event
   const page = await load("../../../browser/packages/engine/src/cursor-page.ts");
   const source = page.cursorExpression({});
   assert.match(source, /M 1\.8 1\.8/);
-  assert.match(source, /\.p\.on \.tr,\.p\.on \.stop\{pointer-events:none\}/);
+  assert.doesNotMatch(source, /\.p[.{]|\.g[.{]|cursor-overlay-caption/);
   assert.equal(source.includes("graft-cursor-stop"), false);
   assert.equal(source.includes("graft-cursor-transcript"), false);
   assert.match(source, /new CustomEvent\(STATE_EVENT/);

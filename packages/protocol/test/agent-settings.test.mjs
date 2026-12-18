@@ -26,8 +26,7 @@ const defaults = {
   permissionMode: "guard",
   tabMode: "shared-group",
   backgroundMode: true,
-  agentGlow: true,
-  overlaySweeper: true,
+  overlaySweeper: false,
   implicitFeedGuard: false,
   notificationEvents: false,
   idleTabMinutes: 15,
@@ -77,9 +76,9 @@ test("a settings update only carries the keys provided, never defaults", () => {
   const core = CoreSettingsRequestSchema.parse({
     kind: "core.settings",
     requestId: randomUUID(),
-    set: { agentGlow: false },
+    set: { overlaySweeper: true },
   });
-  assert.deepEqual(core.set, { agentGlow: false });
+  assert.deepEqual(core.set, { overlaySweeper: true });
 });
 
 test("all extension settings round-trip through the request and reply schemas", () => {
@@ -94,7 +93,6 @@ test("all extension settings round-trip through the request and reply schemas", 
     permissionMode: "read-only",
     tabMode: "ungrouped",
     backgroundMode: false,
-    agentGlow: false,
     overlaySweeper: false,
     implicitFeedGuard: true,
     notificationEvents: true,

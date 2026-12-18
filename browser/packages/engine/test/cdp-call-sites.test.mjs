@@ -202,7 +202,6 @@ const timing = await import("../dist/native-browser-action-timing.js");
 const { installEngineListeners } = await import("../dist/native-engine-install.js");
 
 configureEngine({
-  agentGlow: () => Promise.resolve(false),
   hideAgentCursor: () => Promise.resolve(true),
 });
 engineConfig.cdpLimitFactor = 0.02;

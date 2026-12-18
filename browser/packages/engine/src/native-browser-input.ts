@@ -18,7 +18,7 @@ import {
   noteDialogAct,
   type AnsweredDialog,
 } from "./evidence/dialogs.js";
-import { showAgentCursor, type CursorUpdate } from "./native-browser-cursor.js";
+import { showAgentCursor } from "./native-browser-cursor.js";
 import {
   fillTextNode,
   isStaleBeforeInsert,
@@ -294,24 +294,6 @@ export async function focusNode(debuggee: chrome.debugger.Debuggee, id: number):
   });
   if (!focused) throw new Error("INVALID_TARGET");
 }
-function elementCaption(
-  request: BrowserExecutorRequest,
-  node: AxRef,
-  editable: boolean,
-): Omit<CursorUpdate, "x" | "y" | "press"> {
-  const value = (request.step as { value?: unknown }).value;
-  if (editable && typeof value === "string")
-    return { text: true, typing: true, transient: true, caption: `Typing "${value.slice(0, 60)}"` };
-  const label = node.name ? `"${node.name.slice(0, 50)}"` : node.role || "element";
-  const verb =
-    request.step.op === "click"
-      ? "Clicking "
-      : request.step.op === "press"
-        ? "Pressing on "
-        : "Using ";
-  return { text: editable, transient: request.step.op === "click", caption: verb + label };
-}
-
 // Retry only preparation. A delivered click, key or insertion is never replayed.
 export async function prepareElement(
   debuggee: chrome.debugger.Debuggee,
@@ -356,7 +338,7 @@ export async function prepareElement(
       const top = node.frameId
         ? await rootFramePoint(debuggee, node.frameId, point)
         : { ...point, offsetX: 0, offsetY: 0 };
-      showAgentCursor(debuggee, top.x, top.y, false, elementCaption(request, node, editable));
+      showAgentCursor(debuggee, top.x, top.y, false, { text: editable });
       // A fill came through a checked target moments ago and is about to resolve this node again;
       // a click still re-checks because it may have opened or moved something.
       if (!editable) await revalidate();

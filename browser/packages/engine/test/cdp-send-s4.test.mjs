@@ -98,7 +98,6 @@ const executor = await import("../dist/native-browser-executor.js");
 const { installEngineListeners } = await import("../dist/native-engine-install.js");
 
 configureEngine({
-  agentGlow: () => Promise.resolve(false),
   hideAgentCursor: () => Promise.resolve(true),
 });
 engineConfig.cdpLimitFactor = 0.02;

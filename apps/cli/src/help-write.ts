@@ -8,11 +8,8 @@ import { HELP_FILE, type HelpIndex } from "./help-fast.js";
 import { formatUsage } from "./usage-format.js";
 
 const commands = graftCommands(new DaemonHost());
-const withBlack = (hidden: boolean) =>
-  commands.map((command) => (command.name === "black" ? { ...command, hidden } : command));
 const index: HelpIndex = {
-  usage: formatUsage(withBlack(true), "graft", false),
-  usageWithBlack: formatUsage(withBlack(false), "graft", false),
+  usage: formatUsage(commands, "graft", false),
   usageAll: formatUsage(commands, "graft", true),
   commands: Object.fromEntries(
     commands.map((command) => [command.name, commandHelp(command, "graft")]),

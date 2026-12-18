@@ -114,7 +114,6 @@ const observation = await import("../dist/native-browser-observation.js");
 const preview = await import("../dist/native-browser-preview.js");
 
 configureEngine({
-  agentGlow: () => Promise.resolve(false),
   hideAgentCursor: () => Promise.resolve(true),
   agentView: () => Promise.resolve("split"),
 });

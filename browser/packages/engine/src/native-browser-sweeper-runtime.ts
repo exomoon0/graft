@@ -1,18 +1,19 @@
 // Runtime half of the pre-action sweeper: one bounded look at the tab when the agent's own action
-// was blocked, one real click on a reject or close control, then the action runs once more.
+// was blocked, one DOM dismissal of an ordinary promo or tutorial, then the action runs once more.
 
-import { send } from "./cdp/send.js";
-import { evalIsolated } from "./cdp/isolated-world.js";
+import { controlOf, handoffActive } from "./native-browser-control.js";
+import { engineConfig } from "./engine-config.js";
+import { evalIsolated, isolatedContext } from "./cdp/isolated-world.js";
 import { withBrowserDebugger } from "./native-browser-session.js";
 import {
   SWEEP_SCAN,
   obstructionKind,
   sweepDecision,
+  sweepClickExpression,
   SWEEPER_KEY,
   type SweepControl,
 } from "./native-browser-sweeper.js";
 
-const SETTLE_MS = 350;
 const PER_PAGE_MS = 8_000;
 const sweptAt = new Map<number, number>();
 
@@ -31,13 +32,13 @@ export interface SweepResult {
   verified?: boolean;
 }
 
-/** The user's sweeper preference: on unless they turned it off. */
+/** The user's sweeper preference: off unless they turned it on. */
 export async function sweeperOn(): Promise<boolean> {
   const saved = (await chrome.storage.local.get(SWEEPER_KEY).catch(() => ({}))) as Record<
     string,
     unknown
   >;
-  return saved[SWEEPER_KEY] !== false;
+  return saved[SWEEPER_KEY] === true;
 }
 
 /** The control and point to click on this tab, or why nothing should be clicked. */
@@ -66,30 +67,40 @@ export function sweepPlan(
   };
 }
 
-async function clickPoint(tabId: number, point: { x: number; y: number }): Promise<void> {
-  await withBrowserDebugger(tabId, async (debuggee) => {
-    await send(
-      debuggee,
-      "Input.dispatchMouseEvent",
-      { type: "mouseMoved", ...point },
-      { label: "sweep" },
-    );
-    for (const type of ["mousePressed", "mouseReleased"] as const)
-      await send(
-        debuggee,
-        "Input.dispatchMouseEvent",
-        { type, ...point, button: "left", clickCount: 1 },
-        { label: "sweep" },
-      );
+export function maySweepTab(tabId: number): boolean {
+  return !handoffActive(tabId) && controlOf(tabId) !== "user";
+}
+
+async function dismiss(
+  tabId: number,
+  control: SweepControl,
+  revalidate: (tabId: number) => Promise<void>,
+): Promise<boolean> {
+  return withBrowserDebugger(tabId, async (debuggee) => {
+    const contextId = await isolatedContext(debuggee);
+    if (contextId === undefined) return false;
+    await revalidate(tabId);
+    if (!(await sweeperOn()) || (await engineConfig.pageWritesLocked?.()) || !maySweepTab(tabId))
+      return false;
+    const result = await evalIsolated<{ result?: { value?: boolean } }>(debuggee, {
+      contextId,
+      expression: sweepClickExpression(control),
+      returnByValue: true,
+    });
+    return result?.result?.value === true;
   });
 }
 
 /**
- * Closes one covering consent banner, promo or tour on this tab, if any and if allowed. One sweep
+ * Closes one covering promo or tour on this tab, if any and if allowed. One sweep
  * per page per few seconds; the caller's action runs either way.
  */
-export async function sweepObstructions(tabId: number): Promise<SweepResult> {
+export async function sweepObstructions(
+  tabId: number,
+  revalidate: (tabId: number) => Promise<void>,
+): Promise<SweepResult> {
   if (!(await sweeperOn().catch(() => false))) return { swept: false, reason: "off" };
+  if (!maySweepTab(tabId)) return { swept: false, reason: "human control" };
   const last = sweptAt.get(tabId) ?? 0;
   if (Date.now() - last < PER_PAGE_MS) return { swept: false, reason: "already looked" };
   sweptAt.set(tabId, Date.now());
@@ -102,23 +113,13 @@ export async function sweepObstructions(tabId: number): Promise<SweepResult> {
       return answer?.result?.value ?? null;
     });
   try {
-    // Deterministic dismissal: reject-first, then verify by re-scanning. A banner that survives
-    // its first click gets exactly one more, on the next untried dismissive control, then stops.
-    const tried: string[] = [];
-    let scan = await scanTab();
-    let plan = sweepPlan(scan, { enabled: true, tried });
-    while (plan.swept && plan.label && tried.length < 2) {
-      const point = scan?.controls?.find((control) => control.label === plan.label);
-      if (!point) return { ...plan, reason: "the control moved" };
-      tried.push(plan.label);
-      await clickPoint(tabId, { x: point.x, y: point.y });
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
-      scan = await scanTab();
-      const next = sweepPlan(scan, { enabled: true, tried });
-      if (!next.swept) return { ...plan, verified: true };
-      plan = next;
-    }
-    return plan.swept ? { ...plan, verified: false } : plan;
+    const scan = await scanTab();
+    const plan = sweepPlan(scan, { enabled: true });
+    if (!plan.swept) return plan;
+    const point = scan?.controls?.find((control) => control.label === plan.label);
+    if (!point || !(await dismiss(tabId, point, revalidate)))
+      return { swept: false, reason: "the control is no longer safe to dismiss" };
+    return { ...plan, verified: false };
   } catch {
     return { swept: false, reason: "the page could not be read" };
   }
@@ -139,10 +140,13 @@ const SWEEP_AFTER = new Set([
  * Runs the sweep for an action that was just blocked by a covering overlay. Only a blocked action
  * brings it here, so the agent's own click on a banner's Reject is never pre-empted.
  */
-export async function sweepBlockedAction(step: {
-  op: string;
-  target?: { tabId?: number };
-}): Promise<SweepResult | undefined> {
+export async function sweepBlockedAction(
+  step: {
+    op: string;
+    target?: { tabId?: number };
+  },
+  revalidate: (tabId: number) => Promise<void>,
+): Promise<SweepResult | undefined> {
   if (!SWEEP_AFTER.has(step.op) || step.target?.tabId === undefined) return undefined;
-  return sweepObstructions(step.target.tabId);
+  return sweepObstructions(step.target.tabId, revalidate);
 }

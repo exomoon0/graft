@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // graft. `graft repl` takes a lean path (repl-fast.ts) because agents call it once per step; every
-// `graft black` pass-through likewise (black.ts, before any parsing or help interception), every
 // `graft record` scripted actions likewise (record-fast.ts), and `graft call|find|status`
 // (site-fast.ts). `--version` reads package.json and nothing else. Help prints from the text the
 // build wrote (help-fast.ts). Every other command loads the full command line (cli-main.ts).
@@ -22,12 +21,6 @@ if (["version", "--version", "-v", "-V"].includes(argv[0] ?? "")) {
     version?: string;
   };
   process.stdout.write(`graft ${manifest.version ?? "unknown"}\n`);
-} else if (argv[0] === "black") {
-  // Before help: `graft black --help` is graft-black's help, not graft's. `graft help black`
-  // (argv[0] === "help") still prints graft's own black help above.
-  const { runBlack } = await import("./black.js");
-  const { exitAfterFlush } = await import("./exit.js");
-  await exitAfterFlush(await runBlack(argv.slice(1)));
 } else if (helpText !== undefined) {
   process.stdout.write(helpText + "\n");
 } else if (argv[0] === "repl" && !help) {

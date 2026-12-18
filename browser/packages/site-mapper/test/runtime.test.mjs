@@ -11,7 +11,7 @@ import {
   useBrowser,
   watch,
 } from "../dist/index.js";
-import { isOk, softErrorReason } from "../dist/runtime/outcome.js";
+import { expectsStructuredResponse, isOk, softErrorReason } from "../dist/runtime/outcome.js";
 import { finishRead, SoftError } from "../dist/runtime/errors.js";
 import { startFixtureSite } from "./fixture-site.mjs";
 import { browseShop, NodeRecorder, tempHome } from "./helpers.mjs";
@@ -582,4 +582,56 @@ test("a login wall served with 200 is a soft error; a real failure status is not
   assert.equal(softErrorReason(content), undefined);
   const failed = { status: 500, headers: {}, json: { error: "boom" } };
   assert.equal(softErrorReason(failed), undefined, "non-2xx keeps its own HTTP error path");
+});
+
+test("a 200 inline password form is a wall, not a mapped API result", () => {
+  const url = "https://shop.example/api/items";
+  const text = "<!doctype html><form><input name='login'><input TYPE = password></form>";
+  const response = { status: 200, headers: { "content-type": "text/html" }, url, text };
+  assert.equal(isOk(response), false);
+  assert.throws(
+    () => finishRead("items", response),
+    (error) =>
+      error instanceof SoftError &&
+      /HTML sign-in form instead of structured data/.test(error.reason),
+  );
+  assert.equal(finishRead("html", { ...response, expectsStructured: false }), text);
+  assert.equal(isOk({ ...response, text: "<main>Here are the items</main>" }), true);
+  assert.equal(isOk({ ...response, text: "<!-- " + text + " -->" }), true);
+  assert.equal(isOk({ ...response, text: "<script>" + JSON.stringify(text) + "</script>" }), true);
+  assert.equal(isOk({ ...response, text: '<form><input title="type=password"></form>' }), true);
+  const expectsStructured = expectsStructuredResponse({
+    200: { mime: "application/problem+json" },
+  });
+  assert.equal(isOk({ ...response, url: "https://shop.example/data", expectsStructured }), false);
+  assert.equal(expectsStructuredResponse({ 200: { mime: "text/html" } }), false);
+  assert.equal(expectsStructuredResponse({ 401: { mime: "application/json" } }), undefined);
+});
+
+test("mapped transports honor the recorded body type even outside /api", async (t) => {
+  const { model } = await shop(t);
+  const html = "<form><input type=password></form>";
+  const url = "https://shop.example/items";
+  for (const transport of ["direct", "page"]) {
+    const recorded = structuredClone(model);
+    const op = recorded.operations.find(({ id }) => id === "listProducts");
+    const create = () =>
+      siteMapper(recorded.site, {
+        model: recorded,
+        transport,
+        session: false,
+        transports: {
+          [transport]: {
+            name: transport,
+            async send() {
+              return { status: 200, headers: { "content-type": "text/html" }, text: html, url };
+            },
+          },
+        },
+      });
+    const api = await create();
+    await assert.rejects(() => api.call(op.id, { limit: 1 }), SoftError);
+    op.responses = { 200: { mime: "text/html" } };
+    assert.equal(await (await create()).call(op.id, { limit: 1 }), html);
+  }
 });

@@ -72,7 +72,7 @@ const input = await import("../dist/native-browser-input.js");
 const navigation = await import("../dist/native-browser-navigation.js");
 const debuggerApi = await import("../dist/native-browser-debugger.js");
 
-configureEngine({ hideAgentCursor: async () => true, agentGlow: async () => false });
+configureEngine({ hideAgentCursor: async () => true });
 engineConfig.cdpLimitFactor = 0.02;
 installEngineListeners();
 

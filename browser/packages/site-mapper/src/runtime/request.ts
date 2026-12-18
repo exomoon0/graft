@@ -24,6 +24,8 @@ export interface RuntimeRequest {
 export interface RuntimeResponse {
   status: number;
   headers: Record<string, string>;
+  /** Recorded successful response expects structured JSON, not a page. */
+  expectsStructured?: boolean;
   json?: unknown;
   text?: string;
   url?: string;

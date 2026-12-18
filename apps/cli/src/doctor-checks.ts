@@ -1,4 +1,3 @@
-import type { BlackResolution } from "./black.js";
 import type { SiteHealthCounter } from "./site-health-lines.js";
 import {
   SUPPORTED_PROTOCOL_VERSION,
@@ -51,7 +50,6 @@ export type CheckName =
   | "supervisor"
   | "data"
   | "sites"
-  | "black"
   // `graft doctor --stealth` reports these three, one line each, with the exact fix.
   | "webrtc"
   | "geo"
@@ -110,8 +108,6 @@ export interface DoctorFacts {
   platform?: NodeJS.Platform;
   /** Set when the daemon is down and the supervisor remembered why the last start failed. */
   startError?: string;
-  /** Optional graft-black resolution reported as an informational line. */
-  black?: BlackResolution | null;
 }
 
 export function doctorChecks(facts: DoctorFacts): Check[] {
@@ -125,7 +121,6 @@ export function doctorChecks(facts: DoctorFacts): Check[] {
       : line("supervisor", "fail", `${SUPERVISOR_NAME} is not running.`, TASK_FIX),
     dataCheck(facts.dirs),
     sitesCheck(facts.daemon),
-    blackCheck(facts.black),
   ];
 }
 
@@ -254,13 +249,6 @@ function sitesCheck(report: HealthView | undefined): Check {
     ...line("sites", "ok", siteHealthRows(rows), fix),
     siteHealth: rows,
   };
-}
-
-function blackCheck(resolution: BlackResolution | null | undefined): Check {
-  const fix =
-    "Optional: install graft-black, set GRAFT_BLACK_BIN, or set blackBin in host-config.json.";
-  if (resolution) return line("black", "ok", `${resolution.file} (${resolution.source})`, fix);
-  return line("black", "absent", "not installed (optional)", fix);
 }
 
 function formatLine(check: Check): string {

@@ -35,6 +35,7 @@ coverage/
 
 # Minimal public project introduction
 !/README.md
+!/FEATURES.md
 !/store/*.md
 !/docs/evals.md
 !/docs/tools-for-agents.md

@@ -83,18 +83,18 @@ export async function hideHandoffAsk(tabId: number): Promise<void> {
 export function showAsk(detail: AskDetail): void {
   // The extension's cursor overlay is mounted here: it morphs its own island into the ask, so the
   // page never carries a second card. Same isolated world, so the bus is shared (cursor-bus.ts).
-  const bus = (globalThis as { __cursorBus?: EventTarget & { overlayTakesHandoff?: boolean } })
-    .__cursorBus;
+  const scope = globalThis as { __cursorBus?: EventTarget & { overlayTakesHandoff?: boolean } };
+  const bus = (scope.__cursorBus ??= new EventTarget());
+  const old = document.querySelector('[data-v-7f3a2c1e="ask"]');
+  old?.dispatchEvent(new Event("x-remove"));
+  old?.remove();
   if (bus?.overlayTakesHandoff) {
-    document.querySelector('[data-v-7f3a2c1e="ask"]')?.remove();
     const { style, ...request } = detail;
     void style;
     bus.dispatchEvent(new CustomEvent("cursor-overlay-handoff", { detail: request }));
     return;
   }
   // Found by the opaque overlay marker's value, never by an id a page could look up.
-  const old = document.querySelector('[data-v-7f3a2c1e="ask"]');
-  if (old) old.remove();
   const host = document.createElement("div");
   host.setAttribute("data-v-7f3a2c1e", "ask");
   host.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none";
@@ -134,10 +134,8 @@ export function showAsk(detail: AskDetail): void {
     if (state?.point && typeof state.point.x === "number") cursorPoint = state.point;
     place();
   }
-  window.addEventListener("cursor-overlay-state", onState);
-  host.addEventListener("x-remove", () =>
-    window.removeEventListener("cursor-overlay-state", onState),
-  );
+  bus.addEventListener("cursor-overlay-state", onState);
+  host.addEventListener("x-remove", () => bus.removeEventListener("cursor-overlay-state", onState));
   // 12px below the target's ring (above it, or beside it, when there is no room), never over the
   // ring, and always whole inside the viewport with a 16px margin. Without a target it sits beside
   // the cursor; without either, bottom-centre.

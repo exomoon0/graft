@@ -85,7 +85,7 @@ const session = await import("../dist/native-browser-session.js");
 const { waitForScrollQuiet, SCROLL_QUIET_MS, SCROLL_SETTLE_CAP_MS } =
   await import("../dist/scroll-settle.js");
 
-configureEngine({ hideAgentCursor: async () => true, agentGlow: async () => false });
+configureEngine({ hideAgentCursor: async () => true });
 human.setHumanInputEnabled(false);
 
 test.beforeEach(() => {

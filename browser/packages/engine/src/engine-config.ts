@@ -5,17 +5,9 @@ import {
 } from "./native-browser-focus.js";
 
 /** chrome.storage.local keys the engine and Graft's settings surface share. */
-export const AGENT_GLOW_KEY = "graftAgentGlow";
 export const PRIVATE_NETWORK_KEY = "private-network";
 export const PRIVATE_NETWORK_PORTS_KEY = "private-network-ports";
 export const DEFAULT_PRIVATE_NETWORK_PORTS = [3000, 5173, 8080] as const;
-
-async function storedAgentGlow(): Promise<boolean> {
-  const saved = (await chrome.storage.local
-    .get(AGENT_GLOW_KEY)
-    .catch(() => ({}) as Record<string, unknown>)) as Record<string, unknown>;
-  return saved[AGENT_GLOW_KEY] !== false;
-}
 
 // Host-specific presentation. Each extension that embeds the engine sets these once at startup.
 export interface EngineConfig {
@@ -55,14 +47,12 @@ export interface EngineConfig {
    */
   defaultSpace: (owner: string) => "window" | "tabs";
   /**
-   * Whether to hide the agent cursor and its caption. Off by default. Screen recorders (Graft Recorder)
+   * Whether to hide the agent cursor. Off by default. Screen recorders (Graft Recorder)
    * draw their own cursor and rely on this; keep it.
    */
   hideAgentCursor: () => Promise<boolean>;
-  /** Whether a tab an agent drives shows the edge glow. Off lets tests and recorders hide it. */
-  agentGlow: () => Promise<boolean>;
-  /** CSS colour of the edge glow: neutral here, a product colour in hosts such as Graft. */
-  agentGlowColor: () => Promise<string>;
+  /** CSS colour of the toolbar badge: neutral here, a product colour in hosts such as Graft. */
+  agentBadgeColor: () => Promise<string>;
   /**
    * Whether every page write is refused right now (the user chose read-only permissions).
    * Readings, screenshots, navigation and downloads still work. Off by default; hosts opt in.
@@ -114,8 +104,7 @@ export const engineConfig: EngineConfig = {
         unknown
       >
     )["browserkit-hide-agent-cursor"] === true,
-  agentGlow: storedAgentGlow,
-  agentGlowColor: () => Promise.resolve("#8b93a7"),
+  agentBadgeColor: () => Promise.resolve("#8b93a7"),
   privateNetwork: async () =>
     Boolean(
       (

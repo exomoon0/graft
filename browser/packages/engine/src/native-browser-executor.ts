@@ -51,16 +51,9 @@ import { claimAgentTab, groupAgentTab, noteAgentStep } from "./native-browser-gr
 import { markAgentTabGrouped, mineTabIds, trackAgentTab } from "./native-browser-tab-cleanup.js";
 import { ownerTitle } from "./native-browser-owner.js";
 import { enableQuietTab } from "./native-browser-quiet.js";
-import { showAgentCaption } from "./native-browser-cursor.js";
 import { openTab } from "./native-browser-open-tab.js";
 import { drainEvents, isEventDrain } from "./native-browser-event-drain.js";
-import {
-  attachTab,
-  assertNotForeignTab,
-  hostOf,
-  isLivePage,
-  listTabs,
-} from "./native-browser-tabs.js";
+import { attachTab, assertNotForeignTab, isLivePage, listTabs } from "./native-browser-tabs.js";
 import { handleCdpMessage, noteCdpSocket } from "./native-browser-cdp.js";
 import { handleBrowserDnsMessage, installBrowserDns } from "./native-browser-dns.js";
 import { guardPrivateTab } from "./native-browser-private-rules.js";
@@ -631,11 +624,6 @@ async function dispatchStep(
   const request = (await guardPageCode(step)) ? await rebound(given, step) : given;
   if (step.op === "dialog") return dialogExpectResult(step);
   if (isCapabilityStep(step)) return performCapability({ ...request, step }, revalidateTarget);
-  if (step.op === "observe" || step.op === "navigate")
-    showAgentCaption(
-      { tabId: step.target.tabId },
-      step.op === "navigate" ? "Opening " + hostOf(step.url) : "Reading the page",
-    );
   if (step.op === "observe")
     return step.kind === "semantic"
       ? observeSemantic(request, tab, revalidateTarget)
@@ -645,14 +633,15 @@ async function dispatchStep(
     try {
       return await performAction(action, revalidateTarget);
     } catch (error) {
-      // A cookie banner, promo or tour that stopped this action is closed once (reject or close
-      // only) and the action runs again, so the agent never spends a turn on the overlay. Any
-      // other failure is its own.
+      // An opted-in sweep can dismiss a covering promo or tutorial before one retry.
       if (!coverBlocked(error)) throw error;
-      const swept = await sweepBlockedAction({
-        op: step.op,
-        ...("target" in step ? { target: step.target as { tabId?: number } } : {}),
-      }).catch(() => undefined);
+      const swept = await sweepBlockedAction(
+        {
+          op: step.op,
+          ...("target" in step ? { target: step.target as { tabId?: number } } : {}),
+        },
+        (tabId) => revalidateTarget(request, tabId),
+      ).catch(() => undefined);
       if (!swept?.swept) throw error;
       return performAction(action, revalidateTarget);
     }
