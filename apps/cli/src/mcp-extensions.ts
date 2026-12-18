@@ -4,6 +4,7 @@ import { EVENTS_EXTENSION, EventHub, nextEvent } from "./mcp-events.js";
 import { TASKS_EXTENSION, TaskManager, type TaskContext } from "./mcp-tasks.js";
 import type { CatalogTool } from "./catalog.js";
 import type { GraftClient } from "./client.js";
+import type { BrowserDispatch } from "./browser-selection.js";
 import { stripIntent } from "./mcp-feedback.js";
 import { BrowserTapSource, cellRunner } from "./mcp-tap-browser.js";
 
@@ -30,6 +31,8 @@ export function createExtensions(
   catalog: () => readonly CatalogTool[],
   /** The daemon behind the live graft/tap streams of the connected browser. */
   graft?: () => Promise<GraftClient>,
+  resolveBrowser?: () => Promise<BrowserDispatch>,
+  prepareTask?: (name: string) => Promise<unknown>,
 ): McpExtensions {
   const dataDirectory = graftDataDirectory();
   const pollMs = Number(process.env.GRAFT_EVENTS_POLL_MS ?? 1000);
@@ -37,7 +40,7 @@ export function createExtensions(
     dataDirectory,
     notify,
     pollMs: Number.isFinite(pollMs) && pollMs >= 20 ? pollMs : 1000,
-    ...(graft ? { tap: new BrowserTapSource(cellRunner(graft)) } : {}),
+    ...(graft ? { tap: new BrowserTapSource(cellRunner(graft, undefined, resolveBrowser)) } : {}),
   });
   const confirmTimeoutMs = Number(process.env.GRAFT_CONFIRM_TIMEOUT_MS);
   const tasks = new TaskManager({
@@ -48,6 +51,7 @@ export function createExtensions(
         events,
         callTool,
         catalog,
+        ...(prepareTask ? { prepareTask } : {}),
         ...(Number.isFinite(confirmTimeoutMs) && confirmTimeoutMs > 0 ? { confirmTimeoutMs } : {}),
       }),
   });
@@ -115,6 +119,7 @@ interface RunDeps {
   callTool: CallTool;
   catalog: () => readonly CatalogTool[];
   confirmTimeoutMs?: number;
+  prepareTask?: (name: string) => Promise<unknown>;
 }
 
 async function runTask(name: string, args: Json, context: TaskContext, deps: RunDeps) {
@@ -123,6 +128,7 @@ async function runTask(name: string, args: Json, context: TaskContext, deps: Run
     if (!event) throw new Error("cancelled");
     return { content: [{ type: "text", text: JSON.stringify(event) }], structuredContent: event };
   }
+  await deps.prepareTask?.(name);
   const tool = deps.catalog().find((item) => item.name === name);
   // The cliff edge: an irreversible call waits behind its confirmation card for the agent
   // (or its human) to say yes. Cancel and timeout are fail-closed (USER_CANCELLED, nothing

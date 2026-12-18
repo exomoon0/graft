@@ -8,7 +8,8 @@ import test from "node:test";
 import { assertEphemeralPublicKey } from "../dist/carryover-envelope.js";
 import { CarryoverError } from "../dist/carryover-errors.js";
 import { clearPreparedCarryoverSessions } from "../dist/core-carryover.js";
-import { observationCode } from "../dist/site-account-observer.js";
+import { observeExactDocument } from "../dist/site-account-observer.js";
+import { writeDaemonCarryoverPolicy } from "../dist/carryover-policy.js";
 import {
   SECRET_COOKIE,
   SECRET_LOCAL,
@@ -22,11 +23,43 @@ import {
   waitingFor,
 } from "./site-carryover-helpers.mjs";
 
-test("destination observation code carries the 2FA challenge marker", () => {
-  const code = observationCode("x.com", "@acct");
-  assert.match(code, /const twoFactor = /);
-  assert.match(code, /challenge: "two-factor"/);
-  assert.match(code, /verify your identity/);
+test("login text cannot verify an account and a new navigation epoch invalidates the read", async () => {
+  let frameReads = 0;
+  const command = async (method) => {
+    if (method === "Runtime.evaluate")
+      return {
+        result: {
+          value: {
+            url: "https://x.com/login",
+            hasLoginForm: true,
+            text: "Sign in with username @bob",
+            account: "@bob",
+          },
+        },
+      };
+    return {
+      frameTree: {
+        frame: { id: "main", loaderId: String(frameReads), url: "https://x.com/login" },
+      },
+    };
+  };
+  assert.equal((await observeExactDocument(7, command)).signedIn, false);
+  assert.equal((await observeExactDocument(7, command)).account, undefined);
+  const racing = (method) => {
+    if (method === "Page.getFrameTree") frameReads++;
+    return command(method);
+  };
+  assert.equal(await observeExactDocument(7, racing), undefined);
+});
+
+test("ask refuses a caller approval flag before touching browser state", async (t) => {
+  const dir = await tempDir(t);
+  const { runtime, calls } = fakeRuntime();
+  const waiting = waitingFor(authEntry());
+  const denied = await callCarryover(dir, runtime, waiting.waiting, prepareBody());
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  assert.deepEqual(calls, { export: [], import: [], fallback: [] });
 });
 
 test("approval gating: prepare/export/import each require explicit approval and a waiting auth request", async (t) => {
@@ -118,6 +151,7 @@ test("exclusion list and declared unsupported/delegated modes fail closed", asyn
 
 test("happy path prepare -> export -> import verifies the account and leaks no plaintext", async (t) => {
   const dir = await tempDir(t);
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
   clearPreparedCarryoverSessions(dir);
   t.after(() => clearPreparedCarryoverSessions(dir));
   const { runtime, calls } = fakeRuntime();
@@ -233,11 +267,16 @@ test("DBSC, rejected cookies and 2FA automatically fall back to Layer 2 without 
     },
     {
       name: "wrong-account",
-      observed: { signedIn: true, account: "@someone-else" },
+      observed: {
+        signedIn: true,
+        account: "@someone-else",
+        document: { tabId: 7, navigationEpoch: "fixture", url: "https://x.com/settings" },
+      },
       reason: "account-mismatch",
     },
   ]) {
     const dir = await tempDir(t, `graft-site-carryover-${scenario.name}-`);
+    await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
     clearPreparedCarryoverSessions(dir);
     t.after(() => clearPreparedCarryoverSessions(dir));
     const { runtime, calls } = fakeRuntime({
@@ -284,6 +323,7 @@ test("DBSC, rejected cookies and 2FA automatically fall back to Layer 2 without 
 
 test("a destination import failure falls back to live hand-off instead of claiming success", async (t) => {
   const dir = await tempDir(t);
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
   clearPreparedCarryoverSessions(dir);
   t.after(() => clearPreparedCarryoverSessions(dir));
   const base = fakeRuntime();
@@ -335,4 +375,37 @@ test("a destination import failure falls back to live hand-off instead of claimi
   assert.match(imported.result.fallback.url, /handoff\/fallback-1$/);
   assert.deepEqual(waiting.resolved, []);
   assert.equal(calls.fallback.length, 1);
+});
+
+test("cancelling a prepared request prevents every import", async (t) => {
+  const dir = await tempDir(t);
+  t.after(() => clearPreparedCarryoverSessions(dir));
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
+  const { runtime, calls } = fakeRuntime();
+  const { waiting } = waitingFor(authEntry());
+  const prepared = await callCarryover(dir, runtime, waiting, prepareBody());
+  assert.equal(prepared.ok, true, prepared.error);
+  const exported = await callCarryover(dir, runtime, waiting, {
+    action: "export",
+    approve: true,
+    approvalId: REQUEST_ID,
+    site: "x.com",
+    account: "@acct",
+    sourceProfile: "source",
+    publicKey: prepared.result.publicKey,
+    binding: prepared.result.binding,
+  });
+  assert.equal(exported.ok, true, exported.error);
+  waiting.resolve(REQUEST_ID, "cancelled");
+  const result = await callCarryover(dir, runtime, waiting, {
+    action: "import",
+    approve: true,
+    approvalId: REQUEST_ID,
+    sessionId: prepared.result.sessionId,
+    envelope: exported.result.envelope,
+    binding: prepared.result.binding,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /CARRYOVER_REQUEST_NOT_WAITING/);
+  assert.equal(calls.import.length, 0);
 });

@@ -5,7 +5,6 @@ import {
   type ChallengeMethod,
 } from "./challenge-methods.js";
 import type { VaultMethod } from "./store.js";
-import { lookupVaultLogin, vaultMissDetail, type VaultLookupOptions } from "./vault-cli.js";
 import { clearSignupDomainPin, pinSignupDomain, signupDomainAllows } from "./signup-domain.js";
 import { captureSecret } from "./secret-vault.js";
 import { verifyKey, type VerifyKeyResult } from "./verify-key.js";
@@ -26,19 +25,7 @@ export * from "./secret-vault.js";
 export * from "./verify-key.js";
 export * from "./otp-poll.js";
 export * from "./cooldowns.js";
-export {
-  lookupVaultLogin,
-  parseVaultCliConfig,
-  scrubVaultText,
-  vaultMissDetail,
-  VAULT_CLI_ENV,
-  VAULT_CLIS,
-  type VaultCliId,
-  type VaultLogin,
-  type VaultLookup,
-  type VaultLookupOptions,
-  type VaultRunner,
-} from "./vault-cli.js";
+export { scrubVaultText } from "./redact.js";
 export * from "./store.js";
 export * from "./challenge-methods.js";
 
@@ -52,15 +39,6 @@ export * from "./challenge-methods.js";
 export type CredentialRequest =
   | { credential: "login"; url: string; account?: string; turn?: string }
   | { credential: "totp"; url: string; id: string }
-  | {
-      credential: "save";
-      url: string;
-      username: string;
-      password: string;
-      name?: string;
-      source?: "agent" | "user";
-      linkedFrom?: string;
-    }
   | { credential: "manager"; url: string }
   | { credential: "methods"; url: string }
   | { credential: "challenge-method"; url: string }
@@ -92,13 +70,11 @@ export interface LoginAnswer {
   provider: string | null;
   error?: CredentialError;
   detail?: string;
-  logins: { id: string; name: string; username: string; password: string; hasTotp: boolean }[];
 }
 
 const KINDS = new Set([
   "login",
   "totp",
-  "save",
   "manager",
   "methods",
   "challenge-method",
@@ -139,20 +115,22 @@ export async function handleCredentialRequest(
   directory: string,
   /** The named Chrome profile the sign-in runs in. */
   browser?: string,
-  vault?: VaultLookupOptions,
   deps: CredentialDeps = {},
 ): Promise<CredentialAnswer> {
   if (!hostOf(request.url)) throw new Error("INVALID_TARGET: sign-in needs an http(s) page");
   switch (request.credential) {
     case "login":
-      return loginAnswer(request, directory, browser, vault);
+      return {
+        provider: null,
+        error: "NO_SAVED_LOGIN",
+        ...((await signupDomainAllows(directory, request.url, { browser }))
+          ? {}
+          : { detail: "a signup domain is pinned for this profile; this page is outside it" }),
+      };
     case "manager":
       return { provider: null };
     case "totp":
       return { code: null };
-    case "save":
-      // Never kept by Graft: Chrome's own save prompt is the way to keep a new login.
-      return { saved: false, provider: null };
     case "methods":
       return { methods: [] };
     case "challenge-method":
@@ -219,42 +197,6 @@ export async function handleCredentialRequest(
         remainingMs: await portalCooldownRemaining(directory, request.url),
       };
     default:
-      return { provider: null, error: "NO_SAVED_LOGIN", logins: [] };
+      return { provider: null, error: "NO_SAVED_LOGIN" };
   }
-}
-
-/**
- * Opt-in local vault CLIs first (off unless GRAFT_VAULT_CLI names one);
- * otherwise the answer is the long-standing no-saved-login, and the engine's
- * own saved-login path (extension suggestion, then the browser's saved login,
- * then a human hand-off) runs exactly as before.
- */
-async function loginAnswer(
-  request: Extract<CredentialRequest, { credential: "login" }>,
-  directory: string,
-  browser: string | undefined,
-  vault?: VaultLookupOptions,
-): Promise<CredentialAnswer> {
-  // A fresh signup pin binds vault answers to the pinned registrable domain: an SSO/IdP page
-  // reached mid-sign-up never receives (or replaces) the site's saved login.
-  if (!(await signupDomainAllows(directory, request.url, { browser }))) {
-    return {
-      provider: null,
-      error: "NO_SAVED_LOGIN",
-      logins: [],
-      detail: "a signup domain is pinned for this profile; this page is outside it",
-    };
-  }
-  const found = await lookupVaultLogin(request.url, request.account, vault).catch(() => ({
-    status: "unavailable" as const,
-    reason: "error" as const,
-  }));
-  if (found.status === "found") return { provider: found.provider, logins: found.logins };
-  const detail = vaultMissDetail(found);
-  return {
-    provider: null,
-    error: "NO_SAVED_LOGIN",
-    logins: [],
-    ...(detail ? { detail } : {}),
-  };
 }

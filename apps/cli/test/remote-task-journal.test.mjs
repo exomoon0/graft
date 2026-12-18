@@ -197,7 +197,11 @@ test("restart reads the same uncertainty, blocks blind replay, and allows idempo
       remote: "vps",
       requestId: REQUEST_ID,
       summary: { ok: true },
-      lastVerifiedStep: { ...step, status: "verified" },
+      lastVerifiedStep: {
+        ...step,
+        status: "verified",
+        receipt: { ...receipt, effect: "confirmed", verification: "satisfied" },
+      },
     },
     dir,
   );
@@ -213,4 +217,26 @@ test("action receipt schema is closed and rejects unknown verdicts", () => {
     false,
   );
   assert.equal(CheckedActionReceiptSchema.safeParse({ ...receipt, extra: true }).success, false);
+});
+
+test("a successful transport cannot reconcile an unobserved journal write", async (t) => {
+  const dir = await tempDir(t);
+  await appendRemoteTaskEvent(
+    {
+      taskId: TASK_ID,
+      kind: "tab.action",
+      phase: "result",
+      remote: "vps",
+      requestId: REQUEST_ID,
+      summary: { ok: true },
+      lastVerifiedStep: { ...step, status: "verified" },
+    },
+    dir,
+  );
+  const entries = await readRemoteTaskJournal(20, dir);
+  assert.equal(replayStateForRemote(entries, "vps").blocked, true);
+  assert.notEqual(
+    remoteTaskState(entries, { requestId: REQUEST_ID }).lastVerifiedStep?.status,
+    "verified",
+  );
 });

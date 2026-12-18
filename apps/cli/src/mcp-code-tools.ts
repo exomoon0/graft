@@ -21,6 +21,7 @@ export interface CodeToolDeps {
   catalogReady?: () => Promise<void>;
   session: string;
   callChat: (name: string, args: Json, signal?: AbortSignal) => Promise<unknown>;
+  callCatalog?: (name: string, args: Json) => Promise<unknown>;
   signal?: AbortSignal;
   context?: TaskContext;
   /** The caller's intent, already stripped from the arguments by the dispatch above us. */
@@ -118,5 +119,7 @@ async function call(args: Json, deps: CodeToolDeps): Promise<unknown> {
   const tool = findTool(deps.catalog(), ref);
   const params = (args.params as Json | undefined) ?? {};
   // The same result as the site tool itself, structuredContent included.
-  return callCatalogResult(tool?.name ?? ref, params, deps.catalog());
+  return deps.callCatalog
+    ? deps.callCatalog(tool?.name ?? ref, params)
+    : callCatalogResult(tool?.name ?? ref, params, deps.catalog());
 }

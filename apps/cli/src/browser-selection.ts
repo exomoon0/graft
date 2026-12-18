@@ -20,6 +20,55 @@ export interface ResolvedBrowser {
 
 export class ExplicitBrowserError extends Error {}
 
+export interface BrowserDispatch {
+  browser?: string;
+  browserId?: string;
+}
+
+/** One CLI execution keeps its first resolved browser through every browser-backed step. */
+export class ExecutionBrowser {
+  private bound: ResolvedBrowser | undefined;
+
+  async resolve(input: {
+    selector: string | undefined;
+    requested: string | undefined;
+    remote: boolean;
+    browsers: () => Promise<{ browsers?: unknown; error?: unknown }>;
+  }): Promise<BrowserDispatch> {
+    if (![input.selector, input.requested, input.remote, this.bound].some(Boolean)) return {};
+    const result = await input.browsers();
+    if (result.error) throw new ExplicitBrowserError(String(result.error));
+    const connected = Array.isArray(result.browsers) ? (result.browsers as ConnectedBrowser[]) : [];
+    const candidate = resolveExplicitBrowser({
+      requested: input.selector ?? input.requested,
+      connected,
+      context: "this command",
+    });
+    this.bound ??= candidate;
+    const live = assertBrowserStillConnected(this.bound, connected, "this command");
+    if (
+      candidate.identity !== live.identity ||
+      (input.requested &&
+        resolveExplicitBrowser({ requested: input.requested, connected }).identity !==
+          live.identity)
+    )
+      throw new ExplicitBrowserError("BROWSER_UNAVAILABLE: the command's target browser changed.");
+    return { browser: input.selector ?? live.clientInstanceId, browserId: live.clientInstanceId };
+  }
+}
+
+function browserMatches(
+  browsers: readonly ConnectedBrowser[],
+  selector: string,
+): ConnectedBrowser[] {
+  const exact = browsers.filter((browser) => browser.clientInstanceId === selector);
+  if (exact.length) return exact;
+  const names = browsers.filter((browser) => browser.name === selector);
+  return names.length
+    ? names
+    : browsers.filter((browser) => browser.clientInstanceId.startsWith(selector));
+}
+
 /** The stable identity of a connected browser. */
 export function browserIdentityOf(browser: ConnectedBrowser): string {
   return browser.clientInstanceId;
@@ -69,11 +118,7 @@ export function resolveExplicitBrowser(input: {
       name: only.name,
     };
   }
-  const byName = connected.filter((browser) => browser.name === requested);
-  const matches =
-    byName.length === 1
-      ? byName
-      : connected.filter((browser) => browser.clientInstanceId.startsWith(requested));
+  const matches = browserMatches(connected, requested);
   if (matches.length === 0)
     throw new ExplicitBrowserError(
       `No connected browser matches --browser ${requested} for ${context} ` +

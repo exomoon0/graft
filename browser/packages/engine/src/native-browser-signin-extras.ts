@@ -100,7 +100,7 @@ export async function newPasswordOnPage(
       url: tab.url ?? "",
       site,
       hasPassword: true,
-      password,
+      passwordFilled: filled > 0,
       username: form?.username ?? "",
       signup: true,
     },

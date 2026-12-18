@@ -5,7 +5,7 @@
 // otherwise reach a transcript. Memory only: a daemon restart drops captures rather than
 // keeping minted keys at rest in a Graft-owned file.
 import { hostOf, registrableDomainOf } from "./match.js";
-import { scrubVaultText } from "./vault-cli.js";
+import { scrubVaultText } from "./redact.js";
 
 export interface CapturedSecret {
   /** Caller-facing name for the capture; carries no secret material. */

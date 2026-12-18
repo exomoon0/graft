@@ -82,15 +82,14 @@ function guardSurfaceSite(surface: McpSurface, args: Args): void {
   const site = flag(args, "site") ?? args.positional[0];
   if (surface === "data" && site)
     throw new Error("--tools data serves browser data / history; it takes no site");
-  if (surface === "mapped" && site)
-    throw new Error(
-      "--mapped-read serves only operations granted with graft permissions grant mapped; it takes no site",
-    );
 }
 
 function remoteOf(args: Args): string | undefined {
   const remote = flag(args, "remote") ?? (has(args, "http") ? undefined : flag(args, "host"));
-  if (has(args, "remote") && !remote) throw new Error("--remote needs a remote name or ws:// URL.");
+  if (has(args, "remote") && !flag(args, "remote"))
+    throw new Error("--remote needs a remote name or ws:// URL.");
+  if (!has(args, "http") && has(args, "host") && !flag(args, "host"))
+    throw new Error("--host needs a remote name or ws:// URL.");
   return remote;
 }
 
@@ -99,6 +98,7 @@ function targetOptions(
   remote: string | undefined,
 ): { host?: string; browser?: string } {
   const browser = flag(args, "browser");
+  if (has(args, "browser") && !browser) throw new Error("--browser needs a profile name.");
   return {
     ...(remote ? { host: remote } : {}),
     ...(browser ? { browser } : {}),
@@ -278,7 +278,7 @@ async function httpCommand(
   expose?: ExposeMode,
   site?: string,
 ): Promise<number> {
-  const browser = flag(args, "browser");
+  const target = targetOptions(args, remote);
   const port = parseHttpPort(args);
   const mode = expose ?? validateExposeFlags(args);
   const token = mode ? await prepareExposeToken(mode) : undefined;
@@ -287,8 +287,7 @@ async function httpCommand(
     {
       surface,
       ...(site ? { site } : {}),
-      ...(remote ? { host: remote } : {}),
-      ...(browser ? { browser } : {}),
+      ...target,
     },
     (message) => broadcast(message),
   );

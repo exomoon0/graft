@@ -344,6 +344,7 @@ export class GraftClient {
       session: string;
       timeoutMs?: number;
       browser?: string;
+      browserId?: string;
     },
     timeoutMs?: number,
   ): Promise<Json> {

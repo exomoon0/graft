@@ -60,7 +60,7 @@ test("receipt status maps checked action verdicts, write outcomes and watcher ru
       ok: true,
       actionReceipt: { effect: "confirmed", verification: "not_observed" },
     }),
-    "verified",
+    "outcome_unknown",
   );
   assert.equal(
     executionReceiptStatus({
@@ -134,4 +134,20 @@ test("execution receipts are strict and carry the explicit status and guarantee"
     false,
   );
   assert.equal(ExecutionReceiptSchema.safeParse({ ...verified, extra: true }).success, false);
+});
+
+test("transport success and an explicit verified override cannot inflate unobserved effects", () => {
+  const actionReceipt = { effect: "unverifiable", verification: "not_observed" };
+  assert.equal(executionReceiptStatus({ ok: true, actionReceipt }), "outcome_unknown");
+  assert.equal(
+    buildExecutionReceipt({
+      executionId: "synthetic",
+      operation: "browser.action",
+      surface: "mcp",
+      ok: true,
+      status: "verified",
+      actionReceipt,
+    }).status,
+    "outcome_unknown",
+  );
 });

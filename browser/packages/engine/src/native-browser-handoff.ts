@@ -5,7 +5,6 @@ import { switchToForeground } from "./native-browser-focus-notice.js";
 import { guardAgentTab } from "./native-browser-tab-cleanup.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { handoffActive } from "./native-browser-control.js";
-import { noteUserLogin } from "./native-browser-vault.js";
 import { hideHandoffAsk, showHandoffAsk } from "./native-browser-ask.js";
 import { showAgentBadge, showAgentNeeds, tabRecording } from "./native-browser-cursor.js";
 import {
@@ -386,7 +385,6 @@ async function waitOnUser(
       if (answered) return answered;
       if (!handoffFor(tabId)) return "cancelled";
       if (!(await chrome.tabs.get(tabId).catch(() => undefined))) throw new Error("TARGET_LOST");
-      // A password the user types here is kept (never shown to the agent) so it can be saved.
       // A human-only gate resumes by itself the moment its markup and wording are gone (or the
       // page moved on), so the user does not have to press Done after clearing it.
       if (gate?.autoResume && firstSignals && Date.now() - lastGateProbe >= 1_800) {
@@ -396,7 +394,6 @@ async function waitOnUser(
           .catch(() => undefined);
         if (gateCleared(gate, firstSignals, after)) return "done";
       }
-      await noteUserLogin(tabId);
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
     return "cancelled";

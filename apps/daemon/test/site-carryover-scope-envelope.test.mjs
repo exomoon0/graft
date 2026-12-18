@@ -286,7 +286,12 @@ test("outcome evaluation never infers success; DBSC, 2FA and rejection fall back
   const expectedAccount = "@acct";
   assert.deepEqual(
     evaluateCarryoverOutcome({
-      observed: { signedIn: true, account: "@acct", evidence: ["account text observed"] },
+      observed: {
+        signedIn: true,
+        account: "@acct",
+        document: { tabId: 7, navigationEpoch: "fixture", url: "https://x.com/settings" },
+        evidence: ["account text observed"],
+      },
       expectedAccount,
       dbscDetected: false,
     }),
@@ -294,7 +299,11 @@ test("outcome evaluation never infers success; DBSC, 2FA and rejection fall back
   );
   assert.equal(
     evaluateCarryoverOutcome({
-      observed: { signedIn: true, account: "@acct" },
+      observed: {
+        signedIn: true,
+        account: "@acct",
+        document: { tabId: 7, navigationEpoch: "fixture", url: "https://x.com/settings" },
+      },
       expectedAccount,
       dbscDetected: true,
     }).reason,
@@ -330,4 +339,22 @@ test("outcome evaluation never infers success; DBSC, 2FA and rejection fall back
   );
   assert.equal(dbscSignalFromHeaders({ "sec-session-id": "abc" }), true);
   assert.equal(dbscSignalFromHeaders({ "content-type": "text/html" }), false);
+});
+
+test("identity verification does not trust siblings, prefixes, or login page labels", () => {
+  const document = { tabId: 7, navigationEpoch: "fixture", url: "https://x.com/settings" };
+  for (const observed of [
+    { signedIn: true, account: "@alice", accounts: ["@bob"], document },
+    { signedIn: true, account: "@bobby", document },
+    { signedIn: true, account: "@bob", document: { ...document, url: "https://x.com/login" } },
+    { signedIn: true, account: "@bob" },
+  ])
+    assert.notEqual(
+      evaluateCarryoverOutcome({
+        observed,
+        expectedAccount: "@bob",
+        dbscDetected: false,
+      }).outcome,
+      "verified-signed-in",
+    );
 });

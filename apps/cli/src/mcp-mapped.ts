@@ -65,6 +65,8 @@ export interface MappedReadDeps {
    */
   browser?: string | undefined;
   connectedBrowsers?: (() => Promise<readonly ConnectedBrowser[]>) | undefined;
+  /** A server-owned immutable target, checked against the live connection on each call. */
+  boundBrowser?: (() => Promise<ResolvedBrowser>) | undefined;
 }
 
 function slug(value: string): string {
@@ -237,8 +239,9 @@ type BrowserGate = { browser: ResolvedBrowser | undefined } | { error: string };
  * source configured there is no gate and the identity stays undefined (legacy fake deps).
  */
 async function browserGate(deps: MappedReadDeps): Promise<BrowserGate> {
-  if (!deps.connectedBrowsers) return { browser: undefined };
   try {
+    if (deps.boundBrowser) return { browser: await deps.boundBrowser() };
+    if (!deps.connectedBrowsers) return { browser: undefined };
     return {
       browser: resolveExplicitBrowser({
         requested: deps.browser,
@@ -272,6 +275,22 @@ async function browserForExecution(deps: MappedReadDeps): Promise<BrowserGate> {
   return { browser: rechecked.browser ?? gate.browser };
 }
 
+function resolveGrant(
+  grants: readonly MappedReadGrant[],
+  principal: string,
+  name: string,
+  exact?: { site: string; operation: string },
+): MappedReadGrant | undefined {
+  const matches = grants.filter(
+    (candidate) =>
+      candidate.user === principal &&
+      (exact
+        ? candidate.site === exact.site && candidate.operation === exact.operation
+        : mappedReadToolName(candidate.site, candidate.operation) === name),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * Runs one tool call on the restricted surface. Anything that is not a currently granted
  * mapped read operation for the trusted principal — every arbitrary browser tool included —
@@ -281,17 +300,14 @@ export async function mappedReadCall(
   name: string,
   args: Json = {},
   deps: MappedReadDeps,
+  exact?: { site: string; operation: string },
 ): Promise<unknown> {
   const spoofed = spoofProblem(args);
   if (spoofed) return errorResult(spoofed);
   const resolved = await principalOrError(deps);
   if (!("principal" in resolved)) return errorResult(resolved.error);
   const all = await loadMappedReadGrants(deps.dataDir);
-  const grant = all.find(
-    (candidate) =>
-      candidate.user === resolved.principal &&
-      mappedReadToolName(candidate.site, candidate.operation) === name,
-  );
+  const grant = resolveGrant(all, resolved.principal, name, exact);
   if (!grant)
     return errorResult(
       `${name} is not available: the mapped-read surface lists only granted mapped read operations for this server's principal, and no browser tools.`,
@@ -299,22 +315,26 @@ export async function mappedReadCall(
   const effect = deps.effectOf ? "read" : undefined;
   const refused = await effectProblem(grant, deps);
   if (refused) return errorResult(refused);
-  const check = await checkMappedReadGrant(
-    {
-      trustedPrincipal: resolved.principal,
-      site: grant.site,
-      operation: grant.operation,
-      params: args,
-      ...(effect !== undefined ? { effect } : {}),
-      ...(deps.now ? { now: deps.now } : {}),
-    },
-    deps.dataDir,
-  );
-  if (!check.ok)
+  const input = {
+    trustedPrincipal: resolved.principal,
+    site: grant.site,
+    operation: grant.operation,
+    params: args,
+    ...(effect !== undefined ? { effect } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+  } as const;
+  const precheck = await checkMappedReadGrant(input, deps.dataDir);
+  if (!precheck.ok)
     return errorResult(
-      `PERMISSION_NEEDED: ${check.operation} on ${check.site} for principal "${check.trustedPrincipal}" is not granted (${check.code}: ${check.reason}). Grant it with: ${check.hint}`,
+      `PERMISSION_NEEDED: ${precheck.operation} on ${precheck.site} for principal "${precheck.trustedPrincipal}" is not granted (${precheck.code}: ${precheck.reason}). Grant it with: ${precheck.hint}`,
     );
   const execution = await browserForExecution(deps);
   if ("error" in execution) return errorResult(execution.error);
+  // Browser resolution can take time. Re-read the live grant at its dispatch boundary.
+  const check = await checkMappedReadGrant(input, deps.dataDir);
+  if (!check.ok)
+    return errorResult(
+      `PERMISSION_NEEDED: the grant changed before dispatch (${check.code}: ${check.reason}).`,
+    );
   return runGranted(grant, check.params, deps, execution.browser);
 }

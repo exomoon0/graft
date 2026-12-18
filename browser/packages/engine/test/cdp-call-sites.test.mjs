@@ -30,7 +30,7 @@ function reply(method, params) {
           url: "https://example.test/",
           site: "example.test",
           hasPassword: true,
-          password: "secret",
+          passwordFilled: true,
           username: "ada",
           signup: false,
         },
@@ -59,7 +59,7 @@ function evaluateValue(text) {
       url: "https://example.test/",
       site: "example.test",
       hasPassword: false,
-      password: "",
+      passwordFilled: false,
       username: "",
       signup: false,
     };

@@ -3,7 +3,7 @@
 // The answer is sanitized status only — ok, unauthorized, forbidden, or an error kind with the
 // latency — never the response body, headers or a reflected value.
 import { capturedSecret, scrubCapturedText } from "./secret-vault.js";
-import { scrubVaultText } from "./vault-cli.js";
+import { scrubVaultText } from "./redact.js";
 
 export type VerifyKeyStatus = "ok" | "unauthorized" | "forbidden" | "error" | "not-found";
 

@@ -91,6 +91,8 @@ export function findBrowser(
   browsers: CoreBrowserSummary[],
   wanted: string,
 ): CoreBrowserSummary | undefined {
+  const exact = browsers.find((item) => item.clientInstanceId === wanted);
+  if (exact) return exact;
   const byName = browsers.filter((item) => item.name === wanted);
   if (byName.length === 1) return byName[0];
   const byId = browsers.filter((item) => item.clientInstanceId.startsWith(wanted));
@@ -169,12 +171,15 @@ export async function pin(
   directory: string,
   chatId: string,
   name: string,
+  expectedId?: string,
 ): Promise<void> {
   const deadline = Date.now() + PIN_WAIT_MS;
   for (;;) {
     const names = await readBrowserNames(directory);
     const browsers = summarize(browser, names);
     const found = findBrowser(browsers, name);
+    if (expectedId && found?.clientInstanceId !== expectedId)
+      throw new Error("BROWSER_UNAVAILABLE: the resolved browser is disconnected or has changed.");
     if (found) {
       browser.pinChat(chatId, found.clientInstanceId);
       return;

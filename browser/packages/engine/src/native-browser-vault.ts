@@ -4,23 +4,15 @@ import { onEngineInstall } from "./native-engine-install.js";
 import { onNode } from "./native-browser-dom.js";
 import { withBrowserDebugger } from "./native-browser-session.js";
 import { engineDebug } from "./native-debug-log.js";
-import { agentTyped } from "./native-browser-password-lock.js";
 import { linkedSiteOf } from "./native-browser-linked-site.js";
-import { rememberSecrets } from "./native-browser-secrets.js";
 import { SessionMap } from "./native-session-map.js";
 
-// Vault login capture: after a password form is filled and submitted, remember the values only
-// long enough to see whether Chrome saved them. Only a login the agent made is
-// kept there; a password a person typed stays with Chrome's own prompt. Success comes from the page itself (the
-// password field is gone after a navigation or an in-page submit), never from a toast. The value
-// never enters a step, progress, result or journal; only the save request carries it, from the
-// engine to the host. Saving has no prompt: the never-save list is the user's rule.
-
+// Tracks form and submission metadata only. Chrome owns password saving and autofill.
 export interface VaultForm {
   url: string;
   site: string;
   hasPassword: boolean;
-  password: string;
+  passwordFilled?: boolean;
   username: string;
   signup: boolean;
   /** The page says the password was refused (an alert naming a wrong or expired password). */
@@ -51,7 +43,7 @@ export interface VaultCandidate extends VaultForm {
 export type VaultAsk = (request: unknown) => Promise<unknown>;
 
 // Kept across service worker restarts, so a login made just before one is still saved.
-const candidates = new SessionMap<VaultCandidate>("graft-vault-candidates");
+const candidates = new SessionMap<VaultCandidate>("graft-vault-form-metadata");
 const MAX_AGE = 15 * 60_000;
 const NEVER_SAVE = "vault-never-save";
 
@@ -140,7 +132,7 @@ const PROBE = `(() => {
   const refused =
     [...document.querySelectorAll("[role=alert], [aria-live], [data-error], [class*=error i], [id*=error i], [class*=invalid i]")].some((el) => says(el, 300)) ||
     [...document.querySelectorAll("p, span, div, h1, h2, h3, h4, li")].some((el) => leaf(el) && says(el, 200));
-  if (!password) return {url: location.href, site, hasPassword: false, password: "", username: "", signup: false, refused, signupStep: signupStep(), challenge: challenge(), pending: pending(), loading: document.readyState !== "complete" || !((document.body && document.body.innerText) || "").trim()};
+  if (!password) return {url: location.href, site, hasPassword: false, username: "", signup: false, refused, signupStep: signupStep(), challenge: challenge(), pending: pending(), loading: document.readyState !== "complete" || !((document.body && document.body.innerText) || "").trim()};
   const form = password.form || password.closest("form");
   const inputs = [...(form || document).querySelectorAll("input")];
   // A sign-up with its own username field (npm: "Username" beside "Email address") signs in with
@@ -156,7 +148,7 @@ const PROBE = `(() => {
   const signup = password.autocomplete === "new-password" ||
     inputs.some((el) => el !== password && el.type === "password" && el.autocomplete === "new-password") ||
     Boolean(/(sign ?up|register|create account|join)/i.test(document.title + " " + location.pathname));
-  return {url: location.href, site, hasPassword: true, password: password.value || "", username: user ? user.value || "" : "", signup, refused};
+  return {url: location.href, site, hasPassword: true, passwordFilled: Boolean(password.value), username: user ? user.value || "" : "", signup, refused};
 })()`;
 
 /** Records the values in a password field the agent just filled. */
@@ -168,7 +160,8 @@ export async function noteVaultFill(debuggee: chrome.debugger.Debuggee, id: numb
     if (typed) identities.set(debuggee.tabId, { ...typed, at: Date.now() });
     return;
   }
-  if (form.hasPassword && form.password) rememberVaultCandidate(debuggee.tabId, form, "agent");
+  if (form.hasPassword && form.passwordFilled)
+    rememberVaultCandidate(debuggee.tabId, form, "agent");
   await dismissPasswordUi(debuggee);
 }
 
@@ -268,7 +261,7 @@ function vaultFieldInfo(this: HTMLInputElement): VaultForm | null {
     url: location.href,
     site: location.hostname.replace(/^www\./, ""),
     hasPassword: true,
-    password: this.value || "",
+    passwordFilled: Boolean(this.value),
     username: user ? user.value || "" : "",
     signup,
   };
@@ -316,13 +309,15 @@ export function rememberVaultCandidate(
   form: VaultForm,
   source: "agent" | "user",
 ): void {
-  if (!form.password) return;
-  // A password a person typed is kept out of everything agent code reads from now on.
-  if (source === "user") rememberSecrets([form.password]);
+  if (!form.hasPassword || !form.passwordFilled) return;
   const username = form.username || earlierIdentity(tabId, form.site);
   const linkedFrom = linkedSiteOf(tabId, form.url);
   candidates.set(tabId, {
-    ...form,
+    url: form.url,
+    site: form.site,
+    hasPassword: form.hasPassword,
+    passwordFilled: form.passwordFilled,
+    signup: form.signup,
     username,
     source,
     at: Date.now(),
@@ -362,9 +357,7 @@ export async function captureTypedPassword(tabId: number): Promise<void> {
   await candidates.ready;
   if (vaultCandidate(tabId)) return;
   const form = await probeVaultForm(tabId).catch(() => undefined);
-  if (!form?.hasPassword || !form.password) return;
-  // Typed with the keyboard (keyboard.type, pressSequentially): the agent's own new password.
-  rememberVaultCandidate(tabId, form, agentTyped(tabId, form.password) ? "agent" : "user");
+  if (form?.hasPassword && form.passwordFilled) rememberVaultCandidate(tabId, form, "agent");
 }
 
 const SUBMIT_SETTLE_MS = 3000;
@@ -460,42 +453,6 @@ export function verifiedAfterLink(after: VaultForm | undefined): boolean {
  */
 export type VaultOutcome = "saved" | "unsaved" | "skipped" | "failed" | "pending";
 
-// Logins a password manager failed to save (locked, or its CLI did not answer), kept until the
-// user unlocks it and Graft saves them again. Chrome's own prompt is off while a manager is set up,
-// so without this the login would be lost with no way for the user to keep it.
-const retries = new SessionMap<VaultCandidate & { provider: string }>("graft-vault-retries");
-
-/** What the kernel asks when the keychain could not save: make it reachable, then Done saves it. */
-export function unlockToSave(provider: string): string {
-  return `Graft could not save this login to the ${provider}: the system keychain did not answer. Unlock your keychain, then click Done and Graft saves it. Cancel leaves it unsaved.`;
-}
-export const SAVED_AFTER_UNLOCK =
-  "the system keychain was locked; the user unlocked it and the login was saved; nothing to check";
-export const MANAGER_DID_NOT_SAVE =
-  "Graft keeps no passwords and the login was not saved in Chrome; tell the user in your answer the login is not saved";
-
-/** The manager that failed to save this tab's login, if one is waiting to be saved again. */
-export function failedSave(tabId: number): string | undefined {
-  return retries.get(tabId)?.provider;
-}
-
-/** After the user unlocked the manager: save the waiting login once more. */
-export async function retryVaultSave(tabId: number, ask: VaultAsk): Promise<boolean> {
-  await retries.ready;
-  const waiting = retries.get(tabId);
-  if (!waiting) return false;
-  const answer = await saveVaultCandidate(waiting, ask);
-  if (answer?.saved) retries.delete(tabId);
-  return Boolean(answer?.saved);
-}
-
-/** A password the user is typing during a hand-off: kept so it can be saved once they submit. */
-export async function noteUserLogin(tabId: number): Promise<void> {
-  const form = await probeVaultForm(tabId).catch(() => undefined);
-  if (!form?.hasPassword || !form.password || agentTyped(tabId, form.password)) return;
-  rememberVaultCandidate(tabId, form, "user");
-}
-
 /** What the kernel asks the user when no password manager saved a login the agent made. */
 export const SAVE_IN_CHROME =
   "Graft made a new login and keeps no passwords itself. Click Save in Chrome's password prompt (the key icon in the address bar reopens it), then Done.";
@@ -567,57 +524,18 @@ async function commitCandidate(
   made: VaultCandidate,
   ask: VaultAsk,
 ): Promise<VaultOutcome> {
-  const candidate = { ...made, username: finalUsername(tabId, made) };
+  const candidate = made;
   candidates.delete(tabId);
   if (await neverSave(candidate.site || new URL(candidate.url).hostname)) return "skipped";
-  const answer = await saveVaultCandidate(candidate, ask);
-  engineDebug("vault", "save-answer", { tab: tabId, ...(answer ?? {}) });
-  if (answer?.saved) return "saved";
-  // No answer (the run ended while a manager was still saving) is not a refusal: never nag.
-  if (!answer) return "skipped";
-  // A manager is set up but failed: keep the login and ask the user to unlock it.
-  if (answer.provider) {
-    retries.set(tabId, { ...candidate, provider: answer.provider });
-    return "failed";
-  }
+  void ask;
   // No manager: a person who typed their own password sees Chrome's prompt themselves.
   return candidate.source === "agent" ? "unsaved" : "skipped";
 }
 
-/** The manager's answer (provider null: none is set up), or undefined when no answer came. */
-async function saveVaultCandidate(
-  candidate: VaultCandidate,
-  ask: VaultAsk,
-): Promise<{ saved: boolean; provider: string | null } | undefined> {
-  try {
-    const result = (await ask({
-      credential: "save",
-      url: candidate.url,
-      username: candidate.username,
-      password: candidate.password,
-      name: candidate.site || new URL(candidate.url).hostname,
-      source: candidate.source,
-      ...(candidate.linkedFrom ? { linkedFrom: candidate.linkedFrom } : {}),
-    })) as { saved?: boolean; provider?: string | null } | undefined;
-    return { saved: Boolean(result?.saved), provider: result?.provider ?? null };
-  } catch {
-    return undefined;
-  }
-}
-
 onEngineInstall(() => {
+  void chrome.storage.session.remove?.("graft-vault-candidates").catch(() => undefined);
   chrome.tabs.onRemoved.addListener((tabId) => {
     candidates.delete(tabId);
     identities.delete(tabId);
-    retries.delete(tabId);
   });
 });
-
-export async function offerSaveCandidate(
-  tabId: number,
-  candidate: VaultCandidate,
-  ask: VaultAsk,
-): Promise<boolean> {
-  void tabId;
-  return Boolean((await saveVaultCandidate(candidate, ask))?.saved);
-}

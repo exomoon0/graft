@@ -44,10 +44,11 @@ export function handleBrowserRun(
   const request = CoreBrowserRunRequestSchema.safeParse(candidate);
   if (!request.success) return rejectInvalid(socket, candidate, request.error.issues);
   const { requestId, session } = request.data;
-  const named = request.data.browser;
+  const { browserId, browser: selector } = request.data;
+  const named = selector ?? browserId;
   const controller = new AbortController();
   const runCell = (chatId: string, code: string, timeoutMs: number): Promise<Cell> =>
-    (named ? pin(browser, directory, chatId, named) : Promise.resolve())
+    (named ? pin(browser, directory, chatId, named, browserId) : Promise.resolve())
       .then(() =>
         browser.execute(
           chatId,
@@ -66,7 +67,7 @@ export function handleBrowserRun(
         ),
       )
       .then(parseCell);
-  const chatId = sessionChatId("external", session);
+  const chatId = sessionChatId("external", browserId ? session + "\u0000" + browserId : session);
   trackChatClient(socket, browser, chatId);
   const done = track(socket, browser, chatId, controller);
   const answer: Promise<Cell> = runCell(

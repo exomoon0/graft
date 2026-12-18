@@ -12,13 +12,14 @@ test("a login saved from a password-only screen keeps no username it never saw",
       url: "https://x.com/i/flow/signup",
       site: "x.com",
       hasPassword: true,
-      password: "pw",
+      passwordFilled: true,
       username: "",
       signup: true,
     },
     "agent",
   );
   assert.equal(vaultCandidate(77).username, "");
+  assert.equal(Object.hasOwn(vaultCandidate(77), "password"), false);
 });
 
 test("a password the agent typed with the keyboard, in one go or in pieces, is the agent's own", async () => {

@@ -29,7 +29,7 @@ graft call shop.example search '{"q":"lamp"}' --shape compact  # project through
 graft heal shop.example --repair # probe every operation for drift, sign-out or a bot wall
 ```
 
-**2. Real Chrome, real sessions, clean handoff.** A native extension in your own Chrome profile. Input is real input events, paced and curved like a person's. Interstitial checks are waited out passively. When a check or a login really needs you, Graft takes a `widgetShot` of the widget and returns a structured `humanHandoff` instead of guessing. Graft keeps no passwords of its own: a saved login is filled by Chrome's own password manager, and a one-time code or magic link is read by the **Fast OTP skill** straight from the webmail tab you are already signed in to (Gmail, Outlook or Proton) or Google Messages for web, then typed into the page. Nothing is connected or stored, and the code is never returned to agent code. Optionally, an unlocked local password-manager CLI can answer sign-in instead (`GRAFT_VAULT_CLI=op`, `bw` or `pass-cli`; off by default): the item is matched strictly to the tab's origin, and the secret is typed into the page by the engine — never returned to agent code, logged, or written to disk by that path.
+**2. Real Chrome, real sessions, clean handoff.** A native extension in your own Chrome profile. Input is real input events, paced and curved like a person's. Interstitial checks are waited out passively. When a check or a login really needs you, Graft takes a `widgetShot` of the widget and returns a structured `humanHandoff` instead of guessing. Graft keeps no passwords of its own: a saved login is filled by Chrome's own password manager, and a one-time code or magic link is read by the **Fast OTP skill** straight from the webmail tab you are already signed in to (Gmail, Outlook or Proton) or Google Messages for web, then typed into the page. Nothing is connected or stored, and the code is never returned to agent code.
 
 ```sh
 graft otp fill          # put the code the site just mailed into the page
@@ -199,7 +199,7 @@ benchmarks/         kernel, chaos, stealth and installed-host benches
 - The extension socket accepts only this install's own `chrome-extension://` origin plus a short-lived connection grant delivered by the native messaging host; any other origin is refused, and a web page cannot mint a grant or complete the handshake.
 - The CLI socket accepts only clients that send no `Origin`; local pages that carry a token (approvals, viewer) check it on every state-changing request.
 - Secrets are resolved on this machine and matched to the tab's real origin before any read; they are typed or filled into the page by the engine and are not returned to agent code.
-- Graft keeps no passwords of its own; the optional local vault CLI bridge is off unless you name it in the environment, and the Chrome flags that hide the debugger banner or keep background timers warm are opt-in (`--quiet-bar`) and off by default.
+- Graft keeps no passwords of its own; the Chrome flags that hide the debugger banner or keep background timers warm are opt-in (`--quiet-bar`) and off by default.
 - Bringing a tab to the front is opt-in per call (for example sign-in with a password-manager extension); reads, watchers and hand-offs otherwise stay in background tabs and never activate the tab.
 - These boundaries cover Graft's local surfaces, not the sites you sign in to: whatever is typed into a page — by you, or by an agent holding a hand-off link — that page receives.
 

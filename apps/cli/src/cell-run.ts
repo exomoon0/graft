@@ -25,6 +25,7 @@ export interface CellOptions {
   session?: string;
   timeoutMs?: number;
   browser?: string;
+  browserId?: string;
 }
 
 export const journalPath = (): string => join(dataDirectory(), "cli-journal.jsonl");
@@ -43,6 +44,7 @@ export async function runCellOn(
     session,
     ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.browser ? { browser: options.browser } : {}),
+    ...(options.browserId ? { browserId: options.browserId } : {}),
   })) as BrowserCell;
   await record(session, result, Date.now() - started, executionId, options.browser);
   return result;

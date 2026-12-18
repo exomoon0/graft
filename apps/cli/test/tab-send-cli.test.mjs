@@ -276,7 +276,7 @@ test("missing --to prints usage and unknown remotes never leak configured tokens
   assert.match(unknown.stderr, /graft remote add/);
   assert.ok(!unknown.stderr.includes("remote-token-secret"));
   assert.equal(remote.messages.filter((message) => message.kind === "core.tab.receive").length, 0);
-  assertNoSourceClose(local);
+  assert.equal(local.messages.filter((message) => message.kind === "core.browser.run").length, 0);
 });
 
 test("tab send journals intent and result without secrets, and outcome-unknown when the socket drops", async (t) => {
@@ -486,6 +486,9 @@ test("destination profile is carried explicitly and an unauthorized profile fail
   assert.equal(JSON.parse(explicit.stdout).profile, "eval");
   const requests = fx.remote.messages.filter((message) => message.kind === "core.tab.receive");
   assert.equal(requests.at(-1).profile, "eval");
+  const sourceCells = () => fx.local.messages.filter(({ kind }) => kind === "core.browser.run");
+  assert.equal(sourceCells().at(-1).browser, undefined);
+  const beforeSource = sourceCells().length;
 
   const before = requests.length;
   const denied = await graft(fx.env, ["tab", "send", "--to", "laptop", "--browser", "other"]);
@@ -495,6 +498,11 @@ test("destination profile is carried explicitly and an unauthorized profile fail
     fx.remote.messages.filter((message) => message.kind === "core.tab.receive").length,
     before,
     "an unauthorized destination profile never reaches the remote",
+  );
+  assert.equal(
+    sourceCells().length,
+    beforeSource,
+    "denied destination is refused before reading tabs",
   );
 });
 

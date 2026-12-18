@@ -147,22 +147,27 @@ async function recordSendResult(input: {
   );
 }
 
+async function sendDestination(args: Args, to: string) {
+  const target = await resolveHostTarget(to, { dataDir: dataDirectory() });
+  return { target, destinationProfile: resolveRemoteProfile(target, flag(args, "browser")) };
+}
+
 async function sendTabs(host: DaemonHost, args: Args): Promise<number> {
   const to = flag(args, "to");
   if (!to) {
     process.stderr.write(TAB_SEND_HELP + "\n");
     return 2;
   }
+  const destination = has(args, "preview") ? undefined : await sendDestination(args, to);
   const collected = await collectLocalTabs(host);
   const tabs = selectTabs(collected.tabs, collected.groups, selectionOptions(args));
   const sites = await collectSiteCapabilities(tabs);
   const from = process.env.HOSTNAME || "graft-cli";
-  if (has(args, "preview")) {
+  if (!destination) {
     printPreview(args, to, tabSendPreview({ from, tabs, sites }));
     return 0;
   }
-  const target = await resolveHostTarget(to, { dataDir: dataDirectory() });
-  const destinationProfile = resolveRemoteProfile(target, flag(args, "browser"));
+  const { target, destinationProfile } = destination;
   const body = buildTabSendBody({
     from,
     tabs,

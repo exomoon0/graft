@@ -1,4 +1,5 @@
 import type { GraftClient } from "./client.js";
+import type { BrowserDispatch } from "./browser-selection.js";
 import { cellErrorMessage, runCellOn } from "./cell-run.js";
 import type { TapFrame, TapKind, TapSource } from "./mcp-tap-stream.js";
 
@@ -28,9 +29,15 @@ interface EngineFrame {
   json?: unknown;
 }
 
-export function cellRunner(graft: () => Promise<GraftClient>, session = "mcp-tap"): CellRunner {
+export function cellRunner(
+  graft: () => Promise<GraftClient>,
+  session = "mcp-tap",
+  resolveBrowser?: () => Promise<BrowserDispatch>,
+): CellRunner {
   return async (code, timeoutMs) => {
-    const result = await runCellOn(await graft(), code, { session, timeoutMs });
+    const client = await graft();
+    const target = await resolveBrowser?.();
+    const result = await runCellOn(client, code, { session, timeoutMs, ...target });
     if (result.error) throw new Error(cellErrorMessage(result));
     return result.value;
   };
