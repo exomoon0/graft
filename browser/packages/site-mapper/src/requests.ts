@@ -16,6 +16,7 @@ import { learnBlocked, learnLive, undoLive, writeLive } from "./live.js";
 import { rewindForOperation } from "./rewind.js";
 import { applyRestrictionOverrides, parseRestrictionOverrides } from "./restrictions.js";
 import { appendRestrictionNotices, withRestrictionNotices } from "./restriction-notice.js";
+import { prepareShape, projectShape } from "./shapes.js";
 
 // Requests from browser code (the `siteMapper` global in browserkit's runtime): a
 // browser cell, or a watcher's check, can list mapped sites, call or watch their operations, run
@@ -43,6 +44,8 @@ export interface SiteMapperRequest {
   options?: Record<string, unknown>;
   operation?: string;
   params?: Params;
+  /** Saved output shape name for this call (see shapes.ts); unknown names fail closed. */
+  shape?: string;
   key?: string;
   items?: string;
   name?: string;
@@ -119,8 +122,18 @@ const HANDLERS: Record<
     undoLive(site, required(request.operation, "operation"), request.params ?? {}),
   rewind: async (site, request) =>
     (await rewindForOperation(site, required(request.operation, "operation"))) ?? null,
-  call: (site, request) =>
-    healingCall(site, required(request.operation, "operation"), request.params ?? {}),
+  call: async (site, request) => {
+    const operation = required(request.operation, "operation");
+    const shapeName =
+      typeof request.shape === "string" && request.shape.trim()
+        ? request.shape.trim()
+        : typeof request.options?.shape === "string" && request.options.shape.trim()
+          ? request.options.shape.trim()
+          : undefined;
+    const shape = shapeName ? await prepareShape(site, operation, shapeName) : undefined;
+    const result = await healingCall(site, operation, request.params ?? {});
+    return shape ? projectShape(result, shape.fields) : result;
+  },
   heal: (site, request) =>
     withDeadline(
       healOpFromBundle(

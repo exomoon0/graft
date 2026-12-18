@@ -42,6 +42,10 @@ import {
   wrapPageScriptCode,
   appendRestrictionNotices,
   withRestrictionNotices,
+  deleteShape,
+  getShape,
+  listShapes,
+  saveShape,
 } from "@browserkit/site-mapper";
 
 // One answer for what a browser cell asks the machine: a login (never kept by Graft), the
@@ -182,6 +186,7 @@ export function createHostHandler(
       ).then((removed) => ({ removed }));
     if (isAbilityListRequest(request)) return listAbilities(String(request.abilityList.site ?? ""));
     if (isSiteNotesRequest(request)) return answerSiteNotes(request.siteNotes);
+    if (isShapeRequest(request)) return answerShape(request.shape);
     if (isLearnRequest(request)) return answerLearn(request);
     if (isLearnedRequest(request)) return answerLearned(request);
     if (isSiteMapperRequest(request))
@@ -346,6 +351,36 @@ async function answerSiteNotes(siteNotes: unknown): Promise<unknown> {
   const site = siteNameFrom({ site: body.site });
   if (body.fact || body.kind) return saveSiteNote(site, body.fact ?? body);
   return readSiteNotes(site);
+}
+
+interface ShapeRequest {
+  action: "get" | "set" | "list" | "delete";
+  site?: unknown;
+  operation?: unknown;
+  name?: unknown;
+  fields?: unknown;
+}
+
+function isShapeRequest(value: unknown): value is { shape: ShapeRequest } {
+  const shape = (value as { shape?: unknown } | null)?.shape;
+  return Boolean(shape && typeof shape === "object" && !Array.isArray(shape));
+}
+
+async function answerShape(body: ShapeRequest): Promise<unknown> {
+  const site = siteNameFrom({ site: body.site });
+  if (!site) throw new Error("shape request needs a site");
+  const operation = String(body.operation ?? "");
+  if (!operation) throw new Error("shape request needs an operation");
+  if (body.action === "list") {
+    const shapes = await listShapes(site, operation);
+    return { site, operation, shapes };
+  }
+  const name = String(body.name ?? "");
+  if (!name) throw new Error(`shape ${body.action} needs a name`);
+  if (body.action === "get") return getShape(site, operation, name);
+  if (body.action === "set") return saveShape(site, operation, name, body.fields);
+  if (body.action === "delete") return deleteShape(site, operation, name);
+  throw new Error(`Unknown shape action ${String(body.action)}`);
 }
 
 interface SiteToolRequest {

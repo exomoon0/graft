@@ -1,7 +1,15 @@
-import { has, type Args } from "browserkit/dist/args.js";
-import { printJson, printRows } from "browserkit/dist/output.js";
+import { flag, has, type Args } from "browserkit/dist/args.js";
+import { out, printJson, printRows } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
-import { listSites } from "@browserkit/tools/site-to-api";
+import {
+  deleteShape,
+  getShape,
+  listShapes,
+  listSites,
+  saveShape,
+  validateShapeFields,
+  type ShapeFields,
+} from "@browserkit/tools/site-to-api";
 import type { DaemonHost } from "./host.js";
 
 // `graft sites`: mapped sites, without the clutter. Zero-operation entries and ephemeral
@@ -74,6 +82,7 @@ export function visibleSites<T extends { site: string; operations: number }>(
 }
 
 async function runSites(host: DaemonHost | undefined, args: Args): Promise<number> {
+  if (args.positional[0] === "shape") return runShapes(args);
   const all = has(args, "all");
   let entries: SiteEntry[];
   if (host?.hasRemoteTarget()) {
@@ -93,12 +102,138 @@ async function runSites(host: DaemonHost | undefined, args: Args): Promise<numbe
   return 0;
 }
 
-export const SITES_HELP = `Usage: graft sites [--json] [--all]
+const SHAPE_USAGE = `Usage: graft sites shape set <site> <op> <name> --fields <fields> [--json]
+       graft sites shape get <site> <op> <name> [--json]
+       graft sites shape list <site> <op> [--json]
+       graft sites shape delete <site> <op> <name> [--json]
+
+A shape is a saved output projection for one mapped site operation, kept in the site's
+shapes.json (survives restarts, atomic writes; only paths are stored, never values or
+credentials). Fields are a JSON mapping {"output":"source.path", ...} (nested objects produce
+nested output), or a comma list of paths (out=path renames; otherwise the path is the output
+key). Dot paths and bracket keys work, with * mapping every item of an array or object value in
+order; every output key is always present and a missing path or non-JSON value is null. An
+unknown shape on a call fails closed and lists the available names. Apply a shape with
+\`graft call <site> <op> --shape <name>\`, MCP mapped tools, code-mode
+\`siteMapper.call(site, op, params, {shape:name})\`, or \`await site.shape.get(...)\`.`;
+
+function unwrapShapeFieldsFile(parsed: unknown): unknown {
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const record = parsed as Record<string, unknown>;
+    if (Object.keys(record).length === 2 && record.version === 1 && "fields" in record)
+      return record.fields;
+  }
+  return parsed;
+}
+
+function jsonShapeFields(text: string): ShapeFields {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("--fields JSON is not valid JSON");
+  }
+  return validateShapeFields(unwrapShapeFieldsFile(parsed));
+}
+
+function pathListShapeFields(text: string): ShapeFields {
+  const fields: Record<string, string> = {};
+  for (const raw of text.split(",")) {
+    const item = raw.trim();
+    if (!item) continue;
+    const eq = item.indexOf("=");
+    const output = eq > 0 ? item.slice(0, eq).trim() : item;
+    const path = eq > 0 ? item.slice(eq + 1).trim() : item;
+    fields[output] = path;
+  }
+  return validateShapeFields(fields);
+}
+
+function shapeFieldsFromInput(input: string): ShapeFields {
+  const text = input.trim();
+  if (!text) throw new Error("--fields needs a JSON mapping or a comma list of paths");
+  return text.startsWith("{") ? jsonShapeFields(text) : pathListShapeFields(text);
+}
+
+interface ShapeCommand {
+  args: Args;
+  site: string;
+  operation: string;
+  name?: string;
+  fourth?: string;
+}
+
+async function shapeListCommand(command: ShapeCommand): Promise<number> {
+  const { args, site, operation } = command;
+  const entries = await listShapes(site, operation);
+  if (has(args, "json")) printJson(entries);
+  else if (!entries.length) out(`No shapes saved for ${site} ${operation}.`);
+  else for (const entry of entries) out(`${entry.name}\t${JSON.stringify(entry.fields)}`);
+  return 0;
+}
+
+async function shapeSetCommand(command: ShapeCommand): Promise<number> {
+  const { args, site, operation, name, fourth } = command;
+  const fieldsInput = flag(args, "fields") ?? fourth;
+  if (!fieldsInput) throw new Error(SHAPE_USAGE);
+  const entry = await saveShape(site, operation, name as string, shapeFieldsFromInput(fieldsInput));
+  if (has(args, "json")) printJson(entry);
+  else
+    out(
+      `Saved shape ${entry.name} for ${entry.site} ${entry.operation}: ${JSON.stringify(entry.fields)}`,
+    );
+  return 0;
+}
+
+async function shapeGetCommand(command: ShapeCommand): Promise<number> {
+  const { args, site, operation, name } = command;
+  const entry = await getShape(site, operation, name as string);
+  if (has(args, "json")) printJson(entry);
+  else
+    out(`${entry.site} ${entry.operation} ${entry.name}\n${JSON.stringify(entry.fields, null, 2)}`);
+  return 0;
+}
+
+async function shapeDeleteCommand(command: ShapeCommand): Promise<number> {
+  const { args, site, operation, name } = command;
+  const removed = await deleteShape(site, operation, name as string);
+  if (has(args, "json")) printJson(removed);
+  else out(`Deleted shape ${removed.name} for ${removed.site} ${removed.operation}.`);
+  return 0;
+}
+
+const SHAPE_HANDLERS: Record<string, (command: ShapeCommand) => Promise<number>> = {
+  set: shapeSetCommand,
+  get: shapeGetCommand,
+  list: shapeListCommand,
+  delete: shapeDeleteCommand,
+};
+
+async function runShapes(args: Args): Promise<number> {
+  const [, sub, site, operation, name, fourth] = args.positional;
+  const handler = sub ? SHAPE_HANDLERS[sub] : undefined;
+  if (!handler || !site || !operation) throw new Error(SHAPE_USAGE);
+  if (sub !== "list" && !name) throw new Error(SHAPE_USAGE);
+  return handler({
+    args,
+    site,
+    operation,
+    ...(name ? { name } : {}),
+    ...(fourth ? { fourth } : {}),
+  });
+}
+
+export const SITES_HELP = `Usage: graft sites [--json] [--all] [shape set|get|list|delete ...]
 
 Mapped sites only: name, operation count, last mapped date. Sites with no operations
 and ephemeral loopback/LAN entries (127.0.0.1, 192.168.* and friends) are hidden by
 default; --all shows them too. Sites agents may not use at all are kept separately with
-\`graft block|unblock|blocked\`.`;
+\`graft block|unblock|blocked\`.
+
+Saved output shapes (projections) for a mapped operation: \`graft sites shape set <site> <op>
+<name> --fields "id,title,items.*.name"\` (or a JSON mapping), then \`graft call <site> <op>
+--shape <name>\`. \`shape get\`, \`shape list\` and \`shape delete\` inspect or remove one;
+--json prints structured output for every shape subcommand and the site list.`;
 
 export function sitesCliCommand(host?: DaemonHost): Command {
   return {

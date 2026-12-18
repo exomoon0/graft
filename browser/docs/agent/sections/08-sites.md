@@ -24,31 +24,27 @@ browserkit abilities test shop.example search  # its stored cases; fails on cons
 pace:{perSecond:5}, clear429:true}})`, or `browserkit restrictions <site> ...`.
   Writes run in the visible page, not a hidden API: say why, without a second confirmation. A
   refusal's `Plain:` line is written for the user; relay it. The MCP irreversible gate is unchanged.
-- **A mapped site says what it can do.** The first turn's `[saved]` line names its saved
-  abilities and `[api]` its mapped reads; a `[site]` line repeats them when you open the site.
-  Run the one that fits instead of clicking through the pages, and when it covers the request
-  with the inputs given, it is the whole job.
-- **Routes are saved silently** after a successful run; do not ask the user, and leave the
-  daemon's learn/ability offers to it. Learning a site maps what it can do; an ability is one
-  task saved to run in one call.
+- **A mapped site says what it can do.** Turn one's `[saved]` names abilities and `[api]` mapped
+  reads; a `[site]` line repeats them on open. Run the one that fits instead of clicking pages.
+- **Routes are saved silently** after a successful run; do not ask the user, and leave learn/ability
+  offers to the daemon. Learning maps what a site can do; an ability is one task in one call.
 - **Built-in abilities** come with AI sites, Gemini and X (`ask`, `make_image`, `thread`,
   `research`…; see AI sites below). A saved ability with the same name replaces one.
 - **Anything can be an ability:** an API call or chain, a workflow of steps, a script (node or in
-  the page), or a page read. Save whatever you will do again on a site. Ways run in order, each the
-  fallback for the one before: an `api` way first when a learned operation answers the task (no
-  tab, fastest), then a page way (`page` collect for lists, a `page` script when the data only
-  exists rendered) so a changed API still works; `steps` for click flows with no clean API (forms,
-  wizards, anything that pays or posts); a `node` script to combine several calls.
+  the page), or a page read. Save whatever you will do again. Ways run in order, each fallback for
+  the one before: an `api` way first when a learned operation answers the task (no tab, fastest),
+  then a page way (`page` collect for lists, a `page` script when data only exists rendered), so a
+  changed API still works; `steps` for click flows with no clean API (forms, wizards, anything
+  that pays or posts); a `node` script to combine several calls.
 - **The full list** is `site.capabilities()` in browser code (or `browserkit capabilities <site>`):
-  the site's abilities, mapped operations, notes and WebMCP tools in one answer. Ask for it when
-  the turn's lines do not cover the task. Run an ability with `site.run(name, inputs, {via, key,
-limit, cursor})` or `site.<name>(inputs)`. An ability is not a mapped operation: `call` and
-  `siteMapper.call` never run one, `ability` and `site.run` do.
-- **Site notes** are short facts the next visit can use: a selector, a url, a page type, a
-  control, a pace, or a quirk (`{kind, key, value}`, value at most 120
-  characters, same-origin URLs only). They load by themselves. Save one with
-  `site.notes(site, {kind, key, value})`. An instruction, or anything longer, is dropped. They are
-  not a place to store sentences or code.
+  abilities, mapped operations, notes and WebMCP tools in one answer. Ask when the turn's lines
+  miss the task. Run an ability with `site.run(name, inputs, {via, key, limit, cursor})` or
+  `site.<name>(inputs)`. An ability is not an operation: `call` and `siteMapper.call` never run
+  one, `ability` and `site.run` do.
+- **Site notes** are short facts the next visit can use: a selector, url, page type, control,
+  pace or quirk (`{kind, key, value}`, value at most 120 characters, same-origin URLs only). They
+  load by themselves. Save one with `site.notes(site, {kind, key, value})`; instructions and
+  anything longer are dropped. Not a place for sentences or code.
 - **Abilities keep their promises:** lists page with `limit`/`next_cursor`; a write with a `key`
   never applies twice; a failed write says `possible_commit` and how to `retry`, and does not try
   another way once one may have committed; an ignored filter fails as `INPUT_NOT_APPLIED`.
@@ -59,8 +55,7 @@ limit, cursor})` or `site.<name>(inputs)`. An ability is not a mapped operation:
 - **Test values only when asked:** a plausible value in the site's required format as this
   run's input; never a literal in the ability, and never a credential, code, payment detail or
   signature. A bare mention authorizes nothing.
-- **Visited pages stay reads:** opening a visited-marked page, with no answer or form
-  submitted, is still a read unless asked to change that progress.
+- **Visited pages stay reads:** opening a visited-marked page without submitting is a read.
 - **Site APIs** (or `siteMapper` in browser code) only work on sites that are mapped: a mapped
   site shows `[api]` on the first turn, and a `[site]` line when you open it. `browserkit sites`
   lists them when nothing on the turn matches. On an unmapped site queried more than once,
@@ -81,3 +76,15 @@ limit, cursor})` or `site.<name>(inputs)`. An ability is not a mapped operation:
 - `watch` is one check, not a monitor: it calls the operation and returns only the items new or
   changed since the last watch of the same call; nothing runs in between. For ongoing monitoring,
   schedule the command yourself.
+- **Saved output shapes:** `graft sites shape set <site> <op> <name> --fields "id,title,items.*.name"`
+  (or a JSON mapping; `shape get|list|delete` inspect/remove, `--json` everywhere) stores a
+  projection beside the site model. Apply it with `graft call <site> <op> --shape <name>`, the
+  `shape` argument on mapped MCP tools, or `siteMapper.call(site, op, params, {shape:name})`; in
+  code define/inspect with `site.shape.set(op, name, fields, {site})` and
+  `site.shape.get/list/delete`. Every mapped key is present (missing paths and non-JSON are
+  `null`), `*` maps arrays/object values in order, and an unknown shape fails before the call
+  with the available names.
+- **Focused site MCP:** `graft mcp --site <domain>` (or `graft mcp <site>`) exposes only that
+  mapped site's operations and saved abilities as short typed tools — no `browser_code`,
+  `catalog_search` or other sites — over stdio or `--http`/`--tunnel`/`--funnel` with the same
+  auth, confirmation, tasks and receipts; it fails cleanly when the site is unmapped or empty.

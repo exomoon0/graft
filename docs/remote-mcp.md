@@ -1,6 +1,6 @@
 # Remote MCP: connect ChatGPT, Claude.ai Web, or any HTTPS MCP client
 
-`graft mcp --http` serves Graft's MCP server over Streamable HTTP at one `/mcp` endpoint.
+`graft mcp --http` serves Graft's MCP server over Streamable HTTP at one `/mcp` endpoint. Add `--site <domain>` to expose only that mapped site's operations and abilities (a focused single-site integration server) through every path below.
 Remote clients (ChatGPT connectors, Claude.ai custom connectors, hosted agents, another
 machine) need an HTTPS URL they can reach from the internet. Graft keeps the server on
 `127.0.0.1` and exposes it through one of three paths. All three keep the same `/mcp` endpoint
