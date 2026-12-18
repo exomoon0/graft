@@ -5,8 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { OriginRateLimiter } from "@graft/utilities";
 import { createGraftHostHandler } from "../dist/host-requests.js";
-import { coreReliabilityFields } from "../dist/core-reliability.js";
-import { sharedDispatcherGuard, stopSharedDispatcherGuard } from "../dist/dispatcher-guard.js";
+import { stopSharedDispatcherGuard } from "../dist/dispatcher-guard.js";
 import {
   closeSharedOriginRateLimiter,
   originRateLimiterStatus,
