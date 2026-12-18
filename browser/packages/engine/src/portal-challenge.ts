@@ -182,10 +182,12 @@ export function portalHandoffHint(block: SoftBlock): string {
 /** A thrown soft block keeps its typed data for the caller that records the cooldown. */
 export class PortalBlockError extends Error {
   readonly block: SoftBlock;
-  constructor(block: SoftBlock) {
+  readonly status?: number;
+  constructor(block: SoftBlock, status?: number) {
     super(`${softBlockMessage(block)}; Next: ${portalHandoffHint(block)}`);
     this.name = "PortalBlockError";
     this.block = block;
+    if (status !== undefined) this.status = status;
   }
 }
 

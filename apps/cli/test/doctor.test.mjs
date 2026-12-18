@@ -62,14 +62,14 @@ test("doctor is all ok when the ping, flags, task and folders agree (no model to
   const checks = doctorChecks(facts());
   assert.deepEqual(
     checks.map((check) => check.status),
-    ["ok", "ok", "ok", "ok", "ok", "ok", "absent"],
+    ["ok", "ok", "ok", "ok", "ok", "ok", "absent", "absent"],
   );
   assert.match(formatDoctor(checks, false), /daemon +ok +The daemon answered/);
   assert.match(checks.find((check) => check.name === "supervisor").detail, /is running\./);
   assert.equal(formatDoctor(checks, false).includes("Fix:"), false);
   const json = JSON.parse(formatDoctor(checks, true));
   assert.equal(json.ok, true);
-  assert.equal(json.checks.length, 7);
+  assert.equal(json.checks.length, 8);
   assert.ok(json.checks.every((check) => check.fix));
   assert.match(formatDoctor(checks, false), /black\s+absent not installed \(optional\)/);
 });
@@ -101,6 +101,43 @@ test("the optional black doctor line reports found path and source without faili
   assert.equal(absent?.detail, "not installed (optional)");
   const missingJson = JSON.parse(formatDoctor(missing, true));
   assert.equal(missingJson.ok, true);
+});
+
+test("doctor surfaces raw per-site health counters in text and structured json", () => {
+  const siteHealth = [
+    {
+      site: "shop.example",
+      samples: 4,
+      successCount: 3,
+      rateLimitCount: 1,
+      errorCount: 0,
+      medianLatencyMs: 120,
+    },
+  ];
+  const checks = doctorChecks(
+    facts({
+      daemon: {
+        ok: true,
+        extension: true,
+        engine: true,
+        protocolVersion: version,
+        engineProtocol: ENGINE_PROTOCOL_VERSION,
+        siteHealth,
+      },
+    }),
+  );
+  const sites = checks.find((check) => check.name === "sites");
+  assert.equal(sites?.status, "ok");
+  assert.match(
+    sites?.detail ?? "",
+    /shop\.example: success 3, 429 1, errors 0, median 120ms \(samples 4\)/,
+  );
+  assert.deepEqual(sites?.siteHealth, siteHealth);
+  const text = formatDoctor(checks, false);
+  assert.match(text, /sites +ok +shop\.example: success 3, 429 1, errors 0, median 120ms/);
+  const json = JSON.parse(formatDoctor(checks, true));
+  const row = json.checks.find((check) => check.name === "sites");
+  assert.deepEqual(row.siteHealth, siteHealth);
 });
 
 test("each failed check names the one fix", () => {
@@ -253,7 +290,7 @@ test("runDoctor exits 1 and prints json when the daemon is down", async () => {
     assert.equal(code, 1);
     const parsed = JSON.parse(written);
     assert.equal(parsed.ok, false);
-    assert.equal(parsed.checks.length, 7);
+    assert.equal(parsed.checks.length, 8);
   } finally {
     process.stdout.write = write;
   }

@@ -1,4 +1,5 @@
 import type { BlackResolution } from "./black.js";
+import type { SiteHealthCounter } from "./site-health-lines.js";
 import {
   SUPPORTED_PROTOCOL_VERSION,
   chromeFlagPurpose,
@@ -49,6 +50,7 @@ export type CheckName =
   | "flags"
   | "supervisor"
   | "data"
+  | "sites"
   | "black"
   // `graft doctor --stealth` reports these three, one line each, with the exact fix.
   | "webrtc"
@@ -62,6 +64,8 @@ export interface Check {
   fix: string;
   /** Printed under an ok line too: optional advice worth acting on. */
   note?: string;
+  /** Raw observed counters when this is the `sites` line; structured for --json. */
+  siteHealth?: SiteHealthCounter[];
 }
 
 /** What the health ping reported. Absent when the daemon never answered. */
@@ -74,6 +78,7 @@ export interface HealthView {
   /** Running extension's reported build; null = connected but reports none; absent = unknown. */
   extensionBuild?: string | null;
   cdpFailures?: { label: string; count: number }[];
+  siteHealth?: SiteHealthCounter[];
 }
 
 export interface DataDir {
@@ -119,6 +124,7 @@ export function doctorChecks(facts: DoctorFacts): Check[] {
       ? line("supervisor", "ok", `${SUPERVISOR_NAME} is running.`, TASK_FIX)
       : line("supervisor", "fail", `${SUPERVISOR_NAME} is not running.`, TASK_FIX),
     dataCheck(facts.dirs),
+    sitesCheck(facts.daemon),
     blackCheck(facts.black),
   ];
 }
@@ -225,6 +231,30 @@ function dataCheck(dirs: DataDir[]): Check {
   const listed = blocked.map((dir) => `${dir.name} (${dir.path})`).join("; ");
   const paths = blocked.map((dir) => dir.path).join(", ");
   return line("data", "fail", `${listed} is not writable.`, `Make this folder writable: ${paths}.`);
+}
+
+function siteHealthRows(rows: readonly SiteHealthCounter[]): string {
+  const shown = rows
+    .slice(0, 10)
+    .map(
+      (row) =>
+        `${row.site}: success ${row.successCount}, 429 ${row.rateLimitCount}, ` +
+        `errors ${row.errorCount}, median ${row.medianLatencyMs}ms (samples ${row.samples})`,
+    );
+  if (rows.length > 10) shown.push(`+${rows.length - 10} more`);
+  return shown.join("; ");
+}
+
+function sitesCheck(report: HealthView | undefined): Check {
+  const fix = "Site counters appear after browser.fetch or page.request calls.";
+  if (!report)
+    return line("sites", "absent", "no daemon health answer; no site counters.", OPEN_GRAFT);
+  const rows = report.siteHealth ?? [];
+  if (rows.length === 0) return line("sites", "absent", "no site observations yet.", fix);
+  return {
+    ...line("sites", "ok", siteHealthRows(rows), fix),
+    siteHealth: rows,
+  };
 }
 
 function blackCheck(resolution: BlackResolution | null | undefined): Check {

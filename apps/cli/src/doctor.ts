@@ -15,9 +15,10 @@ export function doctorCommand(host: DaemonHost): Command {
     help: `Usage: graft doctor [--json] [--stealth] [--fix] [--dry-run]
 
 Checks the daemon health ping, protocol versions, the extension and engine, a normal Chrome
-launch (extra Chrome flags are optional), the login task, and that data folders are writable.
-Graft needs no model configuration: outside agents bring their own. Each line is ok or fail with
-the one fix. --json prints the same checks.
+launch (extra Chrome flags are optional), the login task, that data folders are writable, and
+raw observed per-site request counters (recent success, 429/error counts and median latency;
+facts only, no verdict or action). Graft needs no model configuration: outside agents bring
+their own. Each line is ok or fail with the one fix. --json prints the same checks.
 
 --fix also applies the safe repairs those checks diagnose: it creates or tightens the data
 folders to mode 700, tightens the owner key to mode 600 (its value never changes), and removes

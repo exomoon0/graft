@@ -25,7 +25,10 @@ Opens Chrome in a brand-new, empty profile under a generated sandbox-<id> name â
 cookies and storage, never your daily profile's â€” and loads no extension into it, for opening
 links you do not trust yet. The command stays in the foreground and destroys the profile
 (stops Chrome, deletes its folder) when you press Ctrl+C, close the window, or --ttl expires;
-the same destroy is available any time as: graft sandbox stop <name>.
+the same destroy is available any time as: graft sandbox stop <name>. The folder is checked
+with real paths: symlink escapes and real Chrome/Chromium/Brave/Edge user-data folders are
+refused untouched, and stale sessions or locks from a crashed run are recovered on the next
+sandbox command.
 
   [url]              http(s) page to open (default about:blank)
   --headless         run Chrome headless
@@ -44,7 +47,11 @@ export function sandboxProfileName(
 
 /** Whether a profile name is a sandbox profile (the only kind `sandbox stop` will delete). */
 export function isSandboxName(name: string | undefined): boolean {
-  return typeof name === "string" && name.startsWith(SANDBOX_PREFIX);
+  return (
+    typeof name === "string" &&
+    name.startsWith(SANDBOX_PREFIX) &&
+    /^sandbox-[a-z0-9][a-z0-9_-]{0,23}$/.test(name)
+  );
 }
 
 /** The slice of ProfileManager the sandbox runner needs (faked in tests, no real Chrome). */
@@ -57,6 +64,7 @@ export interface SandboxManager {
       port?: number | undefined;
       startUrl?: string;
       loadExtension?: boolean;
+      sandbox?: { ownerPid?: number; deadlineAt?: number };
     },
   ): Promise<ProfileEntry>;
   list(): Promise<ProfileEntry[]>;
@@ -71,10 +79,53 @@ export interface SandboxDeps {
   signal?: AbortSignal;
   now?(): number;
   nextName?(): string;
+  /** Process liveness check for stale sandbox recovery (injectable in tests). */
+  isAlive?(pid: number): boolean;
 }
 
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+function defaultIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Cleans up sandbox profiles left by a crashed or expired run: a session whose owner CLI pid
+ * is dead, whose wall-clock deadline passed, or a stopped orphan with no owner is removed
+ * through the normal verified stop/remove path. Live sessions owned by another process are
+ * left untouched.
+ */
+function staleSandbox(
+  entry: ProfileEntry,
+  now: number,
+  isAlive: (pid: number) => boolean,
+): boolean {
+  if (entry.sandboxDeadlineAt !== undefined && now >= entry.sandboxDeadlineAt) return true;
+  if (entry.sandboxOwnerPid !== undefined) return !isAlive(entry.sandboxOwnerPid);
+  return entry.status !== "running";
+}
+
+async function recoverStaleSandboxes(deps: SandboxDeps, currentName?: string): Promise<void> {
+  const now = deps.now ?? Date.now;
+  const isAlive = deps.isAlive ?? defaultIsAlive;
+  const listed = await deps.manager.list().catch(() => [] as ProfileEntry[]);
+  for (const entry of listed) {
+    if (!isSandboxName(entry.name) || entry.name === currentName) continue;
+    if (!staleSandbox(entry, now(), isAlive)) continue;
+    try {
+      await deps.manager.remove(entry.name);
+      deps.stderr(`Recovered stale sandbox ${entry.name} (stopped and deleted its profile).\n`);
+    } catch (error) {
+      deps.stderr(`graft sandbox: could not recover ${entry.name}: ${message(error)}\n`);
+    }
+  }
+}
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -106,6 +157,7 @@ async function stopSandbox(args: Args, deps: SandboxDeps): Promise<number> {
     deps.stderr("Usage: graft sandbox stop <sandbox-name> (names start with sandbox-)\n");
     return 2;
   }
+  await recoverStaleSandboxes(deps, name);
   if (!(await destroy(deps, name))) return 1;
   if (has(args, "json")) deps.stdout(`${JSON.stringify({ destroyed: name })}\n`);
   return 0;
@@ -198,23 +250,36 @@ async function waitForSandboxEnd(
 async function launchSandbox(args: Args, deps: SandboxDeps): Promise<number> {
   const plan = parseLaunchPlan(args, deps);
   const now = deps.now ?? Date.now;
+  await recoverStaleSandboxes(deps);
+  const deadline = plan.ttlMs === undefined ? undefined : now() + plan.ttlMs;
   let entry: ProfileEntry;
+  let created = false;
   try {
     await deps.manager.create(plan.name);
+    created = true;
     entry = await deps.manager.launch(plan.name, {
       headless: has(args, "headless"),
       ...(plan.port === undefined ? {} : { port: plan.port }),
       ...(plan.url ? { startUrl: plan.url } : {}),
       loadExtension: false,
+      sandbox: {
+        ownerPid: process.pid,
+        ...(deadline === undefined ? {} : { deadlineAt: deadline }),
+      },
     });
   } catch (error) {
+    if (created) await deps.manager.remove(plan.name).catch(() => undefined);
     deps.stderr(`graft sandbox: ${message(error)}\n`);
     return 1;
   }
-  announceLaunch(args, deps, plan, entry);
-  const deadline = plan.ttlMs === undefined ? undefined : now() + plan.ttlMs;
-  await waitForSandboxEnd(deps, plan.name, deadline);
-  return (await destroy(deps, plan.name)) ? 0 : 1;
+  let destroyed: boolean;
+  try {
+    announceLaunch(args, deps, plan, entry);
+    await waitForSandboxEnd(deps, plan.name, deadline);
+  } finally {
+    destroyed = await destroy(deps, plan.name);
+  }
+  return destroyed ? 0 : 1;
 }
 
 /** Runs the command; 2 for usage, 1 for a failed launch/destroy, 0 when the sandbox ended. */
@@ -248,6 +313,7 @@ export function sandboxCommand(): Command {
       const stop = (): void => controller.abort();
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
+      process.once("SIGHUP", stop);
       try {
         return await runSandbox(args, {
           stdout: (text) => process.stdout.write(text),
@@ -258,6 +324,7 @@ export function sandboxCommand(): Command {
       } finally {
         process.removeListener("SIGINT", stop);
         process.removeListener("SIGTERM", stop);
+        process.removeListener("SIGHUP", stop);
       }
     },
   };

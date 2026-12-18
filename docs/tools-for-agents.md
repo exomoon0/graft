@@ -102,7 +102,7 @@ To design such a page, use the packaged `patches-design` skill (`skills/patches-
 
 ## Execution timeline
 
-`graft status` shows Graft, connected browsers, pending hand-offs, the Patches link and the recent execution timeline. `graft status <execution-id>` prints every event of one execution; `--json` returns the projection. The timeline projects CLI cell runs (`cli-journal.jsonl` and `execution-events.jsonl`), watcher/handoff events (`mcp-events.jsonl`) and remote task journal entries (`remote-task-journal.jsonl`). On MCP the full surface exposes `graft_timeline {executionId?, limit?}` with the same projection. There is no dashboard.
+`graft status` shows Graft, connected browsers, pending hand-offs, the Patches link, raw observed per-site request counters and the recent execution timeline. The site counters are facts only — recent success count, 429 count, error count and median latency from the low-level `browser.fetch`/page-request boundary (rolling last 100 observations per site) — shown only here and in `graft doctor` (both with `--json`); there is no retry policy, alert, memory or dashboard. `graft status <execution-id>` prints every event of one execution; `--json` returns the projection. The timeline projects CLI cell runs (`cli-journal.jsonl` and `execution-events.jsonl`), watcher/handoff events (`mcp-events.jsonl`) and remote task journal entries (`remote-task-journal.jsonl`). On MCP the full surface exposes `graft_timeline {executionId?, limit?}` with the same projection. There is no dashboard.
 
 ## Daemon libraries (not agent-callable)
 

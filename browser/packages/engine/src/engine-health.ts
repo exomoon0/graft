@@ -1,10 +1,12 @@
 import { ENGINE_PROTOCOL_VERSION } from "@browserkit/protocol";
 import { cdpFailures } from "./cdp/send.js";
+import { siteHealthSnapshot, type SiteHealthCounter } from "./site-health.js";
 
 export interface EngineHealth {
   nonce: string;
   protocolVersion: { major: number; minor: number };
   cdpFailures: { label: string; count: number }[];
+  siteHealth: SiteHealthCounter[];
 }
 
 /**
@@ -22,6 +24,7 @@ export function healthTurn(message: Record<string, unknown>): Promise<EngineHeal
           minor: ENGINE_PROTOCOL_VERSION.minor,
         },
         cdpFailures: cdpFailures(),
+        siteHealth: siteHealthSnapshot(),
       });
     }, 0);
   });

@@ -9,6 +9,15 @@ export const HEALTH_RESULT_KIND = "browser.host.result";
 export const SUPERVISOR_HEALTH_KIND = "supervisor.health";
 export const SUPERVISOR_HEALTH_RESULT_KIND = "supervisor.health.result";
 
+export interface SiteHealthCounter {
+  site: string;
+  samples: number;
+  successCount: number;
+  rateLimitCount: number;
+  errorCount: number;
+  medianLatencyMs: number;
+}
+
 export interface HealthReport {
   ok: boolean;
   daemon: true;
@@ -20,6 +29,7 @@ export interface HealthReport {
   engineProtocol?: ProtocolVersion;
   ms: number;
   cdpFailures?: { label: string; count: number }[];
+  siteHealth?: SiteHealthCounter[];
 }
 
 interface HostResult {
@@ -95,10 +105,12 @@ function healthRequest(requestId: string, nonce: string): Record<string, unknown
 
 function fromReply(message: HostResult, nonce: string, started: number): HealthReport {
   const result = message.result as
-    { nonce?: unknown; protocolVersion?: unknown; cdpFailures?: unknown } | undefined;
+    | { nonce?: unknown; protocolVersion?: unknown; cdpFailures?: unknown; siteHealth?: unknown }
+    | undefined;
   const engineProtocol = versionOf(result?.protocolVersion);
   const engine = message.ok === true && result?.nonce === nonce && engineProtocol !== undefined;
   const cdpFailures = failuresOf(result?.cdpFailures);
+  const siteHealth = siteHealthOf(result?.siteHealth);
   return {
     ok: engine,
     daemon: true,
@@ -107,6 +119,7 @@ function fromReply(message: HostResult, nonce: string, started: number): HealthR
     protocolVersion: SUPPORTED_PROTOCOL_VERSION,
     ...(engine && engineProtocol ? { engineProtocol } : {}),
     ...(cdpFailures ? { cdpFailures } : {}),
+    ...(siteHealth ? { siteHealth } : {}),
     ms: elapsed(started),
   };
 }
@@ -120,6 +133,44 @@ function failuresOf(value: unknown): { label: string; count: number }[] | undefi
       : [];
   });
   return rows.length > 0 ? rows.slice(0, 50) : undefined;
+}
+
+function siteHealthOf(value: unknown): SiteHealthCounter[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows = value.flatMap((item) => {
+    const row = item as Record<string, unknown>;
+    if (!row || typeof row.site !== "string" || !row.site.trim()) return [];
+    const samples = numberField(row.samples);
+    const successCount = numberField(row.successCount);
+    const rateLimitCount = numberField(row.rateLimitCount);
+    const errorCount = numberField(row.errorCount);
+    const medianLatencyMs = numberField(row.medianLatencyMs);
+    if (
+      samples === undefined ||
+      successCount === undefined ||
+      rateLimitCount === undefined ||
+      errorCount === undefined ||
+      medianLatencyMs === undefined
+    )
+      return [];
+    return [
+      {
+        site: row.site.slice(0, 200),
+        samples,
+        successCount,
+        rateLimitCount,
+        errorCount,
+        medianLatencyMs,
+      },
+    ];
+  });
+  return rows.slice(0, 100);
+}
+
+function numberField(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : undefined;
 }
 
 function miss(started: number): HealthReport {

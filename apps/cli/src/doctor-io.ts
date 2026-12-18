@@ -93,6 +93,7 @@ function viewOf(message: unknown): HealthView | undefined {
   if (parsed.data.engineProtocol) view.engineProtocol = parsed.data.engineProtocol;
   if (parsed.data.extensionBuild !== undefined) view.extensionBuild = parsed.data.extensionBuild;
   if (parsed.data.cdpFailures?.length) view.cdpFailures = parsed.data.cdpFailures;
+  if (parsed.data.siteHealth !== undefined) view.siteHealth = parsed.data.siteHealth;
   return view;
 }
 

@@ -60,6 +60,7 @@ function healthResult(requestId: string, report: HealthReport): Record<string, u
     ms: report.ms,
     ...(report.engineProtocol ? { engineProtocol: report.engineProtocol } : {}),
     ...(report.cdpFailures?.length ? { cdpFailures: report.cdpFailures } : {}),
+    ...(report.siteHealth ? { siteHealth: report.siteHealth } : {}),
   };
 }
 

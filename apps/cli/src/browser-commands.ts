@@ -10,6 +10,7 @@ import { readJournal } from "./host.js";
 import { repl } from "./repl.js";
 import { handoffLine, statusHandoffLines, type HandoffTab } from "./handoff-lines.js";
 import { executionEventLine, executionSummaryLine, projectTimeline } from "./execution-timeline.js";
+import { formatSiteHealthRow, siteHealthFromReply } from "./site-health-lines.js";
 
 // The browser itself, as Graft sees it: the daemon and the user's Chrome. These replace the
 // bridge-only commands (status, tabs, repl, journal, serve) browserkit's own command line has.
@@ -52,11 +53,38 @@ async function statusExecution(args: Args, executionId: string): Promise<number>
   return 0;
 }
 
+async function statusSiteHealth(client: Awaited<ReturnType<DaemonHost["connect"]>>) {
+  return siteHealthFromReply(await quick(client.health(350)));
+}
+
+function printStatusSiteHealth(rows: ReturnType<typeof siteHealthFromReply>): void {
+  if (!rows?.length) return;
+  out("Site health (raw observed counters):");
+  for (const row of rows) out(`  ${formatSiteHealthRow(row)}`);
+}
+
+function statusJson(
+  browsers: number,
+  patches: string | undefined,
+  siteHealth: ReturnType<typeof siteHealthFromReply>,
+  executions: unknown[],
+): Record<string, unknown> {
+  return {
+    running: true,
+    browsers,
+    ...(patches ? { patchesUrl: patches } : {}),
+    ...(siteHealth !== undefined ? { siteHealth } : {}),
+    timeline: executions,
+  };
+}
+
 async function status(host: DaemonHost, args: Args): Promise<number> {
   const executionId = args.positional[0];
   if (executionId) return statusExecution(args, executionId);
   const client = await host.connect();
+  const healthPromise = statusSiteHealth(client);
   const browsers = await waitForBrowser(() => client.settings(undefined));
+  const siteHealth = await healthPromise;
   const patches = host.hasRemoteTarget()
     ? await client
         .patches({ action: "url" })
@@ -70,12 +98,7 @@ async function status(host: DaemonHost, args: Args): Promise<number> {
     events: [],
   }));
   if (has(args, "json")) {
-    printJson({
-      running: true,
-      browsers: browsers.length,
-      ...(patches ? { patchesUrl: patches } : {}),
-      timeline: timeline.executions,
-    });
+    printJson(statusJson(browsers.length, patches, siteHealth, timeline.executions));
     return 0;
   }
   if (patches) out(`Patches: ${patches}`);
@@ -89,6 +112,7 @@ async function status(host: DaemonHost, args: Args): Promise<number> {
       []) as HandoffTab[];
     for (const line of statusHandoffLines(list)) out(line);
   }
+  printStatusSiteHealth(siteHealth);
   if (timeline.executions.length) {
     out("Recent executions:");
     for (const summary of timeline.executions) out(executionSummaryLine(summary));
@@ -161,9 +185,11 @@ export function browserCommands(host: DaemonHost): Command[] {
       summary: "show Graft, connected browsers and the execution timeline; or one execution by id",
       help: `Usage: graft status [<execution-id>] [--json]
 
-With no id: whether Graft and a browser are connected, pending hand-offs, Patches link and the
-recent execution timeline (projected from CLI cell, watcher/handoff and remote task events).
-With an execution id: every event of that one execution. --json prints the projection.`,
+With no id: whether Graft and a browser are connected, pending hand-offs, Patches link, raw
+observed per-site request counters (recent success, 429/error counts and median latency from
+browser.fetch and page.request), and the recent execution timeline (projected from CLI cell,
+watcher/handoff and remote task events). With an execution id: every event of that one
+execution. --json prints the projection.`,
       run: (args) => status(host, args),
     },
     {

@@ -172,3 +172,60 @@ test("pingHealth fails closed when no browser is connected", async () => {
   assert.equal(report.extension, false);
   assert.equal(report.ok, false);
 });
+
+test("health pings forward raw per-site counters and drop malformed rows", async () => {
+  const pings = new HealthPings();
+  const report = await pings.ping((body) => {
+    pings.handleReply({
+      kind: "browser.host.result",
+      requestId: body.requestId,
+      ok: true,
+      result: {
+        nonce: body.nonce,
+        protocolVersion: ENGINE_PROTOCOL_VERSION,
+        siteHealth: [
+          {
+            site: "shop.example",
+            samples: 3,
+            successCount: 2,
+            rateLimitCount: 1,
+            errorCount: 0,
+            medianLatencyMs: 85,
+          },
+          {
+            site: "",
+            samples: 1,
+            successCount: 1,
+            rateLimitCount: 0,
+            errorCount: 0,
+            medianLatencyMs: 1,
+          },
+          { site: "bad.example", samples: -1 },
+        ],
+      },
+    });
+    return true;
+  });
+  assert.deepEqual(report.siteHealth, [
+    {
+      site: "shop.example",
+      samples: 3,
+      successCount: 2,
+      rateLimitCount: 1,
+      errorCount: 0,
+      medianLatencyMs: 85,
+    },
+  ]);
+  const parsed = CoreHealthResultSchema.parse({
+    kind: "core.health.result",
+    requestId: randomUUID(),
+    ok: report.ok,
+    daemon: true,
+    extension: report.extension,
+    engine: report.engine,
+    protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+    ms: report.ms,
+    siteHealth: report.siteHealth,
+  });
+  assert.deepEqual(parsed.siteHealth, report.siteHealth);
+});

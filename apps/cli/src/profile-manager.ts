@@ -1,6 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createServer } from "node:net";
 import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -11,6 +10,13 @@ import {
   readInstanceIdFromChrome,
 } from "./profile-chrome-io.js";
 import { profileNotRunningHint } from "./hints.js";
+import {
+  defaultIsAlive,
+  defaultKillPid,
+  defaultSpawn,
+  probeTcpPort,
+  shouldUseNoSandbox,
+} from "./profile-process.js";
 import {
   assessLiveEntry,
   extensionNextStep,
@@ -55,6 +61,9 @@ export interface ManagedProfile {
   /** Stored proxy routing for this profile; mutually exclusive, see profile-proxy.ts. */
   proxyServer?: string | undefined;
   proxyPacUrl?: string | undefined;
+  /** Ephemeral sandbox session metadata: owning CLI pid and wall-clock deadline. */
+  sandboxOwnerPid?: number | undefined;
+  sandboxDeadlineAt?: number | undefined;
 }
 
 export type ProfileStatus = "running" | "stopped";
@@ -83,6 +92,8 @@ export interface LaunchOptions {
   proxyServer?: string | undefined;
   /** PAC URL for this launch; persisted on the profile, replacing any stored routing. */
   proxyPacUrl?: string | undefined;
+  /** Ephemeral sandbox session marker, used only to recover stale sandbox profiles. */
+  sandbox?: { ownerPid?: number | undefined; deadlineAt?: number | undefined } | undefined;
 }
 
 export interface StopResult {
@@ -199,6 +210,7 @@ export class ProfileManager {
       return this.withStatus(existing);
     }
     const userDataDir = managedProfileDir(this.deps.dataDir, checked);
+    await assertManagedProfileDir(this.deps.dataDir, checked, userDataDir);
     await mkdir(userDataDir, { recursive: true });
     const entry: ManagedProfile = {
       name: checked,
@@ -252,8 +264,19 @@ export class ProfileManager {
       throw new Error(
         "No Chrome found. Set GRAFT_CHROME_BIN=<path to Chrome> (or CHROME_PATH), then retry.",
       );
+    const sandbox =
+      options.sandbox === undefined
+        ? {}
+        : {
+            ...(options.sandbox.ownerPid !== undefined
+              ? { sandboxOwnerPid: options.sandbox.ownerPid }
+              : {}),
+            ...(options.sandbox.deadlineAt !== undefined
+              ? { sandboxDeadlineAt: options.sandbox.deadlineAt }
+              : {}),
+          };
     entry = withProxyRouting(
-      { ...entry, port, pid: undefined, launchedAt: this.deps.now() },
+      { ...entry, port, pid: undefined, launchedAt: this.deps.now(), ...sandbox },
       routing,
     );
     entry = await this.spawnProfileChrome(checked, entry, chrome, options);
@@ -283,6 +306,7 @@ export class ProfileManager {
       ...(pidStartedAt !== undefined ? { pidStartedAt } : {}),
     };
     child.unref();
+    await assertManagedProfileDir(this.deps.dataDir, checked, launched.userDataDir);
     await mkdir(launched.userDataDir, { recursive: true });
     await writeFile(join(launched.userDataDir, PID_FILE), `${pid}\n`).catch(() => undefined);
     await writeFile(join(launched.userDataDir, OWNER_FILE), `${ownerToken}\n`).catch(
@@ -541,10 +565,14 @@ export class ProfileManager {
     let changed = false;
     const entries = Object.values(state.profiles).map((entry) => {
       if (entry.pid !== undefined && !this.deps.isAlive(entry.pid)) {
+        const managed = entry.managed !== false && this.isOurs(entry);
         entry = { ...entry, pid: undefined };
         state.profiles[entry.name] = entry;
         changed = true;
-        void rm(join(entry.userDataDir, PID_FILE), { force: true }).catch(() => undefined);
+        if (managed)
+          void assertManagedProfileDir(this.deps.dataDir, entry.name, entry.userDataDir)
+            .then(() => rm(join(entry.userDataDir, PID_FILE), { force: true }))
+            .catch(() => undefined);
       }
       return this.withStatus(entry);
     });
@@ -707,73 +735,7 @@ export async function bindBrowserName(
   await rename(path + ".tmp", path);
 }
 
-function defaultSpawn(file: string, args: string[]): ChildProcess {
-  return spawn(file, args, { detached: true, stdio: "ignore", windowsHide: true });
-}
-
-function defaultIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-type KillFn = (pid: number, signal: NodeJS.Signals) => void;
-
-/**
- * Signals a managed Chrome. SIGTERM goes to the main process alone, so Chrome shuts its
- * storage/network children down in order and flushes its profile; SIGKILL (the escalation
- * after a graceful stop timed out) goes to the whole group so no strays survive.
- */
-export function killChromePid(
-  pid: number,
-  signal: NodeJS.Signals,
-  kill: KillFn = (target, sig) => process.kill(target, sig),
-  platform: NodeJS.Platform = process.platform,
-): void {
-  try {
-    if (signal === "SIGTERM" || platform === "win32") kill(pid, signal);
-    else {
-      try {
-        kill(-pid, signal);
-      } catch {
-        kill(pid, signal);
-      }
-    }
-  } catch {
-    // Already gone: stopping is done.
-  }
-}
-
-function defaultKillPid(pid: number, signal: NodeJS.Signals): void {
-  killChromePid(pid, signal);
-}
-
-/** True when nobody is listening on the port right now (a launch-time probe, not a reservation). */
-async function probeTcpPort(port: number): Promise<boolean> {
-  return new Promise((done) => {
-    const server = createServer();
-    server.once("error", () => done(false));
-    server.listen(port, "127.0.0.1", () => server.close(() => done(true)));
-  });
-}
-
-/**
- * Whether a launch gets `--no-sandbox`. The whole rule: Linux only, headless only, and
- * only where Chrome's sandbox cannot run — root (uid 0), CI, or an explicit
- * GRAFT_CHROME_NO_SANDBOX. macOS and Windows never get it; headed launches never do.
- */
-export function shouldUseNoSandbox(
-  platform: NodeJS.Platform,
-  headless: boolean,
-  env: NodeJS.ProcessEnv = process.env,
-  uid: number | undefined = typeof process.getuid === "function" ? process.getuid() : undefined,
-): boolean {
-  if (platform !== "linux" || !headless) return false;
-  return uid === 0 || Boolean(env.CI) || Boolean(env.GRAFT_CHROME_NO_SANDBOX);
-}
+export { killChromePid, shouldUseNoSandbox } from "./profile-process.js";
 
 import { findChromeBinary } from "./chrome-discovery.js";
 

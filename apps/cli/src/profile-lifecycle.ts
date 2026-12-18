@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { lstat, mkdir, open, readFile, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { assertSafeManagedProfileDir } from "./sandbox-safety.js";
 
 // Lifecycle safety for managed Chrome profiles: a profile operation may only ever touch the
 // one folder Graft created for it, and only one lifecycle operation per profile may run at
@@ -25,47 +26,19 @@ export function managedProfileDir(dataDir: string, name: string): string {
   return join(managedProfilesRoot(dataDir), name);
 }
 
-function isInside(parent: string, child: string): boolean {
-  return child === parent || child.startsWith(parent + sep);
-}
-
 /**
  * Asserts `userDataDir` is exactly the managed folder for `name`: lexically equal to
  * `<dataDir>/chrome-profiles/<name>` (so traversal, another profile's folder and any
- * user-owned path are refused) and, when the folders exist, its real path is the real
- * managed folder (so a symlink escape is refused too). Returns the lexical path.
+ * user-owned path are refused), no symlink on the managed root or profile folder, its real
+ * path inside the real managed root, and never a real browser user-data path/profile. Returns
+ * the lexical path. Safe before the folder exists.
  */
 export async function assertManagedProfileDir(
   dataDir: string,
   name: string,
   userDataDir: string,
 ): Promise<string> {
-  const expected = managedProfileDir(dataDir, name);
-  const resolved = resolve(userDataDir);
-  if (resolved !== expected)
-    throw new Error(
-      `Refusing to touch profile ${name}: its folder ${resolved} is not the Graft-managed ` +
-        `folder ${expected}. Nothing was stopped or deleted.`,
-    );
-  const info = await lstat(resolved).catch(() => undefined);
-  if (info?.isSymbolicLink())
-    throw new Error(
-      `Refusing to touch profile ${name}: its folder is a symlink (${resolved}). ` +
-        "Nothing was stopped or deleted.",
-    );
-  if (info) {
-    await mkdir(managedProfilesRoot(dataDir), { recursive: true });
-    const [realRoot, realDir] = await Promise.all([
-      realpath(managedProfilesRoot(dataDir)),
-      realpath(resolved),
-    ]);
-    if (realDir !== join(realRoot, name) || !isInside(realRoot, realDir))
-      throw new Error(
-        `Refusing to touch profile ${name}: its folder resolves outside the managed ` +
-          `profiles root (${realDir}). Nothing was stopped or deleted.`,
-      );
-  }
-  return resolved;
+  return assertSafeManagedProfileDir(dataDir, name, userDataDir);
 }
 
 /** Whether an entry is Graft-managed (not user-owned): its folder is the managed one. */
@@ -109,6 +82,7 @@ export class ProfileLocks {
 
   private async acquireFileLock(dataDir: string, name: string): Promise<() => Promise<void>> {
     const root = managedProfilesRoot(dataDir);
+    assertSafeManagedProfileDir(dataDir, name, managedProfileDir(dataDir, name));
     await mkdir(root, { recursive: true });
     const lockPath = join(root, `${name}.lock`);
     const token = randomUUID();
@@ -142,7 +116,15 @@ export class ProfileLocks {
     const text = await readFile(lockPath, "utf8").catch(() => undefined);
     if (text === undefined) return true;
     const pid = Number(text.split(":", 1)[0]);
-    if (!Number.isSafeInteger(pid) || pid <= 0 || this.deps.isAlive(pid)) return false;
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      if (this.deps.isAlive(pid)) return false;
+      await rm(lockPath, { force: true }).catch(() => undefined);
+      return true;
+    }
+    // Empty or corrupt lock (a crash between create and write): reclaim it once it is old
+    // enough that no process can still be writing it. Never steal a fresh lock.
+    const info = await lstat(lockPath).catch(() => undefined);
+    if (!info || Date.now() - info.mtimeMs < 5_000) return false;
     await rm(lockPath, { force: true }).catch(() => undefined);
     return true;
   }
