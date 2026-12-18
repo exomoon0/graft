@@ -62,7 +62,7 @@ test("doctor is all ok when the ping, flags, task and folders agree (no model to
   const checks = doctorChecks(facts());
   assert.deepEqual(
     checks.map((check) => check.status),
-    ["ok", "ok", "ok", "ok", "ok", "ok", "absent", "absent"],
+    ["ok", "ok", "ok", "ok", "ok", "ok", "ok", "absent"],
   );
   assert.match(formatDoctor(checks, false), /daemon +ok +The daemon answered/);
   assert.match(checks.find((check) => check.name === "supervisor").detail, /is running\./);

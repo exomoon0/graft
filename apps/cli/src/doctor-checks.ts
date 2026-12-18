@@ -247,10 +247,9 @@ function siteHealthRows(rows: readonly SiteHealthCounter[]): string {
 
 function sitesCheck(report: HealthView | undefined): Check {
   const fix = "Site counters appear after browser.fetch or page.request calls.";
-  if (!report)
-    return line("sites", "absent", "no daemon health answer; no site counters.", OPEN_GRAFT);
+  if (!report) return line("sites", "ok", "no daemon health answer; no site counters.", fix);
   const rows = report.siteHealth ?? [];
-  if (rows.length === 0) return line("sites", "absent", "no site observations yet.", fix);
+  if (rows.length === 0) return line("sites", "ok", "no site observations yet.", fix);
   return {
     ...line("sites", "ok", siteHealthRows(rows), fix),
     siteHealth: rows,
