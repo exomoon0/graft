@@ -5,7 +5,7 @@ import { operationInputSchema } from "./mcp.js";
 import { offeredOperations } from "./op-hygiene.js";
 import { describeOperation } from "./op-catalog.js";
 import { operationOutputSchema } from "./output-schema.js";
-import type { SiteModel } from "./types.js";
+import type { Operation, SiteModel } from "./types.js";
 
 type Json = Record<string, unknown>;
 
@@ -21,6 +21,33 @@ export interface CatalogTool {
   annotations: { readOnlyHint: boolean; destructiveHint: boolean };
   /** MCP `outputSchema` (object root), when the operation's answer shape is known. */
   outputSchema?: Json;
+}
+
+const SHAPE_ARGUMENT = {
+  type: "string",
+  description:
+    "Optional saved output shape name for this operation (a compact projection saved with graft sites shape set); unknown names fail closed.",
+} as const;
+
+/** Adds the optional `shape` projection argument unless the operation already declares one. */
+function shapeInputSchema(operation: Operation, schema: Json): Json {
+  const properties = schema.properties;
+  if (
+    properties &&
+    typeof properties === "object" &&
+    !Array.isArray(properties) &&
+    "shape" in (properties as Json)
+  )
+    return schema;
+  return {
+    ...schema,
+    properties: {
+      ...((properties && typeof properties === "object" && !Array.isArray(properties)
+        ? properties
+        : {}) as Json),
+      shape: SHAPE_ARGUMENT,
+    },
+  };
 }
 
 /** `amazon.in` + `searchProducts` → `site__amazon_in__searchProducts`. */
@@ -40,7 +67,10 @@ export function catalogToolsForSite(
       id: operation.id,
       effect,
       description: `${describeOperation(operation)} (${effect}).`,
-      inputSchema: operationInputSchema(operation, model ?? { operations: [operation] }),
+      inputSchema: shapeInputSchema(
+        operation,
+        operationInputSchema(operation, model ?? { operations: [operation] }),
+      ),
       annotations: effectAnnotations(effect),
       ...withSchema(operationOutputSchema(operation)),
     });
@@ -62,6 +92,34 @@ export function catalogToolsForSite(
     });
   }
   return tools;
+}
+
+/**
+ * A single site's catalog tools with short, deterministic tool names (the site is the server):
+ * operations keep their sanitized id; an ability with the same name gets `_ability` and any
+ * remaining collision gets `_2`, `_3`, ... . Descriptions, input/output schemas, effects and
+ * annotations are the catalog's own, unchanged.
+ */
+export function siteScopedTools(
+  site: string,
+  model: SiteModel | undefined,
+  abilities: readonly Ability[],
+): CatalogTool[] {
+  const namespaced = catalogToolsForSite(site, model, abilities, new Set());
+  const used = new Set<string>();
+  return namespaced.map((tool) => {
+    let base = tool.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 55) || "tool";
+    if (tool.kind === "ability" && used.has(base)) base = `${base.slice(0, 47)}_ability`;
+    let name = base;
+    let n = 2;
+    while (used.has(name)) {
+      const suffix = `_${n}`;
+      n += 1;
+      name = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+    }
+    used.add(name);
+    return { ...tool, name };
+  });
 }
 
 /** Every term must appear in the name, site, id or description; reads first. */

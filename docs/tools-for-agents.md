@@ -30,7 +30,11 @@ A write runs in the site's visible page tab, not a hidden API: the tool says why
 
 Any tool call may carry an optional `intent` string (your purpose, in your words; capped at 200 chars). It is stripped before the call runs, never sent to a site or page, and never logged. To report a bug or friction, call `send_feedback {kind, summary, tool?, repro?}` (on the full surface only): it appends one masked record to `mcp-feedback.jsonl` in Graft's data directory and sends nothing anywhere.
 
-`graft mcp <site>` is that one site, with short tool names.
+`graft mcp --site <domain>` (also the positional `graft mcp <site>` form) is a focused integration server for that one mapped site only: its operations and saved abilities as short, deterministic, typed tools (no `browser_code`, no `catalog_search`, no other site's operations, abilities or skill resource), failing cleanly if the site is unmapped or has no operations/abilities. It works over stdio and with `--http`, `--tunnel` and `--funnel` plus the same bearer/OAuth, remote-profile, blocked-site, confirmation/task, receipt and redaction paths; `graft mcp --http --site <domain> --tunnel` is a one-site remote MCP URL. Mapped operation tools accept the optional `shape` argument to project the answer through a saved output shape.
+
+## Saved output shapes
+
+A shape is a named projection for one mapped site operation, saved in the site's `shapes.json` beside its model (atomic 0600 writes, versioned schema, paths only — never values or credentials). `graft sites shape set <site> <op> <name> --fields "id,title,items.*.name"` (or `--fields '{"short":"items.*.name"}'` with nested output mappings), then `shape get`, `shape list` and `shape delete` inspect or remove it; every shape subcommand accepts `--json`. Apply one with `graft call <site> <op> --shape <name>`, the `shape` argument on MCP mapped tools, or code-mode `siteMapper.call(site, op, params, {shape:name})` (define/inspect with `site.shape.set/get/list/delete`). Dot and bracket paths work, `*` maps every array item or object value in order, every mapped output key is always present, missing paths and non-JSON values are `null`, and an unknown shape name fails closed before any request with the available names or a shape-set hint.
 
 ## Watchers
 

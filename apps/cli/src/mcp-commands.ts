@@ -119,8 +119,9 @@ async function mcpCommand(args: Args): Promise<number> {
   guardSurfaceSite(surface, args);
   const expose = validateExposeFlags(args);
   const remote = remoteOf(args);
-  if (has(args, "http")) return httpCommand(args, surface, remote, expose);
-  await runMcpServer(flag(args, "site") ?? action, { surface, ...targetOptions(args, remote) });
+  const site = flag(args, "site") ?? action;
+  if (has(args, "http")) return httpCommand(args, surface, remote, expose, site);
+  await runMcpServer(site, { surface, ...targetOptions(args, remote) });
   return 0;
 }
 
@@ -275,10 +276,9 @@ async function httpCommand(
   surface: McpSurface,
   remote?: string,
   expose?: ExposeMode,
+  site?: string,
 ): Promise<number> {
   const browser = flag(args, "browser");
-  if (flag(args, "site") ?? args.positional[0])
-    throw new Error("--http serves Graft itself; a site argument is only for the stdio server");
   const port = parseHttpPort(args);
   const mode = expose ?? validateExposeFlags(args);
   const token = mode ? await prepareExposeToken(mode) : undefined;
@@ -286,6 +286,7 @@ async function httpCommand(
   const session = await startMcpServer(
     {
       surface,
+      ...(site ? { site } : {}),
       ...(remote ? { host: remote } : {}),
       ...(browser ? { browser } : {}),
     },
@@ -503,11 +504,11 @@ export function mcpCommands(map: Command | undefined): Command[] {
       group: "Connect",
       summary:
         "Graft as an MCP server (stdio or Streamable HTTP), or the MCP servers browser_code can call",
-      help: `Usage: graft mcp [site] [--tools code|legacy|full|data|mapped]
-       graft mcp [--host <remote>] [--remote <name|url>] [--browser <profile>]
-       graft mcp --http [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--public-url <url>] [--remote <name|url>] [--browser <profile>]
-       graft mcp --http --tunnel [--port 4790] [--remote <name|url>]
-       graft mcp --http --funnel [--teardown] [--port 4790] [--remote <name|url>]
+      help: `Usage: graft mcp [--site <domain>] [--tools code|legacy|full|data|mapped]
+       graft mcp --site <domain> [--host <remote>] [--remote <name|url>] [--browser <profile>]
+       graft mcp --http [--site <domain>] [--port 4790] [--host 127.0.0.1] [--allowed-host <h,h>] [--allowed-origin <o,o>] [--public-url <url>] [--remote <name|url>] [--browser <profile>]
+       graft mcp --http --tunnel [--site <domain>] [--port 4790] [--remote <name|url>]
+       graft mcp --http --funnel [--site <domain>] [--teardown] [--port 4790] [--remote <name|url>]
        graft mcp token create|list|revoke --name <client>
 
 Without a site: Graft for another agent, over stdio, or over Streamable HTTP with --http (one
@@ -528,7 +529,13 @@ each grant's parameter bounds enforced, and no browser tool at all.
 
 ${mcpToolDocs()}
 
-With a site: that site's operations as MCP tools. --http needs Authorization: Bearer <token> on every request: the
+With a site (--site <domain>, or the positional site form): a focused integration server for that one mapped site only. It
+lists that site's operations and saved abilities as short, deterministic, typed MCP tools -- no browser_code,
+no catalog_search and no other site's tools or resources -- and fails cleanly if the site is unmapped or has no
+operations/abilities. It works over stdio and with --http/--tunnel/--funnel and the same OAuth/token/remote-profile
+flows; every call goes through the same mapped authorization, blocked-site gate, confirmation/task, receipt and
+redaction paths as the full surface. Mapped operation tools accept the optional shape argument to project the answer
+through a saved output shape (graft sites shape set/get/list/delete; graft call --shape). --http needs Authorization: Bearer <token> on every request: the
 GRAFT_MCP_HTTP_TOKEN environment secret or a per-client token from graft mcp token create. With
 no token configured it serves loopback requests only and refuses any non-loopback bind. Remote
 clients can also sign in with OAuth 2.0 + PKCE (discovery at /.well-known/oauth-protected-resource

@@ -289,8 +289,35 @@ export * from "./why-broke.js";
 export { coverage, type Suggestion } from "./coverage.js";
 export { allowedHost, serve, type Server, type ServeOptions } from "./serve.js";
 export { runMcpServer, siteTools, operationInputSchema } from "./mcp.js";
+export {
+  SHAPES_FILE,
+  SHAPES_VERSION,
+  SHAPE_NAME_PATTERN,
+  applyNamedShape,
+  assertMappedOperation,
+  deleteShape,
+  getShape,
+  listShapes,
+  parseShapePath,
+  prepareShape,
+  projectShape,
+  readSiteShapes,
+  saveShape,
+  validateShapeFields,
+  validateShapeName,
+  type ShapeDefinition,
+  type ShapeEntry,
+  type ShapeField,
+  type ShapeFields,
+  type SiteShapes,
+} from "./shapes.js";
 export * from "./output-schema.js";
-export { catalogToolsForSite, searchCatalog, type CatalogTool } from "./catalog.js";
+export {
+  catalogToolsForSite,
+  searchCatalog,
+  siteScopedTools,
+  type CatalogTool,
+} from "./catalog.js";
 export {
   abilityEffect,
   effectAnnotations,

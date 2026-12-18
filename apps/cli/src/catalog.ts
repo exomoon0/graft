@@ -146,7 +146,16 @@ export async function callCatalog(
     const run = await runAbility(tool.site, tool.id, clean);
     return { result: run.result, via: run.via };
   }
-  return (await siteMapper(tool.site)).call(tool.id, clean);
+  // A saved output shape is the reserved `shape` argument on mapped operations; unknown names
+  // fail closed inside siteMapper.call before any request is sent.
+  let callArgs = clean;
+  let shape: string | undefined;
+  if (typeof clean.shape === "string" && clean.shape.trim()) {
+    const { shape: shapeName, ...rest } = clean;
+    callArgs = rest;
+    shape = shapeName.trim();
+  }
+  return (await siteMapper(tool.site)).call(tool.id, callArgs, shape ? { shape } : undefined);
 }
 
 /** Finds mapped operations and abilities by text; each match is also its own listed tool. */

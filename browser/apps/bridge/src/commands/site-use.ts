@@ -3,6 +3,8 @@ import {
   federate,
   inputParams,
   listSites,
+  prepareShape,
+  projectShape,
   serve as serveSites,
   siteMapper,
   siteName,
@@ -87,7 +89,7 @@ async function call(args: Args): Promise<number> {
   const [site, operation, json] = args.positional;
   if (!site || !operation)
     throw new Error(
-      "Usage: browserkit call <site> <operation> [json] [--param k=v] [--all] [--max-items n] [--transport page|direct]",
+      "Usage: browserkit call <site> <operation> [json] [--param k=v] [--shape name] [--all] [--max-items n] [--transport page|direct]",
     );
   const transport = flag(args, "transport");
   const api = await siteMapper(
@@ -95,6 +97,9 @@ async function call(args: Args): Promise<number> {
     transport === "page" || transport === "direct" ? { transport } : {},
   );
   const params = callParams(args, json);
+  const shapeName = flag(args, "shape");
+  const shape = shapeName ? await prepareShape(api.site, operation, shapeName) : undefined;
+  const project = (value: unknown) => (shape ? projectShape(value, shape.fields) : value);
   const started = performance.now();
   if (has(args, "all") || flag(args, "max-items")) {
     const items: unknown[] = [];
@@ -103,14 +108,14 @@ async function call(args: Args): Promise<number> {
     }))
       items.push(item);
     callReceipt(args, performance.now() - started);
-    printJson(items);
+    printJson(project(items));
     return 0;
   }
   const result = api.pageEndpoint(operation)
     ? await api.fetchPage(operation, params as Record<string, string>)
     : await api.call(operation, params);
   callReceipt(args, performance.now() - started);
-  printJson(result);
+  printJson(project(result));
   return 0;
 }
 
@@ -223,6 +228,7 @@ export const callCommand: Command = {
        browserkit call <site> <operation> --param <name>=<value> ...
 
   --param k=v          one input (repeatable); a JSON object fills many at once
+  --shape <name>       project the answer through a saved output shape (graft sites shape set)
   --all                walk every page of a paginated operation
   --max-items <n>      stop after n items (implies --all)
   --transport <t>      page (inside the site, with its cookies and signing) or direct (from Node)

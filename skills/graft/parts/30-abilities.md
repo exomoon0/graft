@@ -1,21 +1,17 @@
 ## Abilities and long jobs
 
 - **Vocabulary:** a **Watcher** is a scheduled model-free check; "teach Graft a site" is mapping into an **Operation** or **Ability**.
-- **Long jobs.** One `graft tool` call runs up to 60 s; for hours use a durable
-  `browser.sweep`/`browser.job` (check with `graft job`; `graft sweep @urls.txt --pilot 5`).
-  State: `checkpoint`/`loadCheckpoint`.
-- **Varied samples.** A build takes 5–8 public samples (other store/region/empty record), one
-  test per differing trait; a write rehearses read-only first.
+- **Long jobs.** One `graft tool` call runs up to 60 s; for hours use durable `browser.sweep`/`browser.job` (check `graft job`; `graft sweep @urls.txt --pilot 5`); state `checkpoint`/`loadCheckpoint`.
+- **Varied samples.** A build takes 5–8 public samples (other store/region/empty), one test per trait; writes rehearse read-only first.
 - **Login codes.** Email: the newest inbox message. SMS: messages.google.com/web.
-- **Phone/desktop apps:** proxy via mitmproxy, then `site_mapper action=import`.
-- **An MCP server or SDK for a site:** map it (`explore`; `actions: true` maps actions in dry
-  run), read `operations`/`docs`, save and test abilities, `heal` breaks.
-  `site_mapper action=export` writes OpenAPI and a typed client; `graft mcp <site>` serves it.
+- **An MCP server or SDK for a site:** map it (`explore`; `actions: true` dry-runs actions),
+  read `operations`/`docs`, save/test abilities, `heal` breaks. `site_mapper action=export`
+  writes OpenAPI and a typed client; `graft mcp --site <site>` serves it.
 - **Restrictions are yours to lift.** A result may carry `restrictionNotices` with
   `plainEnglish`/`howToOverride`: say what/why, then lift it when asked
   (`site_mapper action=restrictions`; `graft restrictions <site>`). Writes run in the site tab:
   say why, don't wait.
+- **Forms and sign-in.** `page.form()` lists typed fields; `page.fillForm({label: value}, {submit, expect})` fills in one call (`help('forms')`). `bu.signIn()` uses the vault CLI only when `GRAFT_VAULT_CLI` is set (`op`/`bw`/`pass-cli`); else saved login, then hand-off. `{bringToFront: true}` only for password-manager autofill.
+- **Patches.** A single-site Boost (`browser.boosts`) or a loopback-only local Patch page: plain HTML/JS in `patches/<slug>/` under the data directory (`patches-connection.json`; `help('patches')`). A page refreshes mapped reads via `/patches/api/site-call` or `/patches/api/watchers`; anything else re-runs its collector.
 - **Your own tools:** register CLIs and MCP servers as capabilities. Videos: `yt-dlp`.
-- **Forms and sign-in.** `page.form()` lists typed fields; `page.fillForm({label: value}, {submit, expect})` fills in one call (`help('forms')`). `bu.signIn()` uses the user's vault CLI only when they set `GRAFT_VAULT_CLI` (`op`/`bw`/`pass-cli`); else saved login, then hand-off. `{bringToFront: true}` only for password-manager autofill.
-- **Patches.** Two kinds: a single-site Boost (`browser.boosts`) or a local Patch page: plain HTML/JS in `patches/<slug>/` under the data directory, served loopback-only at `/patches/<slug>/` (base link in `patches-connection.json`; `help('patches')`). A page refreshes mapped reads itself by fetching `/patches/api/site-call` or `/patches/api/watchers` from the page; anything else is refreshed by re-running its collector.
-- **Live hand-off and approvals.** `browser.liveView` is read-only; `browser.handoff(tab, opts)` / `graft handoff <tabId>` opens a single-use viewer (pauses until Hand Back; `--public-url`, `--reconnect-grace`, `--tunnel`). `browser.identity.connection()` names hostName/profileName/clientInstanceId. Paused tabs collect in `/approvals`.
+- **Live hand-off and approvals.** `browser.liveView` is read-only; `browser.handoff(tab, opts)` / `graft handoff <tabId>` opens a viewer (pauses until Hand Back; `--public-url`, `--reconnect-grace`, `--tunnel`). `browser.identity.connection()` names hostName/profileName/clientInstanceId. Paused tabs collect in `/approvals`.

@@ -3,9 +3,9 @@
 **Run `graft tools` once** for every browser tool's API and guidance.
 
 - `graft repl "<code>"` or `graft tool browser_code '{"code":"..."}' --session s` runs one
-  execution in the user's Chrome. `graft status` shows Graft, connected browsers, pending
-  hand-offs and the recent execution timeline; `graft status <execution-id>` shows one
-  execution's events. MCP `graft_timeline` (full surface) returns the same projection.
+  execution in the user's Chrome. `graft status` shows Graft, browsers, pending hand-offs and
+  the recent timeline; `graft status <execution-id>` shows one execution's events; MCP
+  `graft_timeline` (full surface) returns the same projection.
 - `graft watchers create "<instruction>" --check "<browser code>"` saves a scheduled watcher
   (check required, no model); `list|run|pause|resume|remove|events` manage it.
 - `graft patches list|show|enable|disable|open` covers lasting page upgrades: single-site Boosts

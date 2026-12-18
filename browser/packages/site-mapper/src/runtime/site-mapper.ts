@@ -44,6 +44,7 @@ import {
   type RestrictionOverrides,
 } from "../restrictions.js";
 import { noteVisiblePageWrite } from "../visible-write.js";
+import { prepareShape, projectShape } from "../shapes.js";
 export {
   BadRequest,
   Challenged,
@@ -151,7 +152,6 @@ export class SiteClient {
       preferred: () => this.preferredTransport(operation.id),
     });
   }
-
   /** True when only the browser can make the call: a signer, or auth with no fresh session. */
   private async needsBrowser(operation: Operation): Promise<boolean> {
     if (operation.signing || this.options.signers?.[operation.id]) return true;
@@ -186,7 +186,6 @@ export class SiteClient {
     this.prefs = { ...(this.prefs ?? {}), [id]: { transport, at: new Date().toISOString() } };
     await recordTransportPreference(this.site, id, transport).catch(() => undefined);
   }
-
   /** Renews the exported session from the browser (at most every 10 minutes); true when renewed. */
   private async refreshSession(): Promise<boolean> {
     const refresh = this.options.refreshSession;
@@ -201,7 +200,6 @@ export class SiteClient {
     (this.direct as Partial<DirectTransport>).useSession?.(renewed);
     return true;
   }
-
   /** Auth values that come from another operation's response (a token endpoint). */
   private async responseAuth(
     operation: Operation,
@@ -227,7 +225,6 @@ export class SiteClient {
     }
     return headers;
   }
-
   /** CSRF tokens kept in a page's meta tag, hidden input or inline script, for calls made outside the browser. */
   private async metaAuth(
     operation: Operation,
@@ -307,7 +304,6 @@ export class SiteClient {
       }
     }
   }
-
   /** I-4: on a site that tripped the breaker, calls queue inside the human volume budget. */
   private async budgeted<T>(kind: BudgetKind, transport: Transport, work: () => Promise<T>) {
     const account = this.options.account;
@@ -330,7 +326,6 @@ export class SiteClient {
       );
     return built.request;
   }
-
   /** Sends; when the browser is gone and the mode allows it, falls back to a direct call. */
   private async sendWithFallback(
     transport: Transport,
@@ -359,7 +354,6 @@ export class SiteClient {
       return this.retryBrowserOffline(transport, error, request, context, readOnly);
     }
   }
-
   /** An extension in the page (an ad blocker wrapping fetch) made the request fail. */
   private async retryPageFetch(
     transport: Transport,
@@ -376,7 +370,6 @@ export class SiteClient {
     ];
     return { response, transport: this.direct };
   }
-
   /** A direct call refused below HTTP (reset, TLS, timeout) may work in Chrome. */
   private async retryDirectRefusal(
     transport: Transport,
@@ -404,7 +397,6 @@ export class SiteClient {
       return undefined;
     }
   }
-
   /** The browser is gone: a read may still work directly. */
   private async retryBrowserOffline(
     transport: Transport,
@@ -420,7 +412,6 @@ export class SiteClient {
       transport: this.direct,
     };
   }
-
   /** After a 401/403: retry in the page (auto mode), or renew a token and retry. Reads only. */
   private async retryAuth(
     operation: Operation,
@@ -525,7 +516,6 @@ export class SiteClient {
     if (readOnly) await this.recordOutcome(operation, chosen, outcome);
     return outcome.response;
   }
-
   /** Auth and drift retries, so the caller sees the answer that settled. */
   private async settle(
     operation: Operation,
@@ -622,12 +612,22 @@ export class SiteClient {
     if (drifted || authRetried) await this.rememberTransport(operation.id, transport.name);
   }
 
-  /** The operation's data; throws HttpError on 4xx/5xx. */
-  async call(id: string, params: Params = {}, options?: { pace?: boolean }): Promise<unknown> {
-    // An export already took a token for this row. A second take would halve the printed rate.
+  /** The operation's data; throws HttpError on 4xx/5xx. opts.shape applies a saved output shape. */
+  async call(
+    id: string,
+    params: Params = {},
+    options?: { pace?: boolean; shape?: string },
+  ): Promise<unknown> {
+    this.operation(id);
+    const shape = options?.shape ? await prepareShape(this.site, id, options.shape) : undefined;
     if (options?.pace !== false) await takePace(this.site);
     const pages = takeMaxItems(this.operation(id), params);
-    if (pages) return collectPages(this, this.operation(id), pages.rest, pages.maxItems);
+    const result = pages
+      ? await collectPages(this, this.operation(id), pages.rest, pages.maxItems)
+      : await this.singleRead(id, params);
+    return shape ? projectShape(result, shape.fields) : result;
+  }
+  private async singleRead(id: string, params: Params): Promise<unknown> {
     const response = await this.request(id, params);
     const wall = paceOnChallenge(this.site, response, this.options.account);
     return finishRead(id, response, wall, { operation: this.operation(id), params });

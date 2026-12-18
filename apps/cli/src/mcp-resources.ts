@@ -123,14 +123,17 @@ function describe(skill: Skill): Json {
   };
 }
 
-export async function listSkillResources(): Promise<Json[]> {
-  return (await allSkills()).map(describe);
+export async function listSkillResources(onlySite?: string): Promise<Json[]> {
+  const wanted = onlySite ? siteName(onlySite) : undefined;
+  const skills = await allSkills();
+  return (wanted ? skills.filter((skill) => skill.site === wanted) : skills).map(describe);
 }
 
 /** `resources/read` for one skill; throws a JSON-RPC shaped error for unknown or unsafe URIs. */
-export async function readSkillResource(uri: unknown): Promise<Json> {
+export async function readSkillResource(uri: unknown, onlySite?: string): Promise<Json> {
   const site = skillSite(uri);
-  const skill = site ? await readSkill(site) : undefined;
+  const wanted = onlySite ? siteName(onlySite) : undefined;
+  const skill = site && (!wanted || site === wanted) ? await readSkill(site) : undefined;
   if (!skill) throw Object.assign(new Error(`Unknown resource ${String(uri)}`), { code: -32602 });
   return {
     contents: [
@@ -149,13 +152,14 @@ export function resourceRequest(
   method: string,
   params: Json,
   modern: boolean,
+  onlySite?: string,
 ): Promise<Json> | undefined {
   if (method === "prompts/list") return Promise.resolve(mcpListResult({ prompts: [] }, modern));
   if (method === "resources/list")
-    return listSkillResources().then((resources) => mcpListResult({ resources }, modern));
+    return listSkillResources(onlySite).then((resources) => mcpListResult({ resources }, modern));
   if (method === "resources/templates/list")
     return Promise.resolve(mcpListResult({ resourceTemplates: [] }, modern));
-  if (method === "resources/read") return readSkillResource(params.uri);
+  if (method === "resources/read") return readSkillResource(params.uri, onlySite);
   return undefined;
 }
 
@@ -169,10 +173,21 @@ export function notifySkillUpdated(notify: Notify, site: string): void {
 }
 
 /** Watches skill versions (heal hook plus a poll); returns stop. */
-export function watchSkills(notify: Notify, intervalMs = pollInterval()): () => void {
+export function watchSkills(
+  notify: Notify,
+  intervalMs = pollInterval(),
+  onlySite?: string,
+): () => void {
+  const wanted = onlySite ? siteName(onlySite) : undefined;
   let known: Map<string, string> | undefined;
   const check = async (): Promise<void> => {
-    const next = new Map((await allSkills()).map((skill) => [skill.site, skill.meta.version]));
+    const skills = await allSkills();
+    const next = new Map(
+      (wanted ? skills.filter((skill) => skill.site === wanted) : skills).map((skill) => [
+        skill.site,
+        skill.meta.version,
+      ]),
+    );
     if (known) {
       const sameSet = known.size === next.size && [...next.keys()].every((k) => known?.has(k));
       if (!sameSet) notify({ jsonrpc: "2.0", method: "notifications/resources/list_changed" });
@@ -186,7 +201,7 @@ export function watchSkills(notify: Notify, intervalMs = pollInterval()): () => 
   timer.unref();
   const stopHeal = onBundleHealed((site) => {
     // The saved model changed; recompile is lazy, so tell the client now and let the poll settle.
-    notifySkillUpdated(notify, site);
+    if (!wanted || siteName(site) === wanted) notifySkillUpdated(notify, site);
   });
   return () => {
     clearInterval(timer);

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
-import { runMcpServer as runSiteMcpServer, siteName } from "@browserkit/tools/site-to-api";
 import { GraftClient, dataDirectory, type CoreConnectionOptions } from "./client.js";
 import { resolveCliTarget, resolveRemoteProfile, type ResolvedRemoteTarget } from "./remotes.js";
 import {
@@ -18,7 +17,12 @@ import {
   mcpResult,
   mcpSessionFromMeta,
 } from "@graft/protocol";
-import { CATALOG_SEARCH_TOOL, callCatalogResult, catalogMcpTool } from "./catalog.js";
+import {
+  CATALOG_SEARCH_TOOL,
+  callCatalogResult,
+  catalogMcpTool,
+  type CatalogTool,
+} from "./catalog.js";
 import {
   bindCatalog,
   catalogReady,
@@ -51,6 +55,7 @@ import { GRAFT_REMOTE_CARRYOVER_TOOL, remoteCarryoverCall } from "./mcp-carryove
 import { projectTimeline } from "./execution-timeline.js";
 import { GRAFT_REQUESTS_TOOL, graftRequestsCall } from "./mcp-requests.js";
 import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
+import { loadSiteScope, type SiteScope } from "./mcp-site.js";
 
 // The Graft MCP server (stdio and HTTP). Another agent drives the browser itself with Graft's
 // tools (browser_code and catalog_search by default; browser_tabs, browser_context, crawl,
@@ -365,9 +370,13 @@ export interface McpServerOptions {
   token?: string | undefined;
   /** Authorized Chrome profile to route every browser step to (name or client id). */
   browser?: string | undefined;
+  /** One mapped site only: its mapped operations and abilities as short, typed MCP tools. */
+  site?: string | undefined;
 }
 
 let mappedDataDir: string | undefined;
+/** Set for a focused per-site MCP server (`--site`); undefined for the shared Graft server. */
+let siteScope: SiteScope | undefined;
 /** Connection overrides for the current MCP server: empty means the local core-connection.json. */
 let mcpConnection: CoreConnectionOptions = {};
 /** Server-pinned Chrome profile; every browser tool call routes only to this profile. */
@@ -417,9 +426,8 @@ export interface McpSession {
 }
 
 export async function runMcpServer(site?: string, options: McpServerOptions = {}): Promise<void> {
-  // One mapped site as its own MCP server: one tool per operation, called with the user's logins.
-  if (site) return runSiteMcpServer(siteName(site));
-  const server = await startMcpServer(options, stdoutSend);
+  // One mapped site as its own MCP server: its operations and abilities as short, typed tools.
+  const server = await startMcpServer({ ...options, ...(site ? { site } : {}) }, stdoutSend);
   const lines = createInterface({ input: process.stdin });
   for await (const line of lines) {
     if (!line.trim()) continue;
@@ -437,6 +445,7 @@ export async function runMcpServer(site?: string, options: McpServerOptions = {}
 
 /** Starts the shared server state; `notify` carries notifications to the client. */
 export async function startMcpServer(options: McpServerOptions, notify: Send): Promise<McpSession> {
+  siteScope = options.site ? await loadSiteScope(options.site) : undefined;
   surface = options.surface ?? "code";
   mappedDataDir = options.dataDir;
   notifySend = notify;
@@ -463,9 +472,9 @@ export async function startMcpServer(options: McpServerOptions, notify: Send): P
     () => surface,
     (message) => notifySend(message),
   );
-  const stopCatalog = watchCatalog();
-  void catalogReady();
-  const stopSkills = watchSkills((message) => notifySend(message));
+  const stopCatalog = siteScope ? () => undefined : watchCatalog();
+  if (!siteScope) void catalogReady();
+  const stopSkills = watchSkills((message) => notifySend(message), undefined, siteScope?.site);
   const deps: McpDeps = {
     graft: async () => (client ??= await GraftClient.connect(mcpConnection)),
     pending: new Map<string, AbortController>(),
@@ -475,7 +484,7 @@ export async function startMcpServer(options: McpServerOptions, notify: Send): P
     (method, params) => notifySend({ jsonrpc: "2.0", method, params }),
     (name, args, signal, context) =>
       callToolResult({ name, arguments: args }, deps.graft, undefined, signal, context),
-    catalogTools,
+    () => (siteScope ? siteScope.tools : catalogTools()),
     deps.graft,
   );
   return {
@@ -485,6 +494,7 @@ export async function startMcpServer(options: McpServerOptions, notify: Send): P
       stopSkills();
       await extensions?.close().catch(() => undefined);
       extensions = undefined;
+      siteScope = undefined;
       for (const controller of deps.pending.values()) controller.abort();
       client?.close();
     },
@@ -507,13 +517,21 @@ async function processMcpMessage(message: Json, deps: McpDeps, send: Send): Prom
   else await answerRequest(message, message.id, deps, modern, session, send);
 }
 
+function serverName(): string {
+  return siteScope ? `graft site ${siteScope.site}` : "graft";
+}
+
 function initializeResult(params: Json): Json {
   const asked = params.protocolVersion;
   const version = MCP_PROTOCOLS.find((candidate) => candidate === asked) ?? MCP_PROTOCOLS[0];
   return {
     protocolVersion: version,
-    capabilities: { tools: { listChanged: true }, ...RESOURCES, ...extensionCapabilities() },
-    serverInfo: { name: "graft", version: "0.1.0" },
+    capabilities: {
+      tools: { listChanged: !siteScope },
+      ...RESOURCES,
+      ...extensionCapabilities(),
+    },
+    serverInfo: { name: serverName(), version: "0.1.0" },
   };
 }
 
@@ -547,9 +565,10 @@ function codeCall(
 async function refuseIrreversibleSyncCall(
   name: string,
   context: TaskContext | undefined,
+  catalog: readonly CatalogTool[] = catalogTools(),
 ): Promise<void> {
   if (context) return;
-  const tool = catalogTools().find((item) => item.name === name);
+  const tool = catalog.find((item) => item.name === name);
   if (tool?.effect === "irreversible")
     throw new Error(
       `CONFIRMATION_REQUIRED: ${name} is irreversible and was not run without ` +
@@ -590,6 +609,17 @@ async function callToolResult(
   // reaches the browser, a site, the daemon or a card. Only send_feedback may record it.
   const { args, intent } = stripIntent(params.arguments ?? {});
   const clean = { ...params, arguments: args };
+  if (siteScope) {
+    const scoped = siteScope;
+    if (!scoped.tools.some((tool) => tool.name === params.name))
+      return runToolSafely(async () => {
+        throw new Error(
+          `Unknown tool ${params.name}: this server serves only ${scoped.site}'s mapped operations and abilities.`,
+        );
+      }, text);
+    await refuseIrreversibleSyncCall(params.name, context, scoped.tools);
+    return runToolSafely(() => callCatalogResult(params.name, args, scoped.tools), text);
+  }
   const fixed = await fixedSurfaceCall(clean, graft, session, signal, context, intent);
   if (fixed !== undefined) return fixed;
   if (params.name === "send_feedback" && surface === "full") return sendFeedbackCall(args, intent);
@@ -606,6 +636,23 @@ async function callToolResult(
   );
 }
 
+async function listToolsResult(graft: () => Promise<GraftClient>, modern: boolean): Promise<Json> {
+  // Every listed tool gains the optional `intent` property at this one listing point (both
+  // transports); the source definitions stay untouched (catalog fingerprints hash them).
+  if (siteScope)
+    return mcpListResult({ tools: intentTools(siteScope.tools.map(catalogMcpTool)) }, modern);
+  if (surface === "mapped")
+    return mcpListResult({ tools: intentTools(await mappedReadTools(mappedDeps())) }, modern);
+  if (surface !== "full")
+    return mcpListResult(
+      { tools: intentTools(FIXED_SURFACES[surface as keyof typeof FIXED_SURFACES]) },
+      modern,
+    );
+  const listed = await refreshCatalog(false);
+  const every = [...tools, ...listed.map(catalogMcpTool), ...(await chatTools(graft))];
+  return mcpListResult({ tools: intentTools(every) }, modern);
+}
+
 async function handle(
   message: Json,
   graft: () => Promise<GraftClient>,
@@ -615,22 +662,10 @@ async function handle(
 ): Promise<unknown> {
   const method = String(message.method ?? "");
   if (method === "initialize") return initializeResult(mcpParams(message));
-  if (method === "server/discover") return mcpDiscoverResult({ name: "graft", version: "0.1.0" });
-  if (method === "tools/list") {
-    // Every listed tool gains the optional `intent` property at this one listing point (both
-    // transports); the source definitions stay untouched (catalog fingerprints hash them).
-    if (surface === "mapped")
-      return mcpListResult({ tools: intentTools(await mappedReadTools(mappedDeps())) }, modern);
-    if (surface !== "full")
-      return mcpListResult(
-        { tools: intentTools(FIXED_SURFACES[surface as keyof typeof FIXED_SURFACES]) },
-        modern,
-      );
-    const listed = await refreshCatalog(false);
-    const every = [...tools, ...listed.map(catalogMcpTool), ...(await chatTools(graft))];
-    return mcpListResult({ tools: intentTools(every) }, modern);
-  }
-  const resource = resourceRequest(method, mcpParams(message), modern);
+  if (method === "server/discover")
+    return mcpDiscoverResult({ name: serverName(), version: "0.1.0" });
+  if (method === "tools/list") return listToolsResult(graft, modern);
+  const resource = resourceRequest(method, mcpParams(message), modern, siteScope?.site);
   if (resource) return resource;
   if (method === "ping") return mcpResult({}, modern);
   const extended = extensionRequest(method, mcpParams(message));
