@@ -19,6 +19,7 @@ export function beginHandoff(
     confirmation?: string;
     expectedUrl?: string;
     expectedOrigin?: string;
+    choices?: string[];
   } = {},
 ): HandoffStatus {
   const status: HandoffStatus = {
@@ -33,6 +34,7 @@ export function beginHandoff(
     ...(extra.confirmation ? { confirmation: extra.confirmation.slice(0, 300) } : {}),
     ...(extra.expectedUrl ? { expectedUrl: extra.expectedUrl.slice(0, 2048) } : {}),
     ...(extra.expectedOrigin ? { expectedOrigin: extra.expectedOrigin.slice(0, 300) } : {}),
+    ...(extra.choices?.length ? { choices: extra.choices.slice(0, 12) } : {}),
   };
   pending.set(tabId, status);
   return status;

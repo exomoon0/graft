@@ -640,7 +640,7 @@ var bu = Object.freeze({
     if (!target) throw Error('Use bu.use(attachedTarget) or browser.page(target) first');
     if (options.kind !== undefined && !['auth', 'captcha', 'cliff-edge'].includes(options.kind))
       throw Error('INVALID_INPUT: bu.handoff kind must be one of auth, captcha, cliff-edge, not ' + JSON.stringify(options.kind));
-    var meta = {...(options.kind ? {kind: options.kind} : {}), ...(options.actionLabel ? {actionLabel: String(options.actionLabel).slice(0, 40)} : {}), ...(options.order !== undefined ? {order: options.order} : {}), ...(options.expectedAccount ? {expectedAccount: String(options.expectedAccount).slice(0, 200)} : {}), ...(options.confirmation ? {confirmation: String(options.confirmation).slice(0, 300)} : {})};
+    var meta = {...(options.kind ? {kind: options.kind} : {}), ...(options.actionLabel ? {actionLabel: String(options.actionLabel).slice(0, 40)} : {}), ...(options.order !== undefined ? {order: options.order} : {}), ...(options.expectedAccount ? {expectedAccount: String(options.expectedAccount).slice(0, 200)} : {}), ...(options.confirmation ? {confirmation: String(options.confirmation).slice(0, 300)} : {}), ...(Array.isArray(options.choices) ? {choices: options.choices} : {})};
     if (options.wait === true) return __handoffUntilClear(message, target, options);
     __handedOff = true;
     var spotlight = options.selector ? await browser.page(target).locator(options.selector).boundingBox().catch(() => null) : null;
@@ -654,7 +654,8 @@ var bu = Object.freeze({
     var outcome = await __call({handoff: request});
     __states.delete(__key(target));
     if (outcome === 'cancelled') throw Error('HANDOFF_CANCELLED: the user cancelled the hand-off');
-    // The user may type the answer into the cursor instead of doing it in the tab: that text.
+    // An explicit choice returns the chosen label; a typed answer returns that text.
+    if (outcome && typeof outcome === 'object' && typeof outcome.choice === 'string') return outcome.choice;
     return outcome && typeof outcome === 'object' && typeof outcome.answer === 'string' ? outcome.answer : 'done';
   },
   signIn: async (options = {}) => {

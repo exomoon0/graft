@@ -53,6 +53,8 @@ import {
 import { coreIngressRefusal } from "./trusted-proxy.js";
 import { handleCdpRequest } from "./core-cdp.js";
 import { handleCoreHealth, handleCorePing } from "./core-health.js";
+import { handleCoreSigninCapabilities } from "./core-signin-capabilities.js";
+import { webAuthnRelay } from "./webauthn-proxy-relay.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
 import type { McpBridge } from "./mcp-code-bridge.js";
 import { callExternalTool, externalToolDefinitions } from "./external-tools.js";
@@ -79,7 +81,6 @@ export interface CoreDeps {
 }
 
 export type { ProductionRuntime };
-
 export interface CoreTransportOptions {
   /** Explicit opt-in remote listener. Omitted: the Core endpoint stays 127.0.0.1-only. */
   remote?: RemoteListenConfig | undefined;
@@ -236,6 +237,7 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   await cleanup.patches?.close().catch(() => undefined);
   // Viewers belong to this daemon: they close with it.
   await liveViews.closeAll();
+  webAuthnRelay.close();
   await browser.tabHandoffs().closeAll();
   useChangeSets(undefined);
   clearInterval(cleanup.hygiene);
@@ -333,6 +335,7 @@ const READ_ONLY_KINDS = new Set([
   "core.health",
   "core.activity",
   "core.browsers",
+  "core.signin-capabilities",
   "core.tool.list",
 ]);
 
@@ -562,6 +565,10 @@ function authenticate(
     socket.send(
       JSON.stringify({ kind: "core.ready", protocolVersion: SUPPORTED_PROTOCOL_VERSION }),
     );
+    if (scope === "full") {
+      webAuthnRelay.registerClient(socket);
+      socket.once("close", () => webAuthnRelay.clientClosed(socket));
+    }
     socket.on("message", (data: Buffer | string, binary: boolean) => {
       if (binary) return;
       let candidate: unknown;
@@ -636,6 +643,8 @@ function routeAuthenticated(
   if (guarded.handled) return true;
   candidate = guarded.candidate;
   const routes = [
+    () => handleCoreSigninCapabilities(socket, candidate, browser),
+    () => webAuthnRelay.handleClientFrame(socket, candidate),
     () => handleCoreSiteAccount(socket, candidate, browser, directory),
     () => handleCoreApprovals(socket, candidate, extras.approvals),
     () => handleCorePatches(socket, candidate, directory),

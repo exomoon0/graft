@@ -13,9 +13,11 @@ import {
   evictionSteps,
 } from "../dist/native-browser-overlay-shadow.js";
 import {
+  clickAutofillOverlayChoiceWith,
   clickExtensionOverlayWith,
   discoverOverlayFrames,
   evictAutofillOverlayWith,
+  listAutofillOverlayChoicesWith,
   scanOverlay,
 } from "../dist/native-browser-extension-overlay.js";
 
@@ -314,7 +316,7 @@ const MANAGER_MENU = doc(
   MANAGER_URL,
 );
 
-function managerPort() {
+function managerPort(state = {}) {
   return fakePort((session, method, params) => {
     if (method === "DOM.getDocument")
       return {
@@ -332,7 +334,8 @@ function managerPort() {
       };
     if (method === "DOM.getBoxModel")
       return { model: { border: [100, 200, 300, 200, 300, 232, 100, 232] } };
-    if (method === "DOM.getNodeForLocation") return { backendNodeId: 21, frameId: "ext-frame" };
+    if (method === "DOM.getNodeForLocation")
+      return { backendNodeId: state.hit ?? 21, frameId: "ext-frame" };
     if (method === "DOM.getFrameOwner") return { backendNodeId: undefined };
     return undefined;
   });
@@ -371,4 +374,25 @@ test("scan counts closed shadow roots and extension frames", async () => {
   const scan = await scanOverlay(rootRuntime(overlayPort({})).runtime, ROOT);
   assert.equal(scan.closedShadowRoots, 1);
   assert.equal(scan.extensionFrames, 0);
+});
+
+test("the autofill menu lists every suggestion and clicks the named one, not the first", async () => {
+  const port = managerPort({ hit: 22 });
+  const { runtime, clicked } = rootRuntime(port);
+  const listed = await listAutofillOverlayChoicesWith(runtime, MANAGER_FRAMES);
+  assert.equal(listed.detection.present, true);
+  assert.equal(listed.detection.provider, "bitwarden");
+  assert.deepEqual(listed.choices, ["ada@example.com", "work@example.com"]);
+  const clickedWork = await clickAutofillOverlayChoiceWith(
+    runtime,
+    MANAGER_FRAMES,
+    "work@example.com",
+  );
+  assert.equal(clickedWork.clicked, true);
+  assert.equal(clickedWork.target.text, "work@example.com");
+  assert.equal(clicked.length, 1);
+  const missing = await clickAutofillOverlayChoiceWith(runtime, MANAGER_FRAMES, "nobody@example.com");
+  assert.equal(missing.clicked, false);
+  assert.equal(missing.reason, "TARGET_NOT_FOUND");
+  assert.equal(clicked.length, 1, "a missing suggestion never clicks anything");
 });

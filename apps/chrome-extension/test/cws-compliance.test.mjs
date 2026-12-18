@@ -24,6 +24,7 @@ const MANIFESTS = [
       "privacy",
       "tabCapture",
       "topSites",
+      "webAuthenticationProxy",
     ],
   },
   {
@@ -36,6 +37,7 @@ const MANIFESTS = [
       "contentSettings",
       "tabCapture",
       "topSites",
+      "webAuthenticationProxy",
     ],
   },
 ];

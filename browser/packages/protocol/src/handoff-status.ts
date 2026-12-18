@@ -14,6 +14,8 @@ export interface HandoffStatus {
   confirmation?: string;
   expectedUrl?: string;
   expectedOrigin?: string;
+  /** Explicit choices the user picks between; absent for a plain done/skip hand-off. */
+  choices?: string[];
 }
 
 const CLIP = 80;

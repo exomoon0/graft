@@ -217,3 +217,30 @@ test("Core answers a hand-off for the user (graft attention resolve), and the ru
   onMessage.fire({ kind: "graft.handoff.answer", tabId: 2, answer: "cancelled" }, { id: "self" });
   assert.equal(await later, "cancelled");
 });
+
+test("structured hand-off choices resume with the chosen label and reject unknown labels", async () => {
+  const { handleHandoffAnswer, waitingList } = await import("../dist/native-browser-handoff.js");
+  const run = handOffToUser(1, "Which account?", () => true, undefined, {
+    kind: "auth",
+    choices: ["Work", "Personal"],
+  });
+  await pendingSoon(1);
+  assert.deepEqual(handoffFor(1).choices, ["Work", "Personal"]);
+  const [row] = await waitingList();
+  assert.deepEqual(row.choices, ["Work", "Personal"]);
+  // An unknown label is ignored and the hand-off stays open.
+  handleHandoffAnswer({
+    kind: "browser.code.handoff-answer",
+    tabId: 1,
+    answer: { choice: "Other" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(handoffFor(1).message, "Which account?");
+  handleHandoffAnswer({
+    kind: "browser.code.handoff-answer",
+    tabId: 1,
+    answer: { choice: "Personal" },
+  });
+  assert.deepEqual(await run, { choice: "Personal" });
+  assert.equal(handoffFor(1), undefined);
+});

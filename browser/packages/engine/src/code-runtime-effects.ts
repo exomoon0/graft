@@ -104,9 +104,24 @@ function secretEffects(host: EffectHost): Effect<Cell>[] {
           challenge?: unknown;
           bringToFront?: unknown;
         };
+        const select = async (choices: string[], provider?: string): Promise<string | undefined> => {
+          const target = [...cell.allowed.values(), ...cell.opened.values()].find(
+            (item) => item.tabId === tabId,
+          );
+          if (!target) return undefined;
+          const outcome = await host.handoff(cell, {
+            target,
+            kind: "auth",
+            choices,
+            message: `Choose the ${provider ?? "password manager"} account to sign in with.`,
+          });
+          return outcome && typeof outcome === "object" && "choice" in outcome
+            ? String((outcome as { choice: unknown }).choice)
+            : undefined;
+        };
         const result = await signInToPage(
           tabId,
-          { account, method, challenge, bringToFront },
+          { account, method, challenge, bringToFront, select },
           (ask) => host.callCore(cell, ask),
         );
         if (result.signedIn === true) {

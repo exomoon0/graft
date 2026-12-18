@@ -12,7 +12,7 @@ import { rememberSecrets } from "./native-browser-secrets.js";
 import { evictAutofillOverlayInTab } from "./native-browser-extension-overlay-runtime.js";
 import { finishSignIn, markVaultFill, prepareSignIn } from "./native-browser-password-lock.js";
 import { messagesSnapshot, waitForInboxCode } from "./native-browser-inbox-code.js";
-import { chromeFill, inFront } from "./native-browser-signin-chrome.js";
+import { chromeFill, inFront, isChromeFillStop } from "./native-browser-signin-chrome.js";
 import { chooserShown, passAccountChooser } from "./native-browser-signin-chooser.js";
 import { showAgentCaption } from "./native-browser-cursor.js";
 import {
@@ -91,9 +91,15 @@ export interface SignInResult {
     | "GOOGLE_SIGN_IN_NEEDED"
     | "GOOGLE_NO_EFFECT"
     /** A magic-link site: no sign-in link arrived in the Agent Inbox. */
-    | "NO_VERIFY_LINK";
+    | "NO_VERIFY_LINK"
+    /** The password manager's menu lists several accounts; choose one (hand-off choices). */
+    | "CHOOSE_AUTOFILL_ACCOUNT"
+    /** The filled username is not the requested account; nothing was submitted. */
+    | "AUTOFILL_IDENTITY_MISMATCH";
   accounts?: string[];
   detail?: string;
+  /** Where the filled login came from when Chrome's saved password path ran. */
+  source?: "password-manager" | "chrome";
 }
 
 interface Login {
@@ -125,13 +131,23 @@ interface Attempt {
   check?: OneTouchOutcome;
   /** The caller already fronted this tab with {bringToFront: true}: Chrome's path must not front it again. */
   fronted?: boolean;
+  /** Private human choice for a password manager's multi-account menu. */
+  select?: (choices: string[], provider?: string) => Promise<string | undefined>;
+  /** Where the last filled login came from. */
+  source?: "password-manager" | "chrome";
 }
 const MAX_STAGES = 4;
 const APPROVE_WAIT_MS = 60_000;
 
 export async function signInToPage(
   tabId: number,
-  options: { account?: unknown; method?: unknown; challenge?: unknown; bringToFront?: unknown },
+  options: {
+    account?: unknown;
+    method?: unknown;
+    challenge?: unknown;
+    bringToFront?: unknown;
+    select?: (choices: string[], provider?: string) => Promise<string | undefined>;
+  },
   ask: Ask,
 ): Promise<SignInResult> {
   try {
@@ -145,7 +161,12 @@ export async function signInToPage(
 
 async function signInOnce(
   tabId: number,
-  options: { account?: unknown; method?: unknown; bringToFront?: unknown },
+  options: {
+    account?: unknown;
+    method?: unknown;
+    bringToFront?: unknown;
+    select?: (choices: string[], provider?: string) => Promise<string | undefined>;
+  },
   ask: Ask,
 ): Promise<SignInResult> {
   const tab = await chrome.tabs.get(tabId);
@@ -178,13 +199,18 @@ async function signInOnce(
   }
   // Texts already in Google Messages before signing in, so only a code sent now counts.
   const inbox: Inbox = { since: Date.now(), before: await messagesSnapshot() };
+  const select = options.select;
   const answer = (await ask({ credential: "login", url, ...(account ? { account } : {}) })) as
     LoginAnswer | undefined;
   const chosen = pickLogin(site, answer, account);
   if (!("login" in chosen))
     return seen(
       CHROME_FALLBACK.has(chosen.reason)
-        ? await signInWithChrome(tabId, { ask, url, inbox, account, fronted }, chosen)
+        ? await signInWithChrome(
+            tabId,
+            { ask, url, inbox, account, fronted, ...(select ? { select } : {}) },
+            chosen,
+          )
         : chosen,
     );
   const { login, provider } = chosen;
@@ -204,7 +230,11 @@ async function signInOnce(
     return seen({ ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") });
   rememberSecrets([login.password]);
   markVaultFill(tabId);
-  const result = await fill(tabId, { login, ask, url, inbox, account }, base);
+  const result = await fill(
+    tabId,
+    { login, ask, url, inbox, account, ...(select ? { select } : {}) },
+    base,
+  );
   if (result.reason === "SAVED_LOGIN_REJECTED")
     noteVaultLoginRefused(tabId, provider, site, base.account);
   if (result.signedIn) await finishSignIn(tabId);
@@ -347,7 +377,8 @@ async function fill(tabId: number, attempt: Attempt, base: Base): Promise<SignIn
     const stop = attempt.login
       ? await step(tabId, fields, attempt, attempt.login)
       : await chromeStep(tabId, fields, attempt, base);
-    if (stop) return { ...base, signedIn: false, reason: stop };
+    if (stop)
+      return typeof stop === "string" ? { ...base, signedIn: false, reason: stop } : stop;
     if (!(fields.user || fields.password || fields.code)) break;
     let next = await waitForChange(tabId, fields);
     if (next?.approve) next = await waitForChange(tabId, next, APPROVE_WAIT_MS);
@@ -355,7 +386,10 @@ async function fill(tabId: number, attempt: Attempt, base: Base): Promise<SignIn
     fields = next;
   }
   const result = await outcome(tabId, fields, base, mark, attempt);
-  return attempt.check && attempt.check !== "none" ? { ...result, check: attempt.check } : result;
+  const sourced = attempt.source ? { ...result, source: attempt.source } : result;
+  return attempt.check && attempt.check !== "none"
+    ? { ...sourced, check: attempt.check }
+    : sourced;
 }
 
 /**
@@ -394,15 +428,41 @@ async function chromeStep(
   fields: SignInFields,
   attempt: Attempt,
   base: Base,
-): Promise<SignInResult["reason"] | undefined> {
+): Promise<SignInResult | SignInResult["reason"] | undefined> {
   if (fields.captcha && !(await passCheck(tabId, attempt))) return "CAPTCHA";
   if (fields.foreign) return "FOREIGN_FORM";
   if (fields.covered || fields.autofill) await clearSignInObstruction(tabId);
   if (fields.code) return enterCode(tabId, attempt, fields.codeBoxes ?? 0);
   // A screen with nothing to sign in to (the page after signing in) is done, not a miss.
   if (!(fields.user || fields.password)) return undefined;
-  const filled = await chromeFill(tabId, fields);
+  const wanted = base.account ?? attempt.account;
+  const filled = await chromeFill(tabId, fields, {
+    ...(wanted ? { account: wanted } : {}),
+    ...(attempt.select ? { select: attempt.select } : {}),
+  });
   if (!filled) return "NO_SAVED_LOGIN";
+  if (isChromeFillStop(filled)) {
+    if (filled.reason === "CHOOSE_ACCOUNT")
+      return {
+        ...base,
+        signedIn: false,
+        reason: "CHOOSE_AUTOFILL_ACCOUNT",
+        ...(filled.accounts?.length ? { accounts: filled.accounts } : {}),
+        ...(filled.provider ? { provider: filled.provider } : {}),
+        detail:
+          filled.detail ??
+          "the password manager lists several accounts: call bu.signIn({account}) with one of them",
+      };
+    return {
+      ...base,
+      signedIn: false,
+      reason: "AUTOFILL_IDENTITY_MISMATCH",
+      ...(filled.account ? { account: filled.account } : {}),
+      ...(filled.provider ? { provider: filled.provider } : {}),
+      ...(filled.detail ? { detail: filled.detail } : {}),
+    };
+  }
+  if (filled.source) attempt.source = filled.source;
   const user = filled.fields.userValue || fields.userValue;
   if (user && !base.account) base.account = user;
   if (!filled.submitted) await submitForm(tabId);

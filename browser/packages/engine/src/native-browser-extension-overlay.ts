@@ -2,6 +2,7 @@
 // The pure half (parsing, matching, detection, ordering) is native-browser-overlay-shadow.ts.
 
 import {
+  autofillOverlayChoices,
   detectAutofillOverlay,
   elementText,
   evictionSteps,
@@ -331,6 +332,15 @@ export async function clickExtensionOverlayWith(
   const node = selected[0];
   if (node === undefined)
     return { clicked: false, reason: "TARGET_NOT_FOUND", detail: "no target", ...base };
+  return clickOverlayNodeWith(runtime, node, index, base);
+}
+
+async function clickOverlayNodeWith(
+  runtime: OverlayRuntime,
+  node: OverlayNode,
+  index: number | undefined,
+  base: { framesScanned: number; closedShadowRoots: number; extensionFrames: number },
+): Promise<ClickOverlayResult> {
   const geometry = await overlayGeometry(runtime, node);
   if (!geometry)
     return {
@@ -359,6 +369,56 @@ export async function clickExtensionOverlayWith(
       : {}),
     ...base,
   };
+}
+
+/** The visible suggestion labels inside the detected autofill overlay, in menu order. */
+export async function listAutofillOverlayChoicesWith(
+  runtime: OverlayRuntime,
+  frames: OverlayFrame[],
+  exclude: ReadonlySet<number> = new Set<number>(),
+): Promise<{ detection: OverlayDetection; choices: string[]; scan: OverlayScan }> {
+  const { detection, scan } = await detectAutofillOverlayWith(runtime, frames, exclude);
+  if (!detection.present) return { detection, choices: [], scan };
+  const choices: string[] = [];
+  for (const node of autofillOverlayChoices(scan.nodes, detection).slice(0, 20)) {
+    const geometry = await overlayGeometry(runtime, node);
+    if (!geometry) continue;
+    const label = (node.text ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (label && !choices.some((item) => item.toLowerCase() === label.toLowerCase()))
+      choices.push(label);
+  }
+  return { detection, choices, scan };
+}
+
+/** Clicks one named suggestion inside the autofill overlay, never a page element underneath. */
+export async function clickAutofillOverlayChoiceWith(
+  runtime: OverlayRuntime,
+  frames: OverlayFrame[],
+  label: string,
+  exclude: ReadonlySet<number> = new Set<number>(),
+): Promise<ClickOverlayResult> {
+  const scan = await scanOverlay(runtime, frames, exclude);
+  const base = {
+    framesScanned: frames.length,
+    closedShadowRoots: scan.closedShadowRoots,
+    extensionFrames: scan.extensionFrames,
+  };
+  const detection = detectAutofillOverlay(scan.nodes);
+  if (!detection.present)
+    return { clicked: false, reason: "NO_OVERLAY_PRESENT", detail: "no autofill overlay present", ...base };
+  const wanted = label.replace(/\s+/g, " ").trim().toLowerCase();
+  const choices = autofillOverlayChoices(scan.nodes, detection);
+  const node = choices.find(
+    (item) => (item.text ?? "").replace(/\s+/g, " ").trim().toLowerCase() === wanted,
+  );
+  if (!node)
+    return {
+      clicked: false,
+      reason: "TARGET_NOT_FOUND",
+      detail: `suggestion ${JSON.stringify(label)} is not in the autofill menu`,
+      ...base,
+    };
+  return clickOverlayNodeWith(runtime, node, choices.indexOf(node), base);
 }
 
 function describeMiss(spec: OverlayTargetSpec, nodes: OverlayNode[]): string {

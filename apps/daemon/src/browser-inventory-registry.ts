@@ -12,6 +12,7 @@ interface Snapshot {
   browserRunId: string;
   generation: number;
   lastSequence: number;
+  capabilities: Set<string>;
   windows: Map<number, BrowserWindow>;
   tabs: Map<number, BrowserTab>;
 }
@@ -33,6 +34,7 @@ export class BrowserInventoryRegistry {
       browserRunId: next.browserRunId,
       generation: next.generation,
       lastSequence: 0,
+      capabilities: new Set(next.capabilities ?? []),
       windows: new Map(next.windows.map((item) => [item.windowId, item])),
       tabs: new Map(next.tabs.map((item) => [item.target.tabId, item])),
     });
@@ -63,9 +65,17 @@ export class BrowserInventoryRegistry {
       clientInstanceId,
       browserRunId: current.browserRunId,
       generation: current.generation,
+      ...(current.capabilities.size ? { capabilities: [...current.capabilities] as never } : {}),
       windows: [...current.windows.values()],
       tabs: [...current.tabs.values()],
     };
+  }
+
+  /** Whether any connected browser inventory reported the named capability. */
+  supportsCapability(capability: string): boolean {
+    for (const snapshot of this.clients.values())
+      if (snapshot.capabilities.has(capability)) return true;
+    return false;
   }
 
   /**

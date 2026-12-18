@@ -479,6 +479,43 @@ export function detectAutofillOverlay(nodes: OverlayNode[]): OverlayDetection {
   };
 }
 
+/**
+ * The suggestion rows inside an autofill overlay, in reading order with duplicate labels folded
+ * to the deepest node (the clickable one). Only nodes inside the detected overlay region count.
+ */
+export function autofillOverlayChoices(
+  nodes: OverlayNode[],
+  detection: OverlayDetection,
+): OverlayNode[] {
+  if (!detection.present) return [];
+  const frameId = detection.frame?.frameId;
+  const rootId = detection.element?.backendNodeId;
+  const pool = nodes.filter((node) => {
+    if (!isOverlayChoice(node)) return false;
+    if (!(node.text ?? "").trim()) return false;
+    if (detection.type === "extension-frame") {
+      if (!node.inExtension) return false;
+      return !frameId || node.frameId === frameId;
+    }
+    if (!node.closedShadow) return false;
+    if (frameId && node.frameId !== frameId) return false;
+    if (rootId === undefined) return true;
+    return (
+      node.backendNodeId === rootId ||
+      node.ancestors.includes(rootId) ||
+      node.closedShadowHost === rootId
+    );
+  });
+  const byLabel = new Map<string, OverlayNode>();
+  for (const node of pool) {
+    const label = (node.text ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!label) continue;
+    const existing = byLabel.get(label);
+    if (!existing || node.depth > existing.depth) byLabel.set(label, node);
+  }
+  return [...byLabel.values()].sort((a, b) => a.order - b.order);
+}
+
 export function providerOf(node: OverlayNode): string | undefined {
   const text = `${node.frameUrl} ${node.attrs.class ?? ""} ${node.attrs.id ?? ""}`.toLowerCase();
   if (/proton/.test(text)) return "proton-pass";

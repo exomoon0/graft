@@ -8,6 +8,7 @@ const FLAGS = [
   "recordAgentTabs",
   "humanLikeInput",
   "passwordManagerAutofill",
+  "webAuthenticationProxy",
 ];
 const VIEWS = ["auto", "split", "thumbnails"];
 const TAB_MODES = ["shared-group", "per-agent-group", "separate-window"];
@@ -18,11 +19,13 @@ export const settingsUsage = `  settings [get]                the agent settings
                                  recordAgentTabs=true|false
                                  humanLikeInput=true|false
                                  passwordManagerAutofill=true|false
+                                 webAuthenticationProxy=true|false
                                  agentTabView=auto|split|thumbnails
                                  tabMode=shared-group|per-agent-group|separate-window
 tabMode is shared-group by default: new agent tabs open inactive in your existing window in the one shared Graft tab group. per-agent-group gives each session its own group in that window; separate-window puts new tabs in their own unfocused window.
 humanLikeInput is off by default (faster). Set it true, or GRAFT_HUMAN_INPUT=1, for a stealth run.
-passwordManagerAutofill lets Graft click the first suggestion in your own password-manager menu on a sign-in form and suppresses Chrome's own dropdown while doing so, when Chrome lets Graft attach while the menu is open; if the menu blocks attach, click it yourself or use Chrome's saved logins. Off unless you turn it on.`;
+passwordManagerAutofill lets Graft click the first suggestion in your own password-manager menu on a sign-in form and suppresses Chrome's own dropdown while doing so, when Chrome lets Graft attach while the menu is open; if the menu blocks attach, click it yourself or use Chrome's saved logins. Off unless you turn it on.
+webAuthenticationProxy opts in to relaying remote WebAuthn/passkey requests to a connected local Graft client via Chrome's WebAuthn proxy. Off unless you turn it on.`;
 
 export async function settingsCommand(client: GraftClient, rest: string[]): Promise<number> {
   const [action = "get", ...pairs] = rest;
