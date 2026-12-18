@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { runMcpServer as runSiteMcpServer, siteName } from "@browserkit/tools/site-to-api";
 import { GraftClient, type CoreConnectionOptions } from "./client.js";
@@ -9,6 +10,7 @@ import {
 } from "@browserkit/tools/action";
 import {
   MCP_PROTOCOLS,
+  buildExecutionReceipt,
   chooseMcpSession,
   isModernMcp,
   mcpDiscoverResult,
@@ -44,6 +46,7 @@ import { SEND_FEEDBACK_TOOL, intentTools, sendFeedbackCall, stripIntent } from "
 import { RESOURCES, resourceRequest, watchSkills } from "./mcp-resources.js";
 import { reply, runToolSafely, text } from "./mcp-reply.js";
 import { assessRemoteReadiness } from "./remote-readiness.js";
+import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
 
 // The Graft MCP server (stdio and HTTP). Another agent drives the browser itself with Graft's
 // tools (browser_code, browser_tabs, browser_context, crawl, site_mapper), manages watcher
@@ -144,17 +147,7 @@ async function callChatTool(
     : mcpBrowser;
   // One discrete action is one browser_code cell; the tool lists and the semantics are shared.
   if (name === "browser_action")
-    return callChatTool(
-      client,
-      "browser_code",
-      {
-        ...(chosen ? { session: chosen } : {}),
-        code: browserActionCode(rest as never),
-        ...(browser ? { browser } : {}),
-      },
-      defaultSession,
-      signal,
-    );
+    return callBrowserAction(client, rest, chosen, browser, defaultSession, signal);
   const reply = await client.tool(
     {
       kind: "core.tool.call",
@@ -166,7 +159,77 @@ async function callChatTool(
     undefined,
     signal,
   );
-  return { content: reply.content, isError: reply.isError === true };
+  const isError = reply.isError === true;
+  return {
+    content: reply.content,
+    isError,
+    executionReceipt: chatToolReceipt(name, reply, isError),
+  };
+}
+
+function replyText(reply: Json): string {
+  const content = Array.isArray(reply.content) ? reply.content : [];
+  return content
+    .map((part) =>
+      part && typeof part === "object" && "text" in part ? String(part.text ?? "") : "",
+    )
+    .join("");
+}
+
+function parseMaybeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Explicit Verified / Failed / Outcome unknown receipt for an MCP browser tool result. */
+function chatToolReceipt(name: string, reply: Json, isError: boolean): Json {
+  const text = replyText(reply);
+  const parts = receiptPartsOf(parseMaybeJson(text));
+  const status = receiptStatusOf(parts, !isError, isError && text ? text : undefined);
+  return buildExecutionReceipt({
+    executionId: randomUUID(),
+    operation: name === "browser_action" ? "browser.action" : name,
+    surface: "mcp",
+    guarantee: name === "browser_action" ? "checked_receipt" : "structured_outcome",
+    status,
+    ok: !isError,
+    ...(isError && text ? { error: text } : {}),
+    ...(parts.actionReceipt ? { actionReceipt: parts.actionReceipt } : {}),
+  });
+}
+
+async function callBrowserAction(
+  client: GraftClient,
+  rest: Json,
+  chosen: string | undefined,
+  browser: string | undefined,
+  defaultSession: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const result = (await callChatTool(
+    client,
+    "browser_code",
+    {
+      ...(chosen ? { session: chosen } : {}),
+      code: browserActionCode(rest as never),
+      ...(browser ? { browser } : {}),
+    },
+    defaultSession,
+    signal,
+  )) as Record<string, unknown>;
+  const receipt = result?.executionReceipt as Record<string, unknown> | undefined;
+  if (!receipt) return result;
+  return {
+    ...result,
+    executionReceipt: {
+      ...receipt,
+      operation: "browser.action",
+      guarantee: "checked_receipt",
+    },
+  };
 }
 
 interface McpConnection {

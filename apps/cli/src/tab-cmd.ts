@@ -5,6 +5,8 @@ import {
   CheckedActionReceiptSchema,
   ContinuationStepSchema,
   ContinuationUncertainSchema,
+  buildExecutionReceipt,
+  executionReceiptStatus,
   type CheckedActionReceipt,
   type ContinuationStep,
   type ContinuationUncertain,
@@ -16,11 +18,17 @@ import {
   dataDirectory,
 } from "./client.js";
 import type { DaemonHost } from "./host.js";
-import { resolveHostTarget } from "./remotes.js";
+import { resolveHostTarget, resolveRemoteProfile } from "./remotes.js";
 import {
-  appendRemoteTaskEvent,
-  assertRemoteReplayAllowed,
-  readRemoteTaskJournal,
+  assertRemoteReplayAllowedIndex,
+  completeRemoteTask,
+  findRemoteTaskOperation,
+  markRemoteTaskDispatched,
+  prepareRemoteTask,
+  priorVerifiedStepForTask,
+  readRemoteTaskIndex,
+  reconcileRemoteTasks,
+  type RemoteTaskIndex,
 } from "./remote-task-journal.js";
 import {
   buildTabSendBody,
@@ -35,7 +43,7 @@ import {
 // tab-send.ts for the strict filtering and remote-tab-send.ts for the receiver's checks. The
 // source tab is never closed here; it stays in local Chrome before and after the remote receipt.
 
-export const TAB_SEND_HELP = `Usage: graft tab send --to <remote> [--tab <id>] [--group <id|title>] [--request-id <uuid>] [--outcome-checked] [--preview] [--json]
+export const TAB_SEND_HELP = `Usage: graft tab send --to <remote> [--browser <profile>] [--tab <id>] [--group <id|title>] [--request-id <uuid>] [--outcome-checked] [--preview] [--json]
 
 Sends the active tab (default), the tab with --tab <id>, or every tab in a group (--group <id or
 title>) to a named remote Graft browser: http(s) URLs, titles and tab-group names plus the public
@@ -87,18 +95,18 @@ function selectionOptions(args: Args): { tab?: string; group?: string } {
 
 function requestIdentity(
   args: Args,
-  entries: Awaited<ReturnType<typeof readRemoteTaskJournal>>,
+  index: RemoteTaskIndex,
   remoteName: string,
 ): { requestId: string; taskId: string } {
   const supplied = requestIdFlag(args);
   const requestId = supplied ?? randomUUID();
-  assertRemoteReplayAllowed({
-    entries,
+  assertRemoteReplayAllowedIndex({
+    index,
     remote: remoteName,
     ...(supplied ? { requestId: supplied } : {}),
     ...(has(args, "outcome-checked") ? { outcomeChecked: true } : {}),
   });
-  const priorTask = entries.find((entry) => entry.requestId === requestId);
+  const priorTask = findRemoteTaskOperation(index, requestId);
   return { requestId, taskId: priorTask?.taskId ?? randomUUID() };
 }
 
@@ -107,23 +115,36 @@ async function recordSendResult(input: {
   remoteName: string;
   requestId: string;
   host: string;
+  profile?: string;
   summary: Record<string, number>;
   result: Json;
 }): Promise<void> {
-  await appendRemoteTaskEvent({
-    taskId: input.taskId,
-    kind: "tab.send",
-    phase: "result",
-    remote: input.remoteName,
-    requestId: input.requestId,
-    host: input.host,
-    summary: {
-      ...input.summary,
-      ok: input.result.ok === true,
-      opened: numeric(input.result.opened),
-    },
-    ...journalDetails(input.result),
+  const details = journalDetails(input.result);
+  const receiptStatus = executionReceiptStatus({
+    ok: input.result.ok === true,
+    ...(typeof input.result.error === "string" ? { error: input.result.error } : {}),
+    ...(details.actionReceipt ? { actionReceipt: details.actionReceipt } : {}),
+    ...(details.uncertain ? { uncertain: details.uncertain } : {}),
   });
+  await completeRemoteTask(
+    {
+      taskId: input.taskId,
+      kind: "tab.send",
+      phase: "result",
+      remote: input.remoteName,
+      requestId: input.requestId,
+      host: input.host,
+      ...(input.profile ? { profile: { id: input.profile } } : {}),
+      summary: {
+        ...input.summary,
+        ok: input.result.ok === true,
+        opened: numeric(input.result.opened),
+      },
+      ...details,
+      receiptStatus,
+    },
+    receiptStatus === "verified" ? "confirmed" : "outcome_unknown",
+  );
 }
 
 async function sendTabs(host: DaemonHost, args: Args): Promise<number> {
@@ -141,53 +162,139 @@ async function sendTabs(host: DaemonHost, args: Args): Promise<number> {
     return 0;
   }
   const target = await resolveHostTarget(to, { dataDir: dataDirectory() });
-  const body = buildTabSendBody({ from, tabs, sites });
+  const destinationProfile = resolveRemoteProfile(target, flag(args, "browser"));
+  const body = buildTabSendBody({
+    from,
+    tabs,
+    sites,
+    ...(destinationProfile ? { profile: destinationProfile } : {}),
+  });
   const remoteName = target.name ?? to;
-  const entries = await readRemoteTaskJournal(200, dataDirectory());
-  const { requestId, taskId } = requestIdentity(args, entries, remoteName);
-  const priorStep = [...entries]
-    .reverse()
-    .find((entry) => entry.taskId === taskId && entry.lastVerifiedStep)?.lastVerifiedStep;
+  const index = await prepareSendIndex(args, remoteName);
+  const { requestId, taskId } = requestIdentity(args, index, remoteName);
+  const priorStep = priorVerifiedStepForTask(index, taskId);
   const summary = {
     tabs: tabs.length,
     abilities: sites.reduce((total, site) => total + site.abilities.length, 0),
     notes: sites.reduce((total, site) => total + site.notes.length, 0),
   };
-  await appendRemoteTaskEvent({
+  const eventBase = {
     taskId,
-    kind: "tab.send",
-    phase: "intent",
+    kind: "tab.send" as const,
     remote: remoteName,
     requestId,
     host: from,
+    ...(destinationProfile ? { profile: { id: destinationProfile } } : {}),
     summary,
-    ...(priorStep ? { lastVerifiedStep: priorStep } : {}),
+  };
+  await prepareRemoteTask(
+    {
+      ...eventBase,
+      phase: "intent",
+      ...(priorStep ? { lastVerifiedStep: priorStep } : {}),
+    },
+    dataDirectory(),
+  );
+  return dispatchRemoteSend({
+    args,
+    target,
+    body,
+    remoteName,
+    from,
+    tabsCount: tabs.length,
+    summary,
+    taskId,
+    requestId,
+    eventBase,
+    ...(destinationProfile ? { destinationProfile } : {}),
+    ...(priorStep ? { priorStep } : {}),
   });
+}
+
+async function prepareSendIndex(args: Args, remoteName: string) {
+  let index = await readRemoteTaskIndex(dataDirectory());
+  if (has(args, "outcome-checked")) {
+    await reconcileRemoteTasks(
+      remoteName,
+      dataDirectory(),
+      "outcome inspected via --outcome-checked",
+    );
+    index = await readRemoteTaskIndex(dataDirectory());
+  }
+  return index;
+}
+
+function printJsonFailure(args: Args, remoteName: string, requestId: string, error: unknown): void {
+  if (!has(args, "json")) return;
+  const failure = failureDetails(error);
+  const receipt = buildExecutionReceipt({
+    executionId: requestId,
+    operation: "tab.send",
+    surface: "cli",
+    guarantee: "durable_boundary",
+    ok: false,
+    error: failure.message,
+    reason: failure.errorText,
+  });
+  process.stdout.write(
+    JSON.stringify(
+      { ok: false, remote: remoteName, requestId, receipt, error: failure.message },
+      null,
+      2,
+    ) + "\n",
+  );
+}
+
+async function dispatchRemoteSend(input: {
+  args: Args;
+  target: Awaited<ReturnType<typeof resolveHostTarget>>;
+  body: ReturnType<typeof buildTabSendBody>;
+  remoteName: string;
+  from: string;
+  destinationProfile?: string;
+  tabsCount: number;
+  summary: Record<string, number>;
+  taskId: string;
+  requestId: string;
+  eventBase: Omit<Parameters<typeof prepareRemoteTask>[0], "phase" | "lastVerifiedStep">;
+  priorStep?: ContinuationStep;
+}): Promise<number> {
   let remote: GraftClient | undefined;
   let sent = false;
   try {
     remote = await GraftClient.connect({
-      endpoint: target.endpoint,
-      token: target.token,
-      invite: target.invite,
+      endpoint: input.target.endpoint,
+      token: input.target.token,
+      invite: input.target.invite,
     });
+    await markRemoteTaskDispatched({ ...input.eventBase, phase: "dispatched" }, dataDirectory());
     sent = true;
     // The remote receipt is required before reporting success; no source tab is closed here.
-    const result = await remote.tabReceive({ ...body, requestId });
-    await recordSendResult({ taskId, remoteName, requestId, host: from, summary, result });
-    reportSend(args, remoteName, tabs.length, result);
+    const result = await remote.tabReceive({ ...input.body, requestId: input.requestId });
+    await recordSendResult({
+      taskId: input.taskId,
+      remoteName: input.remoteName,
+      requestId: input.requestId,
+      host: input.from,
+      ...(input.destinationProfile ? { profile: input.destinationProfile } : {}),
+      summary: input.summary,
+      result,
+    });
+    reportSend(input.args, input.remoteName, input.tabsCount, result, input.requestId);
     return 0;
   } catch (error) {
     await recordTabSendFailure({
-      taskId,
-      remoteName,
-      requestId,
-      host: from,
-      summary,
+      taskId: input.taskId,
+      remoteName: input.remoteName,
+      requestId: input.requestId,
+      host: input.from,
+      ...(input.destinationProfile ? { profile: input.destinationProfile } : {}),
+      summary: input.summary,
       sent,
       error,
-      ...(priorStep ? { priorStep } : {}),
+      ...(input.priorStep ? { priorStep: input.priorStep } : {}),
     });
+    printJsonFailure(input.args, input.remoteName, input.requestId, error);
     throw error;
   } finally {
     remote?.close();
@@ -235,42 +342,58 @@ function failureUncertain(
   };
 }
 
+function failureOutcome(
+  failure: ReturnType<typeof failureDetails>,
+  sent: boolean,
+  priorStep: ContinuationStep | undefined,
+): {
+  details: ReturnType<typeof journalDetails>;
+  definitive: boolean;
+  errorText: string;
+  uncertain: ContinuationUncertain | undefined;
+} {
+  const details = {
+    ...failure.details,
+    ...(failure.details.lastVerifiedStep || !priorStep ? {} : { lastVerifiedStep: priorStep }),
+  };
+  const definitive = !sent || failure.definitive;
+  const errorText =
+    sent && !failure.outcomeUnknown && !failure.definitive ? failure.errorText : failure.message;
+  const uncertain =
+    definitive || details.uncertain ? undefined : failureUncertain(details, errorText);
+  return { details, definitive, errorText, uncertain };
+}
+
 async function recordTabSendFailure(input: {
   taskId: string;
   remoteName: string;
   requestId: string;
   host: string;
+  profile?: string;
   summary: Record<string, number>;
   sent: boolean;
   error: unknown;
   priorStep?: ContinuationStep;
 }): Promise<void> {
   const failure = failureDetails(input.error);
-  const details = {
-    ...failure.details,
-    ...(failure.details.lastVerifiedStep || !input.priorStep
-      ? {}
-      : { lastVerifiedStep: input.priorStep }),
-  };
-  const definitive = !input.sent || failure.definitive;
-  const errorText =
-    input.sent && !failure.outcomeUnknown && !failure.definitive
-      ? failure.errorText
-      : failure.message;
-  const uncertain: ContinuationUncertain | undefined =
-    definitive || details.uncertain ? undefined : failureUncertain(details, errorText);
-  await appendRemoteTaskEvent({
-    taskId: input.taskId,
-    kind: "tab.send",
-    phase: definitive ? "result" : "outcome-unknown",
-    remote: input.remoteName,
-    requestId: input.requestId,
-    host: input.host,
-    summary: { ...input.summary, ok: false },
-    error: errorText,
-    ...details,
-    ...(uncertain ? { uncertain } : {}),
-  });
+  const outcome = failureOutcome(failure, input.sent, input.priorStep);
+  await completeRemoteTask(
+    {
+      taskId: input.taskId,
+      kind: "tab.send",
+      phase: outcome.definitive ? "result" : "outcome-unknown",
+      remote: input.remoteName,
+      requestId: input.requestId,
+      host: input.host,
+      ...(input.profile ? { profile: { id: input.profile } } : {}),
+      summary: { ...input.summary, ok: false },
+      error: outcome.errorText,
+      ...outcome.details,
+      ...(outcome.uncertain ? { uncertain: outcome.uncertain } : {}),
+      receiptStatus: outcome.definitive ? "failed" : "outcome_unknown",
+    },
+    outcome.definitive ? "failed_before_dispatch" : "outcome_unknown",
+  );
 }
 
 function printPreview(args: Args, to: string, preview: ReturnType<typeof tabSendPreview>): void {
@@ -285,9 +408,26 @@ function printPreview(args: Args, to: string, preview: ReturnType<typeof tabSend
   for (const tab of preview.tabs) process.stdout.write(`- ${tab.url}\n`);
 }
 
-function reportSend(args: Args, remoteName: string, tabCount: number, result: Json): void {
+function reportSend(
+  args: Args,
+  remoteName: string,
+  tabCount: number,
+  result: Json,
+  requestId: string,
+): void {
   if (has(args, "json")) {
-    process.stdout.write(JSON.stringify({ remote: remoteName, ...result }, null, 2) + "\n");
+    const receipt = buildExecutionReceipt({
+      executionId: requestId,
+      operation: "tab.send",
+      surface: "cli",
+      guarantee: "durable_boundary",
+      ok: result.ok === true,
+      ...(typeof result.error === "string" ? { error: result.error } : {}),
+      ...journalDetails(result),
+    });
+    process.stdout.write(
+      JSON.stringify({ remote: remoteName, ...result, receipt }, null, 2) + "\n",
+    );
     return;
   }
   process.stdout.write(

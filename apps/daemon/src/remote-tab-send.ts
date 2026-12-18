@@ -26,6 +26,9 @@ import {
 import { WebSocket } from "ws";
 import type { BrowserControlService } from "./browser-control-service.js";
 import { callExternalTool } from "./external-tools.js";
+import { pin } from "./core-browsers.js";
+import { sessionChatId } from "./site-browser.js";
+import { profileAuthorizationError } from "./remote-profile-auth.js";
 import type { McpBridge } from "./mcp-code-bridge.js";
 
 const MAX_CODE_CHARS = 14_000;
@@ -35,6 +38,7 @@ const RETRY_NOTE = "Inspect the result before retrying. The input may have been 
 interface ReceiveContext {
   browser: BrowserControlService;
   directory: string;
+  profile?: string;
   mcpBridge?: McpBridge;
 }
 
@@ -56,6 +60,7 @@ export function handleCoreTabReceive(
   browser: BrowserControlService,
   directory: string,
   mcpBridge?: McpBridge,
+  allowedProfiles?: readonly string[],
 ): boolean {
   if (!candidate || typeof candidate !== "object") return false;
   const raw = candidate as Record<string, unknown>;
@@ -72,9 +77,15 @@ export function handleCoreTabReceive(
     sendResult(socket, failure(requestId, refusal));
     return true;
   }
+  const profileRefusal = profileAuthorizationError(allowedProfiles, parsed.data.profile);
+  if (profileRefusal) {
+    sendResult(socket, failure(requestId, profileRefusal));
+    return true;
+  }
   const context: ReceiveContext = {
     browser,
     directory,
+    ...(parsed.data.profile ? { profile: parsed.data.profile } : {}),
     ...(mcpBridge ? { mcpBridge } : {}),
   };
   const key = `${directory}\u0000${requestId}`;
@@ -103,12 +114,21 @@ async function receiveOnce(
   request: CoreTabReceiveRequest,
 ): Promise<CoreTabReceiveResult> {
   const prior = await readReceipt(context.directory, request.requestId);
-  if (prior?.state === "complete") return prior.result;
+  if (prior?.state === "complete") {
+    if ((prior.result.profile ?? undefined) !== (request.profile ?? undefined))
+      return failure(
+        request.requestId,
+        "REQUEST_ID_CONFLICT: this request id was already used for a different destination profile.",
+      );
+    return prior.result;
+  }
   if (prior?.state === "pending")
     return outcomeUnknown(
       request,
       prior.progress,
-      "a previous attempt with this request id may have run",
+      (prior.profile ?? undefined) !== (request.profile ?? undefined)
+        ? "this request id was already used for a different destination profile"
+        : "a previous attempt with this request id may have run",
     );
   if (prior)
     return outcomeUnknown(request, undefined, "the previous receipt is unreadable", "ask_human");
@@ -223,8 +243,8 @@ function sendResult(socket: WebSocket, result: CoreTabReceiveResult): void {
  * daemon crashed mid-open) returns OUTCOME_UNKNOWN instead of blindly opening duplicate tabs.
  */
 type ReceiptState =
-  | { state: "complete"; result: CoreTabReceiveResult }
-  | { state: "pending"; progress?: ReceiptProgress }
+  | { state: "complete"; result: CoreTabReceiveResult; profile?: string }
+  | { state: "pending"; progress?: ReceiptProgress; profile?: string }
   | { state: "unknown" };
 
 const inFlightReceive = new Map<string, Promise<CoreTabReceiveResult>>();
@@ -255,6 +275,35 @@ function validProgress(value: unknown): ReceiptProgress | undefined {
   };
 }
 
+function receiptProfile(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+function receiptStateFrom(
+  parsed: { state?: unknown; result?: unknown; progress?: unknown; profile?: unknown },
+  requestId: string,
+): ReceiptState {
+  const profile = receiptProfile(parsed.profile);
+  if (parsed.state === "pending") {
+    const progress = validProgress(parsed.progress);
+    return {
+      state: "pending",
+      ...(progress ? { progress } : {}),
+      ...(profile ? { profile } : {}),
+    };
+  }
+  if (parsed.state === "complete") {
+    const result = CoreTabReceiveResultSchema.safeParse(parsed.result);
+    if (result.success && result.data.requestId === requestId)
+      return {
+        state: "complete",
+        result: result.data,
+        ...(profile ? { profile } : {}),
+      };
+  }
+  return { state: "unknown" };
+}
+
 async function readReceipt(
   directory: string,
   requestId: string,
@@ -267,28 +316,27 @@ async function readReceipt(
     return { state: "unknown" };
   }
   try {
-    const parsed = JSON.parse(text) as { state?: unknown; result?: unknown; progress?: unknown };
-    if (parsed.state === "pending") {
-      const progress = validProgress(parsed.progress);
-      return { state: "pending", ...(progress ? { progress } : {}) };
-    }
-    if (parsed.state === "complete") {
-      const result = CoreTabReceiveResultSchema.safeParse(parsed.result);
-      if (result.success && result.data.requestId === requestId)
-        return { state: "complete", result: result.data };
-    }
+    return receiptStateFrom(
+      JSON.parse(text) as {
+        state?: unknown;
+        result?: unknown;
+        progress?: unknown;
+        profile?: unknown;
+      },
+      requestId,
+    );
   } catch {
     // Fall through to fail closed: a corrupt receipt must not open the same tabs again.
+    return { state: "unknown" };
   }
-  return { state: "unknown" };
 }
 
 async function writeReceipt(
   directory: string,
   requestId: string,
   payload:
-    | { state: "pending"; progress?: ReceiptProgress }
-    | { state: "complete"; result: CoreTabReceiveResult },
+    | { state: "pending"; progress?: ReceiptProgress; profile?: string }
+    | { state: "complete"; result: CoreTabReceiveResult; profile?: string },
 ): Promise<void> {
   const inbox = join(directory, "remote-inbox");
   await mkdir(inbox, { recursive: true, mode: 0o700 });
@@ -385,6 +433,7 @@ function outcomeUnknown(
     ),
     opened: progress?.opened ?? 0,
     tabs: progress?.total ?? request.tabs.length,
+    ...(request.profile ? { profile: request.profile } : {}),
     ...(parts.receipt ? { actionReceipt: parts.receipt } : {}),
     ...(parts.prior ? { lastVerifiedStep: parts.prior } : {}),
     uncertain,
@@ -471,6 +520,7 @@ async function writeProgress(
   const step = makeStep(meta, opened === total ? "verified" : "unverified", receipt);
   await writeReceipt(context.directory, requestId, {
     state: "pending",
+    ...(context.profile ? { profile: context.profile } : {}),
     progress: { opened, total, lastVerifiedStep: step, actionReceipt: receipt },
   });
 }
@@ -515,6 +565,7 @@ function buildReceiveResult(input: {
     tabs: request.tabs.length,
     abilities: input.abilities,
     notes: input.notes,
+    ...(request.profile ? { profile: request.profile } : {}),
     actionReceipt,
     lastVerifiedStep,
     ...(uncertain ? { uncertain } : {}),
@@ -527,6 +578,18 @@ async function receiveTabs(
   request: CoreTabReceiveRequest,
 ): Promise<CoreTabReceiveResult> {
   const clean = scrubSecrets(request);
+  if (clean.profile) {
+    try {
+      await pin(
+        context.browser,
+        context.directory,
+        sessionChatId("external", "remote-tab-receive"),
+        clean.profile,
+      );
+    } catch (error) {
+      return failure(clean.requestId, `PROFILE_UNAVAILABLE: ${errorText(error)}`);
+    }
+  }
   await saveInbox(context.directory, clean);
   const meta = actionMeta(clean);
   const priorStep = clean.continuation?.lastVerifiedStep;
@@ -537,6 +600,7 @@ async function receiveTabs(
   };
   await writeReceipt(context.directory, clean.requestId, {
     state: "pending",
+    ...(clean.profile ? { profile: clean.profile } : {}),
     progress: initialProgress,
   });
   const outcome = await openTabs(
@@ -554,7 +618,11 @@ async function receiveTabs(
     abilities,
     notes,
   });
-  await writeReceipt(context.directory, clean.requestId, { state: "complete", result });
+  await writeReceipt(context.directory, clean.requestId, {
+    state: "complete",
+    ...(clean.profile ? { profile: clean.profile } : {}),
+    result,
+  });
   return result;
 }
 

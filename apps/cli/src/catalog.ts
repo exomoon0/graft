@@ -10,6 +10,14 @@ import {
 } from "@browserkit/tools/site-to-api";
 import { siteMapper } from "@browserkit/tools/site-to-api/runtime";
 import { assertSiteAllowed } from "@browserkit/tools/web-gate";
+import { randomUUID } from "node:crypto";
+import {
+  buildExecutionReceipt,
+  executionReceiptStatus,
+  writeOutcomeOf,
+  writeOutcomeReceiptStatus,
+  type ExecutionReceiptStatus,
+} from "@graft/protocol";
 import { stripIntent, withIntent } from "./mcp-feedback.js";
 
 export type { CatalogTool };
@@ -70,18 +78,40 @@ export async function callCatalogResult(
 }
 
 /** A catalog call's MCP result: the JSON as text, plus `structuredContent` when declared. */
+function catalogReceiptStatus(value: unknown): ExecutionReceiptStatus {
+  const object =
+    value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+  const writeOutcome = object
+    ? (writeOutcomeOf(object) ?? writeOutcomeOf(object.structuredContent))
+    : undefined;
+  return writeOutcome
+    ? writeOutcomeReceiptStatus(writeOutcome)
+    : executionReceiptStatus({ ok: true });
+}
+
 export function catalogCallResult(
   name: string,
   value: unknown,
   tools: readonly CatalogTool[],
 ): Record<string, unknown> {
-  const schema = tools.find((tool) => tool.name === name)?.outputSchema;
+  const tool = tools.find((candidate) => candidate.name === name);
+  const schema = tool?.outputSchema;
   const structured = schema ? structuredOutput(value, schema) : undefined;
+  const effect = typeof tool?.effect === "string" ? tool.effect : "read";
+  const receipt = buildExecutionReceipt({
+    executionId: randomUUID(),
+    operation: effect === "read" ? "mapped.read" : "mapped.call",
+    surface: "mcp",
+    guarantee: effect === "read" ? "structured_outcome" : "checked_receipt",
+    status: catalogReceiptStatus(value),
+    ok: true,
+  });
   return {
     content: [
       { type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) },
     ],
     ...(structured ? { structuredContent: structured } : {}),
+    executionReceipt: receipt,
     isError: false,
   };
 }
