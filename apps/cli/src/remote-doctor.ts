@@ -7,6 +7,16 @@ import { access, lstat, statfs } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { GraftClient, dataDirectory } from "./client.js";
 import {
+  evaluateRemoteReadiness,
+  normalizeCarryoverAccount,
+  normalizeCarryoverSite,
+  readCarryoverPolicies,
+  readinessCheckFromReport,
+  type CarryoverPolicy,
+  type RemoteReadinessReport,
+  type RemoteReadinessScope,
+} from "./remote-readiness.js";
+import {
   readRemotes,
   redactSecrets,
   remotesPath,
@@ -16,7 +26,7 @@ import {
 } from "./remotes.js";
 
 export type RemoteDoctorCheckName =
-  "identity" | "route" | "browser" | "extension" | "storage" | "latency";
+  "identity" | "route" | "browser" | "extension" | "readiness" | "storage" | "latency";
 
 export interface RemoteDoctorCheck {
   name: RemoteDoctorCheckName;
@@ -45,11 +55,14 @@ export interface RemoteDoctorReport {
   };
   checks: RemoteDoctorCheck[];
   latency?: RemoteDoctorLatency;
+  readiness?: RemoteReadinessReport;
 }
 
 export interface RemoteDoctorOptions {
   name: string;
   profile?: string | undefined;
+  site?: string | undefined;
+  account?: string | undefined;
   dataDir?: string | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   timeoutMs?: number | undefined;
@@ -246,6 +259,12 @@ interface DiagnoseState {
   latency?: RemoteDoctorLatency;
   profile?: string;
   profileError?: string;
+  scope?: RemoteReadinessScope;
+  carryoverPolicy?: CarryoverPolicy;
+  connectedBrowsers?: { name?: string | undefined; id: string }[];
+  health?: Record<string, unknown>;
+  readiness?: RemoteReadinessReport;
+  readinessRefusal?: string;
 }
 
 function profilePolicy(
@@ -288,6 +307,7 @@ async function buildDiagnoseState(options: RemoteDoctorOptions): Promise<Diagnos
   const name = validateRemoteName(options.name);
   const summary = await tokenSourceFor(dataDir, name, env);
   const policy = profilePolicy(name, summary, options.profile);
+  const scope = await readinessScopeOf(options);
   const state: DiagnoseState = {
     name,
     env,
@@ -299,6 +319,7 @@ async function buildDiagnoseState(options: RemoteDoctorOptions): Promise<Diagnos
     storage: await storageCheck(dataDir, name, env),
     ...(policy.profile !== undefined ? { profile: policy.profile } : {}),
     ...(policy.error ? { profileError: policy.error } : {}),
+    ...(scope ? { scope } : {}),
   };
   try {
     const target = await resolveHostTarget(name, { dataDir, env });
@@ -319,6 +340,27 @@ async function buildDiagnoseState(options: RemoteDoctorOptions): Promise<Diagnos
     state.connectError = redactSecrets(messageOf(error), [state.target.token]);
   }
   return state;
+}
+
+async function readinessScopeOf(
+  options: RemoteDoctorOptions,
+): Promise<RemoteReadinessScope | undefined> {
+  if (options.site === undefined && options.account === undefined) return undefined;
+  if (options.site === undefined || options.account === undefined)
+    throw new Error("Readiness needs both --site <hostname> and --account <account>.");
+  return {
+    site: normalizeCarryoverSite(options.site),
+    account: normalizeCarryoverAccount(options.account),
+  };
+}
+
+async function attachCarryoverPolicy(state: DiagnoseState): Promise<void> {
+  if (!state.scope) return;
+  const policies = await readCarryoverPolicies(state.dataDir);
+  const policy = policies.find(
+    (entry) => entry.site === state.scope?.site && entry.account === state.scope?.account,
+  );
+  if (policy) state.carryoverPolicy = policy;
 }
 
 async function readHealth(state: DiagnoseState): Promise<Record<string, unknown>> {
@@ -409,19 +451,65 @@ function connectionChecks(state: DiagnoseState): [RemoteDoctorCheck, RemoteDocto
 }
 async function connectedChecks(state: DiagnoseState): Promise<RemoteDoctorCheck[]> {
   const health = await readHealth(state);
+  state.health = health;
   const [identity, route] = connectionChecks(state);
-  const browser = await checkBrowsers(
-    state.client,
-    state.profile,
-    state.tokenForRedaction,
-    state.profileError,
-  );
+  const browser = await checkBrowsers(state);
   return [
     identity,
     route,
     browser,
     checkExtension(health, state.tokenForRedaction),
     await latencyCheck(state),
+  ];
+}
+
+function profileIsConnected(state: DiagnoseState, profile: string): boolean {
+  return Boolean(
+    state.connectedBrowsers?.some(
+      (entry) => entry.name === profile || entry.id === profile || entry.id.startsWith(profile),
+    ),
+  );
+}
+
+function readinessForState(state: DiagnoseState): void {
+  if (!state.scope) return;
+  if (state.profileError) {
+    state.readinessRefusal = state.profileError;
+    return;
+  }
+  if (!state.profile) {
+    state.readinessRefusal = `REMOTE_PROFILE_REQUIRED: readiness needs an explicit --profile for remote "${state.name}".`;
+    return;
+  }
+  const profile = state.profile;
+  const connected = profileIsConnected(state, profile);
+  const healthOk = state.health?.extension === true && state.health?.engine === true;
+  const hostReachable = Boolean(state.client);
+  state.readiness = evaluateRemoteReadiness({
+    scope: state.scope,
+    destination: {
+      remote: state.name,
+      hostReachable,
+      profile,
+      profileConnected: hostReachable && connected && healthOk,
+      ...(hostReachable
+        ? {}
+        : { detail: state.connectError ?? state.fatalError ?? "connection failed" }),
+    },
+    policy: state.carryoverPolicy,
+  });
+}
+
+function readinessChecks(state: DiagnoseState): RemoteDoctorCheck[] {
+  if (!state.scope) return [];
+  if (state.readiness) return [readinessCheckFromReport(state.readiness)];
+  return [
+    {
+      name: "readiness",
+      status: "fail",
+      detail: `Readiness refused: ${state.readinessRefusal ?? "no authorized profile"}.`,
+      fix: "Pass an authorized --profile <profile> (never fall back to another profile), then retry.",
+    },
   ];
 }
 
@@ -459,13 +547,15 @@ function unresolvedChecks(state: DiagnoseState): RemoteDoctorCheck[] {
 
 export async function diagnoseRemote(options: RemoteDoctorOptions): Promise<RemoteDoctorReport> {
   const state = await buildDiagnoseState(options);
+  await attachCarryoverPolicy(state);
   let checks: RemoteDoctorCheck[];
   try {
     checks = state.fatalError ? unresolvedChecks(state) : await connectedChecks(state);
+    readinessForState(state);
   } finally {
     state.client?.close();
   }
-  checks.push(state.storage);
+  checks.push(...readinessChecks(state), state.storage);
   const ordered = orderChecks(checks);
   return {
     ok: ordered.every((check) => check.status !== "fail"),
@@ -478,15 +568,15 @@ export async function diagnoseRemote(options: RemoteDoctorOptions): Promise<Remo
     },
     checks: ordered,
     ...(state.latency ? { latency: state.latency } : {}),
+    ...(state.readiness ? { readiness: state.readiness } : {}),
   };
 }
 
-async function checkBrowsers(
-  client: GraftClient | undefined,
-  profile: string | undefined,
-  secret: string | undefined,
-  profileError?: string,
-): Promise<RemoteDoctorCheck> {
+async function checkBrowsers(state: DiagnoseState): Promise<RemoteDoctorCheck> {
+  const client = state.client;
+  const profile = state.profile;
+  const secret = state.tokenForRedaction;
+  const profileError = state.profileError;
   if (profileError)
     return {
       name: "browser",
@@ -509,6 +599,7 @@ async function checkBrowsers(
       const id = typeof entry.clientInstanceId === "string" ? entry.clientInstanceId : "unknown";
       return { name, id };
     });
+    state.connectedBrowsers = names;
     if (!names.length)
       return {
         name: "browser",
@@ -595,6 +686,7 @@ const ORDER: RemoteDoctorCheckName[] = [
   "route",
   "browser",
   "extension",
+  "readiness",
   "storage",
   "latency",
 ];

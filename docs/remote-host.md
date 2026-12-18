@@ -264,16 +264,64 @@ Requests and hand-backs carry live tab/group references on the owning host: `hos
 fails closed (`BROWSER_OFFLINE`); the tab is never reconstructed on the other machine. The owning
 host name comes from `GRAFT_HOST_NAME` or the machine hostname (no fixed host list).
 
-## 7. Health and troubleshooting
+## 7. Destination readiness and sign-in carryover
+
+Before moving a task to another host, check truthful destination readiness for an explicit site
+and account scope:
+
+```sh
+graft remote readiness laptop --site app.example.test --account owner@example.test --profile work
+graft remote doctor laptop --site app.example.test --account owner@example.test --profile work --json
+```
+
+`graft remote readiness` (and `graft remote doctor` with both `--site` and `--account`) reports
+one of `READY_REMOTE_PROFILE`, `READY_DELEGATED_AUTH`, `NEEDS_ONE_TIME_REMOTE_SIGNIN`,
+`BLOCKED_OFFLINE_HOST` or `UNSUPPORTED_CARRYOVER`, plus the actionable next step. MCP
+`--tools all` exposes the same check as `graft_remote_readiness` (`{remote, site, account,
+profile?}`). It reuses the authorized host/profile routing above and fails closed on an
+unauthorized, ambiguous or offline profile without switching profiles; output is redacted.
+
+**Framing: groundwork + fallback, not parity.** The product brief is browser-wide sign-in
+continuity across paired devices (a generic site-agnostic request for the account already signed
+in on the other host, approved by the owner). This PR ships the request/approval groundwork,
+truthful readiness and manual `/remote-view` fallback; actually carrying an arbitrary site's Mac
+Chrome sign-in to the remote host with the Mac asleep without a second interactive login and
+without extracting/replaying cookies or tokens remains an open, unresolved architectural gap.
+CLI and MCP output carry `framing: "groundwork-fallback"` and an `unresolvedGap` note.
+
+The owner declares exact site/account carryover modes in `<dataDir>/remote-carryover.json` (mode
+0600; symlinks, loose permissions, duplicates and unknown fields are refused). Without a matching
+declaration Graft fails safe to `NEEDS_ONE_TIME_REMOTE_SIGNIN`:
+
+```json
+{
+  "version": 1,
+  "scopes": [
+    { "site": "app.example.test", "account": "owner@example.test", "mode": "delegated-auth" }
+  ]
+}
+```
+
+Modes: `remote-profile` (one-time persistent sign-in on the destination profile),
+`delegated-auth` (official OAuth/device flow/API token authorized on the destination),
+`web-session` (cookie-bound site needing one manual destination sign-in) and `unsupported`
+(device-bound or otherwise not safely carried). Graft never copies cookies, tokens or browser
+storage between hosts. For `web-session`, the next step is the existing exact-tab `/remote-view`
+handoff (`bu.handoff`) followed by the durable continuation journal/receipt request id, so a
+resumed write is never duplicated. See `docs/remote-signin-carryover.md` for the public research
+assessment and the controlled loopback verification.
+
+## 8. Health and troubleshooting
 
 - `graft doctor --json` reports whether the daemon, extension and browser pieces are healthy;
   the Docker health check and host watchdog run it.
 - `graft remote doctor <name> [--profile <name|clientId>] [--json]` checks one named remote from
   the controller machine: identity/token source (redacted), route security and reachability,
   authorized/pinned/connected browser profile, extension/engine health, local storage/config
-  permissions, and warm input round-trip latency (p50/p95, target 350 ms). It never prints tokens
-  and exits non-zero if any check fails, including an unauthorized profile or an offline pinned
-  profile (it refuses to fall back to another profile).
+  permissions, and warm input round-trip latency (p50/p95, target 350 ms). With `--site` and
+  `--account` it also adds the destination readiness check. It never prints tokens and exits
+  non-zero if any check fails, including an unauthorized profile or an offline pinned profile (it
+  refuses to fall back to another profile).
 - `tab send` writes an owner-only task journal (`remote-task-journal.jsonl`) with `intent`,
   `result` and `outcome-unknown` phases (no tokens, URLs or titles). Entries reuse the checked
   browser-action receipt schema (`effect`, `outcome`, `verification`, `documentEpoch`, `next`;

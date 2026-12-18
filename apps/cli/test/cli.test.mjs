@@ -16,7 +16,13 @@ test("the MCP server lists its tools without a running Graft", async () => {
   assert.equal(replies[0].result.serverInfo.name, "graft");
   assert.deepEqual(
     replies[1].result.tools.map((tool) => tool.name),
-    ["graft_routine", "catalog_search", "browser_action", "send_feedback"],
+    [
+      "graft_routine",
+      "catalog_search",
+      "browser_action",
+      "send_feedback",
+      "graft_remote_readiness",
+    ],
   );
 });
 
