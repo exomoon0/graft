@@ -7,6 +7,12 @@ import {
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { performance } from "node:perf_hooks";
+import { createRateLimitedFetch, isLoopbackUrl } from "@graft/utilities";
+import {
+  closeSharedOriginRateLimiter,
+  originRateLimiter,
+  sharedOriginRateLimiter,
+} from "./origin-rate-limit.js";
 
 export type DispatcherResetReason = "sleep-jump" | "network-change" | "proxy-change" | "manual";
 
@@ -37,6 +43,20 @@ export interface DispatcherResponse {
   statusText: string;
   headers: Record<string, string>;
   body: Buffer;
+}
+
+export interface DispatcherGuardStatus {
+  generation: number;
+  checks: number;
+  resets: number;
+  lastCheckAt: number | null;
+  lastReset: DispatcherResetEvent | null;
+  running: boolean;
+  pollMs: number;
+  sleepJumpMs: number;
+  networkFingerprint: string | null;
+  proxyFingerprint: string | null;
+  dispatcher: DispatcherStats;
 }
 
 export interface DispatcherStats {
@@ -333,8 +353,10 @@ export interface DispatcherGuardOptions {
   createDispatcher?: (generation: number) => HttpDispatcher;
   clock?: () => number;
   monotonic?: () => number;
-  onReset?: (event: DispatcherResetEvent) => void;
+  onReset?: (event: DispatcherResetEvent) => void | Promise<void>;
   onError?: (error: Error) => void;
+  /** Structured JSON log line on every reset; no URL or IP is included. */
+  log?: (line: string) => void;
   /** Start polling in the constructor. Defaults to false. */
   autoStart?: boolean;
 }
@@ -351,7 +373,7 @@ export class DispatcherGuard {
   private readonly createDispatcher: (generation: number) => HttpDispatcher;
   private readonly clock: () => number;
   private readonly monotonic: () => number;
-  private readonly listeners = new Set<(event: DispatcherResetEvent) => void>();
+  private readonly listeners = new Set<(event: DispatcherResetEvent) => void | Promise<void>>();
   private dispatcher: HttpDispatcher;
   private generation = 1;
   private lastWall: number;
@@ -361,7 +383,12 @@ export class DispatcherGuard {
   private timer: NodeJS.Timeout | null = null;
   private checking = false;
   private stopped = false;
+  private checks = 0;
+  private resets = 0;
+  private lastCheckAt: number | null = null;
+  private lastReset: DispatcherResetEvent | null = null;
   private readonly onError: ((error: Error) => void) | undefined;
+  private readonly log: ((line: string) => void) | undefined;
 
   constructor(options: DispatcherGuardOptions = {}) {
     this.pollMs = Math.max(250, options.pollMs ?? 10_000);
@@ -375,6 +402,7 @@ export class DispatcherGuard {
     this.clock = options.clock ?? (() => Date.now());
     this.monotonic = options.monotonic ?? (() => performance.now());
     this.onError = options.onError;
+    this.log = options.log;
     if (options.onReset) this.listeners.add(options.onReset);
     this.dispatcher = this.createDispatcher(this.generation);
     this.lastWall = this.clock();
@@ -390,7 +418,7 @@ export class DispatcherGuard {
     return this.generation;
   }
 
-  subscribe(listener: (event: DispatcherResetEvent) => void): () => void {
+  subscribe(listener: (event: DispatcherResetEvent) => void | Promise<void>): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
@@ -401,9 +429,26 @@ export class DispatcherGuard {
     return this.dispatcher.request(input);
   }
 
+  /** Structured snapshot for health/status output; no socket or request data is exposed. */
+  status(): DispatcherGuardStatus {
+    return {
+      generation: this.generation,
+      checks: this.checks,
+      resets: this.resets,
+      lastCheckAt: this.lastCheckAt,
+      lastReset: this.lastReset,
+      running: this.timer !== null && !this.stopped,
+      pollMs: this.pollMs,
+      sleepJumpMs: this.sleepJumpMs,
+      networkFingerprint: this.lastNetwork,
+      proxyFingerprint: this.lastProxy,
+      dispatcher: this.dispatcher.stats(),
+    };
+  }
+
   start(): void {
     if (this.timer || this.stopped) return;
-    void this.baseline();
+    void this.checkNow();
     this.timer = setInterval(() => {
       void this.checkNow();
     }, this.pollMs);
@@ -428,8 +473,12 @@ export class DispatcherGuard {
       const monotonicDelta = monotonicNow - this.lastMonotonic;
       this.lastWall = now;
       this.lastMonotonic = monotonicNow;
+      this.checks += 1;
+      this.lastCheckAt = now;
       const drift = wallDelta - monotonicDelta;
       if (drift > this.sleepJumpMs) {
+        // The network path may have changed too; refresh both baselines so one wake is one reset.
+        await this.baseline();
         return await this.reset(
           "sleep-jump",
           `Wall clock advanced ${Math.round(wallDelta)}ms while the process clock advanced ${Math.round(monotonicDelta)}ms`,
@@ -485,9 +534,22 @@ export class DispatcherGuard {
       generation: this.generation,
       previousRequests: previousStats.requests,
     };
+    this.resets += 1;
+    this.lastReset = event;
+    this.log?.(
+      JSON.stringify({
+        type: "wake-reset",
+        reason: event.reason,
+        at: event.at,
+        detail: event.detail,
+        previousGeneration: event.previousGeneration,
+        generation: event.generation,
+        previousRequests: event.previousRequests,
+      }),
+    );
     for (const listener of this.listeners) {
       try {
-        listener(event);
+        await listener(event);
       } catch (error) {
         this.onError?.(error instanceof Error ? error : new Error(String(error)));
       }
@@ -501,8 +563,21 @@ let sharedFetchFn: typeof fetch | undefined;
 
 /** The daemon-wide guard: one pool, reset on sleep/network change, shared by its HTTP clients. */
 export function sharedDispatcherGuard(): DispatcherGuard {
-  if (!sharedGuard) sharedGuard = new DispatcherGuard();
+  if (!sharedGuard) {
+    sharedGuard = new DispatcherGuard({
+      log: (line) => process.stderr.write(`[graft-wake] ${line}\n`),
+    });
+  }
   return sharedGuard;
+}
+
+function sharedRateLimitedFetch(base: typeof fetch): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = fetchTargetUrl(input);
+    if (isLoopbackUrl(url)) return base(input, init);
+    const limiter = originRateLimiter() ?? sharedOriginRateLimiter();
+    return createRateLimitedFetch(base, limiter)(input, init);
+  }) as typeof fetch;
 }
 
 /** A fetch-shaped client on the shared guard's current pool; starts its polling on first use. */
@@ -510,13 +585,19 @@ export function sharedGuardedFetch(): typeof fetch {
   if (!sharedFetchFn) {
     const guard = sharedDispatcherGuard();
     guard.start();
-    sharedFetchFn = createGuardedFetch(guard);
+    sharedFetchFn = sharedRateLimitedFetch(createGuardedFetch(guard));
   }
   return sharedFetchFn;
 }
 
+/** The shared guard's structured status without creating one. */
+export function dispatcherGuardStatus(): DispatcherGuardStatus | undefined {
+  return sharedGuard?.status();
+}
+
 /** Stop the shared guard and close its pool. Safe to call when never started. */
 export async function stopSharedDispatcherGuard(): Promise<void> {
+  closeSharedOriginRateLimiter();
   if (!sharedGuard) return;
   const guard = sharedGuard;
   sharedGuard = undefined;

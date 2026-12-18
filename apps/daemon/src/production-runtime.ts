@@ -4,6 +4,7 @@ import { WebSocket } from "ws";
 import type { TriggerEvent, TriggerRecord } from "@graft/location";
 import { migrateAllAbilities } from "@browserkit/site-mapper";
 import { openChatStore } from "@graft/store";
+import { OriginRateLimiter } from "@graft/utilities";
 import { installAttention, type AttentionRuntime } from "./attention-runtime.js";
 import { hostIdentity } from "./host-identity.js";
 import { createHandoffNotifier } from "./handoff-notify.js";
@@ -15,6 +16,7 @@ import { browserControlFor } from "./password-saving-sync.js";
 import { BrowserControlService } from "./browser-control-service.js";
 import { CapabilityRegistry } from "./capability-registry.js";
 import { RoutineScheduler } from "./routine-scheduler.js";
+import { rateLimitOriginPath, useOriginRateLimiter } from "./origin-rate-limit.js";
 import { watcherHistoryCall } from "./watcher-history.js";
 import { pinInherited } from "./core-browsers.js";
 import { migrateGraftSettings } from "./settings-migration.js";
@@ -66,6 +68,11 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
       `Graft watcher history retention: ${error instanceof Error ? error.message : String(error)}\n`,
     );
   }
+  const rateLimiter = new OriginRateLimiter({
+    path: rateLimitOriginPath(dataRoot),
+    log: (line) => process.stderr.write(`[graft-ratelimit] ${line}\n`),
+  });
+  useOriginRateLimiter(rateLimiter);
   const registry = new CapabilityRegistry(join(dataRoot, "capabilities.json"), store);
   const browserControl = browserControlFor(dataRoot);
   const siteScripts = attachSiteScripts(dataRoot, browserControl);
@@ -84,6 +91,7 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
   // this bridge. Only MCP capabilities are listed, never Graft's own browser tools.
   const mcpBridge = new McpCodeBridge(new McpClientManager(registry));
   const routines = new RoutineScheduler(store, browserControl);
+  routines.useOriginRateLimiter(rateLimiter);
   routines.onAlert = (_chatId, title, message) => {
     process.stderr.write(`[graft] watcher alert ${title}: ${message}\n`);
   };
@@ -106,6 +114,8 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
       waiting.close();
       routines.close();
       siteScripts.close();
+      useOriginRateLimiter(undefined);
+      rateLimiter.close();
       useWatcherHistory(undefined);
       store.close();
     },

@@ -1,3 +1,5 @@
+import { originRateLimiter } from "./origin-rate-limit.js";
+
 // Per-domain pacing across sessions: when many workers open tabs on one site at once, a
 // different session's open waits a beat so the site (and the one browser) is not hit by twenty
 // simultaneous navigations. The same session is never paced against itself — its own parallel
@@ -48,8 +50,9 @@ export class DomainPacer {
     return wait;
   }
 
-  /** Waits out this open's reserved slot (see reserve). */
-  async acquire(host: string, chatId: string): Promise<void> {
+  /** Waits out this open's reserved slot (see reserve), and the shared origin rate limit when a URL is given. */
+  async acquire(host: string, chatId: string, url?: string): Promise<void> {
+    if (url) await originRateLimiter()?.acquire(url);
     const wait = this.reserve(host, chatId);
     if (wait > 0) await new Promise((done) => setTimeout(done, wait));
   }

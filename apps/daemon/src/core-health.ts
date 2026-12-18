@@ -31,23 +31,33 @@ export function handleCoreHealth(
   socket: WebSocket,
   candidate: unknown,
   browser: BrowserControlService,
+  extra?: () => Record<string, unknown>,
 ): boolean {
   const request = CoreHealthRequestSchema.safeParse(candidate);
   if (!request.success) return false;
   const { requestId } = request.data;
   void browser.pingHealth().then(
-    (report) => send(socket, requestId, report),
-    () => send(socket, requestId, missed()),
+    (report) => send(socket, requestId, report, extra),
+    () => send(socket, requestId, missed(), extra),
   );
   return true;
 }
 
-function send(socket: WebSocket, requestId: string, report: HealthReport): void {
+function send(
+  socket: WebSocket,
+  requestId: string,
+  report: HealthReport,
+  extra?: () => Record<string, unknown>,
+): void {
   if (socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify(CoreHealthResultSchema.parse(healthResult(requestId, report))));
+  socket.send(JSON.stringify(CoreHealthResultSchema.parse(healthResult(requestId, report, extra))));
 }
 
-function healthResult(requestId: string, report: HealthReport): Record<string, unknown> {
+function healthResult(
+  requestId: string,
+  report: HealthReport,
+  extra?: () => Record<string, unknown>,
+): Record<string, unknown> {
   return {
     kind: "core.health.result",
     requestId,
@@ -60,6 +70,7 @@ function healthResult(requestId: string, report: HealthReport): Record<string, u
     ms: report.ms,
     ...(report.engineProtocol ? { engineProtocol: report.engineProtocol } : {}),
     ...(report.cdpFailures?.length ? { cdpFailures: report.cdpFailures } : {}),
+    ...(extra?.() ?? {}),
   };
 }
 

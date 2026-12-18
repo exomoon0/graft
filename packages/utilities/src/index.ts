@@ -4,6 +4,7 @@ export * from "./http-cache.js";
 export * from "./sqlite-util.js";
 export * from "./lease-queue.js";
 export * from "./fast-poller.js";
+export * from "./rate-limiter.js";
 export * from "./bundle-diff-radar.js";
 export * from "./xray-types.js";
 export * from "./xray-config.js";
