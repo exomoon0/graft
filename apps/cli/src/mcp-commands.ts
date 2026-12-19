@@ -13,6 +13,7 @@ import {
   siteName,
 } from "@browserkit/tools/site-to-api";
 import { runMcpServer, startMcpServer, type McpSurface } from "./mcp.js";
+import type { McpHttpCaller } from "./mcp-principals.js";
 import { mcpSurfaceValues, mcpToolDocs, resolveMcpSurface } from "./mcp-registry.js";
 import { serveMcpHttp, type HttpMcpServer } from "./mcp-http.js";
 import { MCP_SERVER_ACTIONS, MCP_SERVERS_HELP, mcpServersCommand } from "./mcp-servers-cmd.js";
@@ -265,8 +266,12 @@ function httpServeOptions(
     allowedHosts: list(args, "allowed-host"),
     allowedOrigins: list(args, "allowed-origin"),
     ...(flag(args, "public-url") ? { publicUrl: flag(args, "public-url") } : {}),
-    receive: (message: Record<string, unknown>, send: (reply: Record<string, unknown>) => void) =>
-      session.receive(message, send),
+    receive: (
+      message: Record<string, unknown>,
+      send: (reply: Record<string, unknown>) => void,
+      _client: string,
+      caller?: McpHttpCaller,
+    ) => session.receive(message, send, caller),
   };
 }
 

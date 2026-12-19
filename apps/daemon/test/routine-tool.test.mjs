@@ -58,7 +58,7 @@ test("an outside agent creates, lists, pauses and deletes only its own routines"
 
   await assert.rejects(
     () => runExternalRoutine(options("cli", { action: "pause", routineId: created.routineId })),
-    /not created by cli/,
+    /No routine/,
   );
   const paused = await runExternalRoutine(
     options("mcp", { action: "pause", routineId: created.routineId }),
@@ -72,7 +72,7 @@ test("an outside agent creates, lists, pauses and deletes only its own routines"
 
   await assert.rejects(
     () => runExternalRoutine(options("cli", { action: "delete", routineId: created.routineId })),
-    /not created by cli/,
+    /No routine/,
   );
   assert.deepEqual(
     await runExternalRoutine(options("mcp", { action: "delete", routineId: created.routineId })),
@@ -145,7 +145,7 @@ test("a pinned webhook routine keeps its secret out of the reply, and a user rou
   });
   await assert.rejects(
     () => runExternalRoutine(options("mcp", { action: "pause", routineId: userRoutine.routineId })),
-    /not created by mcp/,
+    /No routine/,
   );
 });
 
@@ -199,7 +199,8 @@ test("a read-only watch defaults to read, shows its last run, runs on demand and
   const row = listed.find((routine) => routine.routineId === watch.routineId);
   assert.equal(row.lastRun.state, "failed");
   assert.match(row.lastRun.error, /SITE_UNKNOWN/);
-  const failing = await runExternalRoutine(options("mcp", { action: "failing" }));
+  const failing = await runExternalRoutine(options("cli", { action: "failing" }));
+  assert.deepEqual(await runExternalRoutine(options("mcp", { action: "failing" })), []);
   assert.deepEqual(
     failing.map((routine) => routine.routineId),
     [watch.routineId],
@@ -207,5 +208,84 @@ test("a read-only watch defaults to read, shows its last run, runs on demand and
   await assert.rejects(
     runExternalRoutine(options("cli", { action: "run", routineId: "nope" })),
     /No routine nope/,
+  );
+});
+
+test("authenticated watcher ownership is enforced at every lookup, including exact ids and profiles", async (t) => {
+  const { options, store } = await fixture(t);
+  const alice = { principal: "mcp:http:client:alice", browserId: "profile-a" };
+  const bob = { principal: "mcp:http:client:bob", browserId: "profile-b" };
+  const execute = (owner, args) => runExternalRoutine({ ...options("mcp", args), owner });
+  const created = await execute(alice, {
+    action: "create",
+    title: "Same name",
+    instruction: "Check availability",
+    check: "return true",
+    schedule: "daily",
+  });
+  const other = await execute(bob, {
+    action: "create",
+    title: "Same name",
+    instruction: "Check availability",
+    check: "return false",
+    schedule: "daily",
+  });
+  assert.equal(store.getRoutine(created.routineId, bob), undefined);
+  assert.equal(
+    store.getRoutine(created.routineId, { ...alice, browserId: "profile-b" }),
+    undefined,
+  );
+  assert.deepEqual(
+    (await execute(bob, { action: "list" })).map((r) => r.routineId),
+    [other.routineId],
+  );
+  assert.equal(
+    (await execute(alice, { action: "get", routineId: created.routineId })).routineId,
+    created.routineId,
+  );
+  for (const action of ["get", "run", "pause", "resume", "delete"]) {
+    await assert.rejects(
+      () => execute(bob, { action, routineId: created.routineId, owner: alice.principal }),
+      /No routine/,
+    );
+    await assert.rejects(
+      () => execute({ ...alice, browserId: "profile-b" }, { action, routineId: created.routineId }),
+      /No routine/,
+    );
+  }
+  const byName = await execute(bob, { action: "history", name: "Same name" });
+  assert.equal(byName.watcher.routineId, other.routineId, "a foreign duplicate title is invisible");
+  await assert.rejects(
+    () => execute(bob, { action: "history", name: created.routineId }),
+    /No watcher/,
+  );
+  const run = await execute(alice, { action: "run", routineId: created.routineId });
+  store.updateRoutineRun(
+    run.runId,
+    { state: "failed", lastError: "Authorization: Bearer abcdefghijklmnop1234" },
+    new Date().toISOString(),
+  );
+  assert.deepEqual(await execute(bob, { action: "failing" }), []);
+  const [failed] = await execute(alice, { action: "failing" });
+  assert.equal(failed.routineId, created.routineId);
+  assert.doesNotMatch(failed.lastRun.error, /abcdefghijklmnop1234/);
+  await assert.rejects(
+    () =>
+      execute(bob, {
+        action: "create",
+        chatId: created.chatId,
+        title: "Hijacked origin",
+        instruction: "Run",
+        check: "return true",
+        schedule: "daily",
+      }),
+    /No chat/,
+  );
+  await execute(alice, { action: "delete", routineId: created.routineId });
+  const historical = await execute(alice, { action: "history", name: created.routineId });
+  assert.equal(historical.watcher.deleted, true);
+  await assert.rejects(
+    () => execute(bob, { action: "history", name: created.routineId }),
+    /No watcher/,
   );
 });

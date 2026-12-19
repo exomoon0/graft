@@ -28,12 +28,14 @@ import {
 } from "./remote-view-profile.js";
 import { createHubScreencast, type RemoteViewScreencast } from "./remote-view-screencast.js";
 import {
-  RemoteViewLeaseStore,
+  handoffLeaseBook,
+  mayAdoptLease,
+  notifyAuthHandback,
+  observeHeldTab,
   leaseKeys,
-  loadLeases,
+  type HandoffLeaseBook,
   recheckLeaseTarget,
   releaseLeaseWithoutSession,
-  saveLeases,
   updateLeaseState,
   type RemoteViewLease,
 } from "./remote-view-lease.js";
@@ -50,6 +52,7 @@ import {
 } from "./remote-view-types.js";
 import type { RemoteViewNavigationHost } from "./remote-view-navigation.js";
 import {
+  currentViewerSession,
   drainingError,
   expectationFields,
   leaseFromSession,
@@ -71,7 +74,7 @@ export class RemoteViewHub {
   private readonly now: () => number;
   private readonly sessions = new Map<string, Session>();
   private readonly leases: Map<string, RemoteViewLease>;
-  private readonly leaseStore: RemoteViewLeaseStore;
+  private readonly leaseBook: HandoffLeaseBook;
   private readonly revokedJtis = new Set<string>();
   private readonly unsubscribe: () => void;
   private sweeper: ReturnType<typeof setInterval> | undefined;
@@ -81,8 +84,8 @@ export class RemoteViewHub {
     this.now = deps.now ?? (() => Date.now());
     this.bearerAuth = new RemoteViewBearerAuth(deps.config.bearerTokens);
     this.tokens = new RemoteViewSessionTokens(deps.config.signingKey, this.now);
-    this.leaseStore = deps.leaseStore ?? new RemoteViewLeaseStore();
-    this.leases = loadLeases(this.leaseStore, deps.gate);
+    this.leaseBook = handoffLeaseBook(deps.gate, deps.leaseStore);
+    this.leases = this.leaseBook.leases;
     this.unsubscribe = deps.cdp.onEvent((clientId, tabId, method, params, sessionId) =>
       this.onCdpEvent(clientId, tabId, method, params, sessionId),
     );
@@ -118,6 +121,7 @@ export class RemoteViewHub {
     expectations?: import("./remote-view-types.js").RemoteViewExpectations;
   }): Promise<RemoteViewCreated> {
     const principal = input.principal;
+    this.sweep();
     this.assertCreateAllowed(principal);
     const context = await this.resolveNewSession(principal, input);
     const scopes = [...principal.scopes];
@@ -165,11 +169,18 @@ export class RemoteViewHub {
       expiresAt: issued.payload.exp,
     };
     holder.session = session;
-    this.sessions.set(session.id, session);
+    if (!this.leaseBook.reserveViewer(context.key, "remote-view:" + session.id))
+      throw new RemoteViewError(409, "tab already has a remote viewer");
     if (context.lease) {
-      this.leases.set(context.key, { ...context.lease, sessionId: session.id });
-      saveLeases(this.leaseStore, this.leases);
+      const lease = { ...context.lease, sessionId: session.id };
+      this.leases.set(context.key, lease);
+      if (!this.leaseBook.save()) {
+        this.leases.set(context.key, context.lease);
+        this.leaseBook.releaseViewer(context.key, "remote-view:" + session.id);
+        throw new RemoteViewError(503, "could not persist the reconnect; the tab is still held");
+      }
     }
+    this.sessions.set(session.id, session);
     this.ensureSweeper();
     this.safeLog(`remote-view: session opened tab=${session.target.tabId}`);
     return {
@@ -187,10 +198,7 @@ export class RemoteViewHub {
     };
   }
 
-  /**
-   * Opens one interactive viewer session for a typed human request: the exact tab and browser
-   * profile bound in the request record, never a fallback to another profile or tab.
-   */
+  /** Open the exact tab and profile bound to the typed request. */
   async openRequestSession(
     record: Pick<
       RemoteViewRecord,
@@ -216,6 +224,8 @@ export class RemoteViewHub {
       expectations: {
         requestId: record.requestId,
         kind: record.kind,
+        ...(record.expectedUrl ? { expectedUrl: record.expectedUrl } : {}),
+        ...(record.expectedOrigin ? { expectedOrigin: record.expectedOrigin } : {}),
         ...(record.expectedAccount ? { expectedAccount: record.expectedAccount } : {}),
         ...(record.confirmation ? { confirmation: record.confirmation } : {}),
         ...(record.actionLabel ? { actionLabel: record.actionLabel } : {}),
@@ -224,7 +234,9 @@ export class RemoteViewHub {
   }
 
   async releaseLeaseForRequest(requestId: string): Promise<{ released: boolean; detail?: string }> {
-    const lease = [...this.leases.values()].find((item) => item.requestId === requestId);
+    const lease = [...this.leases.values()].find(
+      (item) => item.surface !== "relay" && item.requestId === requestId,
+    );
     if (!lease) return { released: false, detail: "no human lease is held for this request" };
     const session = [...this.sessions.values()].find((item) => item.id === lease.sessionId);
     if (session) {
@@ -233,13 +245,15 @@ export class RemoteViewHub {
         return { released: false, detail: "handback recheck failed" };
       return { released: true };
     }
-    return releaseLeaseWithoutSession({
+    const result = await releaseLeaseWithoutSession({
       lease,
       listTabs: this.deps.listTabs,
-      gate: this.deps.gate,
-      deleteLease: (key) => void this.leases.delete(key),
-      save: () => saveLeases(this.leaseStore, this.leases),
+      resolveTarget: this.deps.resolveTarget,
+      book: this.leaseBook,
+      ...(lease.kind === "auth" ? { observe: () => observeHeldTab(this.deps, lease) } : {}),
     });
+    if (result.released) notifyAuthHandback(this.deps, lease);
+    return result;
   }
   private assertCreateAllowed(principal: RemoteViewPrincipal): void {
     if (principal.kind !== "bearer" || !hasRemoteViewScope(principal, "view"))
@@ -250,7 +264,7 @@ export class RemoteViewHub {
 
   private async resolveNewSession(
     principal: RemoteViewPrincipal,
-    input: { tabId?: number; browser?: string },
+    input: { tabId?: number; browser?: string; expectations?: { requestId?: string } },
   ): Promise<{
     selected: RemoteViewTab;
     resolved: ResolvedHandoffTab;
@@ -271,7 +285,7 @@ export class RemoteViewHub {
     const lease = this.leases.get(key);
     if (this.deps.gate.isPaused(key) && !lease)
       throw new RemoteViewError(409, "tab is busy with a hand-off or another takeover");
-    if (lease && lease.targetKey !== key)
+    if (lease && !mayAdoptLease(lease, principal, input.expectations?.requestId))
       throw new RemoteViewError(409, "tab has a different human lease");
     return { selected, resolved, key, lease };
   }
@@ -329,11 +343,9 @@ export class RemoteViewHub {
     token: string,
     viewer: RemoteViewViewerSocket,
   ): Promise<void> {
-    const verified = this.tokens.verify(token, this.now());
-    if (!verified || this.revokedJtis.has(verified.jti))
-      throw new RemoteViewError(401, "unauthorized");
+    const verified = this.verifySessionToken(token);
     const session = this.sessions.get(sessionId);
-    if (!session || session.locked || session.tokenJti !== verified.jti)
+    if (!verified || !session || verified.payload.sid !== sessionId)
       throw new RemoteViewError(401, "unauthorized");
     if (session.viewer && session.viewer !== viewer && session.viewer.isOpen())
       throw new RemoteViewError(409, "session already connected");
@@ -355,13 +367,17 @@ export class RemoteViewHub {
   viewerDisconnected(sessionId: string, viewer: RemoteViewViewerSocket): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.viewer !== viewer) return;
-    // Disconnect locks the viewer but never releases a human lease.
-    this.lockSession(sessionId, "disconnect");
+    session.viewer = null;
+    session.targetGen += 1;
+    session.lastSeq = 0;
+    this.stopCast(session);
+    this.deps.cdp.release(session.target);
+    for (const key of leaseKeys(this.leases, session)) this.deps.gate.viewerDisconnected(key);
   }
 
-  handleViewerMessage(sessionId: string, raw: string): void {
-    const session = this.sessions.get(sessionId);
-    if (!session || session.locked) return;
+  handleViewerMessage(sessionId: string, raw: string, viewer?: RemoteViewViewerSocket): void {
+    const session = currentViewerSession(this.sessions.get(sessionId), viewer);
+    if (!session) return;
     if (raw.length > this.config.maxMessageBytes)
       return this.sendError(session, "message too large");
     this.touch(session.id);
@@ -411,13 +427,14 @@ export class RemoteViewHub {
     session.locked = true;
     this.revokedJtis.add(session.tokenJti);
     this.sessions.delete(sessionId);
+    this.leaseBook.releaseViewer(targetIdentity(session.target), "remote-view:" + sessionId);
     if (session.viewer) this.send(session, { type: "state", state: "locked", reason });
     const viewer = session.viewer;
     session.viewer = null;
     if (viewer?.isOpen()) viewer.close(4001, "locked");
     this.stopCast(session);
     this.deps.cdp.release(session.target);
-    // Deliberately no gate.resume here: the durable human lease stays held until handback.
+    for (const key of leaseKeys(this.leases, session)) this.deps.gate.viewerDisconnected(key);
     if (!this.sessions.size && this.sweeper) {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
@@ -516,7 +533,6 @@ export class RemoteViewHub {
     const key = targetIdentity(session.target);
     if (this.leases.has(key)) return this.sendError(session, "tab is busy");
     if (!this.deps.gate.begin(key)) return this.sendError(session, "tab is busy");
-    // Pause only the affected tab; other tabs in the same profile stay runnable.
     const pausedKeys = [key];
     if (session.locked) {
       for (const paused of pausedKeys) this.deps.gate.resume(paused);
@@ -525,8 +541,13 @@ export class RemoteViewHub {
     session.mode = "user";
     session.pausedBySession = true;
     session.draining = true;
-    this.leases.set(key, leaseFromSession(session, key, this.deps.hostName, this.now()));
-    saveLeases(this.leaseStore, this.leases);
+    if (!this.leaseBook.acquire(leaseFromSession(session, key, this.deps.hostName, this.now()))) {
+      session.mode = "agent";
+      session.pausedBySession = false;
+      session.draining = false;
+      this.deps.gate.resume(key);
+      return this.sendError(session, "could not persist the lease");
+    }
     this.safeLog(`remote-view: human lease acquired tab=${session.target.tabId}`);
     await this.drainTakeover(key);
     if (session.locked || session.mode !== "user") return;
@@ -558,16 +579,22 @@ export class RemoteViewHub {
       session.mode = "agent";
       return this.sendState(session);
     }
-    const recheck = await recheckLeaseTarget(session, lease, this.deps);
+    if (session.draining || session.switching) return this.sendError(session, "tab is busy");
+    session.draining = true; // Freeze human input while verifying the pinned document.
+    let recheck: boolean;
+    try {
+      recheck = await recheckLeaseTarget(session, lease, this.deps);
+    } catch {
+      recheck = false;
+    } finally {
+      session.draining = false;
+    }
     if (session.locked) return;
-    if (!recheck) {
-      if (!this.deps.gate.isPaused(key)) this.deps.gate.begin(key);
+    if (!recheck || !this.leaseBook.release(lease)) {
       this.sendError(session, "handback recheck failed");
       return;
     }
-    for (const paused of lease.pausedKeys) this.deps.gate.resume(paused);
-    this.leases.delete(key);
-    saveLeases(this.leaseStore, this.leases);
+    notifyAuthHandback(this.deps, lease);
     session.pausedBySession = false;
     session.mode = "agent";
     session.targetGen += 1;
@@ -585,17 +612,15 @@ export class RemoteViewHub {
       lease: (key) => this.leases.get(key),
       setLease: (key, lease) => void this.leases.set(key, lease),
       deleteLease: (key) => void this.leases.delete(key),
-      persistLeases: () => saveLeases(this.leaseStore, this.leases),
+      persistLeases: () => this.leaseBook.save(),
       stopCast: (session) => this.stopCast(session),
       startCast: (session) => this.startCast(session),
       sendState: (session) => this.sendState(session),
       sendError: (session, message) => this.sendError(session, message),
       tabAllowed: (session, tabId) => this.tabAllowed(session, tabId),
-      hasOtherSession: (key, sessionId) =>
-        [...this.sessions.values()].some(
-          (other) => other.id !== sessionId && targetIdentity(other.target) === key,
-        ),
-      updateLeaseState: (session) => updateLeaseState(this.leaseStore, this.leases, session),
+      reserveViewer: (key, id) => this.leaseBook.reserveViewer(key, "remote-view:" + id),
+      releaseViewer: (key, id) => this.leaseBook.releaseViewer(key, "remote-view:" + id),
+      updateLeaseState: (session) => updateLeaseState(this.leaseBook.store, this.leases, session),
     };
   }
 

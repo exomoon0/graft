@@ -1,3 +1,4 @@
+import type { RoutineOwnerScope } from "@graft/domain";
 import { randomUUID } from "node:crypto";
 import {
   CoreBrowserRunRequestSchema,
@@ -40,6 +41,7 @@ export function handleBrowserRun(
   browser: BrowserControlService,
   directory: string,
   mcpBridge?: McpBridge,
+  remoteDevice = false,
 ): boolean {
   const request = CoreBrowserRunRequestSchema.safeParse(candidate);
   if (!request.success) return rejectInvalid(socket, candidate, request.error.issues);
@@ -59,7 +61,19 @@ export function handleBrowserRun(
               timeoutMs,
               ownerTitle: "Session · " + session,
               space: "window",
-              onCall: cliCall(chatId, join(directory, "workspaces", chatId), mcpBridge),
+              onCall: cliCall(
+                chatId,
+                join(directory, "workspaces", chatId),
+                mcpBridge,
+                remoteDevice
+                  ? {
+                      principal: "mcp:remote:device",
+                      ...(browser.browserOf(chatId)
+                        ? { browserId: browser.browserOf(chatId) as string }
+                        : {}),
+                    }
+                  : undefined,
+              ),
               onProgress: () => undefined,
             },
           },
@@ -185,9 +199,11 @@ export function cliCall(
   chatId: string,
   workspace: string,
   mcpBridge?: McpBridge,
+  owner?: RoutineOwnerScope,
 ): (call: unknown) => Promise<unknown> {
   const host = createGraftHostHandler({
     source: "external",
+    ...(owner ? { watcherOwner: owner } : {}),
     siteMapper: (request) => siteMapperRequest(chatId, request),
     extra: (request) => mcpCall(request, mcpBridge) ?? cellWorkspaceCall(request, workspace),
   });

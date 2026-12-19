@@ -1,3 +1,4 @@
+import { rememberWatcherSession } from "./watcher-session-owner.js";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import {
 import { writeOutput, type PageResult } from "@browserkit/tools/browser-crawl";
 import { browserContextCode, browserContextDescription } from "@browserkit/tools/context";
 import { isSiteHelperRequest, siteHelperCall } from "@browserkit/tools/site-to-api";
+import type { RoutineOwnerScope } from "@graft/domain";
 import type { BrowserControlService } from "./browser-control-service.js";
 import { createGraftHostHandler } from "./host-requests.js";
 import { serveMcpCall, type McpBridge } from "./mcp-code-bridge.js";
@@ -68,6 +70,7 @@ export interface ExternalToolsDeps {
   browser: BrowserControlService;
   dataDirectory: string;
   mcpBridge?: McpBridge;
+  watcherOwner?: RoutineOwnerScope;
 }
 
 const SESSION = {
@@ -192,6 +195,7 @@ async function dispatch(
   signal?: AbortSignal,
 ): Promise<ExternalToolResult> {
   const chatId = sessionChatId("external", session);
+  if (deps.watcherOwner) rememberWatcherSession(chatId, deps.watcherOwner.principal);
   const workspace = join(deps.dataDirectory, "workspaces", chatId);
   await mkdir(workspace, { recursive: true });
   const simple = await simpleBrowserTool(deps, name, chatId, workspace, args, signal);
@@ -299,6 +303,7 @@ async function browserCode(
   const savedReads = join(deps.dataDirectory, "saved-reads");
   const host = createGraftHostHandler({
     source: "external",
+    ...(deps.watcherOwner ? { watcherOwner: deps.watcherOwner } : {}),
     siteMapper: (request) => siteMapperRequest(chatId, request),
     extra: (request) =>
       mcpRequest(request, deps.mcpBridge, signal) ??

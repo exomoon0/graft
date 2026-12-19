@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { requestToken } from "./mcp-tokens.js";
+import type { McpHttpCaller } from "./mcp-principals.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { MCP_MODERN_VERSION, MCP_PROTOCOLS, MCP_SESSION_META } from "@graft/protocol";
 import {
@@ -43,7 +46,7 @@ export interface HttpMcpOptions {
   idleMs?: number | undefined;
   /** OAuth options/test seams (token TTLs, clock, token directory). */
   oauth?: OAuthProviderOptions | undefined;
-  receive: (message: Json, send: Send, client: string) => Promise<void>;
+  receive: (message: Json, send: Send, client: string, caller: McpHttpCaller) => Promise<void>;
   audit?: (line: string) => void;
 }
 
@@ -295,10 +298,33 @@ class McpHttpEndpoint {
     };
   }
 
+  private identity(request: IncomingMessage, client: string, session?: HttpSession): McpHttpCaller {
+    // Domains are separate so a token labelled "env-token" cannot become the environment token.
+    const presented = requestToken(request.headers);
+    const sessionId = session?.id ?? "http-stateless";
+    if (!this.config.requireAuth && !this.options.verify)
+      return { principal: "mcp:http:loopback", session: sessionId };
+    if (this.config.envToken && presented === this.config.envToken && !this.options.verify)
+      return {
+        principal: "mcp:http:environment",
+        session: sessionId,
+        grantUser: "http:environment",
+      };
+    const label = /^[\w.:-]{1,120}$/.test(client)
+      ? client
+      : createHash("sha256").update(client).digest("hex");
+    return {
+      principal: "mcp:http:client:" + label,
+      session: sessionId,
+      grantUser: client,
+    };
+  }
+
   private async processMessage(
     message: Json,
     session: HttpSession | undefined,
     client: string,
+    request: IncomingMessage,
     send: Send,
   ): Promise<void> {
     if (message.method) this.audit(`mcp ${client} ${String(message.method)}${toolName(message)}`);
@@ -307,7 +333,12 @@ class McpHttpEndpoint {
       if (refused.reply) send(refused.reply);
       return;
     }
-    await this.options.receive(withSession(message, session), send, client);
+    await this.options.receive(
+      withSession(message, session),
+      send,
+      client,
+      this.identity(request, client, session),
+    );
   }
 
   private noteReply(session: HttpSession | undefined, reply: Json): void {
@@ -332,7 +363,7 @@ class McpHttpEndpoint {
       this.noteReply(session, reply);
       sendJson(response, 200, reply, this.sessionHeaders(session, request, cors));
     };
-    await this.processMessage(message, session, client, send);
+    await this.processMessage(message, session, client, request, send);
     if (!answered && (message.id === undefined || !message.method))
       sendJson(response, 202, undefined, this.sessionHeaders(session, request, cors));
   }
@@ -360,7 +391,7 @@ class McpHttpEndpoint {
         replies.push(reply);
         if (reply.id !== undefined) waiters.get(String(reply.id))?.();
       };
-      await this.processMessage(message, session, client, send);
+      await this.processMessage(message, session, client, request, send);
     }
     await Promise.all(done.values());
     if (!replies.length)
@@ -381,7 +412,11 @@ class McpHttpEndpoint {
       return sendRpcError(response, 400, -32700, "Parse error", cors);
     }
     if (!messages) return sendRpcError(response, 400, -32600, "Invalid Request", cors);
-    const resolution = this.resolvePostSession(request, client, messages);
+    const resolution = this.resolvePostSession(
+      request,
+      this.identity(request, client).principal,
+      messages,
+    );
     if ("error" in resolution) {
       const [status, code, text] = resolution.error;
       return sendRpcError(response, status, code, text, cors);
@@ -398,7 +433,12 @@ class McpHttpEndpoint {
     client: string,
     cors: Cors,
   ): void {
-    const session = this.resolveStreamSession(request, response, client, cors);
+    const session = this.resolveStreamSession(
+      request,
+      response,
+      this.identity(request, client).principal,
+      cors,
+    );
     if (!session) return;
     response.writeHead(200, {
       "content-type": "text/event-stream",
@@ -407,7 +447,17 @@ class McpHttpEndpoint {
       ...this.sessionHeaders(session, request, cors),
     });
     response.write(": open\n\n");
-    this.router.attach(session.id, response);
+    this.router.attach(session.id, response, async () => {
+      if (!this.sessions.lookup(session.id)) return false;
+      const stillAuthorized = await authenticate(
+        this.config,
+        request.headers,
+        this.options.verify,
+        this.options.tokensDirectory,
+        (token) => this.oauth.verifyAccessToken(token),
+      );
+      return stillAuthorized === client;
+    });
     const ping = setInterval(() => response.write(": ping\n\n"), SSE_PING_MS);
     ping.unref?.();
     response.on("close", () => clearInterval(ping));
@@ -419,7 +469,12 @@ class McpHttpEndpoint {
     client: string,
     cors: Cors,
   ): void {
-    const session = this.resolveStreamSession(request, response, client, cors);
+    const session = this.resolveStreamSession(
+      request,
+      response,
+      this.identity(request, client).principal,
+      cors,
+    );
     if (!session) return;
     this.sessions.delete(session.id);
     this.router.closeSession(session.id);

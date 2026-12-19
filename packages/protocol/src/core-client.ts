@@ -200,6 +200,11 @@ export const CoreToolRequestSchema = z.discriminatedUnion("kind", [
         "routine",
       ]),
       session: z.string().min(1).max(100),
+      /** Authenticated MCP identity asserted by a trusted Core client, never a tool argument. */
+      watcherPrincipal: z
+        .string()
+        .regex(/^mcp:[\w.:-]{1,160}$/)
+        .optional(),
       arguments: z.record(z.string(), z.unknown()),
       /** A name from `graft browsers`: the session's browser work runs only in that Chrome profile. */
       browser: z.string().min(1).max(40).optional(),

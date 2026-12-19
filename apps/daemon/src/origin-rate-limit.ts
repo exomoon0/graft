@@ -131,6 +131,16 @@ export function rateLimitSiteUrl(site: string | undefined, url?: string): string
   }
 }
 
+/** A watcher must not reserve a network slot before its persisted block clears. */
+export function watcherRateDeadline(
+  limiter: OriginRateLimiter | undefined,
+  urls: readonly string[],
+): number {
+  let until = 0;
+  for (const url of urls) until = Math.max(until, limiter?.blockedUntil?.(url) ?? 0);
+  return until;
+}
+
 /** A bounded status line for diagnostics and tests; no URL or path is ever included. */
 export function rateLimitOriginPath(dataDir: string): string {
   return join(resolve(dataDir), "utilities", "rate-limit.sqlite");

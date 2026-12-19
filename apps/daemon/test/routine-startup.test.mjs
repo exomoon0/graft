@@ -51,7 +51,7 @@ test(
       listRoutines: () => routines,
       updateRoutineRun: () => undefined,
     };
-    const scheduler = new RoutineScheduler(store, browser);
+    const scheduler = new RoutineScheduler(store, browser, () => Date.parse(runs[0].scheduledSlot));
     const startedAt = Date.now();
     try {
       await scheduler.start();

@@ -647,6 +647,13 @@ function save(): void {
   }, 500);
 }
 
+/** Apply the stored close and park policies at the next idle alarm. */
+export async function reapIdleAgentTabs(): Promise<void> {
+  const minutes = await idleMinutes();
+  if (minutes > 0) await cleanupAgentTabs({ minutes });
+  await parkIdleAgentTabs().catch(() => []);
+}
+
 onEngineInstall(() => {
   setFetchTabOwner(isAgentTab);
   setClosingTab(isClosing);
@@ -692,11 +699,7 @@ onEngineInstall(() => {
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== ALARM) return;
-    void (async () => {
-      const minutes = await idleMinutes();
-      if (minutes > 0) await cleanupAgentTabs({ minutes });
-      await parkIdleAgentTabs().catch(() => []);
-    })();
+    void reapIdleAgentTabs();
   });
   void chrome.alarms.create(ALARM, { periodInMinutes: 1 });
 });

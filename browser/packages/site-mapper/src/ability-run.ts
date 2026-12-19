@@ -4,7 +4,7 @@
 // retries once on a fresh tab (a write only before its commit step), and a tab-lost failure
 // does not count toward the retry backoff.
 
-import { attemptWay, fill } from "./ability-attempt.js";
+import { attemptWay, fill, type AbilityWriteProgress } from "./ability-attempt.js";
 import { compareWays, oracleFor, shouldDiffer, type DifferResult } from "./ability-differ.js";
 import { queueHeal } from "./ability-heal.js";
 import { unknownInputMessage } from "./ability-contract.js";
@@ -24,9 +24,11 @@ import { inBackoff, isTabLostError, orderWays, wayId, type WayNote } from "./abi
 import {
   AbilityWriteError,
   claimWriteKey,
+  checkpointAbilityStep,
   classifyFailure,
   commitReceipt,
   READ_BACK_NOTE,
+  implicitWriteKey,
   readBack,
   recordWriteKey,
   releaseWriteKey,
@@ -101,23 +103,30 @@ export async function executeWrite(
   options: AbilityRunOptions,
   record: RunRecorder,
 ): Promise<AbilityRunResult> {
+  const unknown = unknownInputMessage(ability, inputs);
+  if (unknown) throw new Error(unknown);
   const key = writeKey(ability, inputs, options.key);
-  if (key) {
-    const replay = await claimWriteKey(ability, key);
-    if (replay)
-      return {
-        result: replay.result,
-        via: "api",
-        tried: [],
-        write: { write_status: "applied", key, replayed: true },
-      };
+  const replay = await claimWriteKey(ability, key);
+  if (replay) {
+    const writeOutcome = writeOutcomeOf(replay.result, undefined);
+    return {
+      result: replay.result,
+      via: "api",
+      tried: [],
+      writeOutcome,
+      write: {
+        write_status: writeOutcome.status === "done" ? "applied" : "may_have_applied",
+        key,
+        replayed: true,
+      },
+    };
   }
   try {
     return await runWrite(ability, inputs, host, options, key, record);
   } catch (error) {
-    // Anything that failed before the commit step frees the key, so the same key can retry.
-    const possible = error instanceof AbilityWriteError && error.outcome.possible_commit;
-    if (key && !possible) await releaseWriteKey(ability, key);
+    // Never clear a claim because the journal or post-effect bookkeeping failed.
+    if (error instanceof AbilityWriteError && !error.outcome.possible_commit)
+      await releaseWriteKey(ability, key);
     throw error;
   }
 }
@@ -504,21 +513,25 @@ async function runWrite(
   inputs: Record<string, unknown>,
   host: AbilityHost,
   options: AbilityRunOptions,
-  key: string | undefined,
+  key: string,
   record: RunRecorder,
 ): Promise<AbilityRunResult> {
-  const unknown = unknownInputMessage(ability, inputs);
-  if (unknown) throw new Error(unknown);
   const tried: TrackedRun["tried"] = [];
   const notes: WayNote[] = [];
   let last: WriteOutcome | undefined;
-  for (const way of ability.ways) {
-    const hit = await oneWrite(ability, way, inputs, host, options, tried, notes);
+  for (const [index, way] of ability.ways.entries()) {
+    const progress: AbilityWriteProgress = {
+      reachedCommit: false,
+      returnedEffects: 0,
+      checkpoint: (cursor) =>
+        checkpointAbilityStep(ability, key, { ...cursor, id: "way:" + index + ":" + cursor.id }),
+    };
+    const hit = await oneWrite(ability, way, inputs, host, options, tried, notes, progress);
     if (hit.done) return appliedWrite(ability, inputs, host, hit.run, tried, key, notes, record);
     if (hit.outcome) last = hit.outcome;
     if (last?.possible_commit) break;
   }
-  return failedWrite(ability, key, tried, notes, last, record);
+  return failedWrite(ability, tried, notes, last, record);
 }
 
 async function oneWrite(
@@ -529,6 +542,7 @@ async function oneWrite(
   options: AbilityRunOptions,
   tried: TrackedRun["tried"],
   notes: WayNote[],
+  progress: AbilityWriteProgress,
 ): Promise<
   | { done: true; run: { result: unknown; via: AbilityVia } }
   | { done: false; outcome?: WriteOutcome }
@@ -539,7 +553,7 @@ async function oneWrite(
     tried.push({ via: way.kind, error: unmet });
     return { done: false };
   }
-  return attemptWrite(ability, way, inputs, host, tried, notes);
+  return attemptWrite(ability, way, inputs, host, tried, notes, progress);
 }
 
 async function attemptWrite(
@@ -549,12 +563,10 @@ async function attemptWrite(
   host: AbilityHost,
   tried: TrackedRun["tried"],
   notes: WayNote[],
+  progress: AbilityWriteProgress,
 ): Promise<
   { done: true; run: { result: unknown; via: AbilityVia } } | { done: false; outcome: WriteOutcome }
 > {
-  // A page collect has no commit step of its own. Steps and scripts start clear and set this
-  // when their commit step runs, so a miss before that step can still try another way.
-  const progress = { reachedCommit: way.kind === "page" };
   const started = Date.now();
   if (way.kind !== "api") noteVisibleAbilityWrite(ability.site, ability.name);
   try {
@@ -566,7 +578,15 @@ async function attemptWrite(
     tried.push({ via: way.kind, error: messageOf(error) });
     return {
       done: false,
-      outcome: classifyFailure(error, progress.reachedCommit, commitReceipt(error)),
+      outcome:
+        progress.returnedEffects > 0
+          ? {
+              code: "outcome_unknown",
+              write_status: "may_have_applied",
+              possible_commit: true,
+              retry: "never",
+            }
+          : classifyFailure(error, progress.reachedCommit, commitReceipt(error)),
     };
   }
 }
@@ -580,7 +600,7 @@ async function attemptWriteWay(
   way: AbilityWay,
   inputs: Record<string, unknown>,
   host: AbilityHost,
-  progress: { reachedCommit: boolean },
+  progress: AbilityWriteProgress,
 ): Promise<unknown> {
   try {
     return await attemptWay(ability, way, inputs, host, progress);
@@ -596,20 +616,29 @@ async function appliedWrite(
   host: AbilityHost,
   run: { result: unknown; via: AbilityVia },
   tried: TrackedRun["tried"],
-  key: string | undefined,
+  key: string,
   notes: WayNote[],
   record: RunRecorder,
 ): Promise<AbilityRunResult> {
-  if (key) await recordWriteKey(ability, key, { write_status: "applied", result: run.result });
+  const implicit = implicitWriteKey(key);
+  if (!implicit)
+    await recordWriteKey(ability, key, { write_status: "applied", result: run.result });
   await record(true, notes);
   const check = await confirmWrite(ability, inputs, host);
   const outcome = writeOutcomeOf(run.result, check);
+  // An implicit call that gave no proof remains fenced. Do not persist its page result.
+  if (implicit && outcome.status !== "unknown")
+    await recordWriteKey(ability, key, { write_status: "applied" });
   return {
     result: run.result,
     via: run.via,
     tried,
     writeOutcome: outcome,
-    write: { write_status: "applied", possible_commit: true, ...(key ? { key } : {}) },
+    write: {
+      write_status: "applied",
+      possible_commit: true,
+      ...(!implicitWriteKey(key) ? { key } : {}),
+    },
     ...(check ? { readBack: { ok: check.ok, missing: check.missing } } : {}),
   };
 }
@@ -671,7 +700,6 @@ async function readAbilityResult(
 
 async function failedWrite(
   ability: Ability,
-  key: string | undefined,
   tried: TrackedRun["tried"],
   notes: WayNote[],
   last: WriteOutcome | undefined,
@@ -679,8 +707,7 @@ async function failedWrite(
 ): Promise<never> {
   await record(false, notes);
   const outcome = last ?? failedOutcome();
-  if (key && outcome.possible_commit)
-    await recordWriteKey(ability, key, { write_status: "may_have_applied" });
+  // The last durable checkpoint is already unresolved. Do not overwrite it on failure.
   const readBack = outcome.possible_commit ? ` ${READ_BACK_NOTE}` : "";
   throw new AbilityWriteError(
     `ABILITY_FAILED: ${ability.site} ${ability.name} (${triedText(tried)})${readBack}`,

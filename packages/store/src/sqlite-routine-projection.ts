@@ -10,6 +10,7 @@ import type {
 
 export interface RoutineRow {
   routine_id: string;
+  owner_principal: string | null;
   chat_id: string;
   title: string;
   instruction: string;
@@ -49,6 +50,7 @@ export interface RoutineRunRow {
 export function toRoutine(row: RoutineRow): RoutineRecord {
   return {
     routineId: row.routine_id,
+    ...(row.owner_principal ? { ownerPrincipal: row.owner_principal } : {}),
     chatId: asChatId(row.chat_id),
     title: row.title,
     instruction: row.instruction,

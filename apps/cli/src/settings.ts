@@ -4,6 +4,7 @@ import {
   IDLE_TAB_MINUTES,
   PARK_IDLE_MINUTES,
   PERMISSION_MODES,
+  PRIVATE_NETWORK_PORT_LIMIT,
   TAB_MODES,
   normalizeCarryoverExcludePattern,
 } from "@graft/protocol";
@@ -56,7 +57,7 @@ export const settingsUsage = `  settings [get] [--json|--human]           the ag
       passwordManagerAutofill=true|false webAuthenticationProxy=true|false
 tabMode is shared-group by default: new agent tabs open inactive in your existing window in the one shared Graft tab group. per-agent-group gives each session its own group in that window; separate-window puts new tabs in their own unfocused window; ungrouped leaves them ungrouped in your window (same as tabGroups off).
 carryoverPolicy ask requires --approve for each carryover; allow skips that flag for non-excluded sites; off refuses carryover. carryoverExcludeSites is a comma-separated list of domains or *.domain patterns. Sensitive bank, payment and password-manager sites stay protected even when allow, and carryover cookies never touch the agent, model or disk.
-privateNetwork protects local and private addresses; privateNetworkPorts adds internal ports. backgroundMode avoids stealing focus. idleTabMinutes closes untouched agent tabs; parkIdleMinutes frees memory without closing them (0 disables either). overlaySweeper is an opt-in blocked-action retry for dismissible overlays. implicitFeedGuard and notificationEvents are opt-in. domainPaceMs paces same-domain opens (0 disables pacing).
+privateNetwork protects local and private addresses; privateNetworkPorts lists loopback ports exempt from the shield. backgroundMode avoids stealing focus. idleTabMinutes closes untouched agent tabs; parkIdleMinutes frees memory without closing them (0 disables either). overlaySweeper is an opt-in blocked-action retry for dismissible overlays. implicitFeedGuard and notificationEvents are opt-in. domainPaceMs paces same-domain opens (0 disables pacing).
 humanLikeInput is off by default (faster); set it true, or GRAFT_HUMAN_INPUT=1, for a stealth run.
 passwordManagerAutofill lets Graft click the first suggestion in your own password-manager menu on a sign-in form and suppresses Chrome's own dropdown while doing so, when Chrome lets Graft attach while the menu is open; if the menu blocks attach, click it yourself or use Chrome's saved logins. Off unless you turn it on.
 webAuthenticationProxy opts in to relaying remote WebAuthn/passkey requests to a connected local Graft client via Chrome's WebAuthn proxy. Off unless you turn it on. Blocked sites stay on graft block.`;
@@ -241,6 +242,10 @@ function parsePorts(value: string, pair: string): number[] {
       );
     if (!ports.includes(port)) ports.push(port);
   }
+  if (ports.length > PRIVATE_NETWORK_PORT_LIMIT)
+    throw new Error(
+      `privateNetworkPorts takes at most ${PRIVATE_NETWORK_PORT_LIMIT} distinct ports`,
+    );
   return ports;
 }
 

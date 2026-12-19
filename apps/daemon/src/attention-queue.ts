@@ -28,6 +28,8 @@ export interface AttentionEntry {
   chatId?: string;
   routineId?: string;
   routineTitle?: string;
+  /** Server-attributed event routing only; never supplied by the browser or viewer. */
+  ownerPrincipal?: string;
   /** Optional structured checkout summary shown on /approvals. */
   order?: CheckoutOrder;
   /** The previously approved total when this request proposes a changed total. */
@@ -85,6 +87,7 @@ export interface AttentionDeps {
   host?: string;
   /** The routine whose run uses this chat, if any. */
   routineFor?: (chatId: string) => AttentionRoutine | undefined;
+  ownerForChat?: (chatId: string) => string | undefined;
   /** A chat's open cell waiting on the user: the chat a tab row does not name. */
   waitingChat?: (message: string) => string | undefined;
   write?: (path: string, text: string) => Promise<void>;
@@ -177,7 +180,10 @@ export class AttentionQueue {
   }
 
   #entry(id: string, tab: PendingTab): AttentionEntry {
-    const chatId = tab.handoff.chatId ?? this.deps.waitingChat?.(tab.handoff.message);
+    const reported = tab.handoff.chatId;
+    const chatId = reported ?? this.deps.waitingChat?.(tab.handoff.message);
+    // Message matching is a UI hint, never evidence for routing private events.
+    const owner = reported ? this.deps.ownerForChat?.(reported) : undefined;
     const routine = chatId ? this.deps.routineFor?.(chatId) : undefined;
     const entry: AttentionEntry = {
       id,
@@ -190,6 +196,7 @@ export class AttentionQueue {
       clientInstanceId: tab.clientInstanceId,
       ...tabBindingFields(tab, this.deps.host),
       ...chatFields(chatId, routine),
+      ...(owner ? { ownerPrincipal: owner } : {}),
       ...orderFields(tab),
       ...handoffExpectationFields(tab),
     };

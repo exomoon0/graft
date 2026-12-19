@@ -167,7 +167,7 @@ test("unknown, empty, ambiguous and invalid watcher history queries are clear", 
   assert.equal(byId.watcher.routineId, duplicate.routineId);
 });
 
-test("routine tool action history reads any watcher's history and persists across restart", async (t) => {
+test("routine tool history refuses a foreign owner and persists across restart", async (t) => {
   const { data, store } = await fixture(t);
   const routine = createWatcher(store, data, "Flight fare", ["flights.example"]);
   seed(store, routine);
@@ -179,10 +179,10 @@ test("routine tool action history reads any watcher's history and persists acros
     session,
     args: { action: "history", name: "Flight fare", limit: 5 },
   });
-  const viaMcp = await runExternalRoutine(options("mcp"));
-  assert.equal(viaMcp.kind, "entries");
-  assert.equal(viaMcp.watcher.routineId, routine.routineId);
-  assert.equal(viaMcp.count, 3);
+  await assert.rejects(() => runExternalRoutine(options("mcp")), /No watcher/);
+  const own = await runExternalRoutine(options("cli"));
+  assert.equal(own.watcher.routineId, routine.routineId);
+  assert.equal(own.count, 3);
 
   // Persistence across a daemon restart: a fresh store on the same data directory reads it back.
   store.close();

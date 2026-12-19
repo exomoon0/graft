@@ -5,6 +5,7 @@ import type {
   ClaimRoutineSlotsInput,
   GraftProductStore,
   RoutineRecord,
+  RoutineOwnerScope,
   RoutineRunPatch,
   RoutineRunRecord,
 } from "@graft/domain";
@@ -21,9 +22,10 @@ export class SqliteProductStore implements GraftProductStore {
   }
 
   createRoutine = (record: RoutineRecord): RoutineRecord => this.routines.createRoutine(record);
-  getRoutine = (routineId: string): RoutineRecord | undefined =>
-    this.routines.getRoutine(routineId);
-  listRoutines = (chatId?: ChatId): readonly RoutineRecord[] => this.routines.listRoutines(chatId);
+  getRoutine = (routineId: string, owner?: RoutineOwnerScope): RoutineRecord | undefined =>
+    this.routines.getRoutine(routineId, owner);
+  listRoutines = (chatId?: ChatId, owner?: RoutineOwnerScope): readonly RoutineRecord[] =>
+    this.routines.listRoutines(chatId, owner);
   listDueRoutines = (now: string): readonly RoutineRecord[] => this.routines.listDueRoutines(now);
   updateRoutine = (
     routineId: string,

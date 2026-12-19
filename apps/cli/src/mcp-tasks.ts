@@ -51,6 +51,8 @@ export interface TaskManagerOptions {
   dataDirectory: string;
   notify: (method: string, params: Json) => void;
   run: TaskRunner;
+  /** Durable local event results must not be opened through a scoped or HTTP server. */
+  canReadWatch?: () => boolean;
 }
 
 export class TaskManager {
@@ -65,6 +67,8 @@ export class TaskManager {
     await this.load();
     const name = String(params.name ?? "");
     if (!name) throw new Error("name is required");
+    if (!this.canAccess(name))
+      throw new Error("Event watch tasks are unavailable on this surface.");
     const args = (params.arguments as Json | undefined) ?? {};
     const now = new Date().toISOString();
     const ttl = Number((params.task as Json | undefined)?.ttl ?? params.ttl ?? 3_600_000);
@@ -92,7 +96,9 @@ export class TaskManager {
 
   async list(): Promise<Json> {
     await this.load();
-    return { tasks: [...this.tasks.values()].map(view) };
+    return {
+      tasks: [...this.tasks.values()].filter((task) => this.canAccess(task.name)).map(view),
+    };
   }
 
   /** The answer to an input_required task; the task goes back to working. */
@@ -203,8 +209,13 @@ export class TaskManager {
   private async find(params: Json): Promise<TaskRecord> {
     await this.load();
     const task = this.tasks.get(String(params.taskId ?? ""));
-    if (!task) throw new Error(`Unknown taskId ${String(params.taskId)}`);
+    if (!task || !this.canAccess(task.name))
+      throw new Error(`Unknown taskId ${String(params.taskId)}`);
     return task;
+  }
+
+  private canAccess(name: string): boolean {
+    return name !== "graft_watch" || (this.options.canReadWatch?.() ?? true);
   }
 
   private path(): string {

@@ -108,13 +108,16 @@ export class SessionRegistry {
 /** Open GET event streams per session, plus which session owns each event subscription. */
 export class StreamRouter {
   private readonly streams = new Map<string, Set<ServerResponse>>();
+  private readonly authorizers = new WeakMap<ServerResponse, () => Promise<boolean>>();
+  private readonly writes = new WeakMap<ServerResponse, Promise<void>>();
   private readonly owners = new Map<string, string>();
 
   has(sessionId: string): boolean {
     return this.streams.has(sessionId);
   }
 
-  attach(sessionId: string, response: ServerResponse): void {
+  attach(sessionId: string, response: ServerResponse, authorize?: () => Promise<boolean>): void {
+    if (authorize) this.authorizers.set(response, authorize);
     const set = this.streams.get(sessionId) ?? new Set<ServerResponse>();
     this.streams.set(sessionId, set);
     set.add(response);
@@ -147,10 +150,26 @@ export class StreamRouter {
     const subscription = subscriptionOf(message);
     if (subscription !== undefined) {
       for (const stream of this.streams.get(this.owners.get(subscription) ?? "") ?? [])
-        writeEvent(stream, message);
+        this.writeAuthorized(stream, message);
       return;
     }
-    for (const set of this.streams.values()) for (const stream of set) writeEvent(stream, message);
+    for (const set of this.streams.values())
+      for (const stream of set) this.writeAuthorized(stream, message);
+  }
+
+  private writeAuthorized(stream: ServerResponse, message: Json): void {
+    const previous = this.writes.get(stream) ?? Promise.resolve();
+    this.writes.set(
+      stream,
+      previous
+        .then(async () => {
+          if (stream.writableEnded || stream.destroyed) return;
+          if (!(await (this.authorizers.get(stream)?.() ?? Promise.resolve(true)))) stream.end();
+          else if (!stream.writableEnded && !stream.destroyed) writeEvent(stream, message);
+        })
+        .catch(() => stream.end())
+        .then(() => undefined),
+    );
   }
 
   closeSession(sessionId: string): void {

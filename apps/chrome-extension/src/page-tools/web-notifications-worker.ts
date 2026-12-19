@@ -66,17 +66,29 @@ export function notificationData(
   };
 }
 
-export function installWebNotifications(): void {
-  void readAgentFlag(NOTIFICATION_EVENTS_KEY).then((on) => syncNotificationScripts(on));
+export function installWebNotifications(
+  forward: (data: Record<string, unknown>) => Promise<unknown> = (data) =>
+    askCore("notification", data),
+): void {
+  // Serialize registration changes and use the latest saved value, including after worker restart.
+  let syncing = Promise.resolve();
+  const sync = () => {
+    syncing = syncing
+      .then(async () => syncNotificationScripts(await readAgentFlag(NOTIFICATION_EVENTS_KEY)))
+      .catch(() => undefined);
+  };
+  sync();
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[NOTIFICATION_EVENTS_KEY])
-      void syncNotificationScripts(changes[NOTIFICATION_EVENTS_KEY].newValue === true).catch(
-        () => undefined,
-      );
+    if (area === "local" && changes[NOTIFICATION_EVENTS_KEY]) sync();
   });
   chrome.runtime.onMessage.addListener((message: NotificationMessage | null, sender) => {
     const data = notificationData(message, sender, chrome.runtime.id);
-    if (data) void askCore("notification", data).catch(() => undefined);
+    // Unregister prevents future injection, not messages from scripts in already-open tabs.
+    // The worker still gates each delivery, including after opt-out and worker restart.
+    if (data)
+      void readAgentFlag(NOTIFICATION_EVENTS_KEY)
+        .then((on) => (on ? forward(data) : undefined))
+        .catch(() => undefined);
     return false;
   });
 }

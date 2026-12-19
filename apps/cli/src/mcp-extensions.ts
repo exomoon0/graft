@@ -1,6 +1,6 @@
 import { graftDataDirectory } from "@graft/location";
 import { runWithConfirmation, type ConfirmationCard } from "@graft/protocol";
-import { EVENTS_EXTENSION, EventHub, nextEvent } from "./mcp-events.js";
+import { EVENTS_EXTENSION, EventHub, nextEvent, type EventCaller } from "./mcp-events.js";
 import { TASKS_EXTENSION, TaskManager, type TaskContext } from "./mcp-tasks.js";
 import type { CatalogTool } from "./catalog.js";
 import type { GraftClient } from "./client.js";
@@ -33,18 +33,22 @@ export function createExtensions(
   graft?: () => Promise<GraftClient>,
   resolveBrowser?: () => Promise<BrowserDispatch>,
   prepareTask?: (name: string) => Promise<unknown>,
+  eventCaller?: () => EventCaller,
+  canReadWatch?: () => boolean,
 ): McpExtensions {
   const dataDirectory = graftDataDirectory();
   const pollMs = Number(process.env.GRAFT_EVENTS_POLL_MS ?? 1000);
   const events = new EventHub({
     dataDirectory,
     notify,
+    ...(eventCaller ? { caller: eventCaller } : {}),
     pollMs: Number.isFinite(pollMs) && pollMs >= 20 ? pollMs : 1000,
     ...(graft ? { tap: new BrowserTapSource(cellRunner(graft, undefined, resolveBrowser)) } : {}),
   });
   const confirmTimeoutMs = Number(process.env.GRAFT_CONFIRM_TIMEOUT_MS);
   const tasks = new TaskManager({
     dataDirectory,
+    ...(canReadWatch ? { canReadWatch } : {}),
     notify,
     run: (name, args, context) =>
       runTask(name, args, context, {

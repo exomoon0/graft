@@ -51,7 +51,7 @@ export interface OriginRateLimiterOptions {
   maxRetryAfterMs?: number;
   /** Bounded retention: rows older than this are pruned. Defaults to 24 hours. */
   retentionMs?: number;
-  /** Bounded retention: maximum origin rows kept. Defaults to 2,000. */
+  /** Target maximum origin rows kept. Active blocks survive until their deadline. Defaults to 2,000. */
   maxOrigins?: number;
   /** Structured log hook for 429 blocks; never receives URLs or paths. */
   log?: (line: string) => void;
@@ -317,7 +317,9 @@ export class OriginRateLimiter {
 
   private pruneWithin(now: number): void {
     const cutoff = now - this.retentionMs;
-    this.db.prepare("DELETE FROM origin_limits WHERE updated_at < ?").run(cutoff);
+    this.db
+      .prepare("DELETE FROM origin_limits WHERE updated_at < ? AND blocked_until <= ?")
+      .run(cutoff, now);
     const countRow = this.db.prepare("SELECT COUNT(*) AS count FROM origin_limits").get() as
       { count: number } | undefined;
     const excess = Number(countRow?.count ?? 0) - this.maxOrigins;
@@ -325,10 +327,11 @@ export class OriginRateLimiter {
     this.db
       .prepare(
         `DELETE FROM origin_limits WHERE origin IN (
-          SELECT origin FROM origin_limits ORDER BY updated_at ASC, origin ASC LIMIT ?
+          SELECT origin FROM origin_limits WHERE blocked_until <= ?
+          ORDER BY updated_at ASC, origin ASC LIMIT ?
         )`,
       )
-      .run(excess);
+      .run(now, excess);
   }
 
   /** Reserve the next slot for an origin, persisting it atomically in one transaction. */
@@ -564,15 +567,19 @@ export class OriginRateLimiter {
 
   /** Milliseconds until this origin is clear again (0 for loopback or an unknown origin). */
   remainingMs(value: string | URL): number {
+    return Math.max(0, this.blockedUntil(value) - this.clock());
+  }
+
+  /** Read an active server/backoff deadline without reserving or sleeping. */
+  blockedUntil(value: string | URL): number {
     this.assertOpen();
     const origin = originOf(value);
     if (!origin || isLoopbackUrl(origin)) return 0;
-    const row = this.read(origin);
-    if (!row) return 0;
-    return Math.max(0, row.blocked_until - this.clock());
+    const until = this.read(origin)?.blocked_until ?? 0;
+    return until > this.clock() ? until : 0;
   }
 
-  /** Drop expired rows and enforce the origin cap. */
+  /** Drop expired rows and enforce the origin cap without evicting active blocks. */
   prune(now = this.clock()): void {
     this.assertOpen();
     this.db.exec("BEGIN IMMEDIATE");

@@ -26,7 +26,11 @@ export interface AttentionRuntimeDeps {
   /** Owning host name for live tab references; generic (for example GRAFT_HOST_NAME). */
   host?: string;
   browser: AttentionBrowser;
-  routines: () => readonly Pick<RoutineRecord, "routineId" | "title" | "chatId" | "webhook">[];
+  routines: () => readonly Pick<
+    RoutineRecord,
+    "routineId" | "title" | "chatId" | "webhook" | "ownerPrincipal"
+  >[];
+  ownerForChat?: (chatId: string) => string | undefined;
   waitingChats?: () => ReadonlyMap<string, { message: string }>;
   queue?: WebhookQueue;
   /** Optional out-of-band notifier (webhook, ntfy, Pushover) called once per new hand-off. */
@@ -110,6 +114,8 @@ export async function pingHandoff(entry: AttentionEntry, deps: PingDeps): Promis
   log(handoffLogLine(entry));
   await appendEventLog(deps.directory, {
     kind: "handoff",
+    ...(entry.ownerPrincipal ? { ownerPrincipal: entry.ownerPrincipal } : {}),
+    browserId: entry.clientInstanceId,
     routineId: entry.routineId ?? "",
     site: siteOf(entry.url),
     title: scrubSecretText(entry.routineTitle ?? entry.message).slice(0, 120),
@@ -156,6 +162,7 @@ export function installAttention(deps: AttentionRuntimeDeps): AttentionRuntime {
   const queue = new AttentionQueue({
     waits,
     directory: deps.directory,
+    ...(deps.ownerForChat ? { ownerForChat: deps.ownerForChat } : {}),
     ...(deps.host ? { host: deps.host } : {}),
     routineFor: (chatId) => {
       const routine = deps.routines().find((item) => item.chatId === chatId);

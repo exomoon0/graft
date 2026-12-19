@@ -1,24 +1,15 @@
-// Live interactive tab hand-off (`graft handoff`): one viewer page at /handoff/<one-time-token>.
-// Opening it upgrades a WebSocket, which spends the token atomically; screencast frames arrive
-// and viewer mouse, key and touch input returns down the same channel. While open, the agent's
-// dispatch on that tab pauses; Hand Back (or viewer close, expiry, stop) resumes it. Loopback
-// bind unless a named private address is given; no cookie — the URL token is the credential.
-// Pause state machine, per tab:
-//   running --issue--> awaiting-viewer --viewer upgrades--> live
-//   awaiting-viewer|live --browser drops--> browser-disconnected (agent stays paused)
-//   browser-disconnected --browser returns--> live (viewer still attached) or awaiting-viewer
-//   any paused state --hand-back | viewer close | expiry | stop--> running (agent resumes)
+// One-use tab relay links and cookie reconnects. A connected human keeps the exact tab lease
+// through link expiry and daemon restart; only verified explicit handback releases it.
 import { randomBytes, randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import type { BrowserTargetKey } from "@graft/protocol";
 import { WebSocket, WebSocketServer } from "ws";
-import { graftDataDirectory } from "@graft/location";
 import { targetIdentity } from "./browser-control-values.js";
 import { validateHandoffBind, type HandoffBind } from "./tab-handoff-bind.js";
-import { ensureTunnelBinary, spawnEphemeralTunnel } from "./tab-handoff-tunnel.js";
+import { spawnHandoffTunnel } from "./tab-handoff-tunnel.js";
+import { TabRelayLeases } from "./tab-handoff-lease.js";
 import { tabHandoffHtml } from "./tab-handoff-html.js";
 import {
   handoffTokenFromPath,
@@ -73,19 +64,14 @@ const SWEEP_MS = 5_000;
 
 /** The DevTools channel the relay rides: the tab's own browser, over the browser socket. */
 export interface HandoffCdpChannel {
-  /** Lets screencast events for this tab flow back to the daemon. */
   bind(target: BrowserTargetKey): void;
-  /** Stops that event flow again. */
   release(target: BrowserTargetKey): void;
-  /** One DevTools command, answered (used to start and stop the cast). */
   command(
     target: BrowserTargetKey,
     method: string,
     params: Record<string, unknown>,
   ): Promise<unknown>;
-  /** One DevTools command without waiting (frame acks and viewer input). */
   fire(target: BrowserTargetKey, method: string, params: Record<string, unknown>): void;
-  /** Screencast frames and detach notices from a browser, keyed by that browser and tab. */
   onEvent(
     handler: (
       clientInstanceId: string,
@@ -95,7 +81,6 @@ export interface HandoffCdpChannel {
       sessionId?: unknown,
     ) => void,
   ): () => void;
-  /** Whether the tab's browser is connected right now. */
   connected(target: BrowserTargetKey): boolean;
 }
 
@@ -103,6 +88,7 @@ export interface ResolvedHandoffTab {
   target: BrowserTargetKey;
   chatId: string;
   title?: string;
+  url?: string;
 }
 
 /** Spawns the ephemeral public tunnel for a loopback URL; resolves once its public URL is known. */
@@ -113,9 +99,7 @@ export interface TabHandoffDeps {
   resolveTarget(tabId: number, browser?: string): Promise<ResolvedHandoffTab>;
   now?: () => number;
   spawnTunnel?: TunnelSpawner;
-  /** The daemon data directory whose `bin` holds a downloaded tunnel binary. */
   dataDirectory?: string;
-  /** Public HTTPS base URL used for printed links and Host checks (reverse proxy/Tailscale). */
   publicUrl?: string;
   /** Reconnect grace after a viewer socket drops; 0 ends immediately. */
   reconnectGraceMs?: number;
@@ -138,6 +122,8 @@ interface Session {
   target: BrowserTargetKey;
   chatId: string;
   title: string;
+  sourceUrl?: string;
+  handbackPending?: boolean;
   ticket: HandoffTicket;
   startedAt: number;
   bind: string;
@@ -165,6 +151,7 @@ interface RelayServer {
 export class TabHandoffHub {
   readonly gate = new HandoffPauseGate();
   private readonly tokens: HandoffTokenStore;
+  private readonly leases: TabRelayLeases;
   private readonly now: () => number;
   private readonly sessions = new Map<string, Session>();
   private server: RelayServer | undefined;
@@ -179,6 +166,10 @@ export class TabHandoffHub {
   constructor(private readonly deps: TabHandoffDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.tokens = new HandoffTokenStore(this.now);
+    this.leases = new TabRelayLeases(this.gate, (tabId, browser) =>
+      this.deps.resolveTarget(tabId, browser),
+    );
+    if (deps.dataDirectory) this.leases.persistAt(deps.dataDirectory);
     const env = deps.env ?? process.env;
     const configured = deps.publicUrl ?? env.GRAFT_HANDOFF_PUBLIC_URL ?? env.GRAFT_PUBLIC_URL;
     this.setPublicUrl(configured);
@@ -188,7 +179,6 @@ export class TabHandoffHub {
     );
   }
 
-  /** Opens a hand-off for one tab: pauses its agent dispatch and mints the single-use link. */
   async start(options: {
     tabId: number;
     browser?: string;
@@ -200,14 +190,7 @@ export class TabHandoffHub {
   }): Promise<HandoffHandle> {
     const resolved = await this.deps.resolveTarget(options.tabId, options.browser);
     const key = targetIdentity(resolved.target);
-    if ([...this.sessions.values()].some((session) => targetIdentity(session.target) === key))
-      throw new Error(
-        "HANDOFF_ACTIVE: this tab already has a hand-off; hand it back or stop it first",
-      );
-    if (this.sessions.size >= HANDOFF_MAX_SESSIONS)
-      throw new Error(`HANDOFF_LIMIT: ${HANDOFF_MAX_SESSIONS} hand-offs are open; stop one first`);
-    if (!this.deps.cdp.connected(resolved.target))
-      throw new Error("BROWSER_OFFLINE: the tab's browser is not connected");
+    this.checkStart(resolved.target, key);
     const bind = requestedBind(options.bind);
     const server = await this.ensureServer(bind.listen);
     const ttlMs = clampTtl(options.ttlSeconds);
@@ -217,13 +200,14 @@ export class TabHandoffHub {
       options.reconnectGraceSeconds !== undefined
         ? clampReconnectGraceSeconds(options.reconnectGraceSeconds)
         : this.reconnectGraceMs;
-    const id = randomUUID().slice(0, 8);
+    const id = this.claimViewer(resolved.target, key);
     const ticket = this.tokens.issue(id, key, ttlMs);
     const session: Session = {
       id,
       target: resolved.target,
       chatId: resolved.chatId,
       title: resolved.title ?? "",
+      ...(resolved.url ? { sourceUrl: resolved.url } : {}),
       ticket,
       startedAt: this.now(),
       bind: bind.display,
@@ -238,15 +222,37 @@ export class TabHandoffHub {
       ended: false,
     };
     this.sessions.set(id, session);
-    if (!this.gate.begin(key)) {
-      this.teardown(session);
-      throw new Error("HANDOFF_ACTIVE: this tab already has a hand-off");
-    }
     this.deps.cdp.bind(resolved.target);
     this.ensureSweeper();
     const loopbackUrl = `${serverBase(server, bind.display)}/handoff/${ticket.token}`;
     if (options.tunnel) await this.openTunnel(session, loopbackUrl);
     return handleOf({ ...session, tabId: session.target.tabId }, loopbackUrl);
+  }
+  private checkStart(target: BrowserTargetKey, key: string): void {
+    this.sweep();
+    const prior = [...this.sessions.values()].find(
+      (session) => targetIdentity(session.target) === key,
+    );
+    if (prior && !prior.viewer && this.leases.requestFor(prior.target) === prior.id)
+      this.teardown(prior);
+    if (this.sessions.size >= HANDOFF_MAX_SESSIONS)
+      throw new Error(`HANDOFF_LIMIT: ${HANDOFF_MAX_SESSIONS} hand-offs are open; stop one first`);
+    if (!this.deps.cdp.connected(target))
+      throw new Error("BROWSER_OFFLINE: the tab's browser is not connected");
+  }
+  private claimViewer(target: BrowserTargetKey, key: string): string {
+    const held = this.leases.requestFor(target);
+    if (
+      [...this.sessions.values()].some((session) => targetIdentity(session.target) === key) ||
+      (!held && !this.gate.begin(key))
+    )
+      throw new Error("HANDOFF_ACTIVE: the tab already has a viewer or takeover");
+    const id = held ?? randomUUID().slice(0, 8);
+    if (!this.leases.reserve(id, target)) {
+      if (!held) this.gate.resume(key);
+      throw new Error("HANDOFF_ACTIVE: the tab already has an active remote viewer");
+    }
+    return id;
   }
   list(): HandoffSummary[] {
     return [...this.sessions.values()].map((session) => ({
@@ -261,7 +267,6 @@ export class TabHandoffHub {
     }));
   }
 
-  /** Stops a hand-off by id (the CLI/agent path): revoke, close the viewer, resume the agent. */
   stop(id: string): boolean {
     const session = this.sessions.get(id);
     if (!session) return false;
@@ -269,7 +274,6 @@ export class TabHandoffHub {
     return true;
   }
 
-  /** The tab's browser dropped: frames stop, the agent stays paused, the viewer stays open. */
   browserDisconnected(clientInstanceId: string): void {
     for (const session of this.sessions.values()) {
       if (session.target.clientInstanceId !== clientInstanceId) continue;
@@ -279,7 +283,6 @@ export class TabHandoffHub {
     }
   }
 
-  /** The tab's browser is back: rebind events and restart the cast for an attached viewer. */
   browserReconnected(clientInstanceId: string): void {
     for (const session of this.sessions.values()) {
       if (session.target.clientInstanceId !== clientInstanceId || session.ended) continue;
@@ -354,13 +357,15 @@ export class TabHandoffHub {
     if (base.pathPrefix) this.publicPrefixes.add(base.pathPrefix);
   }
 
-  /** The daemon data directory, set at startup so the tunnel cache lands beside daemon data. */
   setDataDirectory(directory: string): void {
     this.dataDirectory = directory;
+    this.leases.persistAt(directory);
   }
   private dataDirectory: string | undefined;
   private async openTunnel(session: Session, loopbackUrl: string): Promise<void> {
-    const spawner = this.deps.spawnTunnel ?? ((url: string) => this.spawnTunnelWithBinary(url));
+    const spawner =
+      this.deps.spawnTunnel ??
+      ((url: string) => spawnHandoffTunnel(url, this.dataDirectory ?? this.deps.dataDirectory));
     try {
       const tunnel = await spawner(loopbackUrl);
       if (session.ended) tunnel.stop();
@@ -371,18 +376,6 @@ export class TabHandoffHub {
     }
   }
 
-  /** Zero-config path: find or verified-download the tunnel binary, then spawn it. */
-  private async spawnTunnelWithBinary(url: string): Promise<{ publicUrl: string; stop(): void }> {
-    const binDir = join(
-      this.dataDirectory ?? this.deps.dataDirectory ?? graftDataDirectory(),
-      "bin",
-    );
-    const resolved = await ensureTunnelBinary({
-      binDir,
-      log: (line) => process.stderr.write(`[graft-handoff] ${line}\n`),
-    });
-    return spawnEphemeralTunnel(url, resolved.command);
-  }
   private sessionBase(session: Session): string | undefined {
     if (session.tunnel) return session.tunnel.publicUrl;
     if (session.publicUrl) return session.publicUrl;
@@ -398,7 +391,6 @@ export class TabHandoffHub {
     this.sweeper.unref?.();
   }
 
-  /** Expires sessions whose link or viewer session ran out; returns the ids ended. */
   sweep(): string[] {
     const ended: string[] = [];
     for (const session of [...this.sessions.values()]) {
@@ -416,10 +408,7 @@ export class TabHandoffHub {
     return ended;
   }
   private async ensureServer(listen: string): Promise<RelayServer> {
-    // Lazy rebind: the relay stays bound at zero sessions (spent links answer 401/410,
-    // never ECONNREFUSED) and is closed + rebound only here, when a new hand-off wants a
-    // different address (`--bind 100.x` -> end -> `--tunnel` on 127.0.0.1 must not meet
-    // HANDOFF_BIND_IN_USE). While any session is live the current bind still wins.
+    // Keep spent links actionable until a later session requests a new bind address.
     for (;;) {
       if (this.serverClose) {
         const closing = this.serverClose;
@@ -490,7 +479,7 @@ export class TabHandoffHub {
         res,
         410,
         "This hand-off link has expired or been used",
-        "Ask Graft for a new link if you still need to take over the tab.",
+        "Run graft handoff again for the same tab and browser profile to renew this link. Taken-over tabs stay paused until verified handback.",
       );
       return undefined;
     }
@@ -517,8 +506,6 @@ export class TabHandoffHub {
     return { session, token: token ?? "", unspent };
   }
   private page(req: IncomingMessage, res: ServerResponse): void {
-    // Read-only peek: the URL token is the capability, and a clicked sent link arrives cross-site.
-    // Serve a valid-token GET navigation (mode `navigate`, or none); host/socket/mutations strict.
     const target = this.pageTarget(req, res);
     if (!target) return;
     const mode = req.headers["sec-fetch-mode"];
@@ -599,12 +586,28 @@ export class TabHandoffHub {
     }
     session.graceUntil = undefined;
     const key = targetIdentity(session.target);
+    if (
+      session.ended ||
+      !this.leases.acquire(
+        session.id,
+        {
+          target: session.target,
+          chatId: session.chatId,
+          ...(session.sourceUrl ? { url: session.sourceUrl } : {}),
+        },
+        this.now(),
+      )
+    ) {
+      ws.close(1011, "could not persist the human lease");
+      if (!session.ended) this.teardown(session);
+      return;
+    }
     const previous = session.viewer;
     session.viewer = ws;
     if (previous && previous !== ws && previous.readyState === WebSocket.OPEN)
       previous.close(1000, "replaced");
     this.gate.viewerConnected(key);
-    ws.on("message", (data) => this.viewerMessage(session, data.toString()));
+    ws.on("message", (data) => this.viewerMessage(session, ws, data.toString()));
     ws.on("close", () => this.viewerClosed(session, ws));
     ws.on("error", () => undefined);
     try {
@@ -638,7 +641,6 @@ export class TabHandoffHub {
     await this.deps.cdp.command(session.target, "Emulation.setFocusEmulationEnabled", {
       enabled: true,
     });
-    // CSS viewport for the frame scale derivation (forwardFrame); best-effort.
     const cssViewport = await cssViewportByMetrics((method, params) =>
       this.deps.cdp.command(session.target, method, params),
     );
@@ -652,8 +654,8 @@ export class TabHandoffHub {
     });
     session.casting = true;
   }
-  private viewerMessage(session: Session, raw: string): void {
-    if (session.ended) return;
+  private viewerMessage(session: Session, ws: WebSocket, raw: string): void {
+    if (session.ended || session.viewer !== ws || session.handbackPending) return;
     let candidate: unknown;
     try {
       candidate = JSON.parse(raw) as unknown;
@@ -661,12 +663,23 @@ export class TabHandoffHub {
       return this.send(session, { type: "error", message: "INVALID_HANDOFF_INPUT: send JSON" });
     }
     if (isHandbackMessage(candidate)) {
-      this.teardown(session);
+      session.handbackPending = true;
+      void this.leases
+        .handback(session.id, session.target, () => !session.ended && session.viewer === ws)
+        .then((released) => {
+          session.handbackPending = false;
+          if (released) this.teardown(session);
+          else if (!session.ended)
+            this.send(session, {
+              type: "error",
+              message:
+                "Handback was not verified. Return to the original site and try again; the tab is still held.",
+            });
+        });
       return;
     }
     let commands;
     try {
-      // Mapper errors never carry a paste payload, so this reply cannot echo clipboard text.
       commands = mapViewerInput(candidate, session.viewport);
     } catch (error) {
       return this.send(session, {
@@ -740,6 +753,7 @@ export class TabHandoffHub {
     this.tokens.revoke(session.ticket.token);
     this.tokens.revokeTarget(targetIdentity(session.target));
     this.sessions.delete(session.id);
+    this.leases.detach(session.id, session.target);
     const viewer = session.viewer;
     session.viewer = null;
     if (viewer && viewer.readyState === WebSocket.OPEN) viewer.close(1000, "handed-back");
@@ -750,13 +764,13 @@ export class TabHandoffHub {
     }
     this.deps.cdp.release(session.target);
     session.tunnel?.stop();
-    this.gate.resume(targetIdentity(session.target));
+    if (this.leases.requestFor(session.target) !== session.id)
+      this.gate.resume(targetIdentity(session.target));
+    else this.gate.viewerDisconnected(targetIdentity(session.target));
     if (!this.sessions.size && this.sweeper) {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
     }
-    // Last session gone: the relay stays bound (see ensureServer lazy rebind) so the spent
-    // link answers 401/410 cleanly instead of refusing the connection outright.
   }
   private send(session: Session, body: Record<string, unknown>): void {
     if (session.viewer?.readyState === WebSocket.OPEN) session.viewer.send(JSON.stringify(body));

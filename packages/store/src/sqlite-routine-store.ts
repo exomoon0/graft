@@ -3,6 +3,7 @@ import type { ChatId } from "@graft/domain";
 import type {
   ClaimRoutineSlotsInput,
   RoutineRecord,
+  RoutineOwnerScope,
   RoutineRunPatch,
   RoutineRunRecord,
 } from "@graft/domain";
@@ -14,20 +15,46 @@ import {
   type RoutineRunRow,
 } from "./sqlite-routine-projection.js";
 
+import { SqliteWatcherHistoryStore } from "./sqlite-watcher-history-store.js";
+
+function ownerWhere(owner: RoutineOwnerScope | undefined): { sql: string; args: string[] } {
+  if (!owner) return { sql: "", args: [] };
+  const legacy = owner.legacyOrigin
+    ? " OR (owner_principal IS NULL AND EXISTS (SELECT 1 FROM chats WHERE chats.chat_id = routines.chat_id AND chats.origin = ?))"
+    : "";
+  return {
+    sql:
+      " AND (owner_principal = ?" +
+      legacy +
+      ")" +
+      (owner.browserId ? " AND required_browser_instance_id = ?" : ""),
+    args: [
+      owner.principal,
+      ...(owner.legacyOrigin ? [owner.legacyOrigin] : []),
+      ...(owner.browserId ? [owner.browserId] : []),
+    ],
+  };
+}
+
 export class SqliteRoutineStore {
-  constructor(private readonly database: Database.Database) {}
+  private readonly watcherHistory: SqliteWatcherHistoryStore;
+
+  constructor(private readonly database: Database.Database) {
+    this.watcherHistory = new SqliteWatcherHistoryStore(database);
+  }
 
   createRoutine(record: RoutineRecord): RoutineRecord {
     this.database
       .prepare(
         `INSERT INTO routines
-         (routine_id, chat_id, title, instruction, check_code, check_shell, sites_json, listen_json, schedule_json, next_due_at,
+         (routine_id, chat_id, owner_principal, title, instruction, check_code, check_shell, sites_json, listen_json, schedule_json, next_due_at,
           required_browser_instance_id, webhook_json, webhook_only, effect, enabled, revision, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.routineId,
         record.chatId,
+        record.ownerPrincipal ?? null,
         record.title,
         record.instruction,
         record.check ?? null,
@@ -50,25 +77,24 @@ export class SqliteRoutineStore {
     return saved;
   }
 
-  getRoutine(routineId: string): RoutineRecord | undefined {
+  getRoutine(routineId: string, owner?: RoutineOwnerScope): RoutineRecord | undefined {
+    const scope = ownerWhere(owner);
     const row = this.database
-      .prepare("SELECT * FROM routines WHERE routine_id = ?")
-      .get(routineId) as RoutineRow | undefined;
+      .prepare("SELECT * FROM routines WHERE routine_id = ?" + scope.sql)
+      .get(routineId, ...scope.args) as RoutineRow | undefined;
     return row ? toRoutine(row) : undefined;
   }
 
-  listRoutines(chatId?: ChatId): readonly RoutineRecord[] {
-    const rows = (
-      chatId
-        ? this.database
-            .prepare(
-              "SELECT * FROM routines WHERE chat_id = ? AND deleted_at IS NULL ORDER BY created_at",
-            )
-            .all(chatId)
-        : this.database
-            .prepare("SELECT * FROM routines WHERE deleted_at IS NULL ORDER BY created_at")
-            .all()
-    ) as RoutineRow[];
+  listRoutines(chatId?: ChatId, owner?: RoutineOwnerScope): readonly RoutineRecord[] {
+    const scope = ownerWhere(owner);
+    const rows = this.database
+      .prepare(
+        "SELECT * FROM routines WHERE deleted_at IS NULL" +
+          (chatId ? " AND chat_id = ?" : "") +
+          scope.sql +
+          " ORDER BY created_at",
+      )
+      .all(...(chatId ? [chatId] : []), ...scope.args) as RoutineRow[];
     return rows.map(toRoutine);
   }
 
@@ -169,23 +195,30 @@ export class SqliteRoutineStore {
       const states = active
         ? input.slots.map(() => "coalesced" as const)
         : input.slots.map((_, index) =>
-            index === input.slots.length - 1 ? ("due" as const) : ("skipped" as const),
+            index === input.slots.length - 1 && !input.slots[index]?.missedReason
+              ? ("due" as const)
+              : ("skipped" as const),
           );
       const insert = this.database.prepare(
         `INSERT OR IGNORE INTO routine_runs
-         (run_id, routine_id, chat_id, scheduled_slot, manual, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
+         (run_id, routine_id, chat_id, scheduled_slot, manual, state, created_at, updated_at,
+          completed_at, last_error)
+         VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
       );
       input.slots.forEach((slot, index) => {
-        insert.run(
+        const reason = slot.missedReason;
+        const result = insert.run(
           slot.runId,
           input.routineId,
           routine.chatId,
           slot.scheduledSlot,
-          states[index],
+          reason ? "skipped" : states[index],
           input.now,
           input.now,
+          reason ? input.now : null,
+          reason ?? null,
         );
+        if (result.changes && reason) this.recordMissedSlot(routine, slot.scheduledSlot, reason);
       });
       this.database
         .prepare(
@@ -197,6 +230,21 @@ export class SqliteRoutineStore {
         .map(({ runId }) => this.getRoutineRun(runId))
         .filter((run): run is RoutineRunRecord => !!run);
     })();
+  }
+
+  private recordMissedSlot(routine: RoutineRecord, slot: string, reason: string): void {
+    const ts = Date.parse(slot);
+    if (!Number.isFinite(ts)) return; // Manual runs do not have a calendar slot.
+    this.watcherHistory.recordPoint({
+      watcherId: routine.routineId,
+      watcherName: routine.title,
+      site: routine.sites?.[0] ?? null,
+      field: "value",
+      ts,
+      value: null,
+      outcome: "missed",
+      error: reason,
+    });
   }
 
   createManualRoutineRun(input: {
@@ -267,6 +315,14 @@ export class SqliteRoutineStore {
   }
 
   updateRoutineRun(runId: string, patch: RoutineRunPatch, updatedAt: string): RoutineRunRecord {
+    return this.database.transaction(() => this.writeRoutineRun(runId, patch, updatedAt))();
+  }
+
+  private writeRoutineRun(
+    runId: string,
+    patch: RoutineRunPatch,
+    updatedAt: string,
+  ): RoutineRunRecord {
     const current = this.getRoutineRun(runId);
     if (!current) throw new Error("Routine run does not exist.");
     const state =
@@ -290,6 +346,28 @@ export class SqliteRoutineStore {
       );
     const saved = this.getRoutineRun(runId);
     if (!saved) throw new Error("Routine run update disappeared.");
+    this.recordMissIfNeeded(current, saved, patch.lastError);
     return saved;
   }
+  private recordMissIfNeeded(
+    current: RoutineRunRecord,
+    saved: RoutineRunRecord,
+    error: RoutineRunPatch["lastError"],
+  ): void {
+    if (current.state !== "due" || current.manual) return;
+    const missed = missedRunReason(saved.state, error);
+    if (!missed) return;
+    const routine = this.getRoutine(current.routineId);
+    if (routine) this.recordMissedSlot(routine, current.scheduledSlot, missed);
+  }
+}
+
+function missedRunReason(
+  state: RoutineRunRecord["state"],
+  error: RoutineRunPatch["lastError"],
+): string | undefined {
+  if (state === "skipped" && error?.startsWith("MISSED_SLOT:")) return error;
+  if (state === "unavailable" && error === "REQUIRED_BROWSER_INSTANCE_UNAVAILABLE")
+    return "MISSED_SLOT: required browser offline";
+  return undefined;
 }

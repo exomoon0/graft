@@ -164,10 +164,11 @@ export function setHumanInputEnabled(value: boolean): void {
   enabled = value;
 }
 
-function installHumanLike(): void {
+/** Refresh pacing from durable settings when the worker starts. */
+export function reloadHumanLikeInput(): Promise<void> {
   const storage = chrome.storage?.local;
-  if (!storage?.get) return;
-  void storage.get(HUMAN_LIKE_INPUT_KEY).then(
+  if (!storage?.get) return Promise.resolve();
+  return storage.get(HUMAN_LIKE_INPUT_KEY).then(
     (all) => {
       const record = all as Record<string, unknown>;
       if (!(HUMAN_LIKE_INPUT_KEY in record) && !humanLikeInputOn(undefined)) return;
@@ -175,7 +176,11 @@ function installHumanLike(): void {
     },
     () => undefined,
   );
-  chrome.storage.onChanged?.addListener((changes, area) => {
+}
+
+function installHumanLike(): void {
+  void reloadHumanLikeInput();
+  chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area !== "local" || changes[HUMAN_LIKE_INPUT_KEY] === undefined) return;
     applyHumanLikeInput(humanLikeInputOn(changes[HUMAN_LIKE_INPUT_KEY]?.newValue));
   });

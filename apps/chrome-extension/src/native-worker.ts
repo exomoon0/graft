@@ -1,5 +1,4 @@
 import { askCore, handleCompanionResult, listenToCompanions } from "./companion-requests.js";
-import { PERMISSION_MODE_KEY } from "@graft/protocol";
 import { authenticate } from "@browserkit/engine/native-authenticate";
 import { configureEngine } from "@browserkit/engine/engine-config";
 import { registerSetting } from "@browserkit/engine/native-browser-settings";
@@ -7,16 +6,13 @@ import { installBoosts } from "@browserkit/engine/native-browser-boosts";
 import { installEngineListeners } from "@browserkit/engine/native-engine-install";
 import {
   AGENT_IN_FRONT_KEY,
-  BACKGROUND_MODE_KEY,
   HIDE_AGENT_CURSOR_KEY,
   NOTIFICATION_EVENTS_KEY,
-  RECORD_AGENT_TABS_KEY,
   readAgentFlag,
 } from "./agent-tab-view.js";
-import { backgroundModeFromStored } from "@browserkit/engine/native-browser-focus";
 import { installWebNotifications } from "./page-tools/web-notifications-worker.js";
 import { handleTriggerSync, installTriggerEvents } from "./trigger-worker.js";
-import { handleSettingsMessage } from "./native-worker-settings.js";
+import { handleSettingsMessage, installProfileSettings } from "./native-worker-settings.js";
 import { handleBlockedSitesMessage } from "./native-worker-blocked-sites.js";
 import { handlePasswordSavingMessage } from "./native-worker-password-saving.js";
 import { migrateLegacyChromeStorage } from "@browserkit/engine/legacy-storage-migration";
@@ -103,28 +99,9 @@ configureEngine({
   tabGroupTitle: (owner, title) => (owner.startsWith("shared") ? "Graft" : (title ?? "Graft")),
   // Agent tabs show as live thumbnails, never split screen (there is no chat page any more).
   agentView: () => Promise.resolve("thumbnails"),
-  agentInFront: () => readAgentFlag(AGENT_IN_FRONT_KEY),
-  // Default-on, unlike the flags above: an untouched profile is in background mode.
-  backgroundMode: async () =>
-    backgroundModeFromStored(
-      (
-        (await chrome.storage.local.get(BACKGROUND_MODE_KEY).catch(() => ({}))) as Record<
-          string,
-          unknown
-        >
-      )[BACKGROUND_MODE_KEY],
-    ),
-  hideAgentCursor: () => readAgentFlag(HIDE_AGENT_CURSOR_KEY),
-  recordAgentTabs: () => readAgentFlag(RECORD_AGENT_TABS_KEY),
   agentBadgeColor: () => Promise.resolve("#7c5cff"),
-  // Read-only permissions refuse every page write, in every tab, for every run.
-  pageWritesLocked: async () => {
-    const stored = (await chrome.storage.local
-      .get(PERMISSION_MODE_KEY)
-      .catch(() => ({}))) as Record<string, unknown>;
-    return stored[PERMISSION_MODE_KEY] === "read-only";
-  },
 });
+installProfileSettings();
 // Graft's own view settings, beside the engine's, for browser.settings() when the user asks.
 registerSetting("agentInFront", {
   about: "Open the agent's tabs in front and switch to them as it works (for filming it)",

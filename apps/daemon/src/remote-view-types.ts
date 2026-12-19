@@ -25,6 +25,8 @@ export interface RemoteViewTab {
 
 export interface RemoteViewExpectations {
   requestId?: string;
+  expectedUrl?: string;
+  expectedOrigin?: string;
   kind?: string;
   expectedAccount?: string;
   confirmation?: string;
@@ -36,6 +38,12 @@ export interface RemoteViewViewerSocket {
   close(code: number, reason: string): void;
   bufferedAmount(): number;
   isOpen(): boolean;
+}
+
+export interface AuthHandbackEvent {
+  requestId: string;
+  browser: string;
+  hostname?: string;
 }
 
 export interface RemoteViewHubDeps {
@@ -54,6 +62,7 @@ export interface RemoteViewHubDeps {
     session: Session,
     lease: import("./remote-view-lease.js").RemoteViewLease,
   ) => Promise<import("./remote-view-lease.js").LeaseObservedState | undefined>;
+  onAuthHandback?: (event: AuthHandbackEvent) => void;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -122,6 +131,8 @@ export interface Session {
   chatId: string;
   title: string;
   url: string;
+  expectedUrl?: string;
+  expectedOrigin?: string;
   kind?: string;
   expectedAccount?: string;
   confirmation?: string;

@@ -109,6 +109,7 @@ export function makeHub(overrides = {}) {
       tabs.filter((tab) => !browser || tab.browser === browser || tab.browser.startsWith(browser)),
     ...(overrides.leaseStore ? { leaseStore: overrides.leaseStore } : {}),
     ...(overrides.observe ? { observe: overrides.observe } : {}),
+    ...(overrides.onAuthHandback ? { onAuthHandback: overrides.onAuthHandback } : {}),
     drain: async (key, timeoutMs) => {
       drainCalls.push([key, timeoutMs]);
       if (overrides.drain) await overrides.drain(key, timeoutMs);

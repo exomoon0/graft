@@ -17,7 +17,7 @@ test("schema 3 fork intents migrate without losing rows and allow terminal failu
 
   migrate(database);
 
-  assert.equal(STORE_SCHEMA_VERSION, 16);
+  assert.equal(STORE_SCHEMA_VERSION, 17);
   assert.equal(
     database.prepare("SELECT MAX(version) AS version FROM schema_migrations").get().version,
     STORE_SCHEMA_VERSION,
@@ -43,6 +43,7 @@ test("schema 3 fork intents migrate without losing rows and allow terminal failu
   assert.ok(routineColumns.includes("webhook_json"));
   assert.ok(routineColumns.includes("webhook_only"));
   assert.ok(routineColumns.includes("effect"));
+  assert.ok(routineColumns.includes("owner_principal"));
   const runColumns = database
     .prepare("PRAGMA table_info(routine_runs)")
     .all()

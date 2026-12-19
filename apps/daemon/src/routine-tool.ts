@@ -1,4 +1,5 @@
 import { failingRoutines, lastRunOf, runRoutineNow } from "./routine-run-status.js";
+import { scrubSecrets } from "@graft/protocol";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -7,6 +8,7 @@ import {
   type GraftProductStore,
   type ChatId,
   type RoutineRecord,
+  type RoutineOwnerScope,
 } from "@graft/domain";
 import {
   inferRoutineEffect,
@@ -29,13 +31,13 @@ import { watcherHistoryCall, type WatcherHistorySource } from "./watcher-history
 export const EXTERNAL_ROUTINE_TOOL = {
   name: "routine",
   description:
-    "Create, list, pause, resume, delete or run now a Graft watcher, or read its history. Its executable check (browser code or a shell command) runs on schedule with no model; when it passes, the daemon alerts the user, fires the watcher event (graft mcp) and POSTs the webhook if set. Create requires an executable check (browser code, checkShell or a notification listen). Only watchers this origin created are listed or changed; run, failing and history see every watcher. list shows each one's last run (state, error). history reads SQLite time-series entries by watcher name or id: timestamp, outcome (fired/unmet/failed), extracted values, summary/diff; secrets are redacted and retention is bounded.",
+    "Create, list, pause, resume, delete or run now a Graft watcher, or read its history. Its executable check (browser code or a shell command) runs on schedule with no model; when it passes, the daemon alerts the user, fires the watcher event (graft mcp) and POSTs the webhook if set. Create requires an executable check (browser code, checkShell or a notification listen). List, run and history are scoped to the authenticated watcher owner and selected profile. list shows each one's last run (state, error). history reads SQLite time-series entries by watcher name or id: timestamp, outcome (fired/unmet/failed), extracted values, summary/diff; secrets are redacted and retention is bounded.",
   inputSchema: {
     type: "object",
     properties: {
       action: {
         type: "string",
-        enum: ["create", "list", "pause", "resume", "delete", "run", "failing", "history"],
+        enum: ["create", "list", "get", "pause", "resume", "delete", "run", "failing", "history"],
       },
       routineId: { type: "string", maxLength: 100 },
       name: {
@@ -162,6 +164,7 @@ export interface ExternalRoutineOptions {
   getChat(chatId: ChatId): { origin?: string } | undefined;
   /** The tool call's session: "mcp" or "cli". */
   session: string;
+  owner?: RoutineOwnerScope;
   args: Record<string, unknown>;
   /** Pins `browser` (a connected profile name) onto the routine's chat and returns its id. */
   resolveBrowser?: (name: string, chatId: ChatId) => Promise<string>;
@@ -169,39 +172,86 @@ export interface ExternalRoutineOptions {
   watcherHistory?: WatcherHistorySource["watcherHistory"];
 }
 
-export async function runExternalRoutine(options: ExternalRoutineOptions): Promise<unknown> {
-  const origin: Origin = options.session === "mcp" ? "mcp" : "cli";
-  const action = requiredString(options.args.action, "action");
-  if (action === "create") return create(options, origin);
-  if (action === "list") return list(options, origin);
-  if (action === "pause") return pause(options, origin);
-  if (action === "resume") return resume(options, origin);
-  if (action === "delete") return remove(options, origin);
-  if (action === "run") return runNow(options);
-  if (action === "failing") return failingRoutines(options.store);
-  if (action === "history") return history(options);
-  throw new Error(`action must be create, list, pause, resume, delete, run, failing or history`);
+export function watcherOwner(
+  session: string,
+  principal?: string,
+  browserId?: string,
+): RoutineOwnerScope {
+  const origin = session === "mcp" || principal ? "mcp" : "cli";
+  const who = principal ?? (origin === "mcp" ? "mcp:local" : "cli:local");
+  return {
+    principal: who,
+    ...(who === "mcp:local" || who === "cli:local" ? { legacyOrigin: origin } : {}),
+    ...(browserId ? { browserId } : {}),
+  };
 }
 
-async function create(options: ExternalRoutineOptions, origin: Origin): Promise<unknown> {
+/** Only owner-filtered lookups reach the history store, even when addressed by an exact id. */
+export function scopedWatcherSource(
+  store: Pick<GraftProductStore, "getRoutine" | "listRoutines">,
+  scope: RoutineOwnerScope,
+): Pick<WatcherHistorySource, "getRoutine" | "listRoutines"> {
+  return {
+    getRoutine: (id: string) => store.getRoutine(id, scope),
+    listRoutines: () => store.listRoutines(undefined, scope),
+  };
+}
+
+export async function runExternalRoutine(options: ExternalRoutineOptions): Promise<unknown> {
+  const owner = options.owner ?? watcherOwner(options.session);
+  const origin: Origin = owner.principal.startsWith("mcp:") ? "mcp" : "cli";
+  const lookup = scopedWatcherSource(options.store, owner);
+  const action = requiredString(options.args.action, "action");
+  if (action === "create") return create(options, origin, owner);
+  if (action === "list")
+    return lookup.listRoutines().map((routine) => withLastRun(options, routine));
+  if (action === "failing")
+    return scrubSecrets(
+      failingRoutines({
+        listRoutines: lookup.listRoutines,
+        listRoutineRuns: (id, limit) => options.store.listRoutineRuns(id, limit),
+      }),
+    );
+  if (action === "history") return history(options, lookup);
+  return forOwnedRoutine(options, lookup, action);
+}
+
+function forOwnedRoutine(
+  options: ExternalRoutineOptions,
+  lookup: Pick<WatcherHistorySource, "getRoutine" | "listRoutines">,
+  action: string,
+): unknown {
+  if (!["get", "pause", "resume", "delete", "run"].includes(action))
+    throw new Error("Unknown watcher action");
+  const routineId = requiredString(options.args.routineId, "routineId");
+  const routine = lookup.getRoutine(routineId);
+  if (!routine || routine.deletedAt) throw new Error(`No routine ${routineId}`);
+  if (action === "get") return withLastRun(options, routine);
+  if (action === "pause") return pause(options, routine);
+  if (action === "resume") return resume(options, routine);
+  if (action === "delete") return remove(options, routine);
+  if (!routine.enabled) throw new Error(`Routine ${routineId} is paused; resume it first.`);
+  return runRoutineNow(options.store, routine);
+}
+
+function withLastRun(options: ExternalRoutineOptions, routine: RoutineRecord): unknown {
+  const lastRun = lastRunOf(options.store, routine.routineId);
+  return { ...project(routine), ...(lastRun ? { lastRun: scrubSecrets(lastRun) } : {}) };
+}
+
+async function create(
+  options: ExternalRoutineOptions,
+  origin: Origin,
+  owner: RoutineOwnerScope,
+): Promise<unknown> {
   const instruction = requiredString(options.args.instruction, "instruction");
   const title = optionalString(options.args.title).slice(0, 120) || instruction.slice(0, 60);
-  const check = checkedCheck(optionalString(options.args.check).trim() || null);
-  const checkShell = optionalString(options.args.checkShell).trim() || null;
-  const listen = optionalListen(options.args.listen);
-  if (!check && !checkShell && listen?.type !== "notification")
-    throw new Error(
-      'A watcher needs an executable check: pass --check "<browser code>" (or checkShell, ' +
-        "or a notification listen). Without one it can never run.",
-    );
+  const { check, checkShell, listen } = executableCheck(options, origin);
   const now = new Date();
   const schedule = parseRoutineSchedule(scheduleValue(options.args.schedule), now, 1);
   const sites = sitesOf(options.args.sites);
-  const chatId = await chatFor(options, origin);
-  const browserName = optionalString(options.args.browser).trim();
-  const requiredBrowserInstanceId = browserName
-    ? await browserFor(options, browserName, chatId)
-    : null;
+  const chatId = await chatFor(options, origin, owner);
+  const requiredBrowserInstanceId = await ownedBrowser(options, owner, chatId);
   await assertWebhookResolves(options.args.webhook);
   const webhook = parseWebhook(options.args.webhook, options.args.webhookSecret, null);
   const webhookOnly = optionalBoolean(options.args.webhookOnly, "webhookOnly", false);
@@ -209,6 +259,7 @@ async function create(options: ExternalRoutineOptions, origin: Origin): Promise<
   const routineId = randomUUID();
   const saved = options.store.createRoutine({
     routineId,
+    ownerPrincipal: owner.principal,
     chatId,
     title,
     instruction,
@@ -238,7 +289,39 @@ async function create(options: ExternalRoutineOptions, origin: Origin): Promise<
   return warning ? { ...project(saved), warning } : project(saved);
 }
 
-async function chatFor(options: ExternalRoutineOptions, origin: Origin): Promise<ChatId> {
+function executableCheck(options: ExternalRoutineOptions, origin: Origin) {
+  const check = checkedCheck(optionalString(options.args.check).trim() || null);
+  const checkShell = optionalString(options.args.checkShell).trim() || null;
+  const listen = optionalListen(options.args.listen);
+  if (!check && !checkShell && listen?.type !== "notification")
+    throw new Error(
+      'A watcher needs an executable check: pass --check "<browser code>" (or checkShell, ' +
+        "or a notification listen). Without one it can never run.",
+    );
+  if (checkShell && origin === "mcp")
+    throw new Error("Shell watcher checks require the local CLI.");
+  return { check, checkShell, listen };
+}
+
+async function ownedBrowser(
+  options: ExternalRoutineOptions,
+  owner: RoutineOwnerScope,
+  chatId: ChatId,
+): Promise<string | null> {
+  const browserName = optionalString(options.args.browser).trim();
+  const requiredBrowserInstanceId = browserName
+    ? await browserFor(options, browserName, chatId)
+    : (owner.browserId ?? null);
+  if (owner.browserId && requiredBrowserInstanceId !== owner.browserId)
+    throw new Error("The watcher browser differs from the authorized profile.");
+  return requiredBrowserInstanceId;
+}
+
+async function chatFor(
+  options: ExternalRoutineOptions,
+  origin: Origin,
+  owner: RoutineOwnerScope,
+): Promise<ChatId> {
   const given = optionalString(options.args.chatId);
   if (!given) {
     const chat = await options.createChat(
@@ -249,31 +332,10 @@ async function chatFor(options: ExternalRoutineOptions, origin: Origin): Promise
   }
   const chatId = given as ChatId;
   const chat = options.getChat(chatId);
-  if (!chat) throw new Error(`No chat ${given}`);
-  if (chat.origin !== origin)
-    throw new Error(
-      `Chat ${given} was not created by ${origin}; create the routine in a new chat (omit chatId) or let the user add it in Graft.`,
-    );
+  const owned = options.store.listRoutines(chatId, owner).length > 0;
+  if (chat?.origin !== origin || (!owned && !owner.legacyOrigin))
+    throw new Error(`No chat ${given} in this watcher scope.`);
   return chatId;
-}
-
-function list(options: ExternalRoutineOptions, origin: Origin): unknown[] {
-  return options.store
-    .listRoutines()
-    .filter((routine) => !routine.deletedAt && options.getChat(routine.chatId)?.origin === origin)
-    .map((routine) => {
-      const lastRun = lastRunOf(options.store, routine.routineId);
-      return { ...project(routine), ...(lastRun ? { lastRun } : {}) };
-    });
-}
-
-/** Any live routine can be run on demand: a run is what its schedule would start anyway. */
-function runNow(options: ExternalRoutineOptions): unknown {
-  const routineId = requiredString(options.args.routineId, "routineId");
-  const routine = options.store.getRoutine(routineId);
-  if (!routine || routine.deletedAt) throw new Error(`No routine ${routineId}`);
-  if (!routine.enabled) throw new Error(`Routine ${routineId} is paused; resume it first.`);
-  return runRoutineNow(options.store, routine);
 }
 
 function patchOf(
@@ -297,8 +359,7 @@ function patchOf(
   };
 }
 
-function pause(options: ExternalRoutineOptions, origin: Origin): unknown {
-  const routine = owned(options, origin);
+function pause(options: ExternalRoutineOptions, routine: RoutineRecord): unknown {
   if (!routine.enabled) return project(routine);
   return project(
     options.store.updateRoutine(
@@ -310,8 +371,7 @@ function pause(options: ExternalRoutineOptions, origin: Origin): unknown {
   );
 }
 
-function resume(options: ExternalRoutineOptions, origin: Origin): unknown {
-  const routine = owned(options, origin);
+function resume(options: ExternalRoutineOptions, routine: RoutineRecord): unknown {
   if (routine.enabled) return project(routine);
   const now = new Date();
   return project(
@@ -327,42 +387,28 @@ function resume(options: ExternalRoutineOptions, origin: Origin): unknown {
   );
 }
 
-function remove(options: ExternalRoutineOptions, origin: Origin): unknown {
-  const routine = owned(options, origin);
+function remove(options: ExternalRoutineOptions, routine: RoutineRecord): unknown {
   options.store.deleteRoutine(routine.routineId, routine.revision, new Date().toISOString());
   return { routineId: routine.routineId, deleted: true };
 }
 
-function history(options: ExternalRoutineOptions): unknown {
+function history(
+  options: ExternalRoutineOptions,
+  lookup: ReturnType<typeof scopedWatcherSource>,
+): unknown {
   const watcherHistory =
     options.watcherHistory ??
     (options.store as { watcherHistory?: WatcherHistorySource["watcherHistory"] }).watcherHistory;
   if (!watcherHistory) throw new Error("Watcher history is unavailable in this daemon.");
-  return watcherHistoryCall(
-    {
-      getRoutine: (routineId) => options.store.getRoutine(routineId),
-      listRoutines: () => options.store.listRoutines(),
-      watcherHistory,
-    },
-    options.args,
-  );
-}
-
-function owned(options: ExternalRoutineOptions, origin: Origin): RoutineRecord {
-  const routineId = requiredString(options.args.routineId, "routineId");
-  const routine = options.store.getRoutine(routineId);
-  if (!routine || routine.deletedAt) throw new Error(`No routine ${routineId}`);
-  if (options.getChat(routine.chatId)?.origin !== origin)
-    throw new Error(`Routine ${routineId} was not created by ${origin}.`);
-  return routine;
+  return watcherHistoryCall({ ...lookup, watcherHistory }, options.args);
 }
 
 function project(routine: RoutineRecord): Record<string, unknown> {
   return {
     routineId: routine.routineId,
     chatId: routine.chatId,
-    title: routine.title,
-    instruction: routine.instruction,
+    title: scrubSecrets(routine.title),
+    instruction: scrubSecrets(routine.instruction),
     schedule: routine.schedule,
     nextDueAt: routine.nextDueAt,
     enabled: routine.enabled,
@@ -370,7 +416,7 @@ function project(routine: RoutineRecord): Record<string, unknown> {
     check: Boolean(routine.check),
     ...(routine.checkShell ? { checkShell: true } : {}),
     ...(routine.listen ? { listen: routine.listen } : {}),
-    ...(routine.webhook ? { webhook: routine.webhook.url } : {}),
+    ...(routine.webhook ? { webhook: scrubSecrets(routine.webhook.url) } : {}),
     ...(routine.webhookOnly ? { webhookOnly: true } : {}),
     effect: routine.effect,
     ...(routine.requiredBrowserInstanceId

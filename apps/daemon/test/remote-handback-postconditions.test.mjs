@@ -121,7 +121,9 @@ test("destructive handback requires observable confirmation; plain handoff keeps
 
 test("hub carries auth expectations into the lease and verifies them on handback", async () => {
   let observedAccount = "owner@example.test";
+  const completed = [];
   const { hub, gate, tabs } = makeHub({
+    onAuthHandback: (event) => completed.push(event),
     observe: async () => ({
       url: "https://mail.example/inbox",
       account: observedAccount,
@@ -176,6 +178,7 @@ test("hub carries auth expectations into the lease and verifies them on handback
     "wrong-account refusal",
   );
   assert.equal(gate.isPaused(targetKey(11)), true, "lease stays held after wrong account");
+  assert.deepEqual(completed, [], "wrong-account handback publishes no completion");
 
   observedAccount = "owner@example.test";
   hub.handleViewerMessage(
@@ -194,7 +197,9 @@ test("hub carries auth expectations into the lease and verifies them on handback
 });
 
 test("releaseLeaseForRequest returns control for a unified request id after postcondition", async () => {
+  const completed = [];
   const { hub, gate, tabs } = makeHub({
+    onAuthHandback: (event) => completed.push(event),
     observe: async () => ({
       url: "https://mail.example/inbox",
       account: "owner@example.test",
@@ -230,10 +235,24 @@ test("releaseLeaseForRequest returns control for a unified request id after post
   assert.equal(gate.isPaused(targetKey(11)), true);
   const missing = await hub.releaseLeaseForRequest("w99999999999999999999");
   assert.equal(missing.released, false);
+  assert.deepEqual(completed, []);
   const released = await hub.releaseLeaseForRequest("w1123456789abcdef0123");
   assert.equal(released.released, true);
   assert.equal(gate.isPaused(targetKey(11)), false);
   assert.equal(hub.listLeases().length, 0);
+  assert.deepEqual(
+    completed,
+    [
+      {
+        requestId: "w1123456789abcdef0123",
+        browser: CLIENT,
+        hostname: "mail.example",
+      },
+    ],
+    "only verified handback emits a minimal event",
+  );
+  await hub.releaseLeaseForRequest("w1123456789abcdef0123");
+  assert.equal(completed.length, 1);
 });
 
 test("generic success text and a changed URL do not reconcile a cliff-edge write", () => {

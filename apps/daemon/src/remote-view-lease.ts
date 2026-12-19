@@ -1,11 +1,13 @@
 // Durable exclusive human lease: once a person takes over a tab, the pause on agent dispatch
-// (for the tab and the rest of its browser profile) survives viewer disconnects, idle locks,
+// (for the exact tab) survives viewer disconnects, idle locks,
 // revocation, and daemon restarts. Only an explicit human handback, after re-resolving the
 // target and checking its state, releases the lease and resumes the agent. Leases contain no
 // tokens, input, or frame data.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { exactActiveAccount, isLoginDocument, type AccountDocument } from "@graft/protocol";
+import { observeExactDocument } from "./site-account-observer.js";
+import type { RemoteViewPrincipal } from "./remote-view-auth.js";
 import { targetIdentity } from "./browser-control-values.js";
 import type { HandoffPauseGate } from "./tab-handoff-state.js";
 import type { RemoteViewHubDeps, Session } from "./remote-view-types.js";
@@ -28,6 +30,9 @@ export interface RemoteViewLease {
   readonly actionLabel?: string;
   /** HumanRequest id this lease belongs to, when it came from a request. */
   readonly requestId?: string;
+  /** Viewer authorization is separate from the request ID and its expiring link. */
+  readonly ownerSubject?: string;
+  readonly surface?: "relay" | "remote-view";
   readonly acquiredAt: number;
   readonly sessionId: string;
   /** Gate keys paused for this lease (the tab plus sibling tabs in the same profile). */
@@ -84,6 +89,7 @@ const LEASE_OPTIONAL_TEXT = [
   "confirmation",
   "actionLabel",
   "requestId",
+  "ownerSubject",
 ] as const;
 
 function optionalLeaseTextsValid(record: Record<string, unknown>): boolean {
@@ -98,6 +104,12 @@ function validLeaseIdentity(record: Record<string, unknown>): boolean {
   if (record.host !== undefined && !isBoundedText(record.host, 120)) return false;
   if (!isSafeTabId(record.tabId)) return false;
   if (typeof record.title !== "string" || typeof record.url !== "string") return false;
+  if (
+    record.surface !== undefined &&
+    record.surface !== "relay" &&
+    record.surface !== "remote-view"
+  )
+    return false;
   return optionalLeaseTextsValid(record);
 }
 
@@ -124,7 +136,7 @@ function isSafeTabId(value: unknown): value is number {
  * A missing or corrupt file reads as no leases; persistence failures never crash the daemon.
  */
 export class RemoteViewLeaseStore {
-  constructor(private readonly filePath?: string) {}
+  constructor(readonly filePath?: string) {}
 
   load(): RemoteViewLease[] {
     if (!this.filePath) return [];
@@ -145,6 +157,8 @@ export class RemoteViewLeaseStore {
         ...(lease.confirmation ? { confirmation: lease.confirmation } : {}),
         ...(lease.actionLabel ? { actionLabel: lease.actionLabel } : {}),
         ...(lease.requestId ? { requestId: lease.requestId } : {}),
+        ...(lease.ownerSubject ? { ownerSubject: lease.ownerSubject } : {}),
+        ...(lease.surface ? { surface: lease.surface } : {}),
         acquiredAt: lease.acquiredAt,
         sessionId: lease.sessionId,
         pausedKeys: [...new Set(lease.pausedKeys)],
@@ -154,8 +168,8 @@ export class RemoteViewLeaseStore {
     }
   }
 
-  save(leases: readonly RemoteViewLease[]): void {
-    if (!this.filePath) return;
+  save(leases: readonly RemoteViewLease[]): boolean {
+    if (!this.filePath) return true;
     try {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const temporary = `${this.filePath}.${process.pid}.tmp`;
@@ -176,6 +190,8 @@ export class RemoteViewLeaseStore {
             ...(lease.confirmation ? { confirmation: lease.confirmation } : {}),
             ...(lease.actionLabel ? { actionLabel: lease.actionLabel } : {}),
             ...(lease.requestId ? { requestId: lease.requestId } : {}),
+            ...(lease.ownerSubject ? { ownerSubject: lease.ownerSubject } : {}),
+            ...(lease.surface ? { surface: lease.surface } : {}),
             acquiredAt: lease.acquiredAt,
             sessionId: lease.sessionId,
             pausedKeys: [...lease.pausedKeys],
@@ -186,10 +202,77 @@ export class RemoteViewLeaseStore {
         { mode: 0o600 },
       );
       renameSync(temporary, this.filePath);
+      return true;
     } catch {
-      // A persistence failure must not drop the in-memory pause; the agent stays paused.
+      return false;
     }
   }
+}
+
+/** Both viewer URLs share the pause gate, so they must also share one durable lease table. */
+export class HandoffLeaseBook {
+  readonly leases = new Map<string, RemoteViewLease>();
+  private readonly viewers = new Map<string, string>();
+  store = new RemoteViewLeaseStore();
+
+  constructor(readonly gate: HandoffPauseGate) {}
+
+  configure(store?: RemoteViewLeaseStore): void {
+    if (!store?.filePath || this.store.filePath) return;
+    this.store = store;
+    for (const [key, lease] of loadLeases(store, this.gate)) {
+      if (!this.leases.has(key)) this.leases.set(key, lease);
+    }
+  }
+
+  reserveViewer(key: string, viewerId: string): boolean {
+    if (this.viewers.has(key)) return false;
+    this.viewers.set(key, viewerId);
+    return true;
+  }
+
+  releaseViewer(key: string, viewerId: string): void {
+    if (this.viewers.get(key) === viewerId) this.viewers.delete(key);
+  }
+
+  save(): boolean {
+    return saveLeases(this.store, this.leases);
+  }
+
+  acquire(lease: RemoteViewLease): boolean {
+    if (this.leases.has(lease.targetKey) || !this.gate.isPaused(lease.targetKey)) return false;
+    this.leases.set(lease.targetKey, lease);
+    if (this.save()) return true;
+    this.leases.delete(lease.targetKey);
+    return false;
+  }
+
+  release(lease: RemoteViewLease): boolean {
+    // The exact same lease must still be current after the asynchronous read.
+    if (this.leases.get(lease.targetKey) !== lease) return false;
+    this.leases.delete(lease.targetKey);
+    if (!this.save()) {
+      this.leases.set(lease.targetKey, lease);
+      return false;
+    }
+    for (const key of lease.pausedKeys) this.gate.resume(key);
+    return true;
+  }
+}
+
+const books = new WeakMap<HandoffPauseGate, HandoffLeaseBook>();
+
+export function handoffLeaseBook(
+  gate: HandoffPauseGate,
+  store?: RemoteViewLeaseStore,
+): HandoffLeaseBook {
+  let book = books.get(gate);
+  if (!book) {
+    book = new HandoffLeaseBook(gate);
+    books.set(gate, book);
+  }
+  book.configure(store);
+  return book;
 }
 
 /** Loads persisted leases and re-pauses every key before any viewer reconnects. */
@@ -210,8 +293,8 @@ export function loadLeases(
 export function saveLeases(
   store: RemoteViewLeaseStore,
   leases: ReadonlyMap<string, RemoteViewLease>,
-): void {
-  store.save([...leases.values()]);
+): boolean {
+  return store.save([...leases.values()]);
 }
 
 /** Keeps the persisted URL/title snapshot aligned with navigation while the lease is held. */
@@ -285,7 +368,7 @@ export async function recheckLeaseTarget(
     .find((item) => item.tabId === session.target.tabId);
   if (!tab || !tabAllowedForLease(tab, session, lease)) return false;
   const observed = (await deps.observe?.(session, lease)) ?? observedFromTab(tab);
-  return checkLeasePostcondition(lease, observed).ok;
+  return checkLeasePostcondition(lease, observed).ok && leaseTargetValid(session, lease, deps, key);
 }
 
 function observedFromTab(tab: {
@@ -371,7 +454,7 @@ function destructivePostcondition(
 
 function pagePostcondition(lease: RemoteViewLease, url: string): LeasePostconditionResult {
   const expectedUrl = lease.expectedUrl ?? lease.url;
-  if (url && expectedUrl && url !== expectedUrl)
+  if (expectedUrl && url !== expectedUrl)
     return { ok: false, reason: "destination tab changed page" };
   if (!originMatches(url, lease.expectedOrigin))
     return { ok: false, reason: "destination tab changed origin" };
@@ -417,21 +500,70 @@ function originMatches(url: string, expectedOrigin: string | undefined): boolean
   }
 }
 
-/** Releases a persisted lease when its viewer session is gone, after the same postcondition check. */
-export function releaseLeaseWithoutSession(input: {
+/** Recovery uses the same target and verdict as live handback; stale tab ids are not proof. */
+export async function releaseLeaseWithoutSession(input: {
   lease: RemoteViewLease;
+  resolveTarget: RemoteViewHubDeps["resolveTarget"];
   listTabs: RemoteViewHubDeps["listTabs"];
-  gate: RemoteViewHubDeps["gate"];
-  deleteLease: (key: string) => void;
-  save: () => void;
-}): { released: boolean; detail?: string } {
+  book: HandoffLeaseBook;
+  observe?: () => Promise<LeaseObservedState | undefined>;
+}): Promise<{ released: boolean; detail?: string }> {
   const { lease } = input;
+  const current = async () =>
+    input.resolveTarget(lease.tabId, lease.clientInstanceId).catch(() => undefined);
+  const first = await current();
+  if (!first || targetIdentity(first.target) !== lease.targetKey)
+    return { released: false, detail: "the request's exact tab is gone" };
   const tab = input.listTabs(lease.clientInstanceId).find((item) => item.tabId === lease.tabId);
   if (!tab) return { released: false, detail: "the request's tab is gone" };
-  const verdict = checkLeasePostcondition(lease, observedFromTab(tab));
+  const verdict = checkLeasePostcondition(lease, (await input.observe?.()) ?? observedFromTab(tab));
   if (!verdict.ok) return { released: false, detail: verdict.reason ?? "handback recheck failed" };
-  for (const paused of lease.pausedKeys) input.gate.resume(paused);
-  input.deleteLease(lease.targetKey);
-  input.save();
+  const last = await current();
+  if (!last || targetIdentity(last.target) !== lease.targetKey)
+    return { released: false, detail: "the request's exact tab changed during handback" };
+  if (!input.book.release(lease))
+    return { released: false, detail: "the handback could not be committed" };
   return { released: true };
+}
+
+export function mayAdoptLease(
+  lease: RemoteViewLease,
+  principal: RemoteViewPrincipal,
+  requestId?: string,
+): boolean {
+  return (
+    lease.surface !== "relay" &&
+    principal.scopes.has("control") &&
+    lease.requestId === requestId &&
+    (lease.ownerSubject === principal.subject ||
+      (!lease.ownerSubject && Boolean(requestId) && principal.subject === "request:" + requestId))
+  );
+}
+
+export async function observeHeldTab(
+  deps: RemoteViewHubDeps,
+  lease: RemoteViewLease,
+): Promise<LeaseObservedState | undefined> {
+  const target = await deps
+    .resolveTarget(lease.tabId, lease.clientInstanceId)
+    .catch(() => undefined);
+  if (!target || targetIdentity(target.target) !== lease.targetKey) return undefined;
+  return observeExactDocument(lease.tabId, (method, params) =>
+    deps.cdp.command(target.target, method, params),
+  ).catch(() => undefined);
+}
+
+export function notifyAuthHandback(deps: RemoteViewHubDeps, lease: RemoteViewLease): void {
+  if (lease.kind !== "auth" || !lease.requestId || !deps.onAuthHandback) return;
+  const origin = lease.expectedOrigin ?? originOf(lease.expectedUrl ?? lease.url);
+  const hostname = origin ? new URL(origin).hostname : undefined;
+  try {
+    deps.onAuthHandback({
+      requestId: lease.requestId,
+      browser: lease.clientInstanceId,
+      ...(hostname ? { hostname } : {}),
+    });
+  } catch {
+    // The lease is already released. Notification errors cannot undo the verified handback.
+  }
 }

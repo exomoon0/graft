@@ -279,7 +279,7 @@ export interface AbilityRunResult {
 export interface AbilityRunOptions {
   via?: AbilityVia;
   host?: AbilityHost;
-  /** Writes: the same key never applies twice (kept a day). */
+  /** Writes: stable key for one deliberate invocation; unresolved effects are not retried. */
   key?: string;
   /** Lists: rows per page; the result becomes {items, next_cursor, has_more}. */
   limit?: number;

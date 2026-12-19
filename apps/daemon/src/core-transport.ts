@@ -1,13 +1,10 @@
+import { recordAuthHandback } from "./routine-events.js";
 import { randomBytes } from "node:crypto";
 import { writeFile, rename, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { once } from "node:events";
-import {
-  CoreHelloSchema,
-  CoreToolRequestSchema,
-  SUPPORTED_PROTOCOL_VERSION,
-} from "@graft/protocol";
+import { CoreHelloSchema, SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
 import { SqliteChangeSetsStore, SqliteEventLog, type openChatStore } from "@graft/store";
 import { WebSocket, WebSocketServer } from "ws";
 import type { BrowserControlService } from "./browser-control-service.js";
@@ -65,13 +62,8 @@ import { handleCoreSigninCapabilities } from "./core-signin-capabilities.js";
 import { webAuthnRelay } from "./webauthn-proxy-relay.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
 import type { McpBridge } from "./mcp-code-bridge.js";
-import { callExternalTool, externalToolDefinitions } from "./external-tools.js";
-import {
-  EXTERNAL_ROUTINE_TOOL,
-  createRoutineScopeChat,
-  runExternalRoutine,
-} from "./routine-tool.js";
-import type { ChatId } from "@graft/domain";
+import { handleToolRequest } from "./core-external-tool.js";
+export { handleToolRequest } from "./core-external-tool.js";
 import {
   hostAllowed,
   tokensEqual,
@@ -164,7 +156,7 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
-  const remoteView = await startRemoteViewMount(directory, browser, hostName);
+  const remoteView = await startRemoteViewMount(directory, browser, hostName, deps);
   const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
   wireRequestRecords(directory, deps.waiting);
   const viewer = approvalsViewerFor(remoteView);
@@ -268,6 +260,7 @@ async function startRemoteViewMount(
   directory: string,
   browser: BrowserControlService,
   hostName: string,
+  deps: CoreDeps,
 ): Promise<RemoteViewServer | undefined> {
   const link = browser.remoteViewLink();
   const remoteView = await startRemoteViewServer({
@@ -277,6 +270,17 @@ async function startRemoteViewMount(
     gate: browser.tabHandoffs().gate,
     directory,
     hostName,
+    onAuthHandback: (event) => {
+      const entry = deps.waiting?.queue.get(event.requestId);
+      const owner =
+        entry?.ownerPrincipal && entry.clientInstanceId === event.browser
+          ? {
+              ownerPrincipal: entry.ownerPrincipal,
+              ...(entry.routineId ? { routineId: entry.routineId } : {}),
+            }
+          : undefined;
+      void recordAuthHandback(directory, event, owner).catch(() => undefined);
+    },
     observe: (session, lease) =>
       observeTabFacts(browser, directory, {
         tabId: lease.tabId,
@@ -398,6 +402,7 @@ async function startRemoteListener(
       activity,
       {
         scope,
+        remoteDevice: true,
         ...(config.profiles ? { allowedProfiles: config.profiles } : {}),
       },
       extras,
@@ -504,6 +509,7 @@ interface AuthenticateOptions {
   scope?: RemoteScope;
   /** Server-side profile allowlist for this remote connection (empty = unrestricted). */
   allowedProfiles?: readonly string[];
+  remoteDevice?: boolean;
 }
 
 function authenticate(
@@ -572,6 +578,7 @@ function authenticate(
         scope,
         extras,
         allowedProfiles,
+        options.remoteDevice === true,
       );
     });
   };
@@ -613,6 +620,7 @@ function routeAuthenticated(
   scope: RemoteScope = "full",
   extras: CoreRouteExtras = {},
   allowedProfiles?: readonly string[],
+  remoteDevice = false,
 ): boolean {
   const browser = deps.browserControl;
   if (scope !== "full") {
@@ -656,7 +664,7 @@ function routeAuthenticated(
       ),
     () =>
       handleCoreTabReceive(socket, candidate, browser, directory, deps.mcpBridge, allowedProfiles),
-    () => handleBrowserRun(socket, candidate, browser, directory, deps.mcpBridge),
+    () => handleBrowserRun(socket, candidate, browser, directory, deps.mcpBridge, remoteDevice),
     () => handleCdpRequest(socket, candidate, browser, directory),
     () => handleBlockedSites(socket, candidate, browser),
     () => handleBrowsers(socket, candidate, browser, directory),
@@ -664,134 +672,17 @@ function routeAuthenticated(
     () => handleCorePing(socket, candidate),
     () => handleCoreHealth(socket, candidate, browser, coreReliabilityFields),
     () =>
-      handleToolRequest(socket, candidate, deps, directory, (session, name, expectedId) =>
-        pin(browser, directory, sessionChatId("external", session), name, expectedId),
+      handleToolRequest(
+        socket,
+        candidate,
+        deps,
+        directory,
+        (session, name, expectedId) =>
+          pin(browser, directory, sessionChatId("external", session), name, expectedId),
+        remoteDevice,
       ),
   ];
   return routes.some((route) => route());
-}
-
-/** External tool calls still running, by request id, so a core.tool.cancel can stop one. */
-const runningTools = new Map<string, AbortController>();
-
-interface RunningTool {
-  requestId: string;
-  controller: AbortController;
-}
-
-/** A socket's running tools, aborted when it closes: a gone client must not keep driving Chrome. */
-const toolsBySocket = new WeakMap<WebSocket, Set<RunningTool>>();
-
-function trackTool(socket: WebSocket, requestId: string, controller: AbortController): () => void {
-  let running = toolsBySocket.get(socket);
-  if (!running) {
-    const set = new Set<RunningTool>();
-    running = set;
-    toolsBySocket.set(socket, set);
-    socket.once("close", () => {
-      for (const tool of set) tool.controller.abort();
-      set.clear();
-    });
-  }
-  const entry = { requestId, controller };
-  running.add(entry);
-  runningTools.set(requestId, controller);
-  return () => {
-    running?.delete(entry);
-    runningTools.delete(requestId);
-  };
-}
-
-/**
- * The outside tools for agents beyond Graft: the slim browser tools (browser_code, browser_tabs,
- * browser_context, crawl, site_mapper) and the watcher routine tool, listed or called in a named
- * session. There are no chat tools to list any more.
- */
-export function handleToolRequest(
-  socket: WebSocket,
-  candidate: unknown,
-  deps: CoreDeps,
-  directory: string,
-  pinSession: (session: string, browser: string, expectedId?: string) => Promise<void>,
-): boolean {
-  const request = CoreToolRequestSchema.safeParse(candidate);
-  if (!request.success) return false;
-  const { requestId } = request.data;
-  const send = (body: Record<string, unknown>) => {
-    if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ kind: "core.tool.result", requestId, ...body }));
-  };
-  if (request.data.kind === "core.tool.list") {
-    send({ tools: [...externalToolDefinitions(), EXTERNAL_ROUTINE_TOOL] });
-    return true;
-  }
-  if (request.data.kind === "core.tool.cancel") {
-    runningTools.get(requestId)?.abort();
-    return true;
-  }
-  const { tool, session, browser, browserId, arguments: input } = request.data;
-  const selector = browser ?? browserId;
-  const scopedSession = browserId ? session + "\u0000" + browserId : session;
-  const controller = new AbortController();
-  const done = trackTool(socket, requestId, controller);
-  (selector ? pinSession(scopedSession, selector, browserId) : Promise.resolve())
-    .then(() => callTool(deps, directory, tool, scopedSession, input, controller.signal))
-    .finally(done)
-    .then(
-      (result) => send(result),
-      (error: unknown) =>
-        send({
-          content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-          isError: true,
-        }),
-    );
-  return true;
-}
-
-async function callTool(
-  deps: CoreDeps,
-  directory: string,
-  tool: string,
-  session: string,
-  input: Record<string, unknown>,
-  signal: AbortSignal,
-): Promise<{ content: unknown[]; isError: boolean }> {
-  if (tool === EXTERNAL_ROUTINE_TOOL.name) {
-    const value = await runExternalRoutine({
-      store: deps.store,
-      createChat: async (title, origin) =>
-        createRoutineScopeChat(deps.store, directory, title, origin),
-      getChat: (chatId) => deps.store.getChat(chatId),
-      resolveBrowser: (name, chatId) =>
-        resolveNamedBrowser(deps.browserControl, directory, name, chatId),
-      session,
-      args: input,
-    });
-    return { content: [{ type: "text", text: JSON.stringify(value, null, 1) }], isError: false };
-  }
-  return callExternalTool(
-    {
-      browser: deps.browserControl,
-      dataDirectory: directory,
-      ...(deps.mcpBridge ? { mcpBridge: deps.mcpBridge } : {}),
-    },
-    tool,
-    session,
-    input,
-    signal,
-  );
-}
-
-async function resolveNamedBrowser(
-  browser: BrowserControlService,
-  directory: string,
-  name: string,
-  chatId: ChatId,
-): Promise<string> {
-  await pin(browser, directory, chatId, name);
-  const id = browser.browserOf(chatId);
-  if (!id) throw new Error(`No connected browser is named ${name}.`);
-  return id;
 }
 
 function equalToken(expected: string, actual: string): boolean {

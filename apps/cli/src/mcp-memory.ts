@@ -25,6 +25,14 @@ type Json = Record<string, unknown>;
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const SOURCES = ["tabs", "history", "bookmarks", "downloads", "topSites"];
 
+/** An authenticated named HTTP client never inherits the server operator's memory grants. */
+export function memoryGrantScope(client?: string, dataDir?: string): MemoryGrantOptions {
+  return {
+    ...(client ? { user: client } : {}),
+    ...(dataDir !== undefined ? { dataDir } : {}),
+  };
+}
+
 /** Each recall source read needs its own single-operation grant. */
 const SOURCE_OPERATIONS: Record<string, LocalReadOperation> = {
   tabs: "tabs.list",

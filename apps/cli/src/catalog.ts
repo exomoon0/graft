@@ -104,6 +104,11 @@ export function catalogCallResult(
   };
 }
 
+function catalogAbilityValue(run: Awaited<ReturnType<typeof runAbility>>): Record<string, unknown> {
+  const { result, via, writeOutcome } = run;
+  return { result, via, ...(writeOutcome ? { writeOutcome } : {}) };
+}
+
 /** `catalog_search`, or `site__…` runs that operation or ability. */
 export async function callCatalog(
   name: string,
@@ -132,7 +137,7 @@ export async function callCatalog(
   await assertSiteAllowed(tool.site);
   if (tool.kind === "ability") {
     const run = await runAbility(tool.site, tool.id, clean);
-    return { result: run.result, via: run.via };
+    return catalogAbilityValue(run);
   }
   // A saved output shape is the reserved `shape` argument on mapped operations; unknown names
   // fail closed inside siteMapper.call before any request is sent.
