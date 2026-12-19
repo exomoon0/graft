@@ -7,9 +7,12 @@ description: Use the user's real, logged-in Chrome through Graft from the shell 
 
 # Graft
 
-Drive signed-in Chrome through a shell or MCP. Actions are real. No model or API key needed.
+Drive signed-in Chrome via shell or MCP. Real actions; no model or API key.
 
-If Chrome’s “Graft started debugging this browser” banner gets in your way, optionally relaunch Chrome or pin a shortcut with `--silent-debugger-extension-api`.
+Optional Chrome debugging-banner flag:
+
+- **Windows/Linux:** add `--silent-debugger-extension-api` to the Chrome shortcut / `.desktop` launcher.
+- **macOS:** keep real Chrome in the Dock; wrapper apps duplicate it. Quit Chrome, then run `open -a "Google Chrome" --args --silent-debugger-extension-api`; or use a `RunAtLoad` LaunchAgent with that flag and `--no-startup-window`.
 
 You drive the user's Chrome; a cell is JavaScript there, bindings/await survive. Turns are slow: chain steps into one cell.
 
@@ -43,18 +46,13 @@ await help() lists topics (signin, ask, gated, tabs, spaces, reading, forms, act
 
 ## Executions, watchers and status
 
-**Run `graft tools` once** for every browser tool's API and guidance.
+**Run `graft tools` once** for browser APIs and guidance.
 
-- `graft repl "<code>"` or `graft tool browser_code '{"code":"..."}' --session s` runs one
-  execution in the user's Chrome. `graft status` shows Graft, browsers, pending hand-offs and
-  the recent timeline; `graft status <execution-id>` shows one execution's events; MCP
-  `graft_timeline` (full surface) returns the same projection.
-- `graft watchers create "<instruction>" --check "<browser code>"` saves a scheduled watcher
-  (check required, no model); `list|run|pause|resume|remove|events` manage it.
-- `graft patches list|show|enable|disable|open` covers lasting page upgrades: single-site Boosts
-  and local Patch pages.
-- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>` handle them.
-- `graft trace <session>` shows the last tool calls for a session (no arguments or secrets).
+- `graft repl "<code>"` or `graft tool browser_code '{"code":"..."}' --session s` runs a cell. `graft status` shows browsers, hand-offs and timeline; `graft status <execution-id>` shows its events; full MCP `graft_timeline` shows the same.
+- `graft watchers create "<instruction>" --check "<browser code>"` schedules a model-free check. Manage it with `list|run|pause|resume|remove|events`.
+- `graft patches list|show|enable|disable|open`: single-site Boosts and local Patch pages.
+- `graft approvals list|approve|deny|handback|watch` and `graft handoff <tabId>`.
+- `graft trace <session>`: recent tool calls, without arguments or secrets.
 
 ## Abilities and long jobs
 
