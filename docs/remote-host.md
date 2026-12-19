@@ -219,6 +219,17 @@ From the local machine, preview the sanitized payload without connecting:
 graft tab send --to laptop --preview
 ```
 
+### Forgetting a pairing vs revoking it server-side
+
+`graft remote remove <name>` forgets the local pairing only; it never contacts the remote daemon.
+`graft remote revoke <name>` asks the remote daemon to revoke the device credential server-side
+first (`core.remote.revoke`): the daemon terminates its in-flight remote connections, refuses the
+old full and read tokens on reconnect, persists the revocation so a restart keeps refusing them,
+and only then does the CLI remove the local pairing. If the remote daemon is unreachable or
+refuses, the pairing is kept and marked with a pending revocation (`graft remote list` shows
+`revocation=pending`); rerun `graft remote revoke <name>` once it is reachable. Re-pair with a new
+device token on the daemon after revoking.
+
 Send the active tab (default), a specific tab id, or every tab in a group:
 
 ```sh

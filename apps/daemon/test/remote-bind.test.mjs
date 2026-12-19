@@ -682,3 +682,91 @@ test("parseRemoteEnv enables opt-in tailnet listening for managed daemons and st
   assert.equal(cfg.port, 4799);
   assert.throws(() => parseRemoteEnv({ GRAFT_REMOTE_PORT: "bad" }), /Invalid --remote-port/);
 });
+
+test("F7/J32: core.remote.revoke stops remote connections, denies the old credential on reconnect and stays revoked across restart", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "graft-core-revoke-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const token = "remote-secret-token-value";
+  const readToken = "read-secret-token-value";
+  const running = await startTestTransport(directory, {
+    host: "127.0.0.1",
+    port: 0,
+    token,
+    tokenSource: "flag",
+    readToken,
+  });
+  const endpoint = running.transport.remote.endpoint;
+  const auth = { authorization: `Bearer ${token}` };
+  const readAuth = { authorization: `Bearer ${readToken}` };
+
+  // A read-only device credential cannot revoke; the full credential can.
+  const readonly = await openInvited(endpoint, readAuth);
+  hello(readonly.socket, readonly.invite);
+  await until(() => readonly.messages.some((m) => m.kind === "core.ready"));
+  request(readonly.socket, { kind: "core.remote.revoke" });
+  await until(() =>
+    readonly.messages.some(
+      (m) => m.kind === "core.remote.revoke.result" && /SCOPE_DENIED/.test(m.error ?? ""),
+    ),
+  );
+  readonly.socket.terminate();
+
+  const other = await openInvited(endpoint, auth);
+  hello(other.socket, other.invite);
+  await until(() => other.messages.some((m) => m.kind === "core.ready"));
+  const otherClosed = once(other.socket, "close");
+
+  const requester = await openInvited(endpoint, auth);
+  hello(requester.socket, requester.invite);
+  await until(() => requester.messages.some((m) => m.kind === "core.ready"));
+  request(requester.socket, { kind: "core.remote.revoke" });
+  const ack = await (async () => {
+    for (let i = 0; i < 200; i += 1) {
+      const found = requester.messages.find((m) => m.kind === "core.remote.revoke.result");
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("no core.remote.revoke.result");
+  })();
+  assert.equal(ack.ok, true);
+  assert.equal(ack.revoked, true);
+  assert.ok(ack.connectionsClosed >= 1, "the other remote connection was terminated");
+  await otherClosed;
+  assert.equal(
+    (await connectResult(endpoint, auth)).status,
+    401,
+    "the revoked credential is denied on reconnect",
+  );
+  assert.equal(
+    (await connectResult(endpoint, readAuth)).status,
+    401,
+    "the read token is revoked too",
+  );
+  await running.close();
+
+  // A daemon restart keeps refusing the revoked credential; a new token re-pairs cleanly.
+  const restarted = await startTestTransport(directory, {
+    host: "127.0.0.1",
+    port: 0,
+    token,
+    tokenSource: "flag",
+  });
+  assert.equal(
+    (await connectResult(restarted.transport.remote.endpoint, auth)).status,
+    401,
+    "revocation survives a restart",
+  );
+  await restarted.close();
+  const repartnered = await startTestTransport(directory, {
+    host: "127.0.0.1",
+    port: 0,
+    token: "fresh-remote-token-value",
+    tokenSource: "flag",
+  });
+  t.after(() => repartnered.close());
+  const fresh = await openInvited(repartnered.transport.remote.endpoint, {
+    authorization: "Bearer fresh-remote-token-value",
+  });
+  assert.ok(fresh.invite, "a new device token pairs after revocation");
+  fresh.socket.terminate();
+});

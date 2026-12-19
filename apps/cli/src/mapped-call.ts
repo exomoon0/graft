@@ -30,6 +30,8 @@ export interface MappedCallOptions {
   /** Explicit browser bridge (the SDK's own daemon connection); default: the shared bridge. */
   bridge?: (() => Promise<Bridge>) | undefined;
   context?: string | undefined;
+  /** Saved output shape name (same projection as `graft call --shape` and MCP mapped tools). */
+  shape?: string | undefined;
 }
 
 /**
@@ -165,7 +167,12 @@ export async function callMappedOperation(
   // The client is built (its scoped session loaded); re-verify the identity before executing,
   // so a disconnect between authorization and execution refuses instead of running elsewhere.
   await resolveMappedBrowser({ ...options, resolvedBrowser: resolved });
-  if (api.pageEndpoint(operation))
-    return api.fetchPage(operation, params as Record<string, string>);
-  return api.call(operation, params);
+  const shape = options.shape?.trim() || undefined;
+  if (api.pageEndpoint(operation)) {
+    const value = await api.fetchPage(operation, params as Record<string, string>);
+    if (!shape) return value;
+    const { applyNamedShape } = await loadApi();
+    return applyNamedShape(siteHost(site), operation, shape, value);
+  }
+  return api.call(operation, params, shape ? { shape } : undefined);
 }

@@ -762,3 +762,22 @@ export const CoreSitesResultSchema = z
   })
   .strict();
 export type CoreSitesRequest = z.infer<typeof CoreSitesRequestSchema>;
+
+/** Explicit server-side revocation of a remote pairing's device credential. */
+export const CoreRemoteRevokeRequestSchema = z
+  .object({
+    kind: z.literal("core.remote.revoke"),
+    requestId: z.string().uuid(),
+  })
+  .strict();
+export const CoreRemoteRevokeResultSchema = z
+  .object({
+    kind: z.literal("core.remote.revoke.result"),
+    requestId: z.string().uuid(),
+    ok: z.boolean(),
+    revoked: z.boolean().optional(),
+    connectionsClosed: z.number().int().nonnegative().optional(),
+    error: z.string().max(2000).optional(),
+  })
+  .strict();
+export type CoreRemoteRevokeRequest = z.infer<typeof CoreRemoteRevokeRequestSchema>;

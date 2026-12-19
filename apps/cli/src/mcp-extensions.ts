@@ -161,7 +161,7 @@ async function runTask(name: string, args: Json, context: TaskContext, deps: Run
           kind: "sign_in",
           message: `Sign in for ${name}, then answer to retry.`,
         });
-        return deps.callTool(name, args, context.signal);
+        return deps.callTool(name, args, context.signal, context);
       }
       return result;
     },

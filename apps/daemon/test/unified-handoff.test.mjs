@@ -337,3 +337,45 @@ test("auth hand-off opens the site in the destination profile when no matching t
   assert.equal(opened[0].steps[0].url, "https://x.com");
   assert.equal(opened[0].steps[0].clientInstanceId, "091b9308-1ee9-420e-b71f-a564a5a27701");
 });
+
+test("F2/J30: a source account change after the card is approved blocks carryover before any export", async (t) => {
+  const f = await fixture(t);
+  const receipt = await startAuth(f.hub);
+  assert.notEqual(receipt.source.mismatch, true, "the source starts on the approved account");
+  const page = await fetch(receipt.url);
+  const cookie = cookieFrom(page);
+  f.source.set("@someoneelse");
+  const blocked = await postAction(receipt.url, cookie, { action: "use-active" });
+  assert.equal(blocked.status, 200);
+  const blockedBody = await blocked.json();
+  assert.equal(blockedBody.ok, false);
+  assert.match(blockedBody.error, /Currently active on source Chrome: @someoneelse/);
+  assert.equal(f.calls.export.length, 0, "zero state leaves the source after approval");
+  assert.equal(f.calls.import.length, 0);
+  f.source.set("@acct");
+  const retried = await postAction(receipt.url, cookie, { action: "use-active" });
+  const retriedBody = await retried.json();
+  assert.equal(retriedBody.ok, true, retriedBody.error);
+  assert.equal(f.calls.export.length, 1);
+});
+
+test("F4/J31: the manual live view inherits the waiting auth request's binding", async (t) => {
+  const f = await fixture(t);
+  const starts = [];
+  const original = f.hub.start.bind(f.hub);
+  f.hub.start = async (options) => {
+    starts.push(options);
+    return original(options);
+  };
+  const receipt = await startAuth(f.hub);
+  const page = await fetch(receipt.url);
+  const cookie = cookieFrom(page);
+  const manual = await postAction(receipt.url, cookie, { action: "manual" });
+  assert.equal(manual.status, 200);
+  assert.equal(starts.length, 1);
+  assert.deepEqual(starts[0].request, {
+    id: receipt.requestId,
+    kind: "auth",
+    expectedAccount: "@acct",
+  });
+});

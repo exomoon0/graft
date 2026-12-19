@@ -16,6 +16,8 @@ export interface ObservedTabFacts {
   document: AccountDocument;
   account?: string;
   challenge?: string;
+  /** "unsupported" is an explicit state: this site has no exact active-account marker. */
+  accountSupport: "exact" | "unsupported";
 }
 
 type Command = (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -65,6 +67,20 @@ function sameDocument(before: Record<string, unknown>, after: Record<string, unk
   );
 }
 
+function accountSupportFor(url: string): "exact" | "unsupported" {
+  try {
+    const host = new URL(url).hostname;
+    return host === "x.com" || host === "twitter.com" ? "exact" : "unsupported";
+  } catch {
+    return "unsupported";
+  }
+}
+
+function decodedAccount(login: boolean, raw: unknown): string | undefined {
+  if (login || typeof raw !== "string") return undefined;
+  return /^@[a-z0-9_]{1,15}$/i.test(raw) ? raw : undefined;
+}
+
 function decodeDocument(
   tabId: number,
   after: Record<string, unknown>,
@@ -80,14 +96,12 @@ function decodeDocument(
   if (!parsed.success) return undefined;
   const document = parsed.data;
   const login = value.hasLoginForm === true || isLoginDocument(document.url);
-  const account =
-    !login && typeof value.account === "string" && /^@[a-z0-9_]{1,15}$/i.test(value.account)
-      ? value.account
-      : undefined;
+  const account = decodedAccount(login, value.account);
   return {
     url: document.url,
     document,
     signedIn: login ? false : account ? true : "unknown",
+    accountSupport: accountSupportFor(document.url),
     ...(account ? { account } : {}),
   };
 }
@@ -123,6 +137,30 @@ function siteMatches(site: string, url: string): boolean {
   }
 }
 
+function observationEvidence(facts: ObservedTabFacts): string[] | undefined {
+  const evidence: string[] = [];
+  if (facts.signedIn === false) evidence.push("sign-in form or route observed");
+  if (facts.accountSupport === "unsupported" && facts.signedIn === "unknown")
+    evidence.push("account-observation-unsupported: no exact active-account marker for this site");
+  return evidence.length ? evidence : undefined;
+}
+
+function observedFromFacts(
+  site: string,
+  facts: ObservedTabFacts,
+  observedAt: string,
+): SiteAccountObservation {
+  const evidence = observationEvidence(facts);
+  return {
+    site,
+    signedIn: facts.signedIn,
+    document: facts.document,
+    observedAt,
+    ...(facts.account ? { account: facts.account } : {}),
+    ...(evidence ? { evidence } : {}),
+  };
+}
+
 export async function observeSiteAccount(
   browser: BrowserControlService,
   directory: string,
@@ -146,14 +184,7 @@ export async function observeSiteAccount(
   const facts = await observeTabFacts(browser, directory, { tabId: tab.tabId, profile });
   if (!facts || !siteMatches(site, facts.url) || input.signal?.aborted)
     return unknown("the target document could not be observed");
-  return {
-    site,
-    signedIn: facts.signedIn,
-    document: facts.document,
-    observedAt,
-    ...(facts.account ? { account: facts.account } : {}),
-    ...(facts.signedIn === false ? { evidence: ["sign-in form or route observed"] } : {}),
-  };
+  return observedFromFacts(site, facts, observedAt);
 }
 
 function selectObservedTab(

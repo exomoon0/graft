@@ -125,7 +125,6 @@ function entryAccountMatches(entry: AttentionEntry, account: string): boolean {
   const expectedAccount = entry.expected?.account ?? entry.request?.expected?.account;
   return accountMatches(expectedAccount, account);
 }
-
 function entrySiteMatches(entry: AttentionEntry, scope: CarryoverScope): boolean {
   const originHost = (() => {
     try {
@@ -683,6 +682,7 @@ async function fallbackReceipt(
     ...(prepared.tabId !== undefined ? { tabId: prepared.tabId } : {}),
     requestId: prepared.binding.requestId,
     reason,
+    account: prepared.binding.account,
   });
   return CarryoverReceiptSchema.parse({
     version: 1,

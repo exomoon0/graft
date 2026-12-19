@@ -9,6 +9,7 @@ import {
   redactSecrets,
   removeRemote,
   resolveHostTarget,
+  revokeRemote,
   tokenSourceOf,
   validateRemoteName,
 } from "./remotes.js";
@@ -27,6 +28,7 @@ const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token T
        graft remote list [--json]
        graft remote authorize <name> [--profiles <a,b>] [--profile <name>] [--clear-profile]
        graft remote remove <name>
+       graft remote revoke <name> [--json]
        graft remote test <name> [--json]
        graft remote doctor <name> [--profile <name|clientId>] [--site <site> --account <account>] [--json]
        graft remote readiness <name> --site <site> --account <account> [--profile <name|clientId>] [--json]
@@ -39,6 +41,10 @@ const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token T
 Remotes are named Graft daemons reached over a private network (for example Tailscale).
 <url> is ws://host:port/core/v1 or wss://... . Tokens come from --token-env <ENV> at connect
 time (preferred) or from the config file, which is kept mode 0600. Tokens are never printed.
+remove forgets the local pairing only. revoke asks the remote daemon to revoke the device
+credential server-side first (closing its in-flight remote connections and refusing the old
+token on reconnect) and removes the local pairing only after that acknowledgement; an
+unreachable daemon records a pending revocation that the next revoke clears.
 Use a remote from any command with --host <name|url>, or pin a profile with
 --browser <profile>@<remote>. Authorize the exact profiles the owner allows with
 --profile/--profiles (or graft remote authorize): once a remote authorizes profiles, an
@@ -85,6 +91,7 @@ const REMOTE_ACTIONS: Record<string, RemoteAction> = {
   list: (args) => listAction(args),
   authorize: (args, first) => authorizeAction(args, first),
   remove: (args, first) => removeAction(args, first),
+  revoke: (args, first) => revokeAction(args, first),
   test: (args, first) => testAction(args, first),
   doctor: (args, first) => doctorAction(args, first),
   readiness: (args, first) => readinessAction(args, first),
@@ -221,7 +228,8 @@ async function listAction(args: Args): Promise<number> {
     const scope = remote.profiles?.length
       ? `\tprofiles=${remote.profiles.join(",")}${remote.profile ? ` default=${remote.profile}` : ""}`
       : "";
-    out(`${remote.name}\t${remote.url}\t${remote.tokenSource}${scope}`);
+    const pending = remote.revocationPending ? "\trevocation=pending" : "";
+    out(`${remote.name}\t${remote.url}\t${remote.tokenSource}${scope}${pending}`);
   }
   return 0;
 }
@@ -245,9 +253,30 @@ async function removeAction(args: Args, rawName: string | undefined): Promise<nu
     return 1;
   }
   out(
-    `Removed the local pairing for ${name}. This does not verify remote access revocation or sign out any website.`,
+    `Removed the local pairing for ${name}. This does not verify remote access revocation or sign out any website. To revoke the pairing on the remote daemon, use: graft remote revoke ${name}`,
   );
   return 0;
+}
+
+async function revokeAction(args: Args, rawName: string | undefined): Promise<number> {
+  if (!rawName) throw new Error(USAGE);
+  const name = validateRemoteName(rawName);
+  const outcome = await revokeRemote(name, { dataDir: dataDirectory(), env: process.env });
+  if (has(args, "json")) {
+    printJson(outcome);
+    return outcome.acknowledged ? 0 : 1;
+  }
+  if (outcome.acknowledged) {
+    out(
+      `Revoked ${name} on the remote daemon (${outcome.connectionsClosed ?? 0} connection(s) closed) and removed the local pairing.` +
+        (outcome.error ? ` ${outcome.error}` : ""),
+    );
+    return 0;
+  }
+  out(
+    `Could not revoke ${name} yet: ${outcome.error}. A pending revocation was recorded (since ${outcome.pendingSince}); the local pairing was kept. Run graft remote revoke ${name} again when the remote daemon is reachable.`,
+  );
+  return 1;
 }
 
 async function testAction(args: Args, rawName: string | undefined): Promise<number> {

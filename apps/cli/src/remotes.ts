@@ -18,6 +18,8 @@ export interface RemoteEntry {
   /** Default profile to route browser steps to when --browser is omitted. */
   profile?: string;
   createdAt: string;
+  /** Set when a server-side revocation was requested but not yet acknowledged by the remote. */
+  revokePendingAt?: string;
 }
 
 export interface RemoteSummary {
@@ -28,6 +30,8 @@ export interface RemoteSummary {
   createdAt: string;
   profiles?: string[];
   profile?: string;
+  /** A server-side revocation was requested and has not been acknowledged yet. */
+  revocationPending?: boolean;
 }
 
 export interface ResolvedRemoteTarget {
@@ -207,6 +211,7 @@ function parseEntry(value: unknown): RemoteEntry {
   const tokenRaw = optionalString(row.token);
   const token = tokenRaw ? validateTokenValue(tokenRaw) : undefined;
   const createdAt = optionalString(row.createdAt) ?? new Date(0).toISOString();
+  const revokePendingAt = optionalString(row.revokePendingAt);
   return {
     name,
     url,
@@ -214,6 +219,7 @@ function parseEntry(value: unknown): RemoteEntry {
     ...(token ? { token } : {}),
     ...parseProfileFields(row),
     createdAt,
+    ...(revokePendingAt ? { revokePendingAt } : {}),
   };
 }
 
@@ -350,6 +356,7 @@ export async function authorizeRemote(
     ...(entry.token ? { token: entry.token } : {}),
     ...scoped,
     createdAt: entry.createdAt,
+    ...(entry.revokePendingAt ? { revokePendingAt: entry.revokePendingAt } : {}),
   };
   const next = entries.map((candidate) => (candidate.name === target ? updated : candidate));
   await writeRemotes(next, dataDir);
@@ -377,6 +384,7 @@ export async function listRemotes(
       createdAt: entry.createdAt,
       ...(entry.profiles ? { profiles: [...entry.profiles] } : {}),
       ...(entry.profile ? { profile: entry.profile } : {}),
+      ...(entry.revokePendingAt ? { revocationPending: true } : {}),
     }));
 }
 
@@ -523,4 +531,104 @@ export function redactSecrets(message: string, secrets: readonly (string | undef
   );
   for (const secret of ordered) text = text.split(secret).join("[redacted]");
   return text;
+}
+
+export interface RemoteRevocationOutcome {
+  name: string;
+  acknowledged: boolean;
+  localPairingRemoved: boolean;
+  connectionsClosed?: number;
+  pendingSince?: string;
+  error?: string;
+}
+
+export interface RemoteRevokeOptions {
+  dataDir?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  /** Test override for the connection that asks the remote daemon to revoke. */
+  request?: (
+    target: ResolvedRemoteTarget,
+  ) => Promise<
+    { ok: true; connectionsClosed: number; error?: string } | { ok: false; error: string }
+  >;
+}
+
+async function askRemoteToRevoke(
+  target: ResolvedRemoteTarget,
+): Promise<{ ok: true; connectionsClosed: number; error?: string } | { ok: false; error: string }> {
+  const { GraftClient } = await import("./client.js");
+  let client: Awaited<ReturnType<typeof GraftClient.connect>> | undefined;
+  try {
+    client = await GraftClient.connect({
+      endpoint: target.endpoint,
+      token: target.token,
+      invite: true,
+    });
+    const reply = await client.remoteRevoke(10_000);
+    if (reply.ok !== true || reply.revoked !== true)
+      return {
+        ok: false,
+        error: String(reply.error ?? "the remote daemon did not confirm the revocation"),
+      };
+    return {
+      ok: true,
+      connectionsClosed: Number(reply.connectionsClosed ?? 0),
+      ...(typeof reply.error === "string" && reply.error ? { error: reply.error } : {}),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: redactSecrets(message, [target.token]) };
+  } finally {
+    client?.close();
+  }
+}
+
+/**
+ * Explicit server-side revocation of one remote pairing: the remote daemon must acknowledge the
+ * revocation before the local pairing entry is removed. An unreachable daemon records a pending
+ * revocation on the entry (never a silent local forget), which the next run clears on ack.
+ */
+export async function revokeRemote(
+  name: string,
+  options: RemoteRevokeOptions = {},
+): Promise<RemoteRevocationOutcome> {
+  const target = validateRemoteName(name);
+  const dataDir = options.dataDir ?? graftDataDirectory();
+  const entries = await readRemotes(dataDir);
+  const entry = entries.find((candidate) => candidate.name === target);
+  if (!entry)
+    throw new Error(`No remote named ${target}. Add one first: graft remote add ${target} <url>.`);
+  const resolved = {
+    name: entry.name,
+    endpoint: entry.url,
+    token: resolveRemoteToken(entry, options.env ?? process.env),
+    invite: true as const,
+  };
+  const ask = options.request ?? askRemoteToRevoke;
+  const answer = await ask(resolved);
+  if (!answer.ok) {
+    const pendingSince = entry.revokePendingAt ?? new Date().toISOString();
+    const next = entries.map((candidate) =>
+      candidate.name === target ? { ...candidate, revokePendingAt: pendingSince } : candidate,
+    );
+    await writeRemotes(next, dataDir);
+    return {
+      name: target,
+      acknowledged: false,
+      localPairingRemoved: false,
+      pendingSince,
+      error: answer.error,
+    };
+  }
+  await writeRemotes(
+    entries.filter((candidate) => candidate.name !== target),
+    dataDir,
+  );
+  return {
+    name: target,
+    acknowledged: true,
+    localPairingRemoved: true,
+    connectionsClosed: answer.connectionsClosed,
+    ...(answer.error ? { error: answer.error } : {}),
+  };
 }

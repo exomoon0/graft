@@ -350,3 +350,102 @@ test("call invokes a mapped Site -> API operation in-process and scopes browser 
   );
   defaulted.close();
 });
+
+test("F6/J10: call forwards the named shape option like the CLI and MCP, failing closed on unknown shapes", async (t) => {
+  const dataDir = await tempDir(t, "graft-sdk-shape-data-");
+  const siteHome = await tempDir(t, "graft-sdk-shape-");
+  setEnv(t, "GRAFT_DATA_DIR", dataDir);
+  setEnv(t, "SITE_TO_API_HOME", siteHome);
+  banSubprocesses(t);
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    const query = new URL(request.url ?? "/", "http://127.0.0.1").searchParams.get("q");
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ok: true, items: [{ id: 1, query, name: "lamp" }] }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const site = `127.0.0.1:${server.address().port}`;
+  const origin = `http://${site}`;
+  const operation = {
+    ...operationOf(site, "listItems", "/api/items", origin),
+    params: [{ name: "q", in: "query", required: true, schema: { type: "string" } }],
+    responses: {
+      200: {
+        mime: "application/json",
+        schema: {
+          type: "object",
+          properties: { ok: { type: "boolean" }, items: { type: "array" } },
+          required: ["ok", "items"],
+        },
+      },
+    },
+  };
+  await seedModel(siteHome, modelOf(site, [operation], origin));
+  await writeFile(
+    join(siteHome, "sites", site.replace(/:/g, "_"), "shapes.json"),
+    JSON.stringify({
+      version: 1,
+      shapes: { listItems: { compact: { version: 1, fields: { names: "items.*.name" } } } },
+    }),
+  );
+  const daemon = await startDaemon(t, { browsers: [] });
+  const client = await connect({ daemonUrl: daemon.url, token: "t" });
+  const shaped = await client.call(site, "listItems", { q: "lamp" }, { shape: "compact" });
+  assert.deepEqual(shaped, { names: ["lamp"] });
+  assert.equal(requests.at(-1), "/api/items?q=lamp");
+  const raw = await client.call(site, "listItems", { q: "lamp" });
+  assert.equal(raw.items[0].name, "lamp");
+  assert.equal("names" in raw, false, "no shape keeps the full answer");
+  const before = requests.length;
+  await assert.rejects(
+    () => client.call(site, "listItems", { q: "lamp" }, { shape: "nope" }),
+    /Unknown shape "nope"/,
+  );
+  assert.equal(requests.length, before, "an unknown shape fails closed before any site request");
+  client.close();
+});
+
+test("F6/J12: a null required input from the SDK is the common missing-required-field error, not a null answer", async (t) => {
+  const dataDir = await tempDir(t, "graft-sdk-null-data-");
+  const siteHome = await tempDir(t, "graft-sdk-null-");
+  setEnv(t, "GRAFT_DATA_DIR", dataDir);
+  setEnv(t, "SITE_TO_API_HOME", siteHome);
+  banSubprocesses(t);
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ok: true, items: [] }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const site = `127.0.0.1:${server.address().port}`;
+  const origin = `http://${site}`;
+  const operation = {
+    ...operationOf(site, "listItems", "/api/items", origin),
+    params: [
+      { name: "q", in: "query", required: true, schema: { type: "string" } },
+      {
+        name: "note",
+        in: "query",
+        required: false,
+        schema: { type: "string" },
+        examples: ["keep"],
+      },
+    ],
+  };
+  await seedModel(siteHome, modelOf(site, [operation], origin));
+  const daemon = await startDaemon(t, { browsers: [] });
+  const client = await connect({ daemonUrl: daemon.url, token: "t" });
+  await assert.rejects(
+    () => client.call(site, "listItems", { q: null }),
+    (error) =>
+      error.name === "MissingParams" || /listItems needs: query:q/.test(String(error.message)),
+  );
+  assert.equal(requests.length, 0, "a null required field never reaches the site");
+  await client.call(site, "listItems", { q: "lamp", note: null });
+  assert.equal(new URL(requests[0], "http://x").searchParams.has("note"), false);
+  client.close();
+});

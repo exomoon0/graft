@@ -34,6 +34,13 @@ export interface ResolvedHandoffTab {
   url?: string;
 }
 
+/** The waiting HumanRequest a relay session belongs to, when it is an auth fallback view. */
+export interface HandoffRequestBinding {
+  id: string;
+  kind: "auth";
+  expectedAccount?: string;
+}
+
 /** Spawns the ephemeral public tunnel for a loopback URL; resolves once its public URL is known. */
 export type TunnelSpawner = (url: string) => Promise<{ publicUrl: string; stop(): void }>;
 
@@ -72,6 +79,8 @@ export interface Session {
   chatId: string;
   title: string;
   sourceUrl?: string;
+  /** Auth request this relay view belongs to; its lease verifies the request on handback. */
+  request?: HandoffRequestBinding;
   handbackPending?: boolean;
   ticket: HandoffTicket;
   startedAt: number;

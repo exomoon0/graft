@@ -383,6 +383,11 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
         tabId: session.destTabId,
         browser: session.destProfile,
         ttlSeconds: remaining,
+        request: {
+          id: session.requestId,
+          kind: "auth",
+          expectedAccount: session.account,
+        },
         ...(session.bind ? { bind: session.bind } : {}),
         ...(session.publicUrl ? { publicUrl: session.publicUrl } : {}),
         ...(session.reconnectGraceSeconds !== undefined

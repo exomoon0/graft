@@ -1,5 +1,6 @@
 // Pre-export active-account guard for scoped carryover: the source Chrome must show the
 // requested account as its currently active account, not a sibling left over from a switcher.
+// Unknown or unreadable observations fail closed: no state may leave the source profile.
 import type { BrowserControlService } from "./browser-control-service.js";
 import { CarryoverError } from "./carryover-errors.js";
 import type { CarryoverScope } from "./site-carryover-scope.js";
@@ -20,6 +21,13 @@ function normalizedAccount(value: string): string {
   return value.trim().toLowerCase().replace(/^@/, "");
 }
 
+function unverifiable(account: string): CarryoverError {
+  return new CarryoverError(
+    "CARRYOVER_SOURCE_ACCOUNT_MISMATCH",
+    `The active account on the source Chrome could not be verified. Switch to ${account} in Chrome first, then retry.`,
+  );
+}
+
 export async function assertSourceAccountMatches(
   deps: {
     browser: BrowserControlService;
@@ -32,21 +40,23 @@ export async function assertSourceAccountMatches(
   tabId: number | undefined,
 ): Promise<void> {
   let observed;
+  const input = {
+    site: scope.host,
+    account,
+    profile,
+    ...(tabId !== undefined ? { tabId } : {}),
+  };
   try {
-    const input = {
-      site: scope.host,
-      account,
-      profile,
-      ...(tabId !== undefined ? { tabId } : {}),
-    };
     observed = deps.observeSource
       ? await deps.observeSource(input)
       : await observeSiteAccount(deps.browser, deps.directory, input);
   } catch {
-    return;
+    // The observation failed, so nothing about the source account is proven: zero transfer.
+    throw unverifiable(account);
   }
   const active = observed?.account?.trim();
-  if (!active || normalizedAccount(active) === normalizedAccount(account)) return;
+  if (!active || observed?.signedIn === false) throw unverifiable(account);
+  if (normalizedAccount(active) === normalizedAccount(account)) return;
   throw new CarryoverError(
     "CARRYOVER_SOURCE_ACCOUNT_MISMATCH",
     `Currently active on source Chrome: ${active}. Switch to ${account} in Chrome first, then click Approve.`,

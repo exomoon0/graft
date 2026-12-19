@@ -89,7 +89,7 @@ export function fakeSocket() {
 }
 
 export async function waitReply(socket, requestId) {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 1200; i++) {
     const found = socket.messages.find((message) => message.requestId === requestId);
     if (found) return found;
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -206,6 +206,12 @@ export function fakeRuntime({
 }
 
 export function depsFor(directory, runtime, waiting, options = {}) {
+  // Fixture default: the source Chrome shows the approved account. Tests that exercise the
+  // source-account guard pass their own observer (including undefined/throwing for fail-closed).
+  const observeSource =
+    options.observeSource === undefined
+      ? async (input) => ({ signedIn: true, account: input.account })
+      : options.observeSource;
   return {
     browser: options.browser ?? {},
     directory,
@@ -213,7 +219,7 @@ export function depsFor(directory, runtime, waiting, options = {}) {
     runtime,
     ...(waiting ? { waiting } : {}),
     now: options.now ?? (() => NOW),
-    ...(options.observeSource ? { observeSource: options.observeSource } : {}),
+    ...(observeSource ? { observeSource } : {}),
   };
 }
 

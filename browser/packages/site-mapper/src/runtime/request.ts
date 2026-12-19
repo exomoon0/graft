@@ -282,7 +282,15 @@ function givenValue(param: Param, inputs: Inputs): string | undefined {
   return made ? generate(made) : undefined;
 }
 
+function explicitNull(param: Param, inputs: Inputs): boolean {
+  const target = `${param.in}:${param.name}`;
+  return !(target in inputs.sets) && inputs.params[param.name] === null;
+}
+
 function paramValue(operation: Operation, param: Param, inputs: Inputs): Resolved {
+  // An explicit null is never silently replaced by a recorded example: a required field is a
+  // missing-required-field error, while an optional one is simply left out.
+  if (explicitNull(param, inputs)) return { missing: Boolean(param.required) };
   const given = givenValue(param, inputs);
   if (given !== undefined) return { value: given };
   const target = `${param.in}:${param.name}`;

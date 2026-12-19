@@ -12,6 +12,7 @@ import { spawnHandoffTunnel } from "./tab-handoff-tunnel.js";
 import { TabRelayLeases } from "./tab-handoff-lease.js";
 import { tabHandoffHtml } from "./tab-handoff-html.js";
 import { pageTargetFor, type HandoffPageTarget } from "./tab-handoff-page.js";
+import { observeExactDocument } from "./site-account-observer.js";
 import {
   handoffActionFromPath,
   handoffTokenFromPath,
@@ -98,8 +99,13 @@ export class TabHandoffHub {
   constructor(private readonly deps: TabHandoffDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.tokens = new HandoffTokenStore(this.now);
-    this.leases = new TabRelayLeases(this.gate, (tabId, browser) =>
-      this.deps.resolveTarget(tabId, browser),
+    this.leases = new TabRelayLeases(
+      this.gate,
+      (tabId, browser) => this.deps.resolveTarget(tabId, browser),
+      (target) =>
+        observeExactDocument(target.tabId, (method, params) =>
+          this.deps.cdp.command(target, method, params),
+        ).catch(() => undefined),
     );
     if (deps.dataDirectory) this.leases.persistAt(deps.dataDirectory);
     const env = deps.env ?? process.env;
@@ -155,6 +161,8 @@ export class TabHandoffHub {
     tunnel?: boolean;
     publicUrl?: string;
     reconnectGraceSeconds?: number;
+    /** The waiting auth request this fallback view belongs to (binds the lease). */
+    request?: import("./tab-handoff-types.js").HandoffRequestBinding;
   }): Promise<HandoffHandle> {
     const resolved = await this.deps.resolveTarget(options.tabId, options.browser);
     const key = targetIdentity(resolved.target);
@@ -176,6 +184,7 @@ export class TabHandoffHub {
       chatId: resolved.chatId,
       title: resolved.title ?? "",
       ...(resolved.url ? { sourceUrl: resolved.url } : {}),
+      ...(options.request ? { request: options.request } : {}),
       ticket,
       startedAt: this.now(),
       bind: bind.display,
@@ -550,6 +559,7 @@ export class TabHandoffHub {
           ...(session.sourceUrl ? { url: session.sourceUrl } : {}),
         },
         this.now(),
+        session.request,
       )
     ) {
       ws.close(1011, "could not persist the human lease");
