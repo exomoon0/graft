@@ -455,3 +455,69 @@ test("relay restart restores the exact-tab lease but not the expiring URL or vie
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("tab viewer cookies are path-scoped and spent links refuse mismatched cookies", async () => {
+  const hub = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget: resolver });
+  try {
+    const handle = await hub.start({ tabId: 72, reconnectGraceSeconds: 60 });
+    const token = handle.url.split("/").pop();
+    const page = await pageRequest(handle.url);
+    assert.equal(page.status, 200);
+    const raw = String(page.headers["set-cookie"] ?? "");
+    assert.match(
+      raw,
+      new RegExp(`Path=/handoff/${token}(?:;|$)`),
+      "cookie is scoped to its link path",
+    );
+    const cookie = cookieFrom(page);
+
+    const ws = await viewerSocket(handle.url.replace("http://", "ws://"), {
+      headers: { cookie },
+    });
+    await nextMessage(ws.messages, "state");
+
+    const wrong = await pageRequest(handle.url, {
+      headers: { cookie: "graft_handoff_viewer=another-session-cookie" },
+    });
+    assert.equal(wrong.status, 403, "a spent link refuses a mismatched viewer cookie");
+    assert.match(wrong.body, /another session/i);
+    const stalePlusGood = await pageRequest(handle.url, {
+      headers: { cookie: `graft_handoff_viewer=stale-legacy-cookie; ${cookie}` },
+    });
+    assert.equal(
+      stalePlusGood.status,
+      200,
+      "a leftover host-wide cookie does not mask the matching one",
+    );
+    ws.socket.send(JSON.stringify({ type: "handback" }));
+    await wait(50);
+  } finally {
+    await hub.closeAll();
+  }
+});
+
+test("public path-prefix handoff links scope the viewer cookie to the prefixed path", async () => {
+  const hub = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget: resolver });
+  try {
+    const probe = await hub.start({ tabId: 72 });
+    const localBase = localBaseFrom(probe);
+    hub.stop(probe.id);
+    await wait(60);
+    const handle = await hub.start({
+      tabId: 73,
+      publicUrl: "https://graft.example.test/graft",
+      reconnectGraceSeconds: 60,
+    });
+    assert.match(handle.url, /^https:\/\/graft\.example\.test\/graft\/handoff\//);
+    const token = handle.url.split("/").pop();
+    const page = await pageRequest(`${localBase}/graft/handoff/${token}`, {
+      headers: { host: "graft.example.test" },
+    });
+    assert.equal(page.status, 200);
+    const raw = String(page.headers["set-cookie"] ?? "");
+    assert.match(raw, new RegExp(`Path=/graft/handoff/${token}(?:;|$)`));
+    assert.match(raw, /Secure/);
+  } finally {
+    await hub.closeAll();
+  }
+});

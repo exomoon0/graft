@@ -1,7 +1,7 @@
 // Page-target checks for both tab viewer links and unified auth card links: Host, viewer
 // cookie ownership, and the one-time link token rule (a spent token needs its viewer cookie).
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { handoffViewerCookie, safeEqualCookie } from "./handoff-cookies.js";
+import { handoffViewerCookies, safeEqualCookie } from "./handoff-cookies.js";
 import { sendStatusPage } from "./tab-handoff-http.js";
 import type { Session, UnifiedRelaySession } from "./tab-handoff-types.js";
 
@@ -38,15 +38,15 @@ export function pageTargetFor(input: {
       "This hand-off link has expired or been used",
       "Run graft handoff again for the same tab and browser profile to renew this link. Taken-over tabs stay paused until verified handback.",
     );
-  const cookie = handoffViewerCookie(input.req);
-  if (cookie && !safeEqualCookie(session.viewerCookie, cookie))
+  const cookies = handoffViewerCookies(input.req);
+  if (cookies.length && !cookies.some((cookie) => safeEqualCookie(session.viewerCookie, cookie)))
     return refuse(
       input.res,
       403,
       "This hand-off belongs to another session",
       "Open the link from the browser that first opened it, or ask Graft for a new link.",
     );
-  if (!input.unspent && !cookie)
+  if (!input.unspent && !cookies.length)
     return refuse(
       input.res,
       410,
