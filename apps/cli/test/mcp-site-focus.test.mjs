@@ -722,53 +722,6 @@ test("F3/J14: one authorization predicate governs listed, direct and queued call
   assert.match(revokedQueued.content[0].text, /PERMISSION_NEEDED/);
   assert.equal(endpoint.requests.length, 2, "revoked calls never reach the remote endpoint");
 
-  // Restricted local stdio (--surface mapped --site) enforces the exact same no-grant -> grant -> revoke lifecycle.
-  const restrictedLocal = stdioClient(env, ["--surface", "mapped", "--site", SITE]);
-  t.after(() => restrictedLocal.close());
-  await restrictedLocal.call("initialize", { protocolVersion: "2025-06-18" });
-  const restrictedNoGrantList = (await restrictedLocal.call("tools/list", {})).tools.map(
-    (t) => t.name,
-  );
-  assert.equal(
-    restrictedNoGrantList.includes(name),
-    false,
-    "restricted local stdio hides ungranted ops",
-  );
-  const restrictedNoGrantCall = await restrictedLocal.call("tools/call", {
-    name,
-    arguments: { q: "lamp" },
-  });
-  assert.equal(restrictedNoGrantCall.isError, true);
-  assert.match(restrictedNoGrantCall.content[0].text, /PERMISSION_NEEDED/);
-
-  await grantMappedRead(
-    { ...scope, effect: "read", paramBounds: { allowedKeys: ["q"] } },
-    env.GRAFT_DATA_DIR,
-  );
-  const restrictedGrantedList = (await restrictedLocal.call("tools/list", {})).tools.map(
-    (t) => t.name,
-  );
-  assert.equal(
-    restrictedGrantedList.includes(name),
-    true,
-    "restricted local stdio lists granted op",
-  );
-  await revokeMappedReadGrant(scope, env.GRAFT_DATA_DIR);
-  const restrictedRevokedList = (await restrictedLocal.call("tools/list", {})).tools.map(
-    (t) => t.name,
-  );
-  assert.equal(
-    restrictedRevokedList.includes(name),
-    false,
-    "restricted local stdio hides revoked op",
-  );
-  const restrictedRevokedCall = await restrictedLocal.call("tools/call", {
-    name,
-    arguments: { q: "lamp" },
-  });
-  assert.equal(restrictedRevokedCall.isError, true);
-  assert.match(restrictedRevokedCall.content[0].text, /PERMISSION_NEEDED/);
-
   // Ordinary local owner stdio server (--site without --surface mapped) stays explicitly separate.
   const local = stdioClient(env, ["--site", SITE]);
   t.after(() => local.close());
@@ -777,4 +730,43 @@ test("F3/J14: one authorization predicate governs listed, direct and queued call
   assert.ok(localListed.includes(name), "local owner server lists the site's operation");
   const localCalled = await local.call("tools/call", { name, arguments: { q: "lamp" } });
   assert.equal(localCalled.isError, false, localCalled.content?.[0]?.text);
+});
+
+test("F3/J14: restricted local stdio (--surface mapped --site) enforces no-grant -> grant -> revoke", async (t) => {
+  const { env, operation } = await fixture(t);
+  const oldPrincipal = process.env.GRAFT_GRANT_PRINCIPAL;
+  process.env.GRAFT_GRANT_PRINCIPAL = "fixture-agent";
+  t.after(() => {
+    if (oldPrincipal === undefined) delete process.env.GRAFT_GRANT_PRINCIPAL;
+    else process.env.GRAFT_GRANT_PRINCIPAL = oldPrincipal;
+  });
+  const name = operation.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 55);
+  const scope = { user: "fixture-agent", site: SITE, operation: operation.id };
+  const restricted = stdioClient(env, ["--surface", "mapped", "--site", SITE]);
+  t.after(() => restricted.close());
+  await restricted.call("initialize", { protocolVersion: "2025-06-18" });
+  assert.equal(
+    (await restricted.call("tools/list", {})).tools.some((x) => x.name === name),
+    false,
+  );
+  const denied = await restricted.call("tools/call", { name, arguments: { q: "lamp" } });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /PERMISSION_NEEDED/);
+
+  await grantMappedRead(
+    { ...scope, effect: "read", paramBounds: { allowedKeys: ["q"] } },
+    env.GRAFT_DATA_DIR,
+  );
+  assert.equal(
+    (await restricted.call("tools/list", {})).tools.some((x) => x.name === name),
+    true,
+  );
+  await revokeMappedReadGrant(scope, env.GRAFT_DATA_DIR);
+  assert.equal(
+    (await restricted.call("tools/list", {})).tools.some((x) => x.name === name),
+    false,
+  );
+  const revoked = await restricted.call("tools/call", { name, arguments: { q: "lamp" } });
+  assert.equal(revoked.isError, true);
+  assert.match(revoked.content[0].text, /PERMISSION_NEEDED/);
 });

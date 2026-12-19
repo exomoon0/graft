@@ -764,38 +764,34 @@ test("F7/J32: graft remote revoke is server-side and acknowledged before local r
   );
 });
 
-test("F7/J32: a non-durable remote persistence warning keeps the pairing pending for retry", async (t) => {
-  const home = await tempDir(t, "graft-remote-revoke-nondurable-");
-  const token = "nondurable-revoke-token";
-  const daemon = await startRemoteDaemon(t, {
-    token,
-    revoke: () => ({ ok: true, revoked: true, connectionsClosed: 1, error: "disk write failed" }),
-  });
-  assert.equal((await graft(home, ["remote", "add", "box", daemon.url, "--token", token])).code, 0);
-  const pending = await graft(home, ["remote", "revoke", "box", "--json"]);
-  assert.equal(pending.code, 1);
-  const outcome = JSON.parse(pending.stdout);
-  assert.equal(outcome.acknowledged, false);
-  assert.equal(outcome.localPairingRemoved, false);
-  assert.match(outcome.error, /non-durable revocation acknowledgement/);
-  const remaining = await readRemotes(join(home, "data"));
-  assert.equal(remaining.length, 1);
-  assert.ok(remaining[0].revokePendingAt);
-});
-
-test("F7/J32: a refusal from the remote daemon keeps the pairing and records pending revocation", async (t) => {
-  const home = await tempDir(t, "graft-remote-revoke-refused-");
-  const token = "refused-revoke-token";
-  const daemon = await startRemoteDaemon(t, {
-    token,
-    revoke: () => ({ ok: false, error: "the remote daemon refused the revocation" }),
-  });
-  assert.equal((await graft(home, ["remote", "add", "box", daemon.url, "--token", token])).code, 0);
-  const refused = await graft(home, ["remote", "revoke", "box", "--json"]);
-  assert.equal(refused.code, 1);
-  const outcome = JSON.parse(refused.stdout);
-  assert.equal(outcome.acknowledged, false);
-  assert.equal(outcome.localPairingRemoved, false);
-  assert.match(outcome.error, /refused the revocation/);
-  assert.equal((await readRemotes(join(home, "data"))).length, 1);
+test("F7/J32: remote refusal or non-durable persistence warning keeps the pairing pending", async (t) => {
+  for (const [tag, reply, pattern] of [
+    [
+      "refused",
+      { ok: false, error: "the remote daemon refused the revocation" },
+      /refused the revocation/,
+    ],
+    [
+      "nondurable",
+      { ok: true, revoked: true, connectionsClosed: 1, error: "disk write failed" },
+      /non-durable revocation acknowledgement/,
+    ],
+  ]) {
+    const home = await tempDir(t, `graft-remote-revoke-${tag}-`);
+    const token = `${tag}-revoke-token`;
+    const daemon = await startRemoteDaemon(t, { token, revoke: () => reply });
+    assert.equal(
+      (await graft(home, ["remote", "add", "box", daemon.url, "--token", token])).code,
+      0,
+    );
+    const res = await graft(home, ["remote", "revoke", "box", "--json"]);
+    assert.equal(res.code, 1);
+    const outcome = JSON.parse(res.stdout);
+    assert.equal(outcome.acknowledged, false);
+    assert.equal(outcome.localPairingRemoved, false);
+    assert.match(outcome.error, pattern);
+    const remaining = await readRemotes(join(home, "data"));
+    assert.equal(remaining.length, 1);
+    assert.ok(remaining[0].revokePendingAt);
+  }
 });
