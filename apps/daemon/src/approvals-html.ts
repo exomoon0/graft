@@ -156,6 +156,12 @@ function act(id, action, card) {
       if (sub) sub.textContent = (sub.textContent ? sub.textContent + " · " : "") + "you took over in its tab";
       return;
     }
+    if (action === "approve-carryover") {
+      buttons.forEach((b) => { b.disabled = false; });
+      const sub = card.querySelector(".sub");
+      if (sub) sub.textContent = (sub.textContent ? sub.textContent + " · " : "") + "carryover approved for this exact scope";
+      return;
+    }
     card.remove();
     renderCount();
   }).catch((e) => {
@@ -182,8 +188,18 @@ function render(entries) {
     card.append(el("div", details.join(" · "), "sub"));
     if (e.order) card.append(orderSummary(e.order, e.previousTotal));
     else if (e.previousTotal) card.append(el("div", "Total changed from the approved " + e.previousTotal + " \u2014 re-check before paying", "order-flag"));
+    if (e.carryover) {
+      const c = e.carryover;
+      const origins = Array.isArray(c.origins) ? c.origins.join(", ") : "";
+      card.append(el("div", "Carryover: " + c.site + " (" + c.account + ") from " + c.sourceHost + "/" + c.sourceProfile + " to " + c.destHost + "/" + c.destProfile + (origins ? " · " + origins : ""), "sub"));
+    }
     card.append(el("div", undefined, "err"));
     const actions = el("div", undefined, "actions");
+    if (e.carryover) {
+      const carry = el("button", "Approve carryover", "approve"); carry.type = "button";
+      carry.addEventListener("click", () => act(e.id, "approve-carryover", card));
+      actions.append(carry);
+    }
     const approve = el("button", "Approve", "approve"); approve.type = "button";
     approve.addEventListener("click", () => act(e.id, "approve", card));
     actions.append(approve);

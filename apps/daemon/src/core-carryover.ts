@@ -12,6 +12,7 @@ import {
   CoreCarryoverRequestSchema,
   CarryoverBindingSchema,
   CarryoverExportResultSchema,
+  CarryoverInfoResultSchema,
   CarryoverPrepareResultSchema,
   CarryoverReceiptSchema,
   scrubSecretText,
@@ -23,6 +24,16 @@ import {
 } from "@graft/protocol";
 import { WebSocket } from "ws";
 import { CarryoverError, carryoverErrorText } from "./carryover-errors.js";
+import {
+  claimGrantForPrepare,
+  consumeCarryoverGrant,
+  isCarryoverRequestRevoked,
+  localGrantPublicKey,
+  mintPolicyAllowGrant,
+  registerCarryoverProposal,
+  sameGrantBinding,
+  type CarryoverGrantBinding,
+} from "./carryover-grants.js";
 import {
   assertEphemeralPublicKey,
   createEphemeralKeyPair,
@@ -37,15 +48,16 @@ import {
 import { profileAuthorizationError } from "./remote-profile-auth.js";
 import { createCarryoverRuntime, type CarryoverRuntime } from "./site-carryover-runtime.js";
 import { evaluateCarryoverOutcome } from "./site-carryover-outcome.js";
+import { planSingleAccountExtraction } from "./site-carryover-isolation.js";
 import {
   buildCarryoverScope,
   filterCarryoverBundle,
   siteMatchesHost,
   siteMatchesUrl,
   type CarryoverScope,
+  carryoverSummaryOfBundle,
 } from "./site-carryover-scope.js";
 import { summarizeSessionBundle } from "./session-bundle.js";
-
 export interface CarryoverWaiting {
   sync(): void;
   queue: { get(id: string): AttentionEntry | undefined };
@@ -73,6 +85,7 @@ interface PreparedSession {
   targetHost: string;
   profile: string;
   tabId?: number;
+  grantBinding: CarryoverGrantBinding;
   isConnected?: (() => boolean) | undefined;
 }
 
@@ -89,14 +102,6 @@ function pruneSessions(directory: string, now: number): void {
       (session.expiresAt <= now || session.isConnected?.() === false)
     )
       preparedSessions.delete(key);
-}
-
-function requireApproval(request: CoreCarryoverRequest): void {
-  if (request.approve !== true)
-    throw new CarryoverError(
-      "CARRYOVER_APPROVAL_REQUIRED",
-      "explicit approval is required for every scoped carryover step",
-    );
 }
 
 function requireString(value: string | undefined, label: string): string {
@@ -193,11 +198,78 @@ function assertPolicy(
   profile: string,
 ): void {
   assertCarryoverPolicyAllows({ policy, scope, host, profile });
-  if (policy.policy === "ask")
-    throw new CarryoverError(
-      "CARRYOVER_APPROVAL_REQUIRED",
-      "a caller flag is not human approval; use the private sign-in hand-off",
-    );
+}
+
+function grantBindingFor(input: {
+  sourceHost: string;
+  sourceProfile: string;
+  destHost: string;
+  destProfile: string;
+  scope: CarryoverScope;
+  site: string;
+  account: string;
+  requestId: string;
+}): CarryoverGrantBinding {
+  return {
+    sourceHost: input.sourceHost.trim(),
+    sourceProfile: input.sourceProfile.trim(),
+    destHost: input.destHost.trim(),
+    destProfile: input.destProfile.trim(),
+    origins: [...input.scope.origins],
+    site: input.site,
+    account: input.account,
+    requestId: input.requestId,
+  };
+}
+
+function infoAction(deps: CoreCarryoverDeps): unknown {
+  return CarryoverInfoResultSchema.parse({
+    hostName: deps.hostName,
+    grantPublicKey: localGrantPublicKey(deps.directory),
+  });
+}
+
+function needsFreshApproval(error: unknown): boolean {
+  return (
+    error instanceof CarryoverError &&
+    (error.code === "CARRYOVER_APPROVAL_REQUIRED" ||
+      error.code === "CARRYOVER_GRANT_USED" ||
+      error.code === "CARRYOVER_GRANT_EXPIRED")
+  );
+}
+
+async function prepareGrantToken(
+  deps: CoreCarryoverDeps,
+  request: CoreCarryoverRequest,
+  policy: DaemonCarryoverPolicy,
+  binding: CarryoverGrantBinding,
+  now: number,
+): Promise<string> {
+  const requireHuman = policy.policy === "ask";
+  if (request.grant) {
+    await consumeCarryoverGrant(deps.directory, {
+      token: request.grant,
+      binding,
+      operation: "prepare",
+      now,
+      requireHuman,
+    });
+    return request.grant;
+  }
+  try {
+    return claimGrantForPrepare(deps.directory, binding, now, requireHuman).token;
+  } catch (error) {
+    if (!needsFreshApproval(error)) throw error;
+    if (requireHuman) {
+      registerCarryoverProposal(deps.directory, binding, now);
+      throw new CarryoverError(
+        "CARRYOVER_APPROVAL_REQUIRED",
+        "human approval is required in /approvals for this exact carryover scope; open /approvals, approve the carryover request, then retry",
+      );
+    }
+    mintPolicyAllowGrant(deps.directory, binding, now);
+    return claimGrantForPrepare(deps.directory, binding, now, false).token;
+  }
 }
 
 function preparedFor(directory: string, sessionId: string, now: number): PreparedSession {
@@ -216,11 +288,12 @@ async function prepareAction(
   request: CoreCarryoverRequest,
   deps: CoreCarryoverDeps,
 ): Promise<unknown> {
-  requireApproval(request);
   const now = (deps.now ?? Date.now)();
   const approvalId = requireString(request.approvalId, "approvalId");
   const site = requireString(request.site, "site");
   const account = requireString(request.account, "account");
+  const sourceHost = requireString(request.sourceHost, "sourceHost");
+  const sourceProfile = requireString(request.sourceProfile, "sourceProfile");
   const entry = waitingEntry(deps, approvalId, now);
   const profile = requireString(
     request.targetProfile ?? request.profile ?? entry.profile ?? entry.clientInstanceId,
@@ -232,6 +305,17 @@ async function prepareAction(
   const scope = scopeFor(policy, site, account);
   entryMatchesScope(entry, scope, account, profile);
   assertPolicy(policy, scope, request.host ?? deps.hostName, profile);
+  const grantBinding = grantBindingFor({
+    sourceHost,
+    sourceProfile,
+    destHost: deps.hostName,
+    destProfile: profile,
+    scope,
+    site: scope.site,
+    account,
+    requestId: approvalId,
+  });
+  const token = await prepareGrantToken(deps, request, policy, grantBinding, now);
   pruneSessions(deps.directory, now);
   const active = [...preparedSessions.keys()].filter((key) =>
     key.startsWith(`${deps.directory}\u0000`),
@@ -258,6 +342,7 @@ async function prepareAction(
     expiresAt,
     targetHost: deps.hostName,
     profile,
+    grantBinding,
     isConnected: deps.isConnected,
     ...(Number.isSafeInteger(entry.tabId) ? { tabId: entry.tabId } : {}),
   });
@@ -269,6 +354,9 @@ async function prepareAction(
     targetHost: deps.hostName,
     profile,
     tabId: entry.tabId,
+    grant: token,
+    grantIssuer: deps.hostName,
+    grantIssuerPublicKey: localGrantPublicKey(deps.directory),
   });
 }
 
@@ -288,45 +376,75 @@ function exportBinding(
   return binding;
 }
 
-async function exportPolicyScope(
-  request: CoreCarryoverRequest,
-  deps: CoreCarryoverDeps,
-  binding: CarryoverBinding,
-  site: string,
-  account: string,
-): Promise<CarryoverScope> {
-  const policy = await readDaemonCarryoverPolicy(deps.directory, deps.env);
-  const scope = scopeFor(policy, site, account);
-  assertPolicy(
-    policy,
-    scope,
-    deps.hostName,
-    requireString(request.sourceProfile ?? request.profile, "source profile"),
-  );
-  assertPolicy(policy, scope, binding.host, binding.profile);
-  return scope;
+interface ExportContext {
+  sourceProfile: string;
+  sourceHost: string;
+  binding: CarryoverBinding;
+  policy: DaemonCarryoverPolicy;
+  scope: CarryoverScope;
+  grantBinding: CarryoverGrantBinding;
 }
 
-async function exportAction(
+async function resolveExportContext(
   request: CoreCarryoverRequest,
   deps: CoreCarryoverDeps,
-): Promise<unknown> {
-  requireApproval(request);
+): Promise<ExportContext> {
   const sourceProfile = requireString(request.sourceProfile ?? request.profile, "source profile");
+  const sourceHost = request.sourceHost?.trim() || deps.hostName;
+  if (sourceHost !== deps.hostName)
+    throw new CarryoverError(
+      "CARRYOVER_SCOPE_MISMATCH",
+      "the source host does not match this daemon",
+    );
   const denied = profileAuthorizationError(deps.allowedProfiles, sourceProfile);
   if (denied) throw new Error(denied);
   const site = requireString(request.site, "site");
   const account = requireString(request.account, "account");
   const binding = exportBinding(request, site, account);
   assertEphemeralPublicKey(request.publicKey);
-  const scope = await exportPolicyScope(request, deps, binding, site, account);
+  const policy = await readDaemonCarryoverPolicy(deps.directory, deps.env);
+  const scope = scopeFor(policy, site, account);
+  assertPolicy(policy, scope, sourceHost, sourceProfile);
+  assertPolicy(policy, scope, request.host ?? binding.host, binding.profile);
+  const grantBinding = grantBindingFor({
+    sourceHost,
+    sourceProfile,
+    destHost: binding.host,
+    destProfile: binding.profile,
+    scope,
+    site: binding.site,
+    account: binding.account,
+    requestId: binding.requestId,
+  });
+  return { sourceProfile, sourceHost, binding, policy, scope, grantBinding };
+}
+
+async function exportAction(
+  request: CoreCarryoverRequest,
+  deps: CoreCarryoverDeps,
+): Promise<unknown> {
+  const now = (deps.now ?? Date.now)();
+  const { sourceProfile, binding, policy, scope, grantBinding } = await resolveExportContext(
+    request,
+    deps,
+  );
+  const account = binding.account;
+  await consumeCarryoverGrant(deps.directory, {
+    token: request.grant,
+    binding: grantBinding,
+    operation: "export",
+    now,
+    requireHuman: policy.policy === "ask",
+    allowRemoteIssuer: true,
+  });
   const runtime = deps.runtime ?? createCarryoverRuntime(deps.browser, deps.directory);
   const exported = await runtime.exportScoped({
     scope,
     profile: sourceProfile,
     ...(request.tabId !== undefined ? { tabId: request.tabId } : {}),
   });
-  const filtered = filterCarryoverBundle(exported.bundle, scope);
+  const plan = planSingleAccountExtraction(exported.bundle, scope, account);
+  const filtered = filterCarryoverBundle(plan.bundle, scope);
   const counts = summarizeSessionBundle(filtered.bundle);
   if (!counts.cookieCount && !counts.localStorageEntries && !counts.sessionStorageEntries)
     throw new CarryoverError(
@@ -337,7 +455,7 @@ async function exportAction(
     bundle: filtered.bundle,
     binding,
     peerPublicKey: request.publicKey ?? "",
-    createdAt: (deps.now ?? Date.now)(),
+    createdAt: now,
   });
   return CarryoverExportResultSchema.parse({
     publicKey: sealed.envelope.publicKey,
@@ -345,7 +463,10 @@ async function exportAction(
     binding,
     summary: {
       ...sealed.summary,
-      skippedCookies: filtered.skippedCookies,
+      skippedCookies:
+        exported.skippedCookies +
+        filtered.skippedCookies +
+        (plan.mode === "stripped-switcher" ? plan.strippedArtifacts.length : 0),
     },
   });
 }
@@ -368,14 +489,13 @@ async function importScopeFor(
   request: CoreCarryoverRequest,
   deps: CoreCarryoverDeps,
   binding: CarryoverBinding,
-  prepared: PreparedSession,
-): Promise<CarryoverScope> {
-  const authError = profileAuthorizationError(deps.allowedProfiles, prepared.profile);
-  if (authError) throw new Error(authError);
+  source: { host: string; profile: string },
+): Promise<{ scope: CarryoverScope; policy: DaemonCarryoverPolicy }> {
   const policy = await readDaemonCarryoverPolicy(deps.directory, deps.env);
   const scope = scopeFor(policy, binding.site, binding.account);
+  assertPolicy(policy, scope, source.host, source.profile);
   assertPolicy(policy, scope, request.host ?? binding.host, binding.profile);
-  return scope;
+  return { scope, policy };
 }
 
 function revalidatePrepared(
@@ -392,6 +512,11 @@ function revalidatePrepared(
     throw new CarryoverError(
       "CARRYOVER_REQUEST_NOT_WAITING",
       "the authority expired or its connection closed",
+    );
+  if (isCarryoverRequestRevoked(deps.directory, prepared.binding.requestId))
+    throw new CarryoverError(
+      "CARRYOVER_REQUEST_NOT_WAITING",
+      "the carryover authority was cancelled or revoked",
     );
   const waiting = waitingEntry(deps, prepared.binding.requestId, now);
   entryMatchesScope(waiting, scope, prepared.binding.account, prepared.profile);
@@ -425,37 +550,75 @@ async function importOrFallback(
         "CARRYOVER_SOURCE_EMPTY",
         "CARRYOVER_REQUEST_NOT_WAITING",
         "CARRYOVER_SCOPE_MISMATCH",
+        "CARRYOVER_GRANT_INVALID",
+        "CARRYOVER_GRANT_USED",
+        "CARRYOVER_GRANT_EXPIRED",
+        "CARRYOVER_GRANT_REVOKED",
         "UNSUPPORTED_CARRYOVER",
       ].includes(error.code)
     )
       throw error;
     revalidatePrepared(deps, prepared, scope);
+    const reason =
+      error instanceof CarryoverError && error.code === "CARRYOVER_ISOLATION_UNVERIFIED"
+        ? "isolation-unverified"
+        : "cookies-rejected";
     return {
       fallback: await fallbackReceipt(
         deps,
         runtime,
         prepared,
-        { summary: summaryOfBundle(filtered.bundle), observed: undefined },
-        "cookies-rejected",
+        { summary: carryoverSummaryOfBundle(filtered.bundle), observed: undefined },
+        reason,
       ),
     };
   }
+}
+
+async function authorizeImport(
+  request: CoreCarryoverRequest,
+  deps: CoreCarryoverDeps,
+  prepared: PreparedSession,
+  now: number,
+): Promise<{ scope: CarryoverScope; sessionId: string }> {
+  const sessionId = requireString(request.sessionId, "sessionId");
+  const binding = CarryoverBindingSchema.parse(request.binding);
+  bindingMatchesPrepared(binding, prepared);
+  if (binding.host !== deps.hostName)
+    throw new CarryoverError("CARRYOVER_SCOPE_MISMATCH", "import belongs to another host");
+  const authError = profileAuthorizationError(deps.allowedProfiles, prepared.profile);
+  if (authError) throw new Error(authError);
+  if (request.sourceHost && request.sourceHost.trim() !== prepared.grantBinding.sourceHost)
+    throw new CarryoverError("CARRYOVER_SCOPE_MISMATCH", "import source host mismatch");
+  const { scope, policy } = await importScopeFor(request, deps, binding, {
+    host: prepared.grantBinding.sourceHost,
+    profile: prepared.grantBinding.sourceProfile,
+  });
+  const currentBinding = { ...prepared.grantBinding, origins: [...scope.origins] };
+  if (!sameGrantBinding(prepared.grantBinding, currentBinding))
+    throw new CarryoverError(
+      "CARRYOVER_GRANT_INVALID",
+      "the carryover scope or policy changed after approval",
+    );
+  revalidatePrepared(deps, prepared, scope);
+  await consumeCarryoverGrant(deps.directory, {
+    token: request.grant,
+    binding: prepared.grantBinding,
+    operation: "import",
+    now,
+    requireHuman: policy.policy === "ask",
+  });
+  preparedSessions.delete(sessionKey(deps.directory, sessionId));
+  return { scope, sessionId };
 }
 
 async function importAction(
   request: CoreCarryoverRequest,
   deps: CoreCarryoverDeps,
 ): Promise<unknown> {
-  requireApproval(request);
   const now = (deps.now ?? Date.now)();
-  const sessionId = requireString(request.sessionId, "sessionId");
-  const binding = CarryoverBindingSchema.parse(request.binding);
-  const prepared = preparedFor(deps.directory, sessionId, now);
-  preparedSessions.delete(sessionKey(deps.directory, sessionId));
-  bindingMatchesPrepared(binding, prepared);
-  if (binding.host !== deps.hostName)
-    throw new CarryoverError("CARRYOVER_SCOPE_MISMATCH", "import belongs to another host");
-  const scope = await importScopeFor(request, deps, binding, prepared);
+  const prepared = preparedFor(deps.directory, requireString(request.sessionId, "sessionId"), now);
+  const { scope } = await authorizeImport(request, deps, prepared, now);
   const opened = openCarryover({
     envelope: request.envelope,
     binding: prepared.binding,
@@ -501,25 +664,6 @@ async function importAction(
   );
 }
 
-function summaryOfBundle(bundle: {
-  origins: Array<{ localStorage: Record<string, string>; sessionStorage: Record<string, string> }>;
-  cookies: unknown[];
-}): CarryoverSummary {
-  let localStorageEntries = 0;
-  let sessionStorageEntries = 0;
-  for (const origin of bundle.origins) {
-    localStorageEntries += Object.keys(origin.localStorage).length;
-    sessionStorageEntries += Object.keys(origin.sessionStorage).length;
-  }
-  return {
-    origins: bundle.origins.length,
-    cookies: bundle.cookies.length,
-    localStorageEntries,
-    sessionStorageEntries,
-    importedCookies: 0,
-  };
-}
-
 async function fallbackReceipt(
   deps: CoreCarryoverDeps,
   runtime: CarryoverRuntime,
@@ -560,6 +704,7 @@ async function runCarryover(
   request: CoreCarryoverRequest,
   deps: CoreCarryoverDeps,
 ): Promise<unknown> {
+  if (request.action === "info") return infoAction(deps);
   if (request.action === "prepare") return prepareAction(request, deps);
   if (request.action === "export") return exportAction(request, deps);
   return importAction(request, deps);

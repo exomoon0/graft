@@ -1,23 +1,29 @@
-// Scoped site carryover approval gating, exclusions/policy, explicit approval every step,
-// encrypted round-trip with zero plaintext leakage, truthful verification and automatic Layer 2
-// live hand-off fallback. Fake runtime/CDP only; no Chrome, no live credentials.
+// Scoped site carryover: server-minted single-use approval grants (J29), multi-account
+// isolation fail-closed (J30), truthful verification with HTTPS /handoff fallback (J31), and
+// atomic cancel/expiry/revoke fencing (J32). Fake runtime/CDP only; no Chrome or live secrets.
 import assert from "node:assert/strict";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { approvalRows, performApprovalAction } from "../dist/approvals.js";
 import { assertEphemeralPublicKey } from "../dist/carryover-envelope.js";
-import { CarryoverError } from "../dist/carryover-errors.js";
 import { clearPreparedCarryoverSessions } from "../dist/core-carryover.js";
-import { observeExactDocument } from "../dist/site-account-observer.js";
+import { trustCarryoverIssuer } from "../dist/carryover-grants.js";
 import { writeDaemonCarryoverPolicy } from "../dist/carryover-policy.js";
+import { observeExactDocument } from "../dist/site-account-observer.js";
 import {
+  NOW,
+  REQUEST_ID,
   SECRET_COOKIE,
   SECRET_LOCAL,
   SECRET_SESSION,
-  REQUEST_ID,
+  approveCarryover,
   authEntry,
   callCarryover,
+  exportBody,
   fakeRuntime,
+  importBody,
+  prepareAllowed,
   prepareBody,
   tempDir,
   waitingFor,
@@ -52,30 +58,26 @@ test("login text cannot verify an account and a new navigation epoch invalidates
   assert.equal(await observeExactDocument(7, racing), undefined);
 });
 
-test("ask refuses a caller approval flag before touching browser state", async (t) => {
+test("ask refuses caller approval flags before touching browser state", async (t) => {
   const dir = await tempDir(t);
+  clearPreparedCarryoverSessions(dir);
+  t.after(() => clearPreparedCarryoverSessions(dir));
   const { runtime, calls } = fakeRuntime();
   const waiting = waitingFor(authEntry());
-  const denied = await callCarryover(dir, runtime, waiting.waiting, prepareBody());
-  assert.equal(denied.ok, false);
-  assert.match(denied.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  for (const body of [prepareBody(), prepareBody({ approve: true, approved: true })]) {
+    const denied = await callCarryover(dir, runtime, waiting.waiting, body);
+    assert.equal(denied.ok, false);
+    assert.match(denied.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  }
   assert.deepEqual(calls, { export: [], import: [], fallback: [] });
 });
 
-test("approval gating: prepare/export/import each require explicit approval and a waiting auth request", async (t) => {
+test("approval gating: prepare requires a waiting auth request in exact scope", async (t) => {
   const dir = await tempDir(t);
   clearPreparedCarryoverSessions(dir);
   t.after(() => clearPreparedCarryoverSessions(dir));
   const { runtime } = fakeRuntime();
   const waiting = waitingFor(authEntry());
-  const noApprove = await callCarryover(
-    dir,
-    runtime,
-    waiting.waiting,
-    prepareBody({ approve: false }),
-  );
-  assert.equal(noApprove.ok, false);
-  assert.match(noApprove.error, /CARRYOVER_APPROVAL_REQUIRED/);
   const missing = await callCarryover(
     dir,
     runtime,
@@ -156,41 +158,25 @@ test("happy path prepare -> export -> import verifies the account and leaks no p
   t.after(() => clearPreparedCarryoverSessions(dir));
   const { runtime, calls } = fakeRuntime();
   const waiting = waitingFor(authEntry());
-  const prepared = await callCarryover(dir, runtime, waiting.waiting, prepareBody());
-  assert.equal(prepared.ok, true, prepared.error);
+  const prepared = await prepareAllowed(dir, runtime, waiting.waiting);
   assert.equal(prepared.result.binding.host, "box-host");
   assert.equal(prepared.result.binding.profile, "eval");
   assert.equal(prepared.result.binding.site, "x.com");
   assert.equal(prepared.result.binding.account, "@acct");
   assert.equal(prepared.result.tabId, 7);
-  assert.equal(prepared.result.expiresAt > 1_800_000_000_000, true);
+  assert.equal(prepared.result.expiresAt > NOW, true);
   assertEphemeralPublicKey(prepared.result.publicKey);
 
-  const exportNoApprove = await callCarryover(dir, runtime, waiting.waiting, {
-    action: "export",
-    approve: false,
-    approvalId: REQUEST_ID,
-    host: "box",
-    site: "x.com",
-    account: "@acct",
-    sourceProfile: "mac-profile",
-    publicKey: prepared.result.publicKey,
-    binding: prepared.result.binding,
-  });
-  assert.equal(exportNoApprove.ok, false);
-  assert.match(exportNoApprove.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  const exportNoGrant = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    exportBody(prepared, { grant: undefined }),
+  );
+  assert.equal(exportNoGrant.ok, false);
+  assert.match(exportNoGrant.error, /CARRYOVER_APPROVAL_REQUIRED/);
 
-  const exported = await callCarryover(dir, runtime, waiting.waiting, {
-    action: "export",
-    approve: true,
-    approvalId: REQUEST_ID,
-    host: "box",
-    site: "x.com",
-    account: "@acct",
-    sourceProfile: "mac-profile",
-    publicKey: prepared.result.publicKey,
-    binding: prepared.result.binding,
-  });
+  const exported = await callCarryover(dir, runtime, waiting.waiting, exportBody(prepared));
   assert.equal(exported.ok, true, exported.error);
   const exportJson = JSON.stringify(exported);
   for (const secret of [SECRET_COOKIE, SECRET_LOCAL, SECRET_SESSION, "sso-value"])
@@ -198,27 +184,21 @@ test("happy path prepare -> export -> import verifies the account and leaks no p
   assert.equal(exported.result.envelope.meta.cookies, 2);
   assert.equal(calls.export[0].profile, "mac-profile");
 
-  const importNoApprove = await callCarryover(dir, runtime, waiting.waiting, {
-    action: "import",
-    approve: false,
-    approvalId: REQUEST_ID,
-    host: "box",
-    sessionId: prepared.result.sessionId,
-    envelope: exported.result.envelope,
-    binding: prepared.result.binding,
-  });
-  assert.equal(importNoApprove.ok, false);
-  assert.match(importNoApprove.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  const importNoGrant = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    importBody(prepared, exported, { grant: undefined }),
+  );
+  assert.equal(importNoGrant.ok, false);
+  assert.match(importNoGrant.error, /CARRYOVER_APPROVAL_REQUIRED/);
 
-  const imported = await callCarryover(dir, runtime, waiting.waiting, {
-    action: "import",
-    approve: true,
-    approvalId: REQUEST_ID,
-    host: "box",
-    sessionId: prepared.result.sessionId,
-    envelope: exported.result.envelope,
-    binding: prepared.result.binding,
-  });
+  const imported = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    importBody(prepared, exported),
+  );
   assert.equal(imported.ok, true, imported.error);
   assert.equal(imported.result.outcome, "verified-signed-in");
   assert.equal(imported.result.verifiedAccount, "@acct");
@@ -234,178 +214,242 @@ test("happy path prepare -> export -> import verifies the account and leaks no p
     for (const secret of [SECRET_COOKIE, SECRET_LOCAL, SECRET_SESSION])
       assert.equal(text.includes(secret), false, `${secret} reached disk in ${file}`);
   }
-  const replay = await callCarryover(dir, runtime, waiting.waiting, {
-    action: "import",
-    approve: true,
-    approvalId: REQUEST_ID,
-    host: "box",
-    sessionId: prepared.result.sessionId,
-    envelope: exported.result.envelope,
-    binding: prepared.result.binding,
-  });
+  const replay = await callCarryover(dir, runtime, waiting.waiting, importBody(prepared, exported));
   assert.equal(replay.ok, false);
   assert.match(replay.error, /CARRYOVER_SESSION_UNKNOWN/);
 });
 
-test("DBSC, rejected cookies and 2FA automatically fall back to Layer 2 without silent success", async (t) => {
-  for (const scenario of [
-    {
-      name: "dbsc",
-      dbscDetected: true,
-      observed: { signedIn: true, account: "@acct" },
-      reason: "dbsc",
-    },
-    {
-      name: "two-factor",
-      observed: { signedIn: false, challenge: "two-factor", evidence: ["two-factor wording"] },
-      reason: "two-factor",
-    },
-    {
-      name: "rejected",
-      observed: { signedIn: false, evidence: ["sign-in form observed", "readiness: login"] },
-      reason: "cookies-rejected",
-    },
-    {
-      name: "wrong-account",
-      observed: {
-        signedIn: true,
-        account: "@someone-else",
-        document: { tabId: 7, navigationEpoch: "fixture", url: "https://x.com/settings" },
-      },
-      reason: "account-mismatch",
-    },
-  ]) {
-    const dir = await tempDir(t, `graft-site-carryover-${scenario.name}-`);
-    await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
-    clearPreparedCarryoverSessions(dir);
-    t.after(() => clearPreparedCarryoverSessions(dir));
-    const { runtime, calls } = fakeRuntime({
-      observed: scenario.observed,
-      dbscDetected: scenario.dbscDetected === true,
-    });
-    const waiting = waitingFor(authEntry());
-    const prepared = await callCarryover(dir, runtime, waiting.waiting, prepareBody());
-    const exported = await callCarryover(dir, runtime, waiting.waiting, {
-      action: "export",
-      approve: true,
-      approvalId: REQUEST_ID,
-      host: "box",
-      site: "x.com",
-      account: "@acct",
-      sourceProfile: "mac-profile",
-      publicKey: prepared.result.publicKey,
-      binding: prepared.result.binding,
-    });
-    const imported = await callCarryover(dir, runtime, waiting.waiting, {
-      action: "import",
-      approve: true,
-      approvalId: REQUEST_ID,
-      host: "box",
-      sessionId: prepared.result.sessionId,
-      envelope: exported.result.envelope,
-      binding: prepared.result.binding,
-    });
-    assert.equal(imported.ok, true, imported.error);
-    assert.equal(imported.result.outcome, "fallback", scenario.name);
-    assert.equal(imported.result.ok, false);
-    assert.equal(imported.result.fallback.kind, "live-handoff");
-    assert.equal(imported.result.fallback.reason, scenario.reason);
-    assert.match(imported.result.fallback.url, /^https:\/\/box\.tailnet\.ts\.net\/handoff\//);
-    assert.deepEqual(waiting.resolved, [], "fallback must not resolve the HumanRequest");
-    assert.equal(calls.fallback.length, 1);
-    assert.equal(calls.fallback[0].requestId, REQUEST_ID);
-    assert.equal(calls.fallback[0].tabId, 7);
-    const json = JSON.stringify(imported);
-    for (const secret of [SECRET_COOKIE, SECRET_LOCAL, SECRET_SESSION])
-      assert.equal(json.includes(secret), false);
-  }
-});
-
-test("a destination import failure falls back to live hand-off instead of claiming success", async (t) => {
+test("J29: human /approvals approval mints a scoped single-use grant and rejects booleans, tampering and replay", async (t) => {
   const dir = await tempDir(t);
-  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
   clearPreparedCarryoverSessions(dir);
   t.after(() => clearPreparedCarryoverSessions(dir));
-  const base = fakeRuntime();
-  const calls = { fallback: [] };
-  const runtime = {
-    ...base.runtime,
-    async importScoped() {
-      throw new CarryoverError(
-        "CARRYOVER_IMPORT_FAILED",
-        "the destination refused the cookie write",
-      );
-    },
-    async fallbackLiveHandoff(input) {
-      calls.fallback.push(input);
-      return {
-        url: "https://box.tailnet.ts.net/handoff/fallback-1",
-        handoffId: "fallback-1",
-        expiresAt: 1_800_000_000_000,
-        requestPath: `/remote-view/requests/${input.requestId}`,
-      };
-    },
-  };
-  const waiting = waitingFor(authEntry());
-  const prepared = await callCarryover(dir, runtime, waiting.waiting, prepareBody());
-  const exported = await callCarryover(dir, runtime, waiting.waiting, {
-    action: "export",
-    approve: true,
-    approvalId: REQUEST_ID,
-    host: "box",
-    site: "x.com",
-    account: "@acct",
-    sourceProfile: "mac-profile",
-    publicKey: prepared.result.publicKey,
-    binding: prepared.result.binding,
-  });
-  const imported = await callCarryover(dir, runtime, waiting.waiting, {
-    action: "import",
-    approve: true,
-    approvalId: REQUEST_ID,
-    host: "box",
-    sessionId: prepared.result.sessionId,
-    envelope: exported.result.envelope,
-    binding: prepared.result.binding,
-  });
-  assert.equal(imported.ok, true, imported.error);
-  assert.equal(imported.result.outcome, "fallback");
-  assert.equal(imported.result.ok, false);
-  assert.equal(imported.result.fallback.reason, "cookies-rejected");
-  assert.match(imported.result.fallback.url, /handoff\/fallback-1$/);
-  assert.deepEqual(waiting.resolved, []);
-  assert.equal(calls.fallback.length, 1);
+  const { runtime, calls } = fakeRuntime();
+  const { waiting } = waitingFor(authEntry());
+
+  const first = await callCarryover(
+    dir,
+    runtime,
+    waiting,
+    prepareBody({ approve: true, approved: true }),
+  );
+  assert.equal(first.ok, false);
+  assert.match(first.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  assert.deepEqual(calls, { export: [], import: [], fallback: [] });
+
+  const rows = approvalRows([authEntry()], NOW, undefined, dir);
+  assert.equal(rows[0].carryover.site, "x.com");
+  assert.equal(rows[0].carryover.sourceHost, "box-host");
+  assert.equal(rows[0].carryover.sourceProfile, "mac-profile");
+  assert.equal(rows[0].carryover.destHost, "box-host");
+  assert.equal(rows[0].carryover.destProfile, "eval");
+  assert.deepEqual(rows[0].carryover.origins.includes("https://x.com"), true);
+
+  await assert.rejects(
+    () =>
+      performApprovalAction(
+        { waiting, directory: dir, hostName: "box-host", now: () => NOW },
+        REQUEST_ID,
+        "approve-carryover",
+        NOW,
+        { human: false },
+      ),
+    /HUMAN_APPROVAL_REQUIRED/,
+  );
+  assert.equal(approvalRows([authEntry()], NOW, undefined, dir)[0].carryover !== undefined, true);
+
+  const approved = await approveCarryover(dir, waiting, { human: true });
+  assert.equal(approved.carryoverApproved, true);
+  assert.equal(approvalRows([authEntry()], NOW, undefined, dir)[0].carryover, undefined);
+
+  const prepared = await callCarryover(dir, runtime, waiting, prepareBody());
+  assert.equal(prepared.ok, true, prepared.error);
+  assert.match(prepared.result.grant, /^graft-carryover-grant\.v1\./);
+  const payload = JSON.parse(
+    Buffer.from(prepared.result.grant.split(".")[2], "base64url").toString("utf8"),
+  );
+  assert.equal(payload.approvedBy, "human");
+  assert.equal(payload.sourceHost, "box-host");
+  assert.equal(payload.sourceProfile, "mac-profile");
+  assert.equal(payload.destHost, "box-host");
+  assert.equal(payload.destProfile, "eval");
+  assert.equal(payload.site, "x.com");
+  assert.equal(payload.account, "@acct");
+  assert.equal(payload.requestId, REQUEST_ID);
+  assert.deepEqual(payload.origins.includes("https://x.com"), true);
+  assert.equal(payload.issuer, "box-host");
+
+  const booleanExport = await callCarryover(
+    dir,
+    runtime,
+    waiting,
+    exportBody(prepared, { grant: undefined, approve: true, approved: true }),
+  );
+  assert.equal(booleanExport.ok, false);
+  assert.match(booleanExport.error, /CARRYOVER_APPROVAL_REQUIRED/);
+
+  const tamperAccount = await callCarryover(
+    dir,
+    runtime,
+    waiting,
+    exportBody(prepared, {
+      account: "@other",
+      binding: { ...prepared.result.binding, account: "@other" },
+    }),
+  );
+  assert.equal(tamperAccount.ok, false);
+  assert.match(tamperAccount.error, /CARRYOVER_GRANT_INVALID/);
+
+  const tamperProfile = await callCarryover(
+    dir,
+    runtime,
+    waiting,
+    exportBody(prepared, { sourceProfile: "other-profile" }),
+  );
+  assert.equal(tamperProfile.ok, false);
+  assert.match(tamperProfile.error, /CARRYOVER_GRANT_INVALID/);
+
+  const tamperHost = await callCarryover(
+    dir,
+    runtime,
+    waiting,
+    exportBody(prepared, {
+      host: "other-host",
+      binding: { ...prepared.result.binding, host: "other-host" },
+    }),
+  );
+  assert.equal(tamperHost.ok, false);
+  assert.match(tamperHost.error, /CARRYOVER_GRANT_INVALID/);
 });
 
-test("cancelling a prepared request prevents every import", async (t) => {
+test("J29: grant is single-use per step and caller booleans never replace it", async (t) => {
   const dir = await tempDir(t);
+  clearPreparedCarryoverSessions(dir);
   t.after(() => clearPreparedCarryoverSessions(dir));
   await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
   const { runtime, calls } = fakeRuntime();
   const { waiting } = waitingFor(authEntry());
+  const prepared = await prepareAllowed(dir, runtime, waiting);
+  const exported = await callCarryover(dir, runtime, waiting, exportBody(prepared));
+  assert.equal(exported.ok, true, exported.error);
+
+  const replayExport = await callCarryover(dir, runtime, waiting, exportBody(prepared));
+  assert.equal(replayExport.ok, false);
+  assert.match(replayExport.error, /CARRYOVER_GRANT_USED/);
+
+  const booleanImport = await callCarryover(
+    dir,
+    runtime,
+    waiting,
+    importBody(prepared, exported, { grant: undefined, approve: true, approved: true }),
+  );
+  assert.equal(booleanImport.ok, false);
+  assert.match(booleanImport.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  assert.equal(calls.import.length, 0);
+
+  const imported = await callCarryover(dir, runtime, waiting, importBody(prepared, exported));
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal(imported.result.outcome, "verified-signed-in");
+});
+
+test("J29: policy scope changes and off invalidate grants on both source export and destination import", async (t) => {
+  const destDir = await tempDir(t, "graft-carryover-dest-");
+  const sourceDir = await tempDir(t, "graft-carryover-source-");
+  clearPreparedCarryoverSessions(destDir);
+  clearPreparedCarryoverSessions(sourceDir);
+  t.after(() => {
+    clearPreparedCarryoverSessions(destDir);
+    clearPreparedCarryoverSessions(sourceDir);
+  });
+  await writeDaemonCarryoverPolicy(destDir, { policy: "allow" });
+  await writeDaemonCarryoverPolicy(sourceDir, { policy: "allow" });
+  const { runtime } = fakeRuntime();
+  const { waiting } = waitingFor(authEntry());
+
+  const info = await callCarryover(destDir, runtime, waiting, { action: "info" });
+  assert.equal(info.ok, true, info.error);
+  const prepared = await prepareAllowed(destDir, runtime, waiting);
+
+  await writeDaemonCarryoverPolicy(sourceDir, { policy: "off" });
+  const sourceOff = await callCarryover(sourceDir, runtime, waiting, exportBody(prepared));
+  assert.equal(sourceOff.ok, false);
+  assert.match(sourceOff.error, /UNSUPPORTED_CARRYOVER/);
+
+  await writeDaemonCarryoverPolicy(sourceDir, { policy: "allow" });
+  await trustCarryoverIssuer(sourceDir, info.result.hostName, info.result.grantPublicKey);
+  const exported = await callCarryover(sourceDir, runtime, waiting, exportBody(prepared));
+  assert.equal(exported.ok, true, exported.error);
+
+  await writeDaemonCarryoverPolicy(destDir, { policy: "off" });
+  const destOff = await callCarryover(destDir, runtime, waiting, importBody(prepared, exported));
+  assert.equal(destOff.ok, false);
+  assert.match(destOff.error, /UNSUPPORTED_CARRYOVER/);
+});
+
+test("J29: ask grant invalidates when policy origins change after approval", async (t) => {
+  const dir = await tempDir(t);
+  clearPreparedCarryoverSessions(dir);
+  t.after(() => clearPreparedCarryoverSessions(dir));
+  const { runtime } = fakeRuntime();
+  const { waiting } = waitingFor(authEntry());
+  await callCarryover(dir, runtime, waiting, prepareBody());
+  await approveCarryover(dir, waiting, { human: true });
   const prepared = await callCarryover(dir, runtime, waiting, prepareBody());
   assert.equal(prepared.ok, true, prepared.error);
-  const exported = await callCarryover(dir, runtime, waiting, {
-    action: "export",
-    approve: true,
-    approvalId: REQUEST_ID,
-    site: "x.com",
-    account: "@acct",
-    sourceProfile: "source",
-    publicKey: prepared.result.publicKey,
-    binding: prepared.result.binding,
+  await writeDaemonCarryoverPolicy(dir, {
+    policy: "ask",
+    excludedSites: ["accounts.x.com"],
   });
+  const changed = await callCarryover(dir, runtime, waiting, exportBody(prepared));
+  assert.equal(changed.ok, false);
+  assert.match(changed.error, /CARRYOVER_GRANT_INVALID/);
+});
+
+test("J29: destination refuses a grant minted by another daemon even when its key is pinned", async (t) => {
+  const destDir = await tempDir(t, "graft-carryover-dest-");
+  const otherDir = await tempDir(t, "graft-carryover-other-");
+  clearPreparedCarryoverSessions(destDir);
+  clearPreparedCarryoverSessions(otherDir);
+  t.after(() => {
+    clearPreparedCarryoverSessions(destDir);
+    clearPreparedCarryoverSessions(otherDir);
+  });
+  await writeDaemonCarryoverPolicy(destDir, { policy: "allow" });
+  await writeDaemonCarryoverPolicy(otherDir, { policy: "allow" });
+  const { runtime, calls } = fakeRuntime();
+  const { waiting } = waitingFor(authEntry());
+  const otherInfo = await callCarryover(otherDir, runtime, waiting, { action: "info" });
+  assert.equal(otherInfo.ok, true, otherInfo.error);
+  await trustCarryoverIssuer(destDir, otherInfo.result.hostName, otherInfo.result.grantPublicKey);
+  const otherPrepared = await prepareAllowed(otherDir, runtime, waiting);
+  const destPrepared = await prepareAllowed(destDir, runtime, waiting);
+  const exported = await callCarryover(destDir, runtime, waiting, exportBody(destPrepared));
   assert.equal(exported.ok, true, exported.error);
-  waiting.resolve(REQUEST_ID, "cancelled");
-  const result = await callCarryover(dir, runtime, waiting, {
-    action: "import",
-    approve: true,
-    approvalId: REQUEST_ID,
-    sessionId: prepared.result.sessionId,
-    envelope: exported.result.envelope,
-    binding: prepared.result.binding,
-  });
-  assert.equal(result.ok, false);
-  assert.match(result.error, /CARRYOVER_REQUEST_NOT_WAITING/);
+  const imported = await callCarryover(
+    destDir,
+    runtime,
+    waiting,
+    importBody(destPrepared, exported, { grant: otherPrepared.result.grant }),
+  );
+  assert.equal(imported.ok, false);
+  assert.match(imported.error, /CARRYOVER_GRANT_INVALID/);
+  assert.match(imported.error, /issued by this daemon/);
   assert.equal(calls.import.length, 0);
+});
+
+test("J29: allow still requires a grant and refuses protected sensitive hosts", async (t) => {
+  const dir = await tempDir(t);
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
+  clearPreparedCarryoverSessions(dir);
+  t.after(() => clearPreparedCarryoverSessions(dir));
+  const { runtime, calls } = fakeRuntime();
+  const waiting = waitingFor(authEntry());
+  const protectedReply = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    prepareBody({ site: "paypal.com", account: "owner@example.test" }),
+  );
+  assert.equal(protectedReply.ok, false);
+  assert.match(protectedReply.error, /SITE_EXCLUDED/);
+  assert.deepEqual(calls, { export: [], import: [], fallback: [] });
 });

@@ -667,7 +667,16 @@ export const CoreApprovalsRequestSchema = z
   .object({
     kind: z.literal("core.approvals"),
     requestId: z.string().uuid(),
-    action: z.enum(["state", "open", "takeover", "handback", "approve", "deny", "check"]),
+    action: z.enum([
+      "state",
+      "open",
+      "takeover",
+      "handback",
+      "approve",
+      "approve-carryover",
+      "deny",
+      "check",
+    ]),
     id: z.string().min(1).max(64).optional(),
   })
   .strict();

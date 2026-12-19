@@ -2,6 +2,7 @@
 // full profile dump. Exclusions fail closed; every cookie/origin/storage count and value is
 // bounded before export, encryption and import.
 import {
+  type CarryoverSummary,
   CARRYOVER_MAX_COOKIES as MAX_COOKIES,
   CARRYOVER_MAX_ORIGINS as MAX_ORIGINS,
   CARRYOVER_MAX_STORAGE_ENTRIES as MAX_STORAGE,
@@ -327,4 +328,24 @@ export function siteMatchesUrl(siteHost: string, rawUrl: string): boolean {
 
 export function emptyCarryoverBundle(): SessionBundle {
   return { version: 1, createdAt: 0, origins: [], cookies: [] };
+}
+
+/** Non-secret carryover summary for a filtered bundle. */
+export function carryoverSummaryOfBundle(bundle: {
+  origins: Array<{ localStorage: Record<string, string>; sessionStorage: Record<string, string> }>;
+  cookies: unknown[];
+}): CarryoverSummary {
+  let localStorageEntries = 0;
+  let sessionStorageEntries = 0;
+  for (const origin of bundle.origins) {
+    localStorageEntries += Object.keys(origin.localStorage).length;
+    sessionStorageEntries += Object.keys(origin.sessionStorage).length;
+  }
+  return {
+    origins: bundle.origins.length,
+    cookies: bundle.cookies.length,
+    localStorageEntries,
+    sessionStorageEntries,
+    importedCookies: 0,
+  };
 }

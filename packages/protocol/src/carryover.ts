@@ -85,6 +85,7 @@ export const CARRYOVER_FALLBACK_REASONS = [
   "cookies-rejected",
   "two-factor",
   "account-mismatch",
+  "isolation-unverified",
   "not-signed-in",
   "observation-unknown",
   "no-target-tab",
@@ -125,6 +126,16 @@ export const CarryoverReceiptSchema = z
   .strict();
 export type CarryoverReceipt = z.infer<typeof CarryoverReceiptSchema>;
 
+export const CarryoverInfoResultSchema = z
+  .object({
+    /** This daemon's owning host name, used to bind approval grants to the exact hosts. */
+    hostName: z.string().min(1).max(120),
+    /** Public key this daemon uses to sign single-use carryover approval grants. */
+    grantPublicKey: z.string().min(1).max(200),
+  })
+  .strict();
+export type CarryoverInfoResult = z.infer<typeof CarryoverInfoResultSchema>;
+
 export const CarryoverPrepareResultSchema = z
   .object({
     sessionId: z.string().min(1).max(80),
@@ -134,6 +145,12 @@ export const CarryoverPrepareResultSchema = z
     targetHost: z.string().min(1).max(120),
     profile: z.string().min(1).max(120),
     tabId: z.number().int().nonnegative().max(2_147_483_647).optional(),
+    /** Server-minted single-use human approval grant token (present under policy ask). */
+    grant: z.string().min(1).max(4096).optional(),
+    /** Owning host name of the daemon that issued the grant (the destination daemon). */
+    grantIssuer: z.string().min(1).max(120).optional(),
+    /** Public key pin for the daemon that issued the grant (fetched over the authenticated link). */
+    grantIssuerPublicKey: z.string().min(1).max(200).optional(),
   })
   .strict();
 export type CarryoverPrepareResult = z.infer<typeof CarryoverPrepareResultSchema>;
@@ -152,17 +169,21 @@ export const CoreCarryoverRequestSchema = z
   .object({
     kind: z.literal("core.carryover"),
     requestId: z.string().uuid(),
-    action: z.enum(["prepare", "export", "import"]),
-    /** Explicit owner approval; required on every prepare/export/import call. */
-    approve: z.boolean().optional(),
+    action: z.enum(["info", "prepare", "export", "import"]),
     /** HumanRequest id the owner approved. */
     approvalId: z.string().min(1).max(64).optional(),
+    /** Legacy caller flags are accepted only so they can be ignored; they never authorize. */
+    approve: z.boolean().optional(),
+    approved: z.boolean().optional(),
     site: z.string().min(1).max(253).optional(),
     account: z.string().min(1).max(200).optional(),
     profile: z.string().min(1).max(120).optional(),
+    sourceHost: z.string().min(1).max(120).optional(),
     sourceProfile: z.string().min(1).max(120).optional(),
     targetProfile: z.string().min(1).max(120).optional(),
     host: z.string().min(1).max(120).optional(),
+    /** Server-minted single-use human approval grant token from the approvals flow. */
+    grant: z.string().min(1).max(4096).optional(),
     sessionId: z.string().min(1).max(80).optional(),
     publicKey: z.string().min(1).max(200).optional(),
     envelope: CarryoverEnvelopeSchema.optional(),
