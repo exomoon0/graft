@@ -24,6 +24,7 @@ export const PARK_IDLE_MINUTES = [0, 5, 10, 15, 30] as const;
 export type ParkIdleMinutes = (typeof PARK_IDLE_MINUTES)[number];
 export const DEFAULT_PARK_IDLE_MINUTES: ParkIdleMinutes = 0;
 
+export const PRIVATE_NETWORK_PORT_LIMIT = 64;
 export const PRIVATE_NETWORK_DEFAULT_PORTS = [3000, 5173, 8080] as const;
 export const DOMAIN_PACE_DEFAULT_MS = 250;
 export const DOMAIN_PACE_MAX_MS = 10_000;
@@ -152,7 +153,7 @@ const AgentSettingsFields = {
   tabMode: z.enum(["shared-group", "per-agent-group", "separate-window", "ungrouped"]),
   /** Background mode: normal runs keep their tabs in the background and never steal focus. */
   backgroundMode: z.boolean(),
-  /** Dismiss cookie banners, promo modals and onboarding tips before acting. */
+  /** Opt in to dismissing low-risk promos and tours after a blocked action. */
   overlaySweeper: z.boolean(),
   /** Opt-in guard for route-triggered implicit feed loads behind a settings route or dialog. */
   implicitFeedGuard: z.boolean(),
@@ -176,8 +177,8 @@ const AgentSettingsFields = {
   ]),
   /** Refuse private/metadata network destinations in agent work (LAN/SSRF shield). */
   privateNetwork: z.boolean(),
-  /** Ports considered private when the private-network shield is on. */
-  privateNetworkPorts: z.array(z.number().int().min(1).max(65535)).max(64),
+  /** Explicit loopback port exceptions when the private-network shield is on. */
+  privateNetworkPorts: z.array(z.number().int().min(1).max(65535)).max(PRIVATE_NETWORK_PORT_LIMIT),
 };
 
 export const AgentSettingsSchema = z

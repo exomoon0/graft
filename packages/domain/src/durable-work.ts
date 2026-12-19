@@ -44,7 +44,15 @@ export type RoutineRunState =
   | "skipped"
   | "coalesced";
 
+/** Trusted server-side lookup scope. Browser ids narrow, never widen, ownership. */
+export interface RoutineOwnerScope {
+  principal: string;
+  legacyOrigin?: "cli" | "mcp";
+  browserId?: string;
+}
+
 export interface RoutineRecord {
+  ownerPrincipal?: string;
   routineId: string;
   chatId: ChatId;
   title: string;
@@ -108,7 +116,7 @@ export interface ClaimRoutineSlotsInput {
   expectedNextDueAt: string;
   nextDueAt: string;
   now: string;
-  slots: Array<{ runId: string; scheduledSlot: string }>;
+  slots: Array<{ runId: string; scheduledSlot: string; missedReason?: string }>;
 }
 
 export interface PiRoutineInvocation {
@@ -215,8 +223,8 @@ export interface CapabilityAuditRecord {
 
 export interface GraftProductStore {
   createRoutine(record: RoutineRecord): RoutineRecord;
-  getRoutine(routineId: string): RoutineRecord | undefined;
-  listRoutines(chatId?: ChatId): readonly RoutineRecord[];
+  getRoutine(routineId: string, owner?: RoutineOwnerScope): RoutineRecord | undefined;
+  listRoutines(chatId?: ChatId, owner?: RoutineOwnerScope): readonly RoutineRecord[];
   listDueRoutines(now: string): readonly RoutineRecord[];
   updateRoutine(
     routineId: string,

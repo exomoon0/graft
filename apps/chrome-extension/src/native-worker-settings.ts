@@ -1,6 +1,7 @@
 import {
   NativeSettingsRequestSchema,
   PERMISSION_MODE_KEY,
+  PRIVATE_NETWORK_DEFAULT_PORTS,
   isPermissionMode,
   type AgentSettings,
 } from "@graft/protocol";
@@ -20,7 +21,11 @@ import {
   BACKGROUND_MODE_KEY,
   backgroundModeFromStored,
 } from "@browserkit/engine/native-browser-focus";
-import { PRIVATE_NETWORK_KEY, PRIVATE_NETWORK_PORTS_KEY } from "@browserkit/engine/engine-config";
+import {
+  configureEngine,
+  PRIVATE_NETWORK_KEY,
+  PRIVATE_NETWORK_PORTS_KEY,
+} from "@browserkit/engine/engine-config";
 import {
   AGENT_IN_FRONT_KEY,
   HIDE_AGENT_CURSOR_KEY,
@@ -32,7 +37,6 @@ import {
 
 const IDLE_CHOICES = [0, 10, 15, 30, 60] as const;
 const PARK_CHOICES = [0, 5, 10, 15, 30] as const;
-const DEFAULT_PORTS = [3000, 5173, 8080] as const;
 
 // `graft settings` from the CLI: Core asks for the agent settings, changing them first if asked.
 // Open settings and chat pages follow through chrome.storage. Screen recorders (Graft Recorder) rely
@@ -71,7 +75,7 @@ function readChoice<T extends number>(value: unknown, choices: readonly T[], fal
 
 async function readPorts(): Promise<number[]> {
   const value = await storedValue(PRIVATE_NETWORK_PORTS_KEY);
-  if (!Array.isArray(value)) return [...DEFAULT_PORTS];
+  if (!Array.isArray(value)) return [...PRIVATE_NETWORK_DEFAULT_PORTS];
   return value.map(Number).filter((port) => Number.isInteger(port) && port > 0 && port < 65536);
 }
 
@@ -100,10 +104,36 @@ function storedSettingValue(field: ExtensionSettingField, value: unknown): unkno
   return value.filter((port) => Number.isInteger(port) && port > 0 && port < 65536);
 }
 
-async function readAppliedSettings(): Promise<AgentSettings> {
+/** Keep the native worker’s live behavior and settings reply on the same storage readers. */
+export function installProfileSettings(): void {
+  configureEngine({
+    agentInFront: () => readAgentFlag(AGENT_IN_FRONT_KEY),
+    backgroundMode: readBackgroundMode,
+    hideAgentCursor: () => readAgentFlag(HIDE_AGENT_CURSOR_KEY),
+    recordAgentTabs: () => readAgentFlag(RECORD_AGENT_TABS_KEY),
+    pageWritesLocked: async () => (await readPermissionMode()) === "read-only",
+    privateNetwork: readPrivateNetwork,
+    privateNetworkPorts: readPorts,
+  });
+}
+
+async function readPermissionMode(): Promise<AgentSettings["permissionMode"]> {
   const storedMode = await storedValue(PERMISSION_MODE_KEY);
+  return isPermissionMode(storedMode) ? storedMode : "guard";
+}
+
+async function readPrivateNetwork(): Promise<boolean> {
+  // Older profile values were tested for truthiness by the engine. Preserve the shield.
+  return Boolean(await storedValue(PRIVATE_NETWORK_KEY));
+}
+
+async function readBackgroundMode(): Promise<boolean> {
+  return backgroundModeFromStored(await storedValue(BACKGROUND_MODE_KEY));
+}
+
+async function readAppliedSettings(): Promise<AgentSettings> {
   return {
-    permissionMode: isPermissionMode(storedMode) ? storedMode : "guard",
+    permissionMode: await readPermissionMode(),
     agentInFront: await readAgentFlag(AGENT_IN_FRONT_KEY),
     hideAgentCursor: await readAgentFlag(HIDE_AGENT_CURSOR_KEY),
     recordAgentTabs: await readAgentFlag(RECORD_AGENT_TABS_KEY),
@@ -112,13 +142,13 @@ async function readAppliedSettings(): Promise<AgentSettings> {
     webAuthenticationProxy: await readAgentFlag(WEBAUTHN_PROXY_KEY),
     // Always resolved, never absent: an untouched profile reports the default shared-group.
     tabMode: await tabMode().catch(() => "shared-group" as const),
-    backgroundMode: backgroundModeFromStored(await storedValue(BACKGROUND_MODE_KEY)),
+    backgroundMode: await readBackgroundMode(),
     overlaySweeper: await readBoolean(SWEEPER_KEY, false),
     implicitFeedGuard: await readBoolean(IMPLICIT_FEED_GUARD_KEY, false),
     notificationEvents: await readAgentFlag(NOTIFICATION_EVENTS_KEY),
     idleTabMinutes: readChoice(await storedValue(IDLE_TAB_MINUTES_KEY), IDLE_CHOICES, 15),
     parkIdleMinutes: readChoice(await storedValue(PARK_IDLE_MINUTES_KEY), PARK_CHOICES, 0),
-    privateNetwork: await readBoolean(PRIVATE_NETWORK_KEY, false),
+    privateNetwork: await readPrivateNetwork(),
     privateNetworkPorts: await readPorts(),
   };
 }

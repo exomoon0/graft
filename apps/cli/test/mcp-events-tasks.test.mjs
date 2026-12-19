@@ -160,6 +160,25 @@ test("events: subscribe, push, poll with cursor resume, and scrubbed payloads", 
   assert.ok(events.some((event) => event.name === "graft/watcher.fired"));
   const sub = await client.call("events/subscribe", { name: "graft/routine.fired" });
   assert.equal(sub.cursor, "0");
+  const handback = await client.call("events/subscribe", { name: "graft/handoff.completed" });
+  await appendEventLog(data, {
+    kind: "handoff-completed",
+    routineId: "",
+    site: "example.test",
+    title: "Sign-in handoff completed",
+    value: { requestId: "request-1", status: "verified-signed-in" },
+    firedAt: new Date().toISOString(),
+  });
+  await until(
+    () =>
+      client.notes.some(
+        (note) =>
+          note.params?.subscriptionId === handback.subscriptionId &&
+          note.params.data?.value?.status === "verified-signed-in",
+      ),
+    "stdio sign-in handoff completion notification",
+  );
+  await client.call("events/unsubscribe", { subscriptionId: handback.subscriptionId });
   await appendEventLog(data, {
     kind: "watcher",
     routineId: "r1",
@@ -183,7 +202,12 @@ test("events: subscribe, push, poll with cursor resume, and scrubbed payloads", 
     firedAt: new Date().toISOString(),
   });
   const pushed = await until(
-    () => client.notes.filter((note) => note.method === "notifications/events/emitted").length >= 2,
+    () =>
+      client.notes.filter(
+        (note) =>
+          note.method === "notifications/events/emitted" &&
+          note.params?.subscriptionId === sub.subscriptionId,
+      ).length >= 2,
     "pushed events",
   );
   assert.ok(pushed);

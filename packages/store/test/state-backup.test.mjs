@@ -123,7 +123,7 @@ test("opening an older-schema store backs it up before migrating; a current one 
     store = openChatStore(dir);
     const backups = listBackups(dir);
     assert.equal(backups.length, 1);
-    assert.match(backups[0], /-v3-to-v16$/);
+    assert.match(backups[0], /-v3-to-v17$/);
     assert.ok(existsSync(join(dir, STATE_BACKUPS_DIR, backups[0], "graft.sqlite")));
     store.close();
     store = undefined;

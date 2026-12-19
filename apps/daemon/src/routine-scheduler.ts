@@ -8,6 +8,7 @@ import type {
   WebhookDelivery,
 } from "@graft/domain";
 import type { BrowserControlService } from "./browser-control-service.js";
+import { watcherRateDeadline } from "./origin-rate-limit.js";
 import { collectDueSlots } from "./routine-schedule.js";
 import { changeSetsRequest, createGraftHostHandler } from "./host-requests.js";
 import { siteMapperRequest } from "./site-browser.js";
@@ -29,6 +30,8 @@ import {
 
 const TICK_MS = 10_000;
 const MAX_RUNS_PER_TICK = 32;
+// One poll interval of normal jitter, plus one for other checks completing in this tick.
+const SLOT_GRACE_MS = 2 * TICK_MS;
 /** A scheduled browser check gets as long as a slow travel site needs by hand (~40s), twice. */
 export const CHECK_TIMEOUT_MS = 120_000;
 
@@ -41,9 +44,7 @@ export class RoutineScheduler {
   private rateLimiter: OriginRateLimiter | undefined;
   private readonly listeners = new RoutineListeners({
     routines: () => this.store.listRoutines(),
-    available: (routine) =>
-      !routine.requiredBrowserInstanceId ||
-      this.browser.isInstanceAvailable(routine.requiredBrowserInstanceId),
+    available: (routine) => !this.blockedWatcher(routine),
     check: (routine) =>
       listenerPass(
         routine,
@@ -76,7 +77,33 @@ export class RoutineScheduler {
   constructor(
     private readonly store: GraftProductStore,
     private readonly browser: BrowserControlService,
+    private readonly clock: () => number = Date.now,
   ) {}
+
+  private blockedWatcher(routine: RoutineRecord): string | undefined {
+    const until =
+      !routine.checkShell && !isNotificationRoutine(routine)
+        ? watcherRateDeadline(this.rateLimiter, watcherRateUrls(routine))
+        : 0;
+    if (until > this.clock())
+      return `MISSED_SLOT: rate-limited until ${new Date(until).toISOString()}`;
+    if (
+      routine.requiredBrowserInstanceId &&
+      !this.browser.isInstanceAvailable(routine.requiredBrowserInstanceId)
+    )
+      return "MISSED_SLOT: required browser offline";
+    return undefined;
+  }
+
+  private missedSlot(routine: RoutineRecord, slot: string, now: number): string | undefined {
+    if (!hasWatcherCheck(routine)) return undefined;
+    return (
+      this.blockedWatcher(routine) ??
+      (now - Date.parse(slot) > SLOT_GRACE_MS
+        ? "MISSED_SLOT: scheduler did not run this slot before its grace period ended"
+        : undefined)
+    );
+  }
 
   /** Share the daemon-wide per-origin limiter with watcher checks. */
   useOriginRateLimiter(limiter: OriginRateLimiter | undefined): void {
@@ -129,7 +156,7 @@ export class RoutineScheduler {
   }
 
   runNow(routineId: string): RoutineRunRecord {
-    const now = new Date().toISOString();
+    const now = new Date(this.clock()).toISOString();
     const run = this.store.createManualRoutineRun({
       runId: randomUUID(),
       routineId,
@@ -159,7 +186,7 @@ export class RoutineScheduler {
   }
 
   private async claimDueSlots(): Promise<void> {
-    const now = new Date().toISOString();
+    const now = new Date(this.clock()).toISOString();
     for (const routine of this.store.listDueRoutines(now)) {
       if (!routine.nextDueAt) continue;
       const collected = collectDueSlots(
@@ -168,10 +195,15 @@ export class RoutineScheduler {
         now,
         routine.routineId,
       );
-      const slots = collected.slots.map((scheduledSlot) => ({
-        runId: randomUUID(),
-        scheduledSlot,
-      }));
+      const lastSlot = collected.slots.at(-1);
+      const slots = collected.slots.map((scheduledSlot) => {
+        const reason =
+          this.missedSlot(routine, scheduledSlot, Date.parse(now)) ??
+          (scheduledSlot !== lastSlot && hasWatcherCheck(routine)
+            ? "MISSED_SLOT: superseded by a newer scheduled slot"
+            : undefined);
+        return { runId: randomUUID(), scheduledSlot, ...(reason ? { missedReason: reason } : {}) };
+      });
       this.store.claimDueRoutineSlots({
         routineId: routine.routineId,
         expectedRevision: routine.revision,
@@ -210,7 +242,17 @@ export class RoutineScheduler {
       });
       return;
     }
-    if (!routine.check && !routine.checkShell && !isNotificationRoutine(routine)) {
+    const missed = run.manual
+      ? this.blockedWatcher(routine)
+      : this.missedSlot(routine, run.scheduledSlot, this.clock());
+    if (missed) {
+      this.update(run.runId, "skipped", {
+        lastError: missed,
+        completedAt: new Date(this.clock()).toISOString(),
+      });
+      return;
+    }
+    if (!hasWatcherCheck(routine)) {
       this.update(run.runId, "unavailable", { lastError: "ROUTINE_NO_AGENT_RUNTIME" });
       return;
     }
@@ -254,7 +296,7 @@ export class RoutineScheduler {
     run: RoutineRunRecord,
     check: { value?: unknown; error?: string; reason?: string },
   ): void {
-    const completedAt = new Date().toISOString();
+    const completedAt = new Date(this.clock()).toISOString();
     if (check.error) {
       this.update(run.runId, "failed", { completedAt, lastError: check.error });
       return;
@@ -279,7 +321,7 @@ export class RoutineScheduler {
     const delivery = routine.webhook ? await this.webhookDeliver(routine, value) : undefined;
     const failed = delivery?.status === "failed";
     this.update(run.runId, failed ? "failed" : "completed", {
-      completedAt: new Date().toISOString(),
+      completedAt: new Date(this.clock()).toISOString(),
       ...(failed && delivery?.error ? { lastError: delivery.error } : {}),
       ...(delivery ? { webhookDelivery: delivery } : {}),
     });
@@ -335,6 +377,16 @@ export class RoutineScheduler {
   ): Promise<{ met: boolean; value?: unknown; error?: string }> {
     const host = createGraftHostHandler({
       source: "routine",
+      ...(routine.ownerPrincipal
+        ? {
+            watcherOwner: {
+              principal: routine.ownerPrincipal,
+              ...(routine.requiredBrowserInstanceId
+                ? { browserId: routine.requiredBrowserInstanceId }
+                : {}),
+            },
+          }
+        : {}),
       siteRules: () => ({ blocked: [], only: routine.sites ?? [], allow: [] }),
       siteMapper: (request) => siteMapperRequest(checkRealm(routine.routineId), request),
     });
@@ -367,18 +419,7 @@ export class RoutineScheduler {
   private async acquireRateLimit(routine: RoutineRecord): Promise<string[]> {
     const limiter = this.rateLimiter;
     if (!limiter) return [];
-    const urls = new Set<string>();
-    for (const site of routine.sites ?? []) {
-      const candidate = site.trim();
-      if (!candidate) continue;
-      try {
-        const url = new URL(candidate.includes("://") ? candidate : `https://${candidate}`);
-        if (url.protocol === "http:" || url.protocol === "https:") urls.add(url.href);
-      } catch {
-        // An invalid site entry is ignored; the check itself reports it.
-      }
-    }
-    const list = [...urls];
+    const list = watcherRateUrls(routine);
     for (const url of list) await limiter.acquire(url);
     return list;
   }
@@ -449,8 +490,27 @@ export class RoutineScheduler {
       webhookDelivery?: WebhookDelivery | null;
     } = {},
   ): void {
-    this.store.updateRoutineRun(runId, { state, ...fields }, new Date().toISOString());
+    this.store.updateRoutineRun(runId, { state, ...fields }, new Date(this.clock()).toISOString());
   }
+}
+
+function hasWatcherCheck(routine: RoutineRecord): boolean {
+  return Boolean(routine.check || routine.checkShell || isNotificationRoutine(routine));
+}
+
+function watcherRateUrls(routine: RoutineRecord): string[] {
+  const urls = new Set<string>();
+  for (const site of routine.sites ?? []) {
+    const candidate = site.trim();
+    if (!candidate) continue;
+    try {
+      const url = new URL(candidate.includes("://") ? candidate : `https://${candidate}`);
+      if (url.protocol === "http:" || url.protocol === "https:") urls.add(url.href);
+    } catch {
+      // An invalid site entry is ignored; the check itself reports it.
+    }
+  }
+  return [...urls];
 }
 
 function readCheckResult(raw: string): { met: boolean; value?: unknown; error?: string } {

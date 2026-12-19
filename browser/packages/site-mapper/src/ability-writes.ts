@@ -4,10 +4,10 @@
 // (`retry`), and the runner never falls through to another way once one may have applied. A write
 // can read the site back afterwards to confirm the change.
 
-import { mkdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { abilityDirectory, type Ability } from "./abilities.js";
-import { writeAtomic } from "./registry.js";
 
 export type WriteStatus = "not_attempted" | "not_applied" | "may_have_applied" | "applied";
 /**
@@ -57,6 +57,14 @@ interface KeyEntry {
   write_status: WriteStatus;
   at: string;
   result?: unknown;
+  cursor?: AbilityStepCursor;
+}
+
+export interface AbilityStepCursor {
+  /** Way ordinal plus step ordinal; no selectors, arguments or page content. */
+  id: string;
+  phase: "entered" | "returned";
+  returnedEffects: number;
 }
 
 type KeyFile = Record<string, Record<string, KeyEntry>>;
@@ -70,9 +78,69 @@ function keyPath(site: string): string {
 
 async function readKeys(site: string): Promise<KeyFile> {
   try {
-    return JSON.parse(await readFile(keyPath(site), "utf8")) as KeyFile;
-  } catch {
-    return {};
+    const data: unknown = JSON.parse(await readFile(keyPath(site), "utf8"));
+    if (!recordOf(data)) throw new Error("invalid write journal");
+    for (const rows of Object.values(data)) {
+      if (!recordOf(rows)) throw new Error("invalid write journal");
+      for (const entry of Object.values(rows))
+        if (!validEntry(entry)) throw new Error("invalid write journal entry");
+    }
+    return data as KeyFile;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return {};
+    throw new Error("WRITE_JOURNAL_UNAVAILABLE: cannot safely read prior ability effects", {
+      cause: error,
+    });
+  }
+}
+
+function recordOf(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function validEntry(value: unknown): boolean {
+  return (
+    recordOf(value) &&
+    ["not_attempted", "not_applied", "may_have_applied", "applied"].includes(
+      String(value.write_status),
+    ) &&
+    typeof value.at === "string" &&
+    Number.isFinite(Date.parse(value.at)) &&
+    (value.cursor === undefined ||
+      (recordOf(value.cursor) &&
+        typeof value.cursor.id === "string" &&
+        (value.cursor.phase === "entered" || value.cursor.phase === "returned") &&
+        typeof value.cursor.returnedEffects === "number" &&
+        Number.isSafeInteger(value.cursor.returnedEffects) &&
+        value.cursor.returnedEffects >= 0))
+  );
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
+/** Commit a checkpoint before allowing the host call, not after it reached the site. */
+async function persistKeyFile(site: string, file: KeyFile): Promise<void> {
+  const path = keyPath(site);
+  const temporary = path + "." + process.pid + ".tmp";
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const handle = await open(temporary, "w", 0o600);
+  try {
+    await handle.writeFile(JSON.stringify(file, null, 2) + "\n");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(temporary, path);
+  if (process.platform !== "win32") {
+    const directory = await open(dirname(path), "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
   }
 }
 
@@ -81,15 +149,35 @@ function keyTtl(ability: Ability): number {
   return (write?.ttlDays && write.ttlDays > 0 ? write.ttlDays : 1) * DAY;
 }
 
-/** The key a write runs under: the caller's, or for old receipt writes, its inputs. */
-export function writeKey(
-  ability: Ability,
-  inputs: Record<string, unknown>,
-  key?: string,
-): string | undefined {
-  if (key) return key;
+const IMPLICIT = "ability-inputs:";
+
+export function implicitWriteKey(key: string): boolean {
+  return key.startsWith(IMPLICIT);
+}
+
+function canonicalInputs(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalInputs);
+  if (!recordOf(value)) return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, canonicalInputs(value[key])]),
+  );
+}
+
+/** All write surfaces share a restart fence. An explicit key names a deliberate new run. */
+export function writeKey(ability: Ability, inputs: Record<string, unknown>, key?: string): string {
+  if (key) {
+    if (implicitWriteKey(key)) throw new Error("ABILITY_WRITE_KEY_RESERVED");
+    return key;
+  }
   if (ability.options.write) return "inputs:" + JSON.stringify(inputs);
-  return undefined;
+  return (
+    IMPLICIT +
+    createHash("sha256")
+      .update(JSON.stringify(canonicalInputs(inputs)))
+      .digest("hex")
+  );
 }
 
 export async function findWriteKey(
@@ -97,8 +185,14 @@ export async function findWriteKey(
   key: string,
   now = Date.now(),
 ): Promise<KeyEntry | undefined> {
-  const entry = (await readKeys(ability.site))[ability.name]?.[key];
-  if (!entry || now - Date.parse(entry.at) > keyTtl(ability)) return undefined;
+  const file = await readKeys(ability.site);
+  const rows = Object.hasOwn(file, ability.name) ? file[ability.name] : undefined;
+  const entry = rows && Object.hasOwn(rows, key) ? rows[key] : undefined;
+  if (
+    !entry ||
+    (entry.write_status !== "may_have_applied" && now - Date.parse(entry.at) > keyTtl(ability))
+  )
+    return undefined;
   return entry;
 }
 
@@ -107,7 +201,13 @@ export async function recordWriteKey(
   key: string,
   entry: Omit<KeyEntry, "at">,
 ): Promise<void> {
-  await withWriteLock(ability.site, () => writeKeyEntry(ability, key, entry));
+  await withWriteLock(ability.site, async () => {
+    const prior = await findWriteKey(ability, key);
+    await writeKeyEntry(ability, key, {
+      ...(prior?.cursor ? { cursor: prior.cursor } : {}),
+      ...entry,
+    });
+  });
 }
 
 /**
@@ -120,9 +220,23 @@ export async function claimWriteKey(
 ): Promise<{ result: unknown } | undefined> {
   return withWriteLock(ability.site, async () => {
     const entry = await findWriteKey(ability, key);
-    if (entry) return answerRepeat(ability, key, entry);
+    const replay = entry ? answerRepeat(ability, key, entry) : undefined;
+    if (replay) return replay;
     await writeKeyEntry(ability, key, { write_status: "may_have_applied" });
     return undefined;
+  });
+}
+
+/** Move the durable cursor atomically. No effect may run without its active claim. */
+export async function checkpointAbilityStep(
+  ability: Ability,
+  key: string,
+  cursor: AbilityStepCursor,
+): Promise<void> {
+  await withWriteLock(ability.site, async () => {
+    const prior = await findWriteKey(ability, key);
+    if (prior?.write_status !== "may_have_applied") throw new Error("WRITE_CURSOR_LOST");
+    await writeKeyEntry(ability, key, { write_status: "may_have_applied", cursor });
   });
 }
 
@@ -134,9 +248,13 @@ export async function releaseWriteKey(ability: Ability, key: string): Promise<vo
     if (!current || current.write_status !== "may_have_applied") return;
     const rest = { ...(file[ability.name] ?? {}) };
     delete rest[key];
-    file[ability.name] = rest;
-    await mkdir(abilityDirectory(ability.site), { recursive: true });
-    await writeAtomic(keyPath(ability.site), JSON.stringify(file, null, 2) + "\n");
+    Object.defineProperty(file, ability.name, {
+      value: rest,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    await persistKeyFile(ability.site, file);
   });
 }
 
@@ -149,12 +267,18 @@ async function writeKeyEntry(
   const now = Date.now();
   const kept = Object.fromEntries(
     Object.entries(file[ability.name] ?? {}).filter(
-      ([, value]) => now - Date.parse(value.at) <= keyTtl(ability),
+      ([, value]) =>
+        value.write_status === "may_have_applied" || now - Date.parse(value.at) <= keyTtl(ability),
     ),
   );
-  file[ability.name] = { ...kept, [key]: { ...entry, at: new Date(now).toISOString() } };
-  await mkdir(abilityDirectory(ability.site), { recursive: true });
-  await writeAtomic(keyPath(ability.site), JSON.stringify(file, null, 2) + "\n");
+  const updated = { ...kept, [key]: { ...entry, at: new Date(now).toISOString() } };
+  Object.defineProperty(file, ability.name, {
+    value: updated,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  await persistKeyFile(ability.site, file);
 }
 
 const keyChains = new Map<string, Promise<unknown>>();
@@ -195,7 +319,7 @@ async function takeLock(lock: string): Promise<boolean> {
     await mkdir(lock);
     return true;
   } catch (error) {
-    const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+    const code = errorCode(error);
     if (code === "ENOENT")
       await mkdir(join(lock, ".."), { recursive: true }).catch(() => undefined);
     return false;
@@ -215,11 +339,28 @@ export function answerRepeat(
   key: string,
   entry: KeyEntry,
 ): { result: unknown } | undefined {
-  if (entry.write_status === "applied") return { result: entry.result };
+  if (entry.write_status === "applied") {
+    if (!implicitWriteKey(key)) return { result: entry.result };
+    // A completed single-step call can be invoked again without a key. Multi-step
+    // completions keep a fence, because a blind restart can repeat several effects.
+    if (entry.cursor?.returnedEffects === 1 && /:0$/.test(entry.cursor.id)) return undefined;
+    throw new AbilityWriteError(
+      "WRITE_ALREADY_RECORDED: the same ability and inputs were already used. Check the site before starting a new write with an explicit key.",
+      {
+        code: "outcome_unknown",
+        write_status: "may_have_applied",
+        possible_commit: true,
+        retry: "never",
+      },
+    );
+  }
   if (entry.write_status === "may_have_applied")
     throw new AbilityWriteError(
-      `WRITE_UNCERTAIN: ${ability.site} ${ability.name} under key ${key} may already have applied at ${entry.at}; ` +
-        READ_BACK_NOTE,
+      `WRITE_UNCERTAIN: ${ability.site} ${ability.name} may already have applied at ${entry.at}` +
+        (entry.cursor
+          ? ` (step ${entry.cursor.id}, ${entry.cursor.phase}; ${entry.cursor.returnedEffects} effect steps returned)`
+          : "") +
+        `; ${READ_BACK_NOTE}`,
       {
         code: "outcome_unknown",
         write_status: "may_have_applied",

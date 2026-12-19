@@ -1,7 +1,7 @@
 // Public state/summary builders for remote-view sessions, kept out of the hub so its lease,
 // fencing and lifecycle code stays within the source size limit.
 import type { HandoffViewport } from "./tab-handoff-input.js";
-import { profileAllowed } from "./remote-view-profile.js";
+import { originOf, profileAllowed } from "./remote-view-profile.js";
 import type { RemoteViewPrincipal } from "./remote-view-auth.js";
 import type { RemoteViewLease } from "./remote-view-lease.js";
 import type {
@@ -10,6 +10,7 @@ import type {
   RemoteViewSessionSummary,
   RemoteViewStateMessage,
   RemoteViewTab,
+  RemoteViewViewerSocket,
   Session,
   StateOverride,
 } from "./remote-view-types.js";
@@ -122,6 +123,8 @@ export function expectationFields(
   if (!expectations) return {};
   return {
     ...(expectations.kind ? { kind: expectations.kind } : {}),
+    ...(expectations.expectedUrl ? { expectedUrl: expectations.expectedUrl } : {}),
+    ...(expectations.expectedOrigin ? { expectedOrigin: expectations.expectedOrigin } : {}),
     ...(expectations.expectedAccount ? { expectedAccount: expectations.expectedAccount } : {}),
     ...(expectations.confirmation ? { confirmation: expectations.confirmation } : {}),
     ...(expectations.actionLabel ? { actionLabel: expectations.actionLabel } : {}),
@@ -135,21 +138,17 @@ export function leaseFromSession(
   hostName: string | undefined,
   acquiredAt: number,
 ): RemoteViewLease {
-  let expectedOrigin: string | undefined;
-  try {
-    const parsed = new URL(session.url);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") expectedOrigin = parsed.origin;
-  } catch {
-    expectedOrigin = undefined;
-  }
+  const expectedOrigin = session.expectedOrigin ?? originOf(session.url);
   return {
     targetKey: key,
+    ownerSubject: session.subject,
+    surface: "remote-view",
     ...(hostName ? { host: hostName } : {}),
     clientInstanceId: session.target.clientInstanceId,
     tabId: session.target.tabId,
     title: session.title,
     url: session.url,
-    expectedUrl: session.url,
+    expectedUrl: session.expectedUrl ?? session.url,
     ...(expectedOrigin ? { expectedOrigin } : {}),
     ...(session.kind ? { kind: session.kind } : {}),
     ...(session.expectedAccount ? { expectedAccount: session.expectedAccount } : {}),
@@ -160,4 +159,12 @@ export function leaseFromSession(
     sessionId: session.id,
     pausedKeys: [key],
   };
+}
+
+/** A queued message from a replaced socket must not acquire the reconnected viewer's authority. */
+export function currentViewerSession(
+  session: Session | undefined,
+  viewer: RemoteViewViewerSocket | undefined,
+): Session | undefined {
+  return session && !session.locked && (!viewer || session.viewer === viewer) ? session : undefined;
 }

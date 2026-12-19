@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as files from "node:fs/promises";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -263,5 +265,111 @@ test("capabilities show the writes, and a stats save keeps them", async () => {
     assert.deepEqual(caps.abilities[0].writes, saved.ability.writes);
     const again = await saveAbility(saved.ability, { check: false });
     assert.deepEqual(again.ability.writes, saved.ability.writes);
+  });
+});
+
+test("the second committed effect is fenced before a process exit and a new client refuses replay", async () => {
+  await withHome(async (home) => {
+    const root = home ?? process.env.SITE_TO_API_HOME;
+    const effects = join(root, "effects.txt");
+    await saveAbility(
+      base({
+        name: "post-twice",
+        kind: "write",
+        inputs: {
+          type: "object",
+          properties: { label: { type: "string" }, count: { type: "number" } },
+        },
+        ways: [
+          {
+            kind: "api",
+            commit: 1,
+            operations: [{ operation: "first" }, { operation: "second" }, { operation: "third" }],
+          },
+        ],
+      }),
+      { check: false },
+    );
+    const moduleUrl = new URL("../dist/abilities.js", import.meta.url).href;
+    const child = (crash) =>
+      spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          [
+            "import { runAbility, abilityDirectory } from " + JSON.stringify(moduleUrl),
+            'import { appendFileSync, readFileSync } from "node:fs";',
+            'import { join } from "node:path";',
+            "const crash = " + String(crash),
+            'const path = join(process.env.SITE_TO_API_HOME, "effects.txt");',
+            'const inputs = crash ? {label:"private-label",count:2} : {count:2,label:"private-label"};',
+            'try { await runAbility("example.com", "post-twice", inputs, { host: { call: async (id) => {',
+            '  const data = JSON.parse(readFileSync(join(abilityDirectory("example.com"),".write-keys.json"), "utf8"));',
+            '  const entry = Object.values(data["post-twice"])[0];',
+            '  if (entry.cursor?.id !== "way:0:api:" + (id === "first" ? 0 : 1) || entry.cursor.phase !== "entered")',
+            '    throw new Error("effect did not have a durable before-send cursor");',
+            '  appendFileSync(path, id + "\\n");',
+            '  if (crash && id === "second") process.exit(17);',
+            "  return { ok: true };",
+            '} } }); } catch (error) { console.error(error.message); process.exit(error.outcome?.retry === "never" ? 19 : 1); }',
+          ].join("\n"),
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+    const first = child(true);
+    assert.equal(first.status, 17, first.stderr);
+    // Restart must not age unresolved effects out of the normal completed-key TTL.
+    const { abilityDirectory } = await import("../dist/abilities.js");
+    const journalPath = join(abilityDirectory("example.com"), ".write-keys.json");
+    const savedJournal = JSON.parse(await files.readFile(journalPath, "utf8"));
+    Object.values(savedJournal["post-twice"])[0].at = "2000-01-01T00:00:00.000Z";
+    await files.writeFile(journalPath, JSON.stringify(savedJournal));
+    const next = child(false);
+    assert.equal(next.status, 19, next.stderr);
+    assert.match(
+      next.stderr,
+      /WRITE_UNCERTAIN.*step way:0:api:1, entered; 1 effect steps returned/,
+    );
+    assert.deepEqual((await files.readFile(effects, "utf8")).trim().split("\n"), [
+      "first",
+      "second",
+    ]);
+    const journal = await files.readFile(journalPath, "utf8");
+    assert.doesNotMatch(journal, /private-label/);
+  });
+});
+
+test("a later proven refusal cannot reopen earlier returned effect steps", async () => {
+  await withHome(async () => {
+    await saveAbility(
+      base({
+        name: "multi-submit",
+        kind: "write",
+        inputs: {},
+        ways: [
+          { kind: "api", operations: [{ operation: "first" }, { operation: "second" }] },
+          { kind: "script", runtime: "node", code: "return 'must not fall through'" },
+        ],
+      }),
+      { check: false },
+    );
+    const seen = [];
+    const host = {
+      call: async (id) => {
+        seen.push(id);
+        if (id === "second") throw new Error("HTTP 422 invalid size");
+        return { ok: true };
+      },
+    };
+    await assert.rejects(
+      () => runAbility("example.com", "multi-submit", {}, { host }),
+      (error) => error.outcome?.retry === "never" && error.outcome?.possible_commit === true,
+    );
+    await assert.rejects(
+      () => runAbility("example.com", "multi-submit", {}, { host }),
+      /WRITE_UNCERTAIN/,
+    );
+    assert.deepEqual(seen, ["first", "second"]);
   });
 });

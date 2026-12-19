@@ -49,6 +49,7 @@ export interface RemoteViewRouteOptions {
   leaseStore?: RemoteViewLeaseStore;
   drain?: (targetKey: string, timeoutMs: number) => Promise<void>;
   observe?: import("./remote-view-types.js").RemoteViewHubDeps["observe"];
+  onAuthHandback?: import("./remote-view-types.js").RemoteViewHubDeps["onAuthHandback"];
   now?: () => number;
   log?: (line: string) => void;
   /** Listener port when mounting on an existing server (Host guard). */
@@ -264,6 +265,7 @@ function createHubFor(
   const optional = {
     ...(options.drain ? { drain: options.drain } : {}),
     ...(options.observe ? { observe: options.observe } : {}),
+    ...(options.onAuthHandback ? { onAuthHandback: options.onAuthHandback } : {}),
     ...(options.now ? { now: options.now } : {}),
     ...(options.log ? { log: options.log } : {}),
   };
@@ -675,7 +677,7 @@ class RemoteViewRouter implements RemoteViewRoute {
         : Array.isArray(data)
           ? Buffer.concat(data).toString("utf8")
           : Buffer.from(data).toString("utf8");
-      this.hub.handleViewerMessage(sessionId, text);
+      this.hub.handleViewerMessage(sessionId, text, viewer);
     });
     ws.on("close", () => this.hub.viewerDisconnected(sessionId, viewer));
     ws.on("error", () => undefined);

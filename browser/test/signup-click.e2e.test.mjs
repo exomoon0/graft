@@ -99,7 +99,7 @@ test(
           { env },
         );
       } catch (error) {
-        throw new Error(`CLI failed: ${error.stderr || error.message}`);
+        throw new Error(`CLI failed: ${error.stderr || error.message}\n${error.stdout ?? ""}`);
       }
       assert.match(result.stdout, /TITLE created/, result.stdout + result.stderr);
       assert.doesNotMatch(result.stdout, /Escape/, result.stdout + result.stderr);

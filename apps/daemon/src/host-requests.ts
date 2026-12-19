@@ -3,6 +3,7 @@ import {
   type HostRequestContext,
   type HostSiteRules,
 } from "@browserkit/tools/host";
+import type { RoutineOwnerScope } from "@graft/domain";
 import type { ModelLike } from "@browserkit/tools/site-to-api";
 import { rateLimitRequest } from "./origin-rate-limit.js";
 
@@ -19,6 +20,7 @@ export type SiteRulesProvider = (scope: string) => SiteRulesAnswer | Promise<Sit
 
 export interface HostHandlerOptions {
   source: HostRequestContext["source"];
+  watcherOwner?: RoutineOwnerScope;
   /** What this run must stay off. Only a chat's answer may carry `allow`. */
   siteRules?: SiteRulesProvider;
   /** Graft's mapped-site call path, so its browser calls stay attributed to this chat. */
@@ -91,7 +93,10 @@ export function decisionRequest(request: unknown, owner: string): Promise<unknow
 }
 
 /** The daemon's watcher-history query handler, for watcher.history() from browser code. */
-type WatcherHistoryHandler = (request: Record<string, unknown>) => Promise<unknown> | unknown;
+type WatcherHistoryHandler = (
+  request: Record<string, unknown>,
+  scope?: RoutineOwnerScope,
+) => Promise<unknown> | unknown;
 let watcherHistoryHandler: WatcherHistoryHandler | undefined;
 
 export function useWatcherHistory(handler: WatcherHistoryHandler | undefined): void {
@@ -99,12 +104,15 @@ export function useWatcherHistory(handler: WatcherHistoryHandler | undefined): v
 }
 
 /** `{watcherHistory: 'history', name, limit?, since?, until?, ...}` from watcher.history(). */
-export function watcherHistoryRequest(request: unknown): Promise<unknown> | undefined {
+export function watcherHistoryRequest(
+  request: unknown,
+  scope?: RoutineOwnerScope,
+): Promise<unknown> | undefined {
   const value = request as { watcherHistory?: unknown } | null;
   if (value?.watcherHistory !== "history") return undefined;
   if (!watcherHistoryHandler)
     return Promise.reject(new Error("UNSUPPORTED: watcher history runs in the Graft daemon"));
-  return Promise.resolve(watcherHistoryHandler(value as Record<string, unknown>));
+  return Promise.resolve(watcherHistoryHandler(value as Record<string, unknown>, scope));
 }
 
 /** Where browser.changes() keeps its sets: the daemon's SQLite store. */
@@ -153,7 +161,7 @@ export function createGraftHostHandler(
       rateLimitRequest(request) ??
       liveViewRequest(request) ??
       tabHandoffRequest(request) ??
-      watcherHistoryRequest(request) ??
+      watcherHistoryRequest(request, options.watcherOwner) ??
       changeSetsRequest(request, `chat:${context.scope}`) ??
       decisionRequest(request, context.scope) ??
       extra?.(request, context),

@@ -275,6 +275,7 @@ export class BrowserCdpLink {
       target: tab.target,
       chatId: this.deps.ownerChatId(tab.target) ?? tab.target.clientInstanceId,
       title: tab.title,
+      url: tab.url,
     });
   }
 

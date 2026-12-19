@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 
-export const STORE_SCHEMA_VERSION = 16;
+export const STORE_SCHEMA_VERSION = 17;
 
 /** The schema version a database is at (0 when no migration has ever run). */
 export function currentSchemaVersion(database: Database.Database): number {
@@ -46,6 +46,7 @@ const MIGRATIONS: readonly [number, (database: Database.Database) => void][] = [
   [14, migrateRoutineWebhook],
   [15, migrateWatcherHistory],
   [16, migrateWatcherHistoryV2],
+  [17, migrateRoutineOwner],
 ];
 
 /**
@@ -93,6 +94,14 @@ function migrateWatcherHistoryV2(database: Database.Database): void {
       WHERE outcome IS NULL;
     `);
     markVersion(database, 16);
+  })();
+}
+
+function migrateRoutineOwner(database: Database.Database): void {
+  database.transaction(() => {
+    database.exec("ALTER TABLE routines ADD COLUMN owner_principal TEXT;");
+    database.exec("CREATE INDEX routines_owner ON routines(owner_principal, deleted_at);");
+    markVersion(database, 17);
   })();
 }
 

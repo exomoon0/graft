@@ -3,7 +3,7 @@
 
 import { runNodeScript } from "./ability-node.js";
 import { wrapPageScriptCode } from "./ability-script-wrap.js";
-import { refuseUnsettled } from "./ability-writes.js";
+import { refuseUnsettled, type AbilityStepCursor } from "./ability-writes.js";
 import { closestControls, resolveControlDetailed, type FallbackTarget } from "./step-fallbacks.js";
 import type {
   Ability,
@@ -18,16 +18,42 @@ import type {
 export { defaultHost, readOnlyHost } from "./ability-host.js";
 import { handleCall } from "./ability-host.js";
 
+export interface AbilityWriteProgress {
+  reachedCommit: boolean;
+  returnedEffects: number;
+  checkpoint: (cursor: AbilityStepCursor) => Promise<void>;
+}
+
+async function runStep(
+  progress: AbilityWriteProgress | undefined,
+  id: string,
+  mayMutate: boolean,
+  run: () => Promise<unknown>,
+): Promise<unknown> {
+  if (progress) {
+    await progress.checkpoint({ id, phase: "entered", returnedEffects: progress.returnedEffects });
+    if (mayMutate) progress.reachedCommit = true;
+  }
+  const result = await run();
+  refuseUnsettled(result, progress?.reachedCommit === true);
+  if (progress) {
+    if (mayMutate) progress.returnedEffects++;
+    await progress.checkpoint({ id, phase: "returned", returnedEffects: progress.returnedEffects });
+  }
+  return result;
+}
+
 export async function attemptWay(
   ability: Ability,
   way: AbilityWay,
   inputs: Record<string, unknown>,
   host: AbilityHost,
-  progress?: { reachedCommit: boolean },
+  progress?: AbilityWriteProgress,
 ): Promise<unknown> {
   if (way.kind === "api") return attemptApi(way, inputs, host, progress);
   if (way.kind === "steps") return attemptSteps(way, inputs, host, progress);
-  if (way.kind === "page") return attemptPage(way, inputs, host);
+  if (way.kind === "page")
+    return runStep(progress, "page:0", true, () => attemptPage(way, inputs, host));
   return attemptScript(ability, way, inputs, host, progress);
 }
 
@@ -35,7 +61,7 @@ async function attemptApi(
   way: AbilityWayApi,
   inputs: Record<string, unknown>,
   host: AbilityHost,
-  progress?: { reachedCommit: boolean },
+  progress?: AbilityWriteProgress,
 ): Promise<unknown> {
   const operations = apiOperations(way);
   if (!operations.length) throw new Error("API way has no operation");
@@ -43,12 +69,12 @@ async function attemptApi(
   if (!call) throw new Error("ABILITY_NEEDS: no site API transport");
   if (way.open) await openForApi(way, inputs, host);
   const stepResults: unknown[] = [];
-  const commit = Math.min(way.commit ?? operations.length - 1, operations.length - 1);
   let result: unknown;
   for (const [index, step] of operations.entries()) {
-    if (progress && index >= commit && !step.settings) progress.reachedCommit = true;
-    result = await callApiStep(step, way, inputs, stepResults, call, host);
-    refuseUnsettled(result, progress?.reachedCommit === true);
+    // A chain may perform several writes, including before its nominal commit point.
+    result = await runStep(progress, "api:" + index, step.settings !== true, () =>
+      callApiStep(step, way, inputs, stepResults, call, host),
+    );
   }
   return result;
 }
@@ -90,17 +116,20 @@ async function attemptSteps(
   way: AbilityWaySteps,
   inputs: Record<string, unknown>,
   host: AbilityHost,
-  progress?: { reachedCommit: boolean },
+  progress?: AbilityWriteProgress,
 ): Promise<unknown> {
   if (host.act && host.controls && savedSteps(way).length)
     return replaySaved(way, inputs, host, progress);
-  if (!host.workflow) throw new Error("No workflow runtime is attached");
-  if (progress) progress.reachedCommit = true;
-  return host.workflow({
-    ...(way.name ? { name: way.name } : {}),
-    ...(way.workflow ? { workflow: way.workflow } : {}),
-    inputs: { ...inputs, ...(fill(way.params ?? {}, inputs) as Record<string, unknown>) },
-  });
+  const workflow = host.workflow;
+  if (!workflow) throw new Error("No workflow runtime is attached");
+  // The host does not expose its internal boundaries. Fence the whole invocation.
+  return runStep(progress, "workflow:0", true, () =>
+    workflow({
+      ...(way.name ? { name: way.name } : {}),
+      ...(way.workflow ? { workflow: way.workflow } : {}),
+      inputs: { ...inputs, ...(fill(way.params ?? {}, inputs) as Record<string, unknown>) },
+    }),
+  );
 }
 
 interface SavedStep {
@@ -108,6 +137,8 @@ interface SavedStep {
   target?: FallbackTarget;
   args?: string[];
   onPageType?: string;
+  write?: boolean;
+  expectRequest?: { method?: string };
   /** Click only changes a choice that spends nothing until a later step commits. */
   settings?: true;
 }
@@ -127,7 +158,7 @@ async function replaySaved(
   way: AbilityWaySteps,
   inputs: Record<string, unknown>,
   host: AbilityHost,
-  progress?: { reachedCommit: boolean },
+  progress?: AbilityWriteProgress,
 ): Promise<unknown> {
   const act = host.act;
   if (!act || !host.controls) throw new Error("ABILITY_NEEDS: no step replay is attached");
@@ -141,15 +172,24 @@ async function replaySaved(
       host,
       isWriteStep(step, index, commit),
     );
-    if (progress && index >= commit && !step.settings) progress.reachedCommit = true;
-    last = await act({
-      kind: step.kind,
-      ...(target ? { target } : {}),
-      args: fillArgs(step.args, inputs),
-    });
-    refuseUnsettled(last, progress?.reachedCommit === true);
+    last = await runStep(progress, "steps:" + index, mayMutateStep(step, index, commit), () =>
+      act({
+        kind: step.kind,
+        ...(target ? { target } : {}),
+        args: fillArgs(step.args, inputs),
+      }),
+    );
   }
   return last;
+}
+
+/** Preparatory form/input steps can retry before commit unless a saved effect says otherwise. */
+function mayMutateStep(step: SavedStep, index: number, commit: number): boolean {
+  const method = step.expectRequest?.method?.toUpperCase();
+  if (step.write === true || (method && !["GET", "HEAD", "OPTIONS"].includes(method))) return true;
+  if (step.settings === true) return false;
+  if (isWriteStep(step, index, commit)) return true;
+  return !/^(?:fill|type|read|wait|open|navigate)$/i.test(step.kind);
 }
 
 /**
@@ -268,13 +308,12 @@ async function attemptScript(
   way: AbilityWayScript,
   inputs: Record<string, unknown>,
   host: AbilityHost,
-  progress?: { reachedCommit: boolean },
+  progress?: AbilityWriteProgress,
 ): Promise<unknown> {
   if (way.runtime === "page") {
     if (!host.script) throw new Error("No browser is attached for a page script");
-    if (progress) progress.reachedCommit = true;
     try {
-      return await runPageScript(way, inputs, host);
+      return await runStep(progress, "page-script:0", true, () => runPageScript(way, inputs, host));
     } catch (error) {
       // A script that threw before it touched the page cannot have committed anything.
       if (progress && (error as { pageUntouched?: boolean }).pageUntouched)
@@ -282,12 +321,13 @@ async function attemptScript(
       throw error;
     }
   }
-  if (progress) progress.reachedCommit = true;
-  return runNodeScript(
-    way.code,
-    inputs,
-    host.call ?? (async (operation, params) => handleCall(ability.site, operation, params)),
-    ability.site,
+  return runStep(progress, "node-script:0", true, () =>
+    runNodeScript(
+      way.code,
+      inputs,
+      host.call ?? (async (operation, params) => handleCall(ability.site, operation, params)),
+      ability.site,
+    ),
   );
 }
 

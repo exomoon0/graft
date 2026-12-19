@@ -2,6 +2,9 @@
 // reconnect grace for refresh/prefetch/WebSocket blips, cookie isolation, prompt handback/TTL/stop,
 // and accessible HTML status pages for spent/refused links. Fake CDP channel only; no Chrome.
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import test from "node:test";
@@ -217,7 +220,7 @@ test("viewer cookie keeps the hand-off alive across prefetch, refresh and a WebS
   }
 });
 
-test("reconnect grace expires to teardown; cookieless/unauthorized requests still fail", async () => {
+test("expired links renew the same lease; unauthenticated old links cannot regain control", async () => {
   const hub = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget: resolver });
   try {
     const handle = await hub.start({ tabId: 52, reconnectGraceSeconds: 0.05 });
@@ -229,7 +232,9 @@ test("reconnect grace expires to teardown; cookieless/unauthorized requests stil
     await nextMessage(first.messages, "state");
     first.socket.close();
     await wait(150);
-    assert.equal(hub.gate.state(key), "running", "grace expiry resumes the agent");
+    assert.equal(hub.gate.isPaused(key), true, "grace expiry leaves the human lease held");
+    const sibling = `${CLIENT}/${RUN}/99/${INCARNATION}`;
+    assert.equal(await hub.gate.waitResumed(sibling, 5), true, "unrelated tab still runs");
     assert.equal(hub.list().length, 0);
     const expired = await pageRequest(handle.url, { headers: { cookie } });
     assert.equal(expired.status, 410);
@@ -238,6 +243,15 @@ test("reconnect grace expires to teardown; cookieless/unauthorized requests stil
     assert.equal(cookieless.status, 410);
     await assert.rejects(viewerSocket(wsUrl, { headers: { cookie } }), /401|410/);
     await assert.rejects(viewerSocket(wsUrl), /401|410/);
+    assert.match(expired.body, /same tab and browser profile to renew/i);
+    const renewed = await hub.start({ tabId: 52 });
+    assert.equal(renewed.id, handle.id, "the human request ID survives URL rotation");
+    assert.notEqual(renewed.url, handle.url);
+    const replacement = await viewerSocket(renewed.url.replace("http://", "ws://"));
+    await nextMessage(replacement.messages, "state");
+    replacement.socket.send(JSON.stringify({ type: "handback" }));
+    await wait(65);
+    assert.equal(hub.gate.isPaused(key), false);
   } finally {
     await hub.closeAll();
   }
@@ -387,5 +401,57 @@ test("core.handoff start returns publicUrl and reconnect grace in structured out
     assert.equal(reply.result.reconnectGraceMs, 5000);
   } finally {
     await hub.closeAll();
+  }
+});
+
+test("relay restart restores the exact-tab lease but not the expiring URL or viewer cookie", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "graft-relay-restart-"));
+  const key = `${CLIENT}/${RUN}/56/${INCARNATION}`;
+  let currentUrl = "https://work.example.test/login";
+  const resolveTarget = async (tabId) => ({ ...(await resolver(tabId)), url: currentUrl });
+  const first = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget, dataDirectory: directory });
+  let next;
+  try {
+    const old = await first.start({ tabId: 56 });
+    const original = await viewerSocket(old.url.replace("http://", "ws://"));
+    await nextMessage(original.messages, "state");
+    const raw = readFileSync(join(directory, "remote-view-leases.json"), "utf8");
+    assert.equal(JSON.parse(raw)[0].requestId, old.id);
+    assert.equal(raw.includes("login"), false, "persist only the origin, not login URLs");
+    await first.closeAll();
+
+    next = new TabHandoffHub({ cdp: fakeChannel(), resolveTarget, dataDirectory: directory });
+    assert.equal(next.gate.isPaused(key), true);
+    const renewed = await next.start({ tabId: 56 });
+    assert.equal(renewed.id, old.id);
+    assert.notEqual(renewed.url, old.url);
+    const page = await pageRequest(renewed.url);
+    const cookie = cookieFrom(page);
+    const viewer = await viewerSocket(renewed.url.replace("http://", "ws://"), {
+      headers: { cookie },
+    });
+    await nextMessage(viewer.messages, "state");
+    const refreshed = await viewerSocket(renewed.url.replace("http://", "ws://"), {
+      headers: { cookie },
+    });
+    await nextMessage(refreshed.messages, "state");
+    await wait(20);
+    assert.notEqual(viewer.socket.readyState, WebSocket.OPEN, "refresh fences the old socket");
+    currentUrl = "https://other.example.test/";
+    refreshed.socket.send(JSON.stringify({ type: "handback" }));
+    await nextMessage(refreshed.messages, "error");
+    assert.equal(next.gate.isPaused(key), true, "a different origin did not release the hold");
+    currentUrl = "https://work.example.test/inbox";
+    refreshed.socket.send(JSON.stringify({ type: "handback" }));
+    await wait(65);
+    assert.equal(next.gate.isPaused(key), false);
+    assert.deepEqual(
+      JSON.parse(readFileSync(join(directory, "remote-view-leases.json"), "utf8")),
+      [],
+    );
+  } finally {
+    await next?.closeAll();
+    await first.closeAll();
+    rmSync(directory, { recursive: true, force: true });
   }
 });

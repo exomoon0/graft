@@ -41,16 +41,18 @@ import {
   refreshCatalogIfStale,
   watchCatalog,
 } from "./mcp-catalog.js";
+import { createExtensions, extensionCapabilities } from "./mcp-extensions.js";
 import {
-  createExtensions,
-  extensionCapabilities,
-  handleExtension,
-  taskAugmentedCall,
-} from "./mcp-extensions.js";
+  currentEventCaller,
+  extensionRequest,
+  watcherContext,
+  withMcpPrincipal,
+  type McpHttpCaller,
+} from "./mcp-principals.js";
 import type { TaskContext } from "./mcp-tasks.js";
 import { CODE_SURFACE_NAMES, LEGACY_SURFACE_NAMES } from "./mcp-code-mode.js";
 import { codeSurfaceCall } from "./mcp-code-tools.js";
-import { FIXED_SURFACES, memoryCall } from "./mcp-memory.js";
+import { FIXED_SURFACES, memoryCall, memoryGrantScope } from "./mcp-memory.js";
 import { mappedReadCall, mappedReadTools } from "./mcp-mapped.js";
 import type { McpSurface } from "./mcp-registry.js";
 import { resolveExplicitBrowser, type ResolvedBrowser } from "./browser-selection.js";
@@ -74,13 +76,13 @@ const tools = [
   {
     name: "graft_routine",
     description:
-      "Create, list, pause, resume, run, delete or read the history of a Graft watcher. Its check runs on schedule with no model; when it passes, Graft alerts the user and POSTs the webhook if set. Only watchers this origin created are listed or changed; run, failing and history see every watcher. history reads SQLite time-series entries by watcher name or id: timestamp, outcome (fired/unmet/failed), extracted values, summary/diff; secrets are redacted and retention is bounded.",
+      "Create, list, pause, resume, run, delete or read the history of a Graft watcher. Its check runs on schedule with no model; when it passes, Graft alerts the user and POSTs the webhook if set. Watcher actions are scoped to the authenticated owner and selected profile. history reads SQLite time-series entries by watcher name or id: timestamp, outcome (fired/unmet/failed), extracted values, summary/diff; secrets are redacted and retention is bounded.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["create", "list", "pause", "resume", "delete", "run", "failing", "history"],
+          enum: ["create", "list", "get", "pause", "resume", "delete", "run", "failing", "history"],
         },
         routineId: { type: "string", maxLength: 100 },
         name: {
@@ -206,6 +208,7 @@ async function callChatTool(
       tool: name,
       session: chosen,
       arguments: rest,
+      watcherPrincipal: watcherContext().owner.principal,
       ...browser,
     },
     undefined,
@@ -378,7 +381,7 @@ export interface McpServerOptions {
 /** A started server: feed it client messages, then close it. Used by stdio and HTTP alike. */
 export interface McpSession {
   /** One client message; `send` gets its reply (none for a notification). */
-  receive(message: Json, send: Send): Promise<void>;
+  receive(message: Json, send: Send, caller?: McpHttpCaller): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -469,10 +472,18 @@ export async function startMcpServer(options: McpServerOptions, notify: Send): P
         if (scope && !scope.tools.some((tool) => tool.name === name)) return;
         await pinnedBrowser(undefined);
       }),
+    currentEventCaller,
+    () =>
+      !state.scope &&
+      !state.target &&
+      !state.selector &&
+      watcherContext().owner.session === "stdio",
   );
   return {
-    receive: (message, send) =>
-      serverContext.run(state, () => processMcpMessage(message, deps, send)),
+    receive: (message, send, caller) =>
+      serverContext.run(state, () =>
+        withMcpPrincipal(message, send, caller, () => processMcpMessage(message, deps, send)),
+      ),
     close: async () => {
       stopCatalog();
       stopSkills();
@@ -579,8 +590,11 @@ async function fixedSurfaceCall(
   const { surface } = serverState();
   if (surface === "mapped") return mappedReadCall(clean.name, args, mappedDeps());
   if (surface === "data")
-    return memoryCall(clean.name, args, async (code) =>
-      callChatTool(await graft(), "browser_code", { code }, "mcp-memory", signal),
+    return memoryCall(
+      clean.name,
+      args,
+      async (code) => callChatTool(await graft(), "browser_code", { code }, "mcp-memory", signal),
+      memoryGrantScope(watcherContext().grantUser, serverState().dataDir),
     );
   if (surface === "code" && CODE_SURFACE_NAMES.has(clean.name))
     return codeCall(clean, graft, session, signal, context, intent);
@@ -703,14 +717,6 @@ async function handle(
   );
 }
 
-/** events/*, tasks/*, or a tools/call that asked to run as a task. */
-function extensionRequest(method: string, params: Json): Promise<Json> | undefined {
-  const { extensions } = serverState();
-  if (!extensions) return undefined;
-  if (method === "tools/call") return taskAugmentedCall(extensions, params);
-  return handleExtension(extensions, method, params);
-}
-
 async function remoteReadinessCall(args: Json): Promise<unknown> {
   const remote = typeof args.remote === "string" ? args.remote.trim() : "";
   const site = typeof args.site === "string" ? args.site : "";
@@ -773,6 +779,7 @@ async function toolValue(
       tool,
       session: chooseMcpSession(args.session, defaultSession),
       arguments: args,
+      watcherPrincipal: watcherContext().owner.principal,
       ...browser,
     },
     undefined,

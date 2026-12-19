@@ -2,11 +2,13 @@
 // 0600, carryover policy/exclusions in the shared 0600 policy file, validation, and policy
 // enforcement (off refuses, allow keeps exclusions/protected hosts fail-closed).
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { handleSettings } from "../dist/core-support.js";
+import { DomainPacer } from "../dist/domain-pacing.js";
 import {
   daemonSettingsPath,
   readDaemonSettingsFile,
@@ -223,4 +225,63 @@ test("carryover policy off refuses; allow keeps exclusions and protected sites f
       protectedSite,
     );
   }
+});
+
+test("domainPaceMs changes actual reservations, survives restart and restores through settings", async (t) => {
+  const dir = await tempDir(t);
+  let now = 1_000;
+  async function startup() {
+    const saved = await readDaemonSettingsFile(dir);
+    const pacer = new DomainPacer(saved.domainPaceMs, () => now);
+    return {
+      pacer,
+      executorSockets: () => [],
+      setDomainPaceMs: (ms) => pacer.setPaceMs(ms),
+      domainPaceMs: () => pacer.pace,
+    };
+  }
+
+  async function readWrite(browser, domainPaceMs) {
+    const socket = fakeSocket();
+    const requestId = randomUUID();
+    assert.equal(
+      handleSettings(
+        socket,
+        {
+          kind: "core.settings",
+          requestId,
+          ...(domainPaceMs === undefined ? {} : { daemon: { domainPaceMs } }),
+        },
+        browser,
+        dir,
+      ),
+      true,
+    );
+    return (await waitReply(socket, requestId)).daemon.domainPaceMs;
+  }
+
+  function assertPace(browser, expected, host) {
+    assert.equal(browser.pacer.reserve(host, "a"), 0);
+    now += 20;
+    assert.equal(browser.pacer.reserve(host, "b"), expected - 20);
+    assert.equal(browser.pacer.reserve(host, "b"), 0, "one caller is not throttled against itself");
+    assert.equal(browser.pacer.reserve("unrelated.example", "c"), 0);
+  }
+
+  const first = await startup();
+  const original = await readWrite(first);
+  assert.equal(original, 250);
+  assertPace(first, original, "original.example");
+  assert.equal(await readWrite(first, 750), 750);
+  assertPace(first, 750, "changed.example");
+
+  const restarted = await startup();
+  assert.equal(await readWrite(restarted), 750);
+  assertPace(restarted, 750, "restarted.example");
+  assert.equal(await readWrite(restarted, original), original);
+  assertPace(restarted, original, "restored.example");
+
+  const restored = await startup();
+  assert.equal(await readWrite(restored), original);
+  assertPace(restored, original, "restored-restart.example");
 });

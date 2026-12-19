@@ -8,7 +8,16 @@ import { join } from "node:path";
 import test from "node:test";
 import { HandoffPauseGate } from "../dist/tab-handoff-state.js";
 import { RemoteViewLeaseStore } from "../dist/remote-view-lease.js";
-import { CLIENT, targetKey, wait, fakeViewer, makeHub } from "./remote-view-helpers.mjs";
+import { TabHandoffHub } from "../dist/tab-handoff.js";
+import {
+  CLIENT,
+  target,
+  targetKey,
+  wait,
+  fakeChannel,
+  fakeViewer,
+  makeHub,
+} from "./remote-view-helpers.mjs";
 
 function lastState(viewer) {
   return [...viewer.messages].reverse().find((message) => message.type === "state");
@@ -297,9 +306,21 @@ async function runTakeover({ hub, gate, logs, tabs, drainCalls, viewer, created 
 }
 
 async function runLeaseRestart({ leaseFile, first, principal, created, viewer }) {
-  // Disconnect locks the viewer session but holds the human lease.
+  // Socket loss keeps the live lease, permits only the owning unexpired session to reconnect,
+  // and fences the old socket/target generation before it can send more input.
   first.hub.viewerDisconnected(created.sessionId, viewer);
-  assert.equal(viewer.state.closed?.code, 4001);
+  assert.ok(first.hub.verifySessionToken(created.token));
+  const replacement = fakeViewer();
+  await first.hub.attachViewer(created.sessionId, created.token, replacement);
+  const before = first.cdp.commands.length;
+  first.hub.handleViewerMessage(
+    created.sessionId,
+    fenced(first.hub, replacement, 1, { type: "paste", text: "stale writer" }),
+    viewer,
+  );
+  assert.equal(first.cdp.commands.length, before);
+  assert.equal(lastState(replacement)?.mode, "user");
+  first.hub.close();
   assert.equal(first.hub.verifySessionToken(created.token), undefined);
   assert.equal(first.gate.isPaused(targetKey(11)), true, "disconnect does not resume the agent");
   assert.equal(first.gate.isPaused(targetKey(12)), false);
@@ -328,6 +349,13 @@ async function runLeaseRestart({ leaseFile, first, principal, created, viewer })
   });
   assert.equal(secondGate.isPaused(targetKey(11)), true, "restart keeps the tab paused");
   assert.equal(secondGate.isPaused(targetKey(12)), false);
+  await assert.rejects(
+    second.hub.createSession({
+      principal: { ...principal, subject: "another owner" },
+      tabId: 11,
+    }),
+    /different human lease/,
+  );
   const restored = await second.hub.createSession({ principal, tabId: 11 });
   assert.equal(restored.mode, "user", "reconnecting to a leased tab starts in user mode");
   assert.equal(restored.leaseHeld, true);
@@ -461,4 +489,32 @@ test("hub: read-only scope views frames but cannot control; second session on a 
   hub.lockSession(readSession.sessionId, "revoked");
   assert.equal(viewer.state.closed?.code, 4001);
   assert.equal(hub.verifySessionToken(readSession.token), undefined);
+});
+
+test("relay and authenticated viewer share an exact-target reservation without pausing other tabs", async () => {
+  const cdp = fakeChannel();
+  const relay = new TabHandoffHub({
+    cdp,
+    resolveTarget: async (tabId) => ({ target: target(tabId), chatId: "same profile" }),
+  });
+  const { hub, gate } = makeHub({ cdp, gate: relay.gate });
+  const principal = hub.authenticateBearer("primary-bearer-secret-0123456789");
+  try {
+    const authenticated = await hub.createSession({ principal, tabId: 11 });
+    await assert.rejects(relay.start({ tabId: 11 }), /already has an active remote viewer/);
+    assert.equal(gate.isPaused(targetKey(11)), false, "refused relay never leaves a stray pause");
+
+    assert.equal(hub.revokeSession(authenticated.sessionId), true);
+    const held = await relay.start({ tabId: 11 });
+    await assert.rejects(hub.createSession({ principal, tabId: 11 }), /busy/);
+    assert.equal(gate.isPaused(targetKey(11)), true);
+    const otherOrigin = await hub.createSession({ principal, tabId: 12 });
+    assert.equal(otherOrigin.tabId, 12);
+    assert.equal(await gate.waitResumed(targetKey(12), 5), true);
+    assert.equal(relay.stop(held.id), true, "the unspent relay can release its reservation");
+    assert.equal(gate.isPaused(targetKey(11)), false);
+  } finally {
+    hub.close();
+    await relay.closeAll();
+  }
 });

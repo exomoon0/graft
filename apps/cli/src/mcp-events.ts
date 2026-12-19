@@ -1,5 +1,12 @@
+import { watch, type FSWatcher } from "node:fs";
+import { basename } from "node:path";
 import { randomUUID } from "node:crypto";
-import { readEventLog, type GraftEventKind, type GraftEventRecord } from "@graft/location";
+import {
+  eventLogPath,
+  readEventLog,
+  type GraftEventKind,
+  type GraftEventRecord,
+} from "@graft/location";
 import { scrubSecrets } from "@graft/protocol";
 import { TAP_EVENT, TAP_STREAM_INFO, TapStreams, type TapSource } from "./mcp-tap-stream.js";
 
@@ -34,6 +41,12 @@ const STREAMS: { name: string; kind?: GraftEventKind; description: string }[] = 
       "A watcher or execution is waiting on the user (a sign-in, a check): ping them once; it resumes when solved.",
   },
   {
+    name: "graft/handoff.completed",
+    kind: "handoff-completed",
+    description:
+      "A human returned an authentication handoff and the exact target verified sign-in.",
+  },
+  {
     name: "graft/notification.received",
     kind: "notification",
     description:
@@ -57,7 +70,16 @@ interface Filter {
   routineId?: string;
   site?: string;
 }
+export interface EventCaller {
+  principal: string;
+  session: string;
+  browserId?: string;
+  /** Only the private local server may receive operator events that have no attributed owner. */
+  allowUnowned?: boolean;
+}
+
 interface Subscription {
+  caller?: EventCaller;
   name: string;
   filter: Filter;
   cursor: number;
@@ -67,12 +89,15 @@ export interface EventHubOptions {
   dataDirectory: string;
   notify: (method: string, params: Json) => void;
   pollMs?: number;
+  caller?: () => EventCaller;
   /** Live frames for the graft/tap family; without one, subscribing to it fails. */
   tap?: TapSource;
 }
 
 export class EventHub {
   private readonly subscriptions = new Map<string, Subscription>();
+  private fileWatcher: FSWatcher | undefined;
+  private dirty = false;
   private timer: NodeJS.Timeout | undefined;
   private pushing = false;
   private readonly taps: TapStreams;
@@ -92,6 +117,7 @@ export class EventHub {
   }
 
   async subscribe(params: Json): Promise<Json> {
+    const caller = this.options.caller?.();
     if (params.name === TAP_EVENT) {
       const subscriptionId = randomUUID();
       await this.taps.subscribe(subscriptionId, params.filter);
@@ -101,7 +127,8 @@ export class EventHub {
     const filter = readFilter(params.filter);
     const cursor = params.cursor === undefined ? await this.latest() : parseCursor(params.cursor);
     const subscriptionId = randomUUID();
-    this.subscriptions.set(subscriptionId, { name, filter, cursor });
+    if (this.subscriptions.size >= 1024) throw new Error("Too many event subscriptions");
+    this.subscriptions.set(subscriptionId, { name, filter, cursor, ...(caller ? { caller } : {}) });
     this.startPushing();
     return { subscriptionId, name, cursor: String(cursor) };
   }
@@ -109,7 +136,15 @@ export class EventHub {
   async unsubscribe(params: Json): Promise<Json> {
     const id = String(params.subscriptionId ?? "");
     if (this.taps.has(id)) return { unsubscribed: await this.taps.end(id) };
-    const removed = this.subscriptions.delete(String(params.subscriptionId ?? ""));
+    const subscription = this.subscriptions.get(id);
+    const caller = this.options.caller?.();
+    if (
+      !subscription ||
+      subscription.caller?.principal !== caller?.principal ||
+      subscription.caller?.session !== caller?.session
+    )
+      return { unsubscribed: false };
+    const removed = this.subscriptions.delete(id);
     if (!this.subscriptions.size) this.stop();
     return { unsubscribed: removed };
   }
@@ -118,7 +153,9 @@ export class EventHub {
   async poll(params: Json): Promise<Json> {
     const limit = Math.min(Math.max(Number(params.limit ?? 100) || 100, 1), 1000);
     const subscription = this.subscriptionFor(params);
+    const caller = this.options.caller?.();
     const query = subscription ?? {
+      ...(caller ? { caller } : {}),
       name: streamName(params.name),
       filter: readFilter(params.filter),
       cursor: parseCursor(params.cursor ?? "0"),
@@ -141,7 +178,9 @@ export class EventHub {
     if (typeof params.subscriptionId !== "string") return undefined;
     if (this.taps.has(params.subscriptionId)) throw new Error("graft/tap is push-only: no poll");
     const subscription = this.subscriptions.get(params.subscriptionId);
-    if (!subscription) throw new Error(`Unknown subscriptionId ${params.subscriptionId}`);
+    const caller = this.options.caller?.();
+    if (!subscription || !sameEventCaller(subscription.caller, caller))
+      throw new Error(`Unknown subscriptionId ${params.subscriptionId}`);
     return subscription;
   }
 
@@ -154,6 +193,8 @@ export class EventHub {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
+    this.fileWatcher?.close();
+    this.fileWatcher = undefined;
   }
 
   private startPushing(): void {
@@ -161,10 +202,30 @@ export class EventHub {
     const ms = this.options.pollMs ?? 1000;
     this.timer = setInterval(() => void this.push(), ms);
     this.timer.unref();
+    // Watch the directory rather than the inode: event-log compaction atomically replaces the file.
+    try {
+      const filename = basename(eventLogPath(this.options.dataDirectory));
+      this.fileWatcher = watch(
+        this.options.dataDirectory,
+        { persistent: false },
+        (_event, file) => {
+          if (file === filename || file === null) void this.push();
+        },
+      );
+      this.fileWatcher.on("error", () => {
+        this.fileWatcher?.close();
+        this.fileWatcher = undefined;
+      });
+    } catch {
+      // New or unsupported filesystems still deliver on the polling fallback.
+    }
   }
 
   private async push(): Promise<void> {
-    if (this.pushing) return;
+    if (this.pushing) {
+      this.dirty = true;
+      return;
+    }
     this.pushing = true;
     try {
       const records = await this.read();
@@ -180,6 +241,10 @@ export class EventHub {
         }
     } finally {
       this.pushing = false;
+      if (this.dirty) {
+        this.dirty = false;
+        void this.push();
+      }
     }
   }
 
@@ -226,11 +291,33 @@ function toEvent(name: string, record: GraftEventRecord): Json {
   };
 }
 
+function sameEventCaller(left?: EventCaller, right?: EventCaller): boolean {
+  return (
+    left?.session === right?.session &&
+    left?.principal === right?.principal &&
+    left?.browserId === right?.browserId
+  );
+}
+
+function eventOwned(caller: EventCaller | undefined, record: GraftEventRecord): boolean {
+  if (!caller) return true;
+  if (record.ownerPrincipal ? record.ownerPrincipal !== caller.principal : !caller.allowUnowned)
+    return false;
+  return !caller.browserId || record.browserId === caller.browserId;
+}
+
 function matches(query: Subscription, record: GraftEventRecord): boolean {
+  if (!eventOwned(query.caller, record)) return false;
   const kind = STREAMS.find((stream) => stream.name === query.name)?.kind;
   if (kind && record.kind !== kind) return false;
   // Routine firings only: hand-offs and notifications have their own streams.
-  if (!kind && (record.kind === "handoff" || record.kind === "notification")) return false;
+  if (
+    !kind &&
+    (record.kind === "handoff" ||
+      record.kind === "handoff-completed" ||
+      record.kind === "notification")
+  )
+    return false;
   if (query.filter.routineId && record.routineId !== query.filter.routineId) return false;
   return !query.filter.site || record.site === query.filter.site;
 }

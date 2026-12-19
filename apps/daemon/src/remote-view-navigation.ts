@@ -26,13 +26,14 @@ export interface RemoteViewNavigationHost {
   lease(key: string): RemoteViewLease | undefined;
   setLease(key: string, lease: RemoteViewLease): void;
   deleteLease(key: string): void;
-  persistLeases(): void;
+  persistLeases(): boolean;
   stopCast(session: Session): void;
   startCast(session: Session): Promise<void>;
   sendState(session: Session): void;
   sendError(session: Session, message: string): void;
   tabAllowed(session: Session, tabId: number): boolean;
-  hasOtherSession(key: string, sessionId: string): boolean;
+  reserveViewer(key: string, sessionId: string): boolean;
+  releaseViewer(key: string, sessionId: string): void;
   updateLeaseState(session: Session): void;
 }
 
@@ -108,6 +109,8 @@ export async function switchRemoteTab(
 ): Promise<void> {
   if (switchBlocked(session)) return;
   if (session.target.tabId === tabId) return host.sendState(session);
+  if (session.requestId)
+    return host.sendError(session, "this request is pinned to its original tab");
   if (!host.tabAllowed(session, tabId)) return host.sendError(session, "tab unavailable");
   session.switching = true;
   try {
@@ -115,12 +118,14 @@ export async function switchRemoteTab(
     if (session.locked) return;
     if (!resolved) return host.sendError(session, "tab unavailable");
     const nextKey = targetIdentity(resolved.target);
-    if (host.hasOtherSession(nextKey, session.id))
-      return host.sendError(session, "tab already in use");
     const nextLease = host.lease(nextKey);
-    if (host.gate.isPaused(nextKey) && !nextLease) return host.sendError(session, "tab is busy");
-    const oldLease = host.lease(targetIdentity(session.target));
+    if (host.gate.isPaused(nextKey) || nextLease) return host.sendError(session, "tab is busy");
+    if (!host.reserveViewer(nextKey, session.id))
+      return host.sendError(session, "tab already in use");
+    const previousKey = targetIdentity(session.target);
+    const oldLease = host.lease(previousKey);
     moveSessionToTarget(host, session, resolved);
+    host.releaseViewer(previousKey, session.id);
     const moved = await attachLeaseOnSwitch(host, session, tabId, oldLease, nextLease);
     if (!moved) return;
     await host.startCast(session);
@@ -199,6 +204,8 @@ function leaseForSwitch(
   const expectedOrigin = originOf(session.url);
   return {
     targetKey: nextKey,
+    ownerSubject: session.subject,
+    surface: "remote-view",
     clientInstanceId: session.target.clientInstanceId,
     tabId,
     title: session.title,
@@ -229,7 +236,15 @@ async function attachLeaseOnSwitch(
   }
   if (oldLease) host.deleteLease(oldLease.targetKey);
   host.setLease(nextKey, leaseForSwitch(host, session, tabId, oldLease, nextLease, nextKey));
-  host.persistLeases();
+  if (!host.persistLeases()) {
+    host.deleteLease(nextKey);
+    if (oldLease) host.setLease(oldLease.targetKey, oldLease);
+    host.gate.resume(nextKey);
+    session.mode = "agent";
+    session.pausedBySession = false;
+    host.sendError(session, "could not persist the lease on the new tab");
+    return false;
+  }
   session.mode = "user";
   session.pausedBySession = true;
   host.gate.viewerConnected(nextKey);

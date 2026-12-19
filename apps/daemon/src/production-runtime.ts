@@ -1,3 +1,4 @@
+import { watcherSessionOwner } from "./watcher-session-owner.js";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
@@ -17,6 +18,7 @@ import { BrowserControlService } from "./browser-control-service.js";
 import { CapabilityRegistry } from "./capability-registry.js";
 import { RoutineScheduler } from "./routine-scheduler.js";
 import { rateLimitOriginPath, useOriginRateLimiter } from "./origin-rate-limit.js";
+import { scopedWatcherSource } from "./routine-tool.js";
 import { watcherHistoryCall } from "./watcher-history.js";
 import { pinInherited } from "./core-browsers.js";
 import { migrateGraftSettings } from "./settings-migration.js";
@@ -60,7 +62,14 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
   const dataRoot = resolve(dataDirectory);
   const store = openChatStore(dataRoot);
   // watcher.history() in browser_code reads this daemon's SQLite time series, for any watcher.
-  useWatcherHistory((request) => watcherHistoryCall(store, request));
+  useWatcherHistory((request, owner) =>
+    watcherHistoryCall(
+      owner
+        ? { ...scopedWatcherSource(store, owner), watcherHistory: store.watcherHistory }
+        : store,
+      request,
+    ),
+  );
   try {
     store.watcherHistory.pruneRetention();
   } catch (error) {
@@ -133,6 +142,11 @@ function installWaiting(
     host: hostIdentity(),
     browser: browserControl,
     routines: () => store.listRoutines(),
+    ownerForChat: (chatId) =>
+      watcherSessionOwner(chatId) ??
+      store
+        .listRoutines(chatId as import("@graft/domain").ChatId)
+        .find((routine) => routine.ownerPrincipal)?.ownerPrincipal,
     waitingChats: () => browserControl.waitingChats(),
     notify: async (entry, at) => {
       await notifier.notify(entry, at);
