@@ -136,27 +136,3 @@ export const OVERLAY_ATTR = "data-v-7f3a2c1e";
 export const UNIFIED_OVERLAY_VALUE = "u";
 /** Kept for callers that mark the unified overlay host: the same opaque attribute. */
 export const UNIFIED_OVERLAY_ATTR = OVERLAY_ATTR;
-
-/**
- * Where the working pill goes: always beside the cursor's tip, so the cursor and its pill read as
- * one thing wherever the agent moves. `at` is the tip, `size` the pill's box and `view` the
- * viewport (all in viewport pixels). The pill sits down-right of the tip, flips to the left or
- * above it when it would run off an edge, and is kept `edge` pixels inside the viewport. The tip
- * itself (where a click lands) is never under the pill. Self-contained: the page painter inlines
- * it by source.
- */
-export function pillBeside(
-  at: { x: number; y: number },
-  size: { w: number; h: number },
-  view: { w: number; h: number },
-  edge?: number,
-): { x: number; y: number } {
-  const inset = typeof edge === "number" ? edge : 8;
-  let x = at.x + 18;
-  let y = at.y + 20;
-  if (x + size.w > view.w - inset) x = at.x - 6 - size.w;
-  if (y + size.h > view.h - inset) y = at.y - 6 - size.h;
-  x = Math.max(inset, Math.min(view.w - inset - size.w, x));
-  y = Math.max(inset, Math.min(view.h - inset - size.h, y));
-  return { x: Math.round(x), y: Math.round(y) };
-}

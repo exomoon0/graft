@@ -130,7 +130,6 @@ const { placementSpace } = await import("../dist/native-browser-placement.js");
 const { tabMode } = await import("../dist/native-browser-tab-mode.js");
 
 configureEngine({
-  agentGlow: () => Promise.resolve(false),
   hideAgentCursor: () => Promise.resolve(true),
 });
 

@@ -95,6 +95,7 @@ for (const { manifest: path, dist, optional } of MANIFESTS) {
       assert.doesNotMatch(readFileSync(file, "utf8"), /code-sandbox/);
     const builtManifest = JSON.parse(readFileSync(join(root, dist, "manifest.json"), "utf8"));
     assert.equal(builtManifest.sandbox, undefined);
+    assert.equal(builtManifest.action?.default_popup, undefined);
     for (const file of built.filter((name) => name.endsWith(".js"))) {
       const source = readFileSync(file, "utf8");
       assert.doesNotMatch(source, /\bnew Function\s*\(/, `${file} builds a function from a string`);

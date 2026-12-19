@@ -1,6 +1,6 @@
-// A light sweep before an action: when a cookie banner, promo modal or onboarding tip covers the
+// A light sweep before an action: when a promo modal or onboarding tip covers the
 // page, close or reject it first so the agent does not spend a model turn fighting an overlay.
-// Only dismissive controls are used (reject, close, "not now", "skip"); an accept-only notice is
+// Consent and other protected surfaces are never dismissed. An accept-only notice is
 // reported, never clicked, and a purchase or destructive label is never a target. One sweep per
 // page per few seconds, a hard cap on rounds, and every failure is silent: the action then runs
 // exactly as it would have.
@@ -97,7 +97,9 @@ export function sweepDecision(input: {
   text?: string;
 }): SweepDecision {
   if (!input.enabled) return { sweep: false, reason: "the overlay sweeper is off" };
-  if (!input.kind) return { sweep: false, reason: "not a consent banner, promo or tour" };
+  if (input.kind === "cookie" || sensitiveDialog(input.text ?? ""))
+    return { sweep: false, reason: "protected dialog" };
+  if (!input.kind) return { sweep: false, reason: "not a promo or tour" };
   if (!input.covering)
     return { sweep: false, reason: "the overlay covers nothing the agent needs" };
   if (!input.text?.trim()) return { sweep: false, reason: "an empty overlay" };
@@ -115,36 +117,100 @@ export function sweepDecision(input: {
  * "Covering" is deterministic: a large layer, a wide top bar, or any full-width bar — the bottom
  * cookie strip most sites ship is short, so area alone would miss it every time.
  */
-export const SWEEP_SCAN = `(() => {
-  const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
-  const shown = (el) => {
+/** Protected category wording is shared by the planner and the DOM guard. */
+export function sensitiveDialog(text: string): boolean {
+  return /\b(?:sign[ -]?(?:in|up|out)|log[ -]?(?:in|out)|authenticat\w*|password\w*|passkey\w*|verify|verification|otp|two[ -]factor|cookies?|consent|gdpr|tracking|privacy|permissions?|payments?|pay|checkout|credit card|card number|billing|bank\w*|purchases?|handoff|hand[ -]?off)\b/i.test(
+    text,
+  );
+}
+export const SWEEP_SCAN = `(${scanOverlay.toString()})(${sensitiveDialog.toString()})`;
+
+/** Scan and, if asked, recheck and dismiss the exact outlined control in a single DOM task.
+ * A DOM click cannot accidentally send trusted coordinate input into an overlapping iframe. */
+function scanOverlay(sensitive: (text: string) => boolean, commit?: SweepControl) {
+  const clean = (value: unknown) =>
+    String(value || "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const shown = (el: Element) => {
     const r = el.getBoundingClientRect();
     const style = getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
+    return (
+      r.width > 0 &&
+      r.height > 0 &&
+      style.visibility !== "hidden" &&
+      style.display !== "none" &&
+      style.opacity !== "0"
+    );
   };
-  const viewport = {w: innerWidth, h: innerHeight};
-  const fixed = (el) => {
-    const style = getComputedStyle(el);
-    return style.position === 'fixed' || style.position === 'sticky';
-  };
-  const looks = /(cookie|consent|gdpr|privacy|banner|modal|dialog|popup|overlay|newsletter|promo|tour|onboarding|optin|lightbox)/i;
-  const nodes = [...document.querySelectorAll('[role=dialog], [role=alertdialog], [aria-modal=true], [class*=cookie i], [id*=cookie i], [class*=consent i], [id*=consent i], [class*=gdpr i], [id*=gdpr i], [class*=newsletter i], [class*=promo i], [class*=onboard i], [class*=tour i], [class*=lightbox i], [class*=modal i]')];
+  if (
+    document.querySelector('[data-v-7f3a2c1e="ask"]') ||
+    [...document.querySelectorAll("iframe,frame,object,embed")].some(shown)
+  )
+    return null;
+  const viewport = { w: innerWidth, h: innerHeight };
+  const nodes = document.querySelectorAll(
+    "[role=dialog], [role=alertdialog], [aria-modal=true], [class*=newsletter i], [class*=promo i], [class*=onboard i], [class*=tour i]",
+  );
   for (const node of nodes) {
-    if (!shown(node) || !fixed(node)) continue;
+    if (!shown(node)) continue;
+    const position = getComputedStyle(node).position;
+    if (position !== "fixed" && position !== "sticky") continue;
     const box = node.getBoundingClientRect();
-    const covering = box.width * box.height >= viewport.w * viewport.h * 0.15 || (box.width >= viewport.w * 0.6 && box.top < 160) || box.width >= viewport.w * 0.8;
-    const text = clean(node.innerText || node.getAttribute('aria-label') || '').slice(0, 600);
-    const named = looks.test(String(node.id || '') + ' ' + String(node.className || ''));
-    if (!covering || (!text && !named)) continue;
-    const controls = [...node.querySelectorAll('button, [role=button], a[href], input[type=submit]')]
-      .filter(shown)
-      .slice(0, 12)
-      .map((el) => {
-        const r = el.getBoundingClientRect();
-        return {label: clean(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || ''), x: r.left + r.width / 2, y: r.top + r.height / 2};
-      })
-      .filter((control) => control.label && control.x >= 0 && control.y >= 0);
-    return {kindText: text, named, covering, controls, top: box.top};
+    const covering =
+      box.width * box.height >= viewport.w * viewport.h * 0.15 ||
+      (box.width >= viewport.w * 0.6 && box.top < 160) ||
+      box.width >= viewport.w * 0.8;
+    if (!covering) continue;
+    const words = clean(
+      [
+        node.id,
+        node.className,
+        node.getAttribute("aria-label"),
+        ...(node.getAttribute("aria-labelledby") ?? "")
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((id) => document.getElementById(id)?.textContent),
+        (node as HTMLElement).innerText,
+      ].join(" "),
+    );
+    if (
+      !words ||
+      sensitive(words) ||
+      node.querySelector("input, select, textarea, form, [contenteditable], iframe, frame")
+    )
+      return null;
+    const controls: SweepControl[] = [];
+    for (const button of node.querySelectorAll("button")) {
+      if (
+        button.disabled ||
+        button.closest("form, [inert], [aria-disabled=true]") ||
+        button.form ||
+        !shown(button)
+      )
+        continue;
+      const label = clean(button.innerText || button.getAttribute("aria-label") || button.title);
+      if (
+        !/^(?:close(?: (?:tour|tutorial|offer|tip))?|dismiss|skip(?: (?:tour|tutorial|onboarding))?|not now|maybe later|no thanks|×|✕|✖)$/i.test(
+          label,
+        )
+      )
+        continue;
+      const rect = button.getBoundingClientRect();
+      const control = { label, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      const hit = document.elementFromPoint(control.x, control.y);
+      if (!hit || !button.contains(hit)) continue;
+      if (commit && label === commit.label && control.x === commit.x && control.y === commit.y) {
+        button.click();
+        return true;
+      }
+      controls.push(control);
+    }
+    return commit ? null : { kindText: words, covering, controls };
   }
   return null;
-})()`;
+}
+
+export function sweepClickExpression(control: SweepControl): string {
+  return `(${scanOverlay.toString()})(${sensitiveDialog.toString()}, ${JSON.stringify(control)})`;
+}

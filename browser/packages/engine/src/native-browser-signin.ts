@@ -14,7 +14,6 @@ import { finishSignIn, markVaultFill, prepareSignIn } from "./native-browser-pas
 import { messagesSnapshot, waitForInboxCode } from "./native-browser-inbox-code.js";
 import { chromeFill, inFront, isChromeFillStop } from "./native-browser-signin-chrome.js";
 import { chooserShown, passAccountChooser } from "./native-browser-signin-chooser.js";
-import { showAgentCaption } from "./native-browser-cursor.js";
 import {
   checkStateInTab,
   clickOneTouchInTab,
@@ -365,7 +364,6 @@ async function oneTimeCode(tabId: number, attempt: Attempt): Promise<string | un
   const { url, inbox } = attempt;
   const site = siteOf(url);
   if (!site) return undefined;
-  showAgentCaption({ tabId }, `Waiting for code from ${brandName(site)}`);
   return (await waitForInboxCode(site, inbox))?.code;
 }
 
@@ -529,7 +527,6 @@ export async function fillCodeOnPage(
   if (!fields?.code || !site) return { filled: false, reason: "NO_CODE_FIELD" };
   const waitMs = Number(options.waitMs) || 90_000;
   const since = Date.now() - 180_000;
-  showAgentCaption({ tabId }, `Waiting for code from ${brandName(site)}`);
   const read = await waitForInboxCode(site, { since, waitMs });
   const found = read.code ? { code: read.code, from: read.from } : undefined;
   if (!found) return { filled: false, reason: "NO_CODE" };

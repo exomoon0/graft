@@ -1,4 +1,4 @@
-import { removeAgentCursor, showAgentBadge, showAgentGlow } from "./native-browser-cursor.js";
+import { removeAgentCursor, showAgentBadge } from "./native-browser-cursor.js";
 import {
   attachBlockKind,
   attachBlockedByFrame,
@@ -489,7 +489,6 @@ async function attach(tabId: number, repairs = 0): Promise<void> {
   trackBrowserActivity(tabId);
   await enablePage(tabId);
   armDiagnostics(tabId);
-  void showAgentGlow(tabId);
   // DOM, Accessibility and focus turn on at first need. The diagnostics buffer is armed
   // here without Network; the first action enables Network and that traffic fills the buffer.
   for (const listener of attachListeners)

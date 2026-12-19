@@ -75,7 +75,6 @@ const view = await import("../dist/native-browser-debugger.js");
 const cdp = await import("../dist/native-browser-cdp.js");
 
 configureEngine({
-  agentGlow: () => Promise.resolve(false),
   hideAgentCursor: () => Promise.resolve(true),
 });
 setHumanInputEnabled(false);

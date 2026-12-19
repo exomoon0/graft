@@ -3,7 +3,6 @@
 // native-browser-input.ts keeps to element preparation and actions.
 import type { BrowserExecutorRequest } from "@browserkit/protocol";
 import { send } from "./cdp/send.js";
-import { showAgentKeys } from "./native-browser-cursor.js";
 import { dwellKeyDown, humanType, paceKey } from "./native-browser-human-input.js";
 import { KEY_CODES, KEY_MASKS } from "./native-browser-keys.js";
 import { dispatchPointer } from "./native-browser-pointer.js";
@@ -28,7 +27,6 @@ export async function pressKey(debuggee: chrome.debugger.Debuggee, key: string):
   if (!entry) throw new Error("INVALID_TARGET");
   const [code, windowsVirtualKeyCode, text] = entry;
   const event = { key: key === "Space" ? " " : key, code, windowsVirtualKeyCode };
-  showAgentKeys(debuggee, [key]);
   await paceKey(debuggee);
   await send(
     debuggee,
@@ -106,7 +104,6 @@ async function keyboard(debuggee: chrome.debugger.Debuggee, combo: string): Prom
     !modifiers && key === "Enter" ? "\r" : !modifiers && key === "Space" ? " " : undefined;
   // macOS runs Cmd shortcuts as editing commands, which synthetic key events do not trigger alone.
   const command = IS_MAC && modifiers === 4 ? MAC_COMMANDS[key.toLowerCase()] : undefined;
-  showAgentKeys(debuggee, [combo]);
   await paceKey(debuggee);
   await send(
     debuggee,

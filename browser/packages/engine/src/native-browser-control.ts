@@ -1,11 +1,6 @@
 import { onEngineInstall } from "./native-engine-install.js";
 import { onBrowserDebuggerAttached, browserSessionOwner } from "./native-browser-session.js";
-import {
-  dimAgentGlow,
-  resumeAgentGlow,
-  showAgentCaption,
-  showAgentGlow,
-} from "./native-browser-cursor.js";
+import { resumeAgentCursor } from "./native-browser-cursor.js";
 
 // Who is driving a tab. CDP's Input events are trusted, just like a real click, so the engine
 // records the moments it is dispatching input; a trusted event outside those moments came from
@@ -93,14 +88,12 @@ export function noteUserInput(tabId: number, at: number, takeOver = false): void
   if (controlled.has(tabId)) return;
   controlled.set(tabId, { at, reported: false });
   void injectTop(tabId, controlBanner);
-  dimAgentGlow(tabId, true);
   notify(tabId, "user");
 }
 
 export function giveBack(tabId: number): boolean {
   if (!controlled.delete(tabId)) return false;
   void injectTop(tabId, removeBanner);
-  dimAgentGlow(tabId, false);
   notify(tabId, "agent");
   return true;
 }
@@ -123,15 +116,10 @@ export async function waitForQuietUser(tabId: number): Promise<boolean> {
   const first = lastUserInput.get(tabId);
   if (first === undefined) return false;
   const deadline = Date.now() + MAX_PAUSE_MS;
-  let captioned = false;
   for (;;) {
     const last = lastUserInput.get(tabId) ?? 0;
     const quietFor = Date.now() - last;
     if (quietFor >= QUIET_MS || Date.now() > deadline || controlled.has(tabId)) break;
-    if (!captioned) {
-      showAgentCaption({ tabId }, "Waiting for you to finish");
-      captioned = true;
-    }
     await new Promise((resolve) => setTimeout(resolve, Math.min(300, QUIET_MS - quietFor)));
   }
   lastUserInput.delete(tabId);
@@ -277,13 +265,12 @@ onEngineInstall(() => {
   });
   onBrowserDebuggerAttached((tabId) => {
     void injectWatcher(tabId);
-    void showAgentGlow(tabId, controlOf(tabId) === "user");
   });
   chrome.webNavigation?.onCommitted?.addListener((details) => {
     if (details.tabId < 0 || details.frameId !== 0 || !browserSessionOwner(details.tabId)) return;
     void injectWatcher(details.tabId);
-    // Only a tab live work still owns gets its glow back on the new document.
-    resumeAgentGlow(details.tabId, controlOf(details.tabId) === "user");
+    // Only a tab live work still owns gets its cursor back on the new document.
+    if (controlOf(details.tabId) === "agent") resumeAgentCursor(details.tabId);
   });
   chrome.tabs.onRemoved.addListener((tabId) => forgetControl(tabId));
   // Every Input.dispatch* opens a window in which a trusted event belongs to the agent. The

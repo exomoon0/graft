@@ -15,6 +15,7 @@ const read = (relative) => readFileSync(join(root, relative), "utf8");
 
 const DOC_SOURCES = [
   "README.md",
+  "FEATURES.md",
   ...readdirSync(join(root, "docs"))
     .filter((name) => name.endsWith(".md"))
     .map((name) => join("docs", name)),

@@ -60,6 +60,7 @@ export const REQUIRED_ARTIFACTS = [
   "examples/patches/watcher-dashboard/index.html",
   "LICENSE",
   "README.md",
+  "FEATURES.md",
 ];
 
 /** [built entry, staged outfile] pairs. Workers sit beside both bundles that spawn them. */
@@ -127,6 +128,7 @@ export function packageManifest(version, dependencies) {
       "scripts",
       "skills",
       "README.md",
+      "FEATURES.md",
       "LICENSE",
     ],
     engines: { node: `>=${nodeVersionLabel()}` },
@@ -158,6 +160,7 @@ const COPIES = [
   "skills/patches-design",
   "examples/patches/watcher-dashboard",
   "README.md",
+  "FEATURES.md",
   "LICENSE",
 ];
 

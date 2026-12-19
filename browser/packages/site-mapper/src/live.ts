@@ -5,7 +5,7 @@ import { filterExchanges } from "./filter.js";
 import { parseCapture } from "./load/index.js";
 import { learnedNoise, loadModel, saveFlow, siteDir, siteName, writeAtomic } from "./registry.js";
 import type { Params, RuntimeResponse } from "./runtime/request.js";
-import { softErrorReason } from "./runtime/outcome.js";
+import { expectsStructuredResponse, softErrorReason } from "./runtime/outcome.js";
 import { parseJson } from "./infer/schema.js";
 import { HttpError, siteMapper } from "./runtime/site-mapper.js";
 import type { Exchange, Operation } from "./types.js";
@@ -234,19 +234,22 @@ function noteProof(
   // A 2xx carrying an error payload proves nothing: the page write may have been refused inside
   // a 200, exactly the soft-error case the runtime now classifies.
   const proven = mine.every(
-    (exchange) => exchange.status >= 200 && exchange.status < 300 && !exchangeSoftError(exchange),
+    (exchange) =>
+      exchange.status >= 200 && exchange.status < 300 && !exchangeSoftError(exchange, operation),
   );
   if (proven) state.proofs[operation.id] = { at: Date.now(), shape: requestShape(operation), step };
   else delete state.proofs[operation.id];
 }
 
 /** The response body of a captured exchange read as a runtime response, for soft-error checks. */
-function exchangeSoftError(exchange: Exchange): boolean {
+function exchangeSoftError(exchange: Exchange, operation: Operation): boolean {
+  const expected = expectsStructuredResponse(operation.responses);
   const json = parseJson(exchange.responseBody);
   return Boolean(
     softErrorReason({
       status: exchange.status,
       headers: exchange.responseHeaders,
+      ...(expected !== undefined ? { expectsStructured: expected } : {}),
       ...(json !== undefined ? { json } : { text: exchange.responseBody }),
       url: exchange.url,
     }),

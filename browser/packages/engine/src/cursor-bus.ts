@@ -5,15 +5,6 @@
 
 export const CURSOR_STATE_EVENT = "cursor-overlay-state";
 export const CURSOR_COMMAND_EVENT = "cursor-overlay-command";
-/** The painter hands its working caption to the extension overlay when that overlay owns the pill. */
-export const CURSOR_CAPTION_EVENT = "cursor-overlay-caption";
-/**
- * The extension overlay says whether it is showing the run's working pill right now (detail:
- * `{ owns: boolean }`). The painter hides its own pill only while the overlay owns it, so there is
- * always exactly one pill beside the agent's cursor, never two and never none.
- */
-export const CURSOR_PILL_OWNER_EVENT = "cursor-overlay-pill-owner";
-
 /**
  * The engine's hand-off ask, handed to the extension overlay instead of a second card on the page
  * (detail: a `HandoffIslandRequest`, or `{ clear: true }` when the engine ends the hand-off). The
@@ -57,17 +48,6 @@ export interface CursorSurfaceCommand {
 export function cursorBus(): EventTarget {
   const scope = globalThis as { __cursorBus?: EventTarget };
   return (scope.__cursorBus ??= new EventTarget());
-}
-
-/**
- * The overlay takes or hands back the working pill. Kept on the bus as well, so a painter host
- * created later (after a navigation) starts with the right owner.
- */
-export function setOverlayOwnsPill(owns: boolean): void {
-  const bus = cursorBus() as EventTarget & { overlayOwnsPill?: boolean };
-  if (bus.overlayOwnsPill === owns) return;
-  bus.overlayOwnsPill = owns;
-  bus.dispatchEvent(new CustomEvent(CURSOR_PILL_OWNER_EVENT, { detail: { owns } }));
 }
 
 /**

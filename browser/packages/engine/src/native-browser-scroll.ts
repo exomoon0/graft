@@ -80,7 +80,7 @@ export async function scrollWithFeedback(
   const objectId = await selectScrollContainer(debuggee, point, horizontal);
   try {
     const before = await measureScroll(debuggee, objectId, horizontal);
-    showAgentCursor(debuggee, point.x, point.y, false, { caption: "Scrolling " + step.direction });
+    showAgentCursor(debuggee, point.x, point.y, false);
     const tAct = Date.now();
     await scrollAt(debuggee, point.x, point.y, step.direction, step.amount);
     // Gliding scrolls (smooth behavior, lazy content growing the extent) are waited out:

@@ -1,13 +1,9 @@
 import { toOffscreen } from "./code-offscreen-host.js";
 import { callClass, send } from "./cdp/send.js";
 import { setPointerGenerator } from "./native-browser-human-input.js";
-import { setTabRecording, showAgentGlow } from "./native-browser-cursor.js";
+import { setTabRecording } from "./native-browser-cursor.js";
 import { beginManualScreencast, endManualScreencast } from "./native-browser-screencast.js";
-import {
-  browserSessionOwner,
-  tabActiveForFocus,
-  withBrowserDebugger,
-} from "./native-browser-session.js";
+import { tabActiveForFocus, withBrowserDebugger } from "./native-browser-session.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { needPermission } from "./native-browser-optional.js";
 
@@ -300,7 +296,6 @@ async function finish(tabId: number): Promise<void> {
   void chrome.tabs
     .sendMessage(tabId, { kind: "browserkit.recording", recording: false })
     .catch(() => undefined);
-  if (browserSessionOwner(tabId)) void showAgentGlow(tabId);
 }
 
 onEngineInstall(() => {

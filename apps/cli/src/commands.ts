@@ -27,7 +27,6 @@ import { updateGraft } from "./update-flow.js";
 import { recordCommand } from "./record-cmd.js";
 import { pdfCommand } from "./pdf-cmd.js";
 import { otpCommand } from "./otp-cmd.js";
-import { blackCommand, resolveGraftBlack } from "./black.js";
 import { streamCommand } from "./stream-cmd.js";
 import { sqlCommand } from "./sql-cmd.js";
 import { authProxyCommand } from "./auth-proxy-cmd.js";
@@ -208,7 +207,6 @@ restart.`,
     authProxyCommand(host),
     pdfCommand(),
     otpCommand(host),
-    blackCommand(),
     traceCommand(),
     triggerCommand(host),
     approvalsCommand(host),
@@ -231,13 +229,11 @@ restart.`,
   // An override browserkit has no command for is Graft's own; keep it rather than drop it.
   const known = new Set([...taken, ...BROWSERKIT_COMMANDS.map((command) => command.name)]);
   const extra = [...overrides.values()].filter((command) => !known.has(command.name));
-  const companion = new Set<string>();
-  if (resolveGraftBlack()) companion.add("black");
   const all = [...own, ...extra, ...commands].map((command) => {
     const declaration = executionDeclaration(command.name);
     return {
       ...command,
-      hidden: !(CORE.has(command.name) || companion.has(command.name)),
+      hidden: !CORE.has(command.name),
       executionLocation: declaration.location,
       executionRemote: declaration.remote,
     };

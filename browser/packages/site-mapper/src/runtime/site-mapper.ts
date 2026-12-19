@@ -15,7 +15,13 @@ import type { Operation, PageEndpoint, SecurityScheme, SiteModel } from "../type
 import { BrowserNotConnected, type Bridge } from "./bridge.js";
 import { finishRead, WriteThroughApi } from "./errors.js";
 import { RateLimiter, retryDelay, shouldRetryRead, sleep } from "./limits.js";
-import { isDnsFailure, isFetchFailure, isNetworkRefusal, isOk } from "./outcome.js";
+import {
+  expectsStructuredResponse,
+  isDnsFailure,
+  isFetchFailure,
+  isNetworkRefusal,
+  isOk,
+} from "./outcome.js";
 import { buildRequest, type Params, type RuntimeRequest, type RuntimeResponse } from "./request.js";
 import { fillMissingInputs } from "./resolve-missing.js";
 import { pageSessionFor, type SessionFile } from "./session.js";
@@ -295,6 +301,8 @@ export class SiteClient {
         const response = await this.budgeted(readOnly ? "read" : "write", transport, () =>
           this.limiter.run(() => transport.send(request, context)),
         );
+        const expected = expectsStructuredResponse(this.operation(request.operationId).responses);
+        if (expected !== undefined) response.expectsStructured = expected;
         if (this.wallToPage(transport, readOnly, response)) return response;
         if (!shouldRetryRead(readOnly, response, attempt, retries)) return response;
         await sleep(retryDelay(attempt, response.headers["retry-after"]));
@@ -551,12 +559,7 @@ export class SiteClient {
     return { response, transport, drifted, authRetried };
   }
 
-  /**
-   * A direct read whose shape no longer matches the recorded one is retried once through the
-   * page, which sees the site's current headers, cookies and signing. The page answer wins only
-   * when it is a success: a page refusal is worse than the direct answer already in hand, so the
-   * direct answer is kept (marked unverified) instead of becoming SignedOut.
-   */
+  /** Retry a changed direct shape once through the page; keep the old answer unverified on refusal. */
   private async retryDrift(
     sent: { request: RuntimeRequest; context: CallContext },
     first: { response: RuntimeResponse; transport: Transport },
@@ -589,10 +592,7 @@ export class SiteClient {
     }
   }
 
-  /**
-   * Learns the transport that answered. A transport error, a skipped tier or an offline browser
-   * leaves the preference alone; a success, a changed shape or a 401/403 moves it.
-   */
+  /** Learn from settled results, not transport failures or an offline browser. */
   private async recordOutcome(
     operation: Operation,
     chosen: Transport,
