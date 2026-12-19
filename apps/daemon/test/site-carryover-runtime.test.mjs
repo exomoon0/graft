@@ -226,13 +226,12 @@ function evaluateCarryoverOutcomeForTest(result) {
   });
 }
 
-test("J30 runtime: unavailable/empty destination DOMStorage is not treated as a switcher artifact", async (t) => {
+test("J30 runtime: empty/uninitialized destination DOMStorage passes while disabled/failed inspection fails closed", async (t) => {
   for (const storageError of [
     "DOMStorage.getDOMStorageItems: Storage not found",
-    "DOMStorage is not enabled",
     "Cannot find storage for origin https://x.com",
   ]) {
-    const dir = await tempDir(t, "graft-carryover-domstorage-");
+    const dir = await tempDir(t, "graft-carryover-domstorage-empty-");
     await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
     const { browser } = fakeRuntimeBrowser({ account: "@b", storageError });
     const runtime = createCarryoverRuntime(browser, dir);
@@ -253,11 +252,43 @@ test("J30 runtime: unavailable/empty destination DOMStorage is not treated as a 
       revalidate: () => {},
     });
     const evidence = (result.observed.evidence ?? []).join(" ");
-    assert.match(evidence, /isolation-storage-unavailable/, storageError);
+    assert.match(evidence, /isolation-storage-empty/, storageError);
     assert.doesNotMatch(evidence, /isolation-unverified/, storageError);
     assert.equal(
       evaluateCarryoverOutcomeForTest(result).outcome,
       "verified-signed-in",
+      storageError,
+    );
+  }
+
+  // Disabled or failed DOMStorage inspection must fail closed (never verified-signed-in).
+  for (const storageError of ["DOMStorage is not enabled", "CDP transport error"]) {
+    const dir = await tempDir(t, "graft-carryover-domstorage-fail-");
+    await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
+    const { browser } = fakeRuntimeBrowser({ account: "@b", storageError });
+    const runtime = createCarryoverRuntime(browser, dir);
+    const scope = buildCarryoverScope({ site: "x.com", account: "@b" });
+    const result = await runtime.importScoped({
+      scope,
+      profile: "eval",
+      tabId: 7,
+      bundle: {
+        version: 1,
+        createdAt: 1,
+        origins: [],
+        cookies: [
+          { name: "auth_token", value: "cookie-secret", domain: ".x.com", path: "/" },
+          { name: "ct0", value: "csrf-secret", domain: ".x.com", path: "/" },
+        ],
+      },
+      revalidate: () => {},
+    });
+    const evidence = (result.observed.evidence ?? []).join(" ");
+    assert.match(evidence, /isolation-unverified/, storageError);
+    assert.equal(evaluateCarryoverOutcomeForTest(result).outcome, "fallback", storageError);
+    assert.equal(
+      evaluateCarryoverOutcomeForTest(result).reason,
+      "isolation-unverified",
       storageError,
     );
   }

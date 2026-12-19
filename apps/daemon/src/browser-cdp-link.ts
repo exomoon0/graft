@@ -232,13 +232,17 @@ export class BrowserCdpLink {
     close(): void;
   } {
     const key = this.handedOffKey(target.clientInstanceId, target.tabId);
-    this.sessionTabs.set(key, (this.sessionTabs.get(key) ?? 0) + 1);
+    const prevCount = this.sessionTabs.get(key) ?? 0;
+    this.sessionTabs.set(key, prevCount + 1);
     this.recentlyReleasedTabs.delete(key);
-    this.sendTo(target, {
-      kind: "cdp.bind",
-      tabId: target.tabId,
-      chatId: this.chatIdFor(target),
-    });
+    // Bind on the extension only when transitioning from 0 -> 1 active owners for this tab.
+    if (prevCount === 0 && !this.handedOffTabs.has(key)) {
+      this.sendTo(target, {
+        kind: "cdp.bind",
+        tabId: target.tabId,
+        chatId: this.chatIdFor(target),
+      });
+    }
     let closed = false;
     return {
       send: (method, params = {}) => this.command(target, method, params),
@@ -253,10 +257,12 @@ export class BrowserCdpLink {
         if (remaining <= 0) {
           this.sessionTabs.delete(key);
           this.recentlyReleasedTabs.set(key, Date.now() + 5_000);
+          if (!this.handedOffTabs.has(key)) {
+            this.sendTo(target, { kind: "cdp.release", tabId: target.tabId });
+          }
         } else {
           this.sessionTabs.set(key, remaining);
         }
-        this.sendTo(target, { kind: "cdp.release", tabId: target.tabId });
       },
     };
   }

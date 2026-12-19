@@ -416,7 +416,7 @@ async function removeAction(args: Args, rawName: string | undefined): Promise<nu
     return 1;
   }
   out(
-    `Removed the local pairing for ${name}. This does not verify remote access revocation or sign out any website. To revoke the pairing on the remote daemon, use: graft remote revoke ${name}`,
+    `Removed the local pairing for ${name}. This does not verify remote access revocation or sign out any website. Next time, run \`graft remote revoke ${name}\` before removing it — to revoke on the remote host now, rotate/revoke its remote token on the host (or re-add ${name} and run \`graft remote revoke ${name}\`).`,
   );
   return 0;
 }

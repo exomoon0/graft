@@ -756,11 +756,31 @@ test("F7/J32: graft remote revoke is server-side and acknowledged before local r
   const forgotten = await graft(home, ["remote", "remove", "desk"]);
   assert.equal(forgotten.code, 0, forgotten.stderr);
   assert.match(forgotten.stdout, /does not verify remote access revocation/);
-  assert.match(forgotten.stdout, /graft remote revoke desk/);
+  assert.match(forgotten.stdout, /before removing it/);
+  assert.match(forgotten.stdout, /rotate\/revoke its remote token on the host/);
   assert.equal(
     daemon.requests.filter((request) => request.kind === "core.remote.revoke").length,
     1,
   );
+});
+
+test("F7/J32: a non-durable remote persistence warning keeps the pairing pending for retry", async (t) => {
+  const home = await tempDir(t, "graft-remote-revoke-nondurable-");
+  const token = "nondurable-revoke-token";
+  const daemon = await startRemoteDaemon(t, {
+    token,
+    revoke: () => ({ ok: true, revoked: true, connectionsClosed: 1, error: "disk write failed" }),
+  });
+  assert.equal((await graft(home, ["remote", "add", "box", daemon.url, "--token", token])).code, 0);
+  const pending = await graft(home, ["remote", "revoke", "box", "--json"]);
+  assert.equal(pending.code, 1);
+  const outcome = JSON.parse(pending.stdout);
+  assert.equal(outcome.acknowledged, false);
+  assert.equal(outcome.localPairingRemoved, false);
+  assert.match(outcome.error, /non-durable revocation acknowledgement/);
+  const remaining = await readRemotes(join(home, "data"));
+  assert.equal(remaining.length, 1);
+  assert.ok(remaining[0].revokePendingAt);
 });
 
 test("F7/J32: a refusal from the remote daemon keeps the pairing and records pending revocation", async (t) => {

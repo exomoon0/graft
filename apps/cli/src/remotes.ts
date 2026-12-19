@@ -631,10 +631,14 @@ async function askRemoteToRevoke(target: ResolvedRemoteTarget): Promise<RevokeAn
         ok: false,
         error: String(reply.error ?? "the remote daemon did not confirm the revocation"),
       };
+    if (typeof reply.error === "string" && reply.error)
+      return {
+        ok: false,
+        error: `non-durable revocation acknowledgement: ${reply.error}`,
+      };
     return {
       ok: true,
       connectionsClosed: Number(reply.connectionsClosed ?? 0),
-      ...(typeof reply.error === "string" && reply.error ? { error: reply.error } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

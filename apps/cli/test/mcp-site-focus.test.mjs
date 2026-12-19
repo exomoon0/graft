@@ -722,12 +722,59 @@ test("F3/J14: one authorization predicate governs listed, direct and queued call
   assert.match(revokedQueued.content[0].text, /PERMISSION_NEEDED/);
   assert.equal(endpoint.requests.length, 2, "revoked calls never reach the remote endpoint");
 
-  // Local owner stdio server keeps working identically in all three grant states.
+  // Restricted local stdio (--surface mapped --site) enforces the exact same no-grant -> grant -> revoke lifecycle.
+  const restrictedLocal = stdioClient(env, ["--surface", "mapped", "--site", SITE]);
+  t.after(() => restrictedLocal.close());
+  await restrictedLocal.call("initialize", { protocolVersion: "2025-06-18" });
+  const restrictedNoGrantList = (await restrictedLocal.call("tools/list", {})).tools.map(
+    (t) => t.name,
+  );
+  assert.equal(
+    restrictedNoGrantList.includes(name),
+    false,
+    "restricted local stdio hides ungranted ops",
+  );
+  const restrictedNoGrantCall = await restrictedLocal.call("tools/call", {
+    name,
+    arguments: { q: "lamp" },
+  });
+  assert.equal(restrictedNoGrantCall.isError, true);
+  assert.match(restrictedNoGrantCall.content[0].text, /PERMISSION_NEEDED/);
+
+  await grantMappedRead(
+    { ...scope, effect: "read", paramBounds: { allowedKeys: ["q"] } },
+    env.GRAFT_DATA_DIR,
+  );
+  const restrictedGrantedList = (await restrictedLocal.call("tools/list", {})).tools.map(
+    (t) => t.name,
+  );
+  assert.equal(
+    restrictedGrantedList.includes(name),
+    true,
+    "restricted local stdio lists granted op",
+  );
+  await revokeMappedReadGrant(scope, env.GRAFT_DATA_DIR);
+  const restrictedRevokedList = (await restrictedLocal.call("tools/list", {})).tools.map(
+    (t) => t.name,
+  );
+  assert.equal(
+    restrictedRevokedList.includes(name),
+    false,
+    "restricted local stdio hides revoked op",
+  );
+  const restrictedRevokedCall = await restrictedLocal.call("tools/call", {
+    name,
+    arguments: { q: "lamp" },
+  });
+  assert.equal(restrictedRevokedCall.isError, true);
+  assert.match(restrictedRevokedCall.content[0].text, /PERMISSION_NEEDED/);
+
+  // Ordinary local owner stdio server (--site without --surface mapped) stays explicitly separate.
   const local = stdioClient(env, ["--site", SITE]);
   t.after(() => local.close());
   await local.call("initialize", { protocolVersion: "2025-06-18" });
   const localListed = (await local.call("tools/list", {})).tools.map((tool) => tool.name);
-  assert.ok(localListed.includes(name), "local server lists the site's operation");
+  assert.ok(localListed.includes(name), "local owner server lists the site's operation");
   const localCalled = await local.call("tools/call", { name, arguments: { q: "lamp" } });
   assert.equal(localCalled.isError, false, localCalled.content?.[0]?.text);
 });
