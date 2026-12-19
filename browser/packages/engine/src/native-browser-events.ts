@@ -71,9 +71,11 @@ function enqueueBrowserEvent(
 // Screencast frames are images: they get room to pass through, and are acknowledged here so Chrome
 // keeps sending them however fast the consumer drains.
 function eventLimits(method: string): { bytes: number; queue: number } {
-  return method === "Page.screencastFrame"
-    ? { bytes: 900_000, queue: 240 }
-    : { bytes: 16000, queue: 16 };
+  if (method === "Page.screencastFrame") return { bytes: 900_000, queue: 240 };
+  // Chrome batches trace records into large Tracing.dataCollected payloads; the generic 16 KB
+  // event cap silently dropped whole batches, leaving page.trace() with zero events.
+  if (method === "Tracing.dataCollected") return { bytes: 16 * 1024 * 1024, queue: 256 };
+  return { bytes: 16000, queue: 16 };
 }
 function acknowledgeFrame(source: chrome.debugger.Debuggee, params: unknown): void {
   const sessionId = (params as { sessionId?: number } | undefined)?.sessionId;
@@ -237,7 +239,12 @@ function assertSubscription(
 function drainEvents(entry: Subscription): EventItem[] {
   const result: EventItem[] = [];
   let size = 0;
-  const cap = entry.event === "Page.screencastFrame" ? 700_000 : 100000;
+  const cap =
+    entry.event === "Page.screencastFrame"
+      ? 700_000
+      : entry.event === "Tracing.dataCollected"
+        ? 8 * 1024 * 1024
+        : 100000;
   while (entry.queue.length && size < cap) {
     const item = entry.queue.shift();
     if (!item) break;
