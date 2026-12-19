@@ -1,4 +1,3 @@
-import { recordAuthHandback } from "./routine-events.js";
 import { randomBytes } from "node:crypto";
 import { writeFile, rename, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
@@ -12,27 +11,33 @@ import type { AttentionRuntime } from "./attention-runtime.js";
 import type { ProductionRuntime } from "./production-runtime.js";
 import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
-import type { ApprovalsServer } from "./approvals.js";
-import { startApprovalsInbox } from "./approvals-mount.js";
 import { registerApprovalsUrl } from "./approvals-url.js";
 import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./patches-server.js";
 import { handleCoreFilm } from "./film-relay.js";
-import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
-import { handleCoreHandoff, tabHandoffCall } from "./tab-handoff.js";
+import { handleCoreLive, liveViews } from "./live-view-route.js";
+import { handleCoreHandoff } from "./tab-handoff.js";
 import { coreCarryoverDeps, handleCoreCarryover } from "./core-carryover.js";
-import { startRemoteViewServer, type RemoteViewServer } from "./remote-view-server.js";
-import { UnifiedHandoffService } from "./unified-handoff.js";
-import { defaultTailnetBind } from "./tailnet-bind.js";
-import { isTailnetAddress } from "./remote-bind.js";
+import type { RemoteViewServer } from "./remote-view-server.js";
+import type { ApprovalsServer } from "./approvals.js";
+import type { PairingService } from "./pairing-service.js";
+import type { PairLinkManager } from "./pairing-client.js";
+import { handleCorePair } from "./pairing-core.js";
+import { installHandoffServices } from "./handoff-services.js";
+import { mountApprovals, startRemoteViewMount, wireRemoteView } from "./core-surfaces.js";
+import {
+  createTransportPairing,
+  resolveSharedBind,
+  startPairingRuntime,
+  stopPairingRuntime,
+} from "./pairing-runtime.js";
 import { wireRequestRecords } from "./request-records.js";
-import { useChangeSets, useLiveViews, useTabHandoffs } from "./host-requests.js";
+import { useChangeSets, useTabHandoffs } from "./host-requests.js";
 import { handleBlockedSites } from "./core-blocked-sites.js";
 import { handleWaitingMessage } from "./core-waiting.js";
 import { handleBrowsers, handleChatPin, pin } from "./core-browsers.js";
 import { sessionChatId } from "./site-browser.js";
 import { handleBrowserRun } from "./core-browser.js";
 import { handleCoreTabReceive } from "./remote-tab-send.js";
-import { observeTabFacts } from "./site-account-observer.js";
 import {
   handleCoreApprovals,
   handleCorePatches,
@@ -45,8 +50,6 @@ import { readDaemonSettingsFile } from "./daemon-settings.js";
 import { hostIdentity } from "./host-identity.js";
 import {
   appendCoreEvent,
-  approvalCoreDeps,
-  approvalsViewerFor,
   coreTransportLinks,
   handleSettings,
   startSqliteHygiene,
@@ -120,12 +123,22 @@ export async function startCoreTransport(
   if (savedDaemonSettings) browser.setDomainPaceMs(savedDaemonSettings.domainPaceMs);
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
+  const pairing = createTransportPairing({
+    browser,
+    directory,
+    hostName,
+    profiles: options.remote?.profiles,
+    env: process.env,
+  });
+  extras.pairing = pairing;
+  const { service: pairingService, client: pairLink } = pairing;
   const tailnetBind = installHandoffServices(
     browser,
     directory,
     hostName,
     extras,
     options.remote?.host,
+    pairingService,
   );
   const changeSets = new SqliteChangeSetsStore(directory);
   useChangeSets(changeSets);
@@ -158,26 +171,22 @@ export async function startCoreTransport(
     server.close();
     throw error;
   }
-  let remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
-  try {
-    remote = await startRemoteIfConfigured(options.remote, deps, directory, activity, extras);
-  } catch (error) {
-    await unlink(path).catch(() => undefined);
-    server.close();
-    throw error;
-  }
-  const remoteView = await startRemoteViewMount(directory, browser, hostName, deps);
-  const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
-  wireRequestRecords(directory, deps.waiting);
-  const approvals = await mountApprovals(
-    browser,
-    deps.waiting,
+  await startPairingRuntime(pairing);
+  const sharedBind = resolveSharedBind(tailnetBind, pairingService);
+  if (sharedBind) browser.tabHandoffs().setDefaultBind(sharedBind);
+  const { remote, remoteView, offRemotePresence, approvals } = await startRemoteSurfaces({
+    options,
+    deps,
     directory,
-    hostName,
-    tailnetBind,
-    remoteView,
+    activity,
     extras,
-  );
+    path,
+    server,
+    pairing,
+    browser,
+    hostName,
+    sharedBind,
+  });
   const patches = await startPatchesMount(directory);
   return {
     ...coreTransportLinks(approvals, patches, remote, remoteView),
@@ -196,64 +205,53 @@ export async function startCoreTransport(
         patches,
         remoteView,
         offRemotePresence,
+        pairingService,
+        pairLink,
       }),
   };
 }
-function installHandoffServices(
-  browser: BrowserControlService,
-  directory: string,
-  hostName: string,
-  extras: CoreRouteExtras,
-  remoteHost: string | undefined,
-): string | undefined {
-  browser
-    .tabHandoffs()
-    .setPublicUrl(process.env.GRAFT_HANDOFF_PUBLIC_URL ?? process.env.GRAFT_PUBLIC_URL);
-  const tailnetBind =
-    remoteHost && isTailnetAddress(remoteHost) ? remoteHost : defaultTailnetBind(process.env);
-  browser.tabHandoffs().setDefaultBind(tailnetBind);
-  const unifiedHandoff = new UnifiedHandoffService({
+async function startRemoteSurfaces(input: {
+  options: CoreTransportOptions;
+  deps: CoreDeps;
+  directory: string;
+  activity: () => ActivityCounts;
+  extras: CoreRouteExtras;
+  path: string;
+  server: WebSocketServer;
+  pairing: ReturnType<typeof createTransportPairing>;
+  browser: BrowserControlService;
+  hostName: string;
+  sharedBind: string | undefined;
+}): Promise<{
+  remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
+  remoteView: RemoteViewServer | undefined;
+  offRemotePresence: (() => void) | undefined;
+  approvals: ApprovalsServer | undefined;
+}> {
+  const { options, deps, directory, activity, extras, pairing, browser, hostName, sharedBind } =
+    input;
+  let remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
+  try {
+    remote = await startRemoteIfConfigured(options.remote, deps, directory, activity, extras);
+  } catch (error) {
+    await unlink(input.path).catch(() => undefined);
+    await stopPairingRuntime(pairing);
+    input.server.close();
+    throw error;
+  }
+  const remoteView = await startRemoteViewMount(directory, browser, hostName, deps, sharedBind);
+  const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
+  wireRequestRecords(directory, deps.waiting);
+  const approvals = await mountApprovals(
     browser,
+    deps.waiting,
     directory,
     hostName,
-    env: process.env,
-  });
-  browser.tabHandoffs().setUnifiedHandler(unifiedHandoff);
-  extras.unifiedHandoff = unifiedHandoff;
-  useLiveViews(liveViewCall);
-  useTabHandoffs((request) => tabHandoffCall(request, browser.tabHandoffs()));
-  return tailnetBind;
-}
-
-async function mountApprovals(
-  browser: BrowserControlService,
-  waiting: AttentionRuntime | undefined,
-  directory: string,
-  hostName: string,
-  tailnetBind: string | undefined,
-  remoteView: RemoteViewServer | undefined,
-  extras: CoreRouteExtras,
-): Promise<ApprovalsServer | undefined> {
-  const viewer = approvalsViewerFor(remoteView);
-  const approvals = await startApprovalsInbox(
-    directory,
-    browser,
-    waiting,
-    viewer,
-    hostName,
-    tailnetBind,
+    sharedBind,
+    remoteView,
+    extras,
   );
-  if (waiting)
-    extras.approvals = approvalCoreDeps({
-      browser,
-      waiting,
-      directory,
-      hostName,
-      viewer,
-      remoteView,
-    });
-  registerApprovalsUrl(approvals?.url);
-  return approvals;
+  return { remote, remoteView, offRemotePresence, approvals };
 }
 
 async function startRemoteIfConfigured(
@@ -280,11 +278,14 @@ interface CoreCleanup {
   patches: PatchesServer | undefined;
   remoteView: RemoteViewServer | undefined;
   offRemotePresence: (() => void) | undefined;
+  pairingService: PairingService;
+  pairLink: PairLinkManager;
 }
 
 async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   const { directory, path, server, browser, remoteView, offRemotePresence } = cleanup;
   registerApprovalsUrl(undefined);
+  await stopPairingRuntime({ service: cleanup.pairingService, client: cleanup.pairLink });
   await cleanup.remote?.close().catch(() => undefined);
   await unlink(join(directory, "remote-connection.json")).catch(() => undefined);
   await unlink(path).catch(() => undefined);
@@ -308,67 +309,6 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   cleanup.events.close();
   for (const socket of server.clients) socket.terminate();
   await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-function wireRemoteView(remoteView: RemoteViewServer, browser: BrowserControlService): () => void {
-  return browser.remoteViewLink().onBrowserPresence((clientId, connected) => {
-    if (connected) remoteView.hub.browserReconnected(clientId);
-    else remoteView.hub.browserDisconnected(clientId);
-  });
-}
-
-/**
- * The interactive remote-view route: loopback-only by default, gated by a scoped bearer token
- * (from the remote config environment or generated per daemon) exchanged for short-lived signed
- * session tokens. Its link and primary token are left in an owner-only connection file.
- */
-async function startRemoteViewMount(
-  directory: string,
-  browser: BrowserControlService,
-  hostName: string,
-  deps: CoreDeps,
-): Promise<RemoteViewServer | undefined> {
-  const link = browser.remoteViewLink();
-  const remoteView = await startRemoteViewServer({
-    cdp: link.remoteViewChannel(),
-    resolveTarget: (tabId, browserId) => link.resolveRemoteViewTab(tabId, browserId),
-    listTabs: (browserId) => link.remoteViewTabs(browserId),
-    gate: browser.tabHandoffs().gate,
-    directory,
-    hostName,
-    onAuthHandback: (event) => {
-      const entry = deps.waiting?.queue.get(event.requestId);
-      const owner =
-        entry?.ownerPrincipal && entry.clientInstanceId === event.browser
-          ? {
-              ownerPrincipal: entry.ownerPrincipal,
-              ...(entry.routineId ? { routineId: entry.routineId } : {}),
-            }
-          : undefined;
-      void recordAuthHandback(directory, event, owner).catch(() => undefined);
-    },
-    observe: (session, lease) =>
-      observeTabFacts(browser, directory, {
-        tabId: lease.tabId,
-        profile: lease.clientInstanceId,
-      }),
-  }).catch(() => undefined);
-  if (!remoteView) return undefined;
-  const connectionPath = join(directory, "remote-view-connection.json");
-  await writeFile(
-    connectionPath + ".tmp",
-    JSON.stringify({
-      url: remoteView.url,
-      origin: remoteView.origin,
-      port: remoteView.port,
-      token: remoteView.bearerTokens[0] ?? "",
-      pid: process.pid,
-    }),
-    { mode: 0o600 },
-  )
-    .then(() => rename(connectionPath + ".tmp", connectionPath))
-    .catch(() => undefined);
-  return remoteView;
 }
 
 /**
@@ -740,6 +680,7 @@ function routeAuthenticated(
     () => handleCoreFilm(socket, candidate, () => browser.executorSockets()),
     () => handleCoreLive(socket, candidate),
     () => handleCoreHandoff(socket, candidate, browser.tabHandoffs()),
+    () => handleCorePair(socket, candidate, extras.pairing),
     () =>
       handleCoreCarryover(
         socket,
@@ -748,11 +689,11 @@ function routeAuthenticated(
           browser,
           directory,
           hostName: extras.hostName ?? hostIdentity(),
-          ...(extras.unifiedHandoff
-            ? { waiting: extras.unifiedHandoff.carryoverWaiting(deps.waiting) }
-            : deps.waiting
-              ? { waiting: deps.waiting }
-              : {}),
+          // External Core carryover accepts only a real /approvals HumanRequest id; a
+          // viewer-only one-tap link or browser.handoff auth-card id is rejected loudly instead
+          // of registering a proposal into an empty approvals page. Unified auth cards approve
+          // through their own single human click and use their internal adapter.
+          ...(deps.waiting ? { waiting: deps.waiting } : {}),
           ...(allowedProfiles ? { allowedProfiles } : {}),
         }),
       ),

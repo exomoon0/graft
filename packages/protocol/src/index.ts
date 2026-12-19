@@ -92,6 +92,7 @@ export {
 
 export * from "./core-client.js";
 export * from "./carryover.js";
+export * from "./pairing.js";
 export * from "./site-health.js";
 export * from "./reliability.js";
 export * from "./continuation.js";

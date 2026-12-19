@@ -24,6 +24,7 @@ export interface CoreRouteExtras {
   approvals?: CoreApprovalDeps;
   unifiedHandoff?: import("./unified-handoff.js").UnifiedHandoffService;
   remoteRevoke?: import("./remote-revocation.js").RemoteRevokeTarget | undefined;
+  pairing?: import("./pairing-core.js").PairingCoreDeps | undefined;
 }
 
 export function approvalCoreDeps(input: {
@@ -33,6 +34,7 @@ export function approvalCoreDeps(input: {
   hostName: string;
   viewer?: ApprovalsViewer | undefined;
   remoteView?: RemoteViewServer | undefined;
+  approvalsUrl?: string | undefined;
 }): CoreApprovalDeps {
   const { browser, waiting, directory, hostName, viewer, remoteView } = input;
   return {
@@ -40,6 +42,7 @@ export function approvalCoreDeps(input: {
     directory,
     hostName,
     ...(viewer ? { viewer } : {}),
+    ...(input.approvalsUrl ? { approvalsUrl: input.approvalsUrl } : {}),
     focus: (entry) => {
       const socket = browser.executorSocket(entry.clientInstanceId);
       if (socket?.readyState !== WebSocket.OPEN) return false;

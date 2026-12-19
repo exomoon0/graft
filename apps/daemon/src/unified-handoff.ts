@@ -12,6 +12,7 @@ import {
 } from "@graft/protocol";
 import type { AttentionEntry } from "./attention-queue.js";
 import type { BrowserControlService } from "./browser-control-service.js";
+import type { PairedSourceDirectory } from "./pairing-service.js";
 import {
   assertCarryoverPolicyAllows,
   readDaemonCarryoverPolicy,
@@ -66,6 +67,8 @@ export interface UnifiedHandoffDeps {
     profile: string;
     tabId?: number;
   }) => Promise<ObservedSource | undefined>;
+  /** Paired source Chromes (for example a laptop paired to this host) for the auth card. */
+  pairedSources?: PairedSourceDirectory | undefined;
 }
 
 interface UnifiedSession {
@@ -82,6 +85,8 @@ interface UnifiedSession {
   sourceProfileName?: string | undefined;
   sourceTabId?: number | undefined;
   sourceSiteTabId?: number | undefined;
+  sourceDeviceId?: string | undefined;
+  sourceHost?: string | undefined;
   sourceAvailable: boolean;
   sourceDetail?: string | undefined;
   activeAccount?: string | undefined;
@@ -194,6 +199,41 @@ function entryFor(input: {
   };
 }
 
+type SourceFields = Pick<UnifiedSession, "sourceAvailable"> &
+  Partial<
+    Pick<
+      UnifiedSession,
+      | "sourceProfile"
+      | "sourceProfileName"
+      | "sourceTabId"
+      | "sourceSiteTabId"
+      | "sourceDeviceId"
+      | "sourceHost"
+      | "sourceDetail"
+    >
+  >;
+
+function sourceFields(
+  source: SourceSelection,
+  sourceName: string | undefined,
+  hostName: string,
+): SourceFields {
+  return {
+    ...(source.profile ? { sourceProfile: source.profile } : {}),
+    ...(sourceName ? { sourceProfileName: sourceName } : {}),
+    ...(source.tabId !== undefined ? { sourceTabId: source.tabId } : {}),
+    ...(source.siteTabId !== undefined ? { sourceSiteTabId: source.siteTabId } : {}),
+    ...(source.deviceId ? { sourceDeviceId: source.deviceId } : {}),
+    ...(source.hostName
+      ? { sourceHost: source.hostName }
+      : source.profile
+        ? { sourceHost: hostName }
+        : {}),
+    sourceAvailable: source.available,
+    ...(source.detail ? { sourceDetail: source.detail } : {}),
+  };
+}
+
 export class UnifiedHandoffService implements UnifiedHandoffBridge {
   private readonly sessions = new Map<string, UnifiedSession>();
   private readonly now: () => number;
@@ -223,6 +263,15 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
 
   private sourceObservation(session: UnifiedSession): Promise<ObservedSource | undefined> {
     if (!session.sourceAvailable || !session.sourceProfile) return Promise.resolve(undefined);
+    if (session.sourceDeviceId && this.deps.pairedSources)
+      return this.deps.pairedSources
+        .observeSource(session.sourceDeviceId, {
+          site: session.host,
+          account: session.account,
+          profile: session.sourceProfile,
+          ...(session.sourceSiteTabId !== undefined ? { tabId: session.sourceSiteTabId } : {}),
+        })
+        .catch(() => undefined);
     return this.observeSource({
       site: session.host,
       account: session.account,
@@ -243,10 +292,27 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
       parsed.host,
       parsed.origin,
     );
-    const source = sourceFor(this.deps.browser, dest.profile, parsed.host, input.sourceProfile);
-    const sourceName = source.profile
+    let source = sourceFor(this.deps.browser, dest.profile, parsed.host, input.sourceProfile);
+    let sourceName = source.profile
       ? await profileNameOf(this.deps.directory, this.deps.hostName, source.profile)
       : undefined;
+    if (!source.available && this.deps.pairedSources) {
+      const paired = await this.deps.pairedSources
+        .resolveSource(parsed.host, input.sourceProfile)
+        .catch(() => undefined);
+      if (paired) {
+        source = {
+          profile: paired.profileId,
+          ...(paired.profileName ? { profileName: paired.profileName } : {}),
+          tabId: paired.tabId,
+          ...(paired.siteTabId !== undefined ? { siteTabId: paired.siteTabId } : {}),
+          available: true,
+          deviceId: paired.deviceId,
+          hostName: paired.hostName,
+        };
+        sourceName = paired.profileName;
+      }
+    }
     const session = this.createSession(input, parsed, account, dest, source, sourceName);
     const observed = await this.sourceObservation(session);
     if (observed?.account?.trim()) session.activeAccount = observed.account.trim();
@@ -299,12 +365,7 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
       ...(dest.profileName ? { destProfileName: dest.profileName } : {}),
       destTabId: dest.tabId,
       destUrl: dest.url,
-      ...(source.profile ? { sourceProfile: source.profile } : {}),
-      ...(sourceName ? { sourceProfileName: sourceName } : {}),
-      ...(source.tabId !== undefined ? { sourceTabId: source.tabId } : {}),
-      ...(source.siteTabId !== undefined ? { sourceSiteTabId: source.siteTabId } : {}),
-      sourceAvailable: source.available,
-      ...(source.detail ? { sourceDetail: source.detail } : {}),
+      ...sourceFields(source, sourceName, this.deps.hostName),
       status: "awaiting",
       message: `Choose how to sign in to ${parsed.site} as ${account}.`,
       requestPath: `/remote-view/requests/${requestId}`,
@@ -456,7 +517,7 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
           requestId: randomUUID(),
           action: "prepare",
           approvalId: session.requestId,
-          sourceHost: session.hostName,
+          sourceHost: session.sourceHost ?? session.hostName,
           sourceProfile: session.sourceProfile ?? "",
           host: session.hostName,
           site: scope.site,
@@ -467,26 +528,34 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
         deps,
       ),
     );
-    const exported = CarryoverExportResultSchema.parse(
-      await runCarryover(
-        {
-          kind: "core.carryover",
-          requestId: randomUUID(),
-          action: "export",
-          approvalId: session.requestId,
-          sourceHost: session.hostName,
-          sourceProfile: session.sourceProfile ?? "",
-          host: session.hostName,
-          site: scope.site,
-          account: session.account,
-          publicKey: prepared.publicKey,
-          binding: prepared.binding,
-          grant,
-          tabId: session.sourceTabId,
-        },
-        deps,
-      ),
-    );
+    const exportRequest = {
+      approvalId: session.requestId,
+      sourceHost: session.sourceHost ?? session.hostName,
+      sourceProfile: session.sourceProfile ?? "",
+      host: session.hostName,
+      site: scope.site,
+      account: session.account,
+      publicKey: prepared.publicKey,
+      binding: prepared.binding,
+      grant,
+      ...(session.sourceTabId !== undefined ? { tabId: session.sourceTabId } : {}),
+    };
+    const exported =
+      session.sourceDeviceId && this.deps.pairedSources
+        ? CarryoverExportResultSchema.parse(
+            await this.deps.pairedSources.exportSource(session.sourceDeviceId, exportRequest),
+          )
+        : CarryoverExportResultSchema.parse(
+            await runCarryover(
+              {
+                kind: "core.carryover",
+                requestId: randomUUID(),
+                action: "export",
+                ...exportRequest,
+              },
+              deps,
+            ),
+          );
     const receipt = CarryoverReceiptSchema.parse(
       await runCarryover(
         {
@@ -494,7 +563,7 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
           requestId: randomUUID(),
           action: "import",
           approvalId: session.requestId,
-          sourceHost: session.hostName,
+          sourceHost: session.sourceHost ?? session.hostName,
           host: session.hostName,
           sessionId: prepared.sessionId,
           envelope: exported.envelope,
@@ -533,7 +602,7 @@ export class UnifiedHandoffService implements UnifiedHandoffBridge {
     scope: ReturnType<typeof buildCarryoverScope>,
   ): string {
     const binding: CarryoverGrantBinding = {
-      sourceHost: session.hostName,
+      sourceHost: session.sourceHost ?? session.hostName,
       sourceProfile: session.sourceProfile ?? "",
       destHost: session.hostName,
       destProfile: session.destProfile,

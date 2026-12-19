@@ -252,6 +252,7 @@ export async function handOffToUser(
   active: () => boolean,
   spotlight?: { x: number; y: number; width: number; height: number },
   meta: HandoffMeta = {},
+  startedAt?: number,
 ): Promise<HandoffOutcome> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab) throw new Error("TARGET_LOST");
@@ -260,7 +261,7 @@ export async function handOffToUser(
   const owner = browserSessionOwner(tabId);
   const previousTotal = orderChangeForHandoff(tabId, meta.order);
   const expectedOrigin = originOfUrl(tab.url);
-  const status = beginHandoff(tabId, message, Date.now(), {
+  const status = beginHandoff(tabId, message, startedAt ?? Date.now(), {
     ...(meta.kind ? { kind: meta.kind } : {}),
     ...(owner ? { chatId: owner } : {}),
     ...(meta.order ? { order: meta.order } : {}),

@@ -39,7 +39,7 @@ export interface ResolvedRemoteTarget {
   endpoint: string;
   token: string;
   /** Remote daemons invite the session after the upgrade; hello uses the invite, never the bearer. */
-  invite: true;
+  invite: boolean;
   /** Authorized browser profiles from remotes.json (named remotes only). */
   profiles?: string[];
   /** Default pinned browser profile from remotes.json (named remotes only). */
@@ -88,14 +88,33 @@ export function validateRemoteName(name: string | undefined): string {
   return value;
 }
 
-function assertRemoteUrlShape(url: URL): void {
+const PAIR_URL_ID = /^[A-Za-z0-9_-]{8,80}$/;
+
+export function isPairUrl(value: string): boolean {
+  return /^pair:\/\//i.test(String(value ?? "").trim());
+}
+
+function assertPairUrlShape(url: URL): void {
+  if (url.username || url.password) throw new Error("Pairing URLs must not include credentials.");
+  if (!PAIR_URL_ID.test(url.hostname)) throw new Error("Pairing URL must be pair://<pairing-id>.");
+  if (url.search || url.hash) throw new Error("Pairing URL must not include a query or fragment.");
+  if (url.pathname && url.pathname !== "/" && url.pathname !== "/core/v1")
+    throw new Error("Pairing URL must be pair://<pairing-id>.");
+}
+
+function assertWebsocketUrlShape(url: URL): void {
   if (url.protocol !== "ws:" && url.protocol !== "wss:")
-    throw new Error("Remote URL must start with ws:// or wss://.");
+    throw new Error("Remote URL must start with ws:// or wss:// (or pair:// for a paired link).");
   if (url.username || url.password)
     throw new Error("Remote URL must not include credentials; use --token-env or --token.");
   if (!url.hostname) throw new Error("Remote URL needs a host.");
   if (url.search || url.hash)
     throw new Error("Remote URL must not include a query or fragment (keep tokens out of URLs).");
+}
+
+function assertRemoteUrlShape(url: URL): void {
+  if (url.protocol === "pair:") assertPairUrlShape(url);
+  else assertWebsocketUrlShape(url);
 }
 
 export function validateRemoteUrl(raw: string | undefined): string {
@@ -108,6 +127,7 @@ export function validateRemoteUrl(raw: string | undefined): string {
     throw new Error(`Invalid remote URL: ${value}`);
   }
   assertRemoteUrlShape(url);
+  if (url.protocol === "pair:") return `pair://${url.hostname}`;
   if (url.pathname === "/" || url.pathname === "") url.pathname = "/core/v1";
   return url.toString();
 }
@@ -311,6 +331,34 @@ export async function addRemote(
   return entry;
 }
 
+export async function upsertRemote(
+  input: AddRemoteInput,
+  dataDir: string = graftDataDirectory(),
+): Promise<RemoteEntry> {
+  const name = validateRemoteName(input.name);
+  const url = validateRemoteUrl(input.url);
+  if (input.tokenEnv !== undefined && input.token !== undefined)
+    throw new Error("Pass either --token-env or --token, not both.");
+  const tokenEnv = input.tokenEnv !== undefined ? validateTokenEnv(input.tokenEnv) : undefined;
+  const token = input.token !== undefined ? validateTokenValue(input.token) : undefined;
+  const scoped = profileFields(input.profiles, input.profile);
+  const entries = await readRemotes(dataDir);
+  const existing = entries.find((entry) => entry.name === name);
+  const entry: RemoteEntry = {
+    name,
+    url,
+    ...(tokenEnv ? { tokenEnv } : {}),
+    ...(token ? { token } : {}),
+    ...scoped,
+    createdAt: existing?.createdAt ?? new Date().toISOString(),
+  };
+  const next = existing
+    ? entries.map((candidate) => (candidate.name === name ? entry : candidate))
+    : [...entries, entry];
+  await writeRemotes(next, dataDir);
+  return entry;
+}
+
 export async function removeRemote(
   name: string,
   dataDir: string = graftDataDirectory(),
@@ -418,7 +466,7 @@ async function directTarget(
   const token = explicitToken ?? env.GRAFT_REMOTE_TOKEN?.trim();
   if (!token)
     throw new Error("A remote URL needs a token. Set GRAFT_REMOTE_TOKEN or pass token explicitly.");
-  return { endpoint, token: validateTokenValue(token), invite: true };
+  return { endpoint, token: validateTokenValue(token), invite: !isPairUrl(endpoint) };
 }
 
 async function namedTarget(
@@ -439,7 +487,7 @@ async function namedTarget(
     name: entry.name,
     endpoint: entry.url,
     token,
-    invite: true,
+    invite: !isPairUrl(entry.url),
     ...(entry.profiles ? { profiles: [...entry.profiles] } : {}),
     ...(entry.profile ? { profile: entry.profile } : {}),
   };
@@ -553,17 +601,30 @@ export interface RemoteRevokeOptions {
   >;
 }
 
-async function askRemoteToRevoke(
-  target: ResolvedRemoteTarget,
-): Promise<{ ok: true; connectionsClosed: number; error?: string } | { ok: false; error: string }> {
+type RevokeAnswer =
+  { ok: true; connectionsClosed: number; error?: string } | { ok: false; error: string };
+
+async function revokePairTarget(
+  client: Awaited<ReturnType<typeof import("./client.js").GraftClient.connect>>,
+  endpoint: string,
+): Promise<RevokeAnswer> {
+  const pairingId = endpoint.replace(/^pair:\/\//i, "").split("/")[0] ?? "";
+  const reply = await client.pair({ action: "revoke", deviceId: pairingId });
+  return reply.deviceRemoved === true || reply.pairingRemoved === true
+    ? { ok: true, connectionsClosed: 1 }
+    : { ok: false, error: "no paired device matched this pairing" };
+}
+
+async function askRemoteToRevoke(target: ResolvedRemoteTarget): Promise<RevokeAnswer> {
   const { GraftClient } = await import("./client.js");
   let client: Awaited<ReturnType<typeof GraftClient.connect>> | undefined;
   try {
     client = await GraftClient.connect({
       endpoint: target.endpoint,
       token: target.token,
-      invite: true,
+      invite: target.invite,
     });
+    if (isPairUrl(target.endpoint)) return await revokePairTarget(client, target.endpoint);
     const reply = await client.remoteRevoke(10_000);
     if (reply.ok !== true || reply.revoked !== true)
       return {
@@ -602,7 +663,7 @@ export async function revokeRemote(
     name: entry.name,
     endpoint: entry.url,
     token: resolveRemoteToken(entry, options.env ?? process.env),
-    invite: true as const,
+    invite: !isPairUrl(entry.url),
   };
   const ask = options.request ?? askRemoteToRevoke;
   const answer = await ask(resolved);

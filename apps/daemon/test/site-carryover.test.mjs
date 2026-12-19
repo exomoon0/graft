@@ -8,7 +8,15 @@ import test from "node:test";
 import { approvalRows, performApprovalAction } from "../dist/approvals.js";
 import { assertEphemeralPublicKey } from "../dist/carryover-envelope.js";
 import { clearPreparedCarryoverSessions } from "../dist/core-carryover.js";
-import { trustCarryoverIssuer } from "../dist/carryover-grants.js";
+import {
+  trustCarryoverIssuer,
+  CARRYOVER_PROPOSAL_TTL_MS,
+  registerCarryoverProposal,
+  pendingCarryoverProposal,
+  approveCarryoverProposal,
+  clearCarryoverGrants,
+} from "../dist/carryover-grants.js";
+import { registerApprovalsUrl } from "../dist/approvals-url.js";
 import { writeDaemonCarryoverPolicy } from "../dist/carryover-policy.js";
 import { observeExactDocument } from "../dist/site-account-observer.js";
 import {
@@ -86,6 +94,7 @@ test("approval gating: prepare requires a waiting auth request in exact scope", 
   );
   assert.equal(missing.ok, false);
   assert.match(missing.error, /CARRYOVER_REQUEST_NOT_WAITING/);
+  assert.match(missing.error, /viewer-only one-tap link or browser\.handoff auth-card id/);
   const wrongAccount = await callCarryover(
     dir,
     runtime,
@@ -482,4 +491,49 @@ test("source active-account mismatch blocks export before transfer and stays ret
   });
   assert.equal(exported.ok, true, exported.error);
   assert.equal(calls.export.length, 1);
+});
+
+test("CARRYOVER_APPROVAL_REQUIRED includes the exact clickable /approvals URL when the inbox is registered", async (t) => {
+  const dir = await tempDir(t);
+  clearPreparedCarryoverSessions(dir);
+  t.after(() => {
+    clearPreparedCarryoverSessions(dir);
+    registerApprovalsUrl(undefined);
+  });
+  const { runtime } = fakeRuntime();
+  const waiting = waitingFor(authEntry());
+  const url = "http://100.64.12.34:4781/approvals#token=abc123_XYZ";
+  registerApprovalsUrl(url);
+  const denied = await callCarryover(dir, runtime, waiting.waiting, prepareBody());
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /CARRYOVER_APPROVAL_REQUIRED/);
+  assert.ok(denied.error.includes(url), `exact URL missing: ${denied.error}`);
+  assert.match(denied.error, /approve the carryover request, then retry/);
+});
+
+test("carryover proposal TTL is 15 minutes and still expires fail-closed", async (t) => {
+  const dir = await tempDir(t);
+  clearCarryoverGrants(dir);
+  t.after(() => clearCarryoverGrants(dir));
+  assert.equal(CARRYOVER_PROPOSAL_TTL_MS, 15 * 60_000);
+  const binding = {
+    sourceHost: "box-host",
+    sourceProfile: "mac-profile",
+    destHost: "box-host",
+    destProfile: "eval",
+    origins: ["https://x.com"],
+    site: "x.com",
+    account: "@acct",
+    requestId: REQUEST_ID,
+  };
+  registerCarryoverProposal(dir, binding, NOW);
+  assert.ok(pendingCarryoverProposal(dir, REQUEST_ID, NOW + 14 * 60_000 + 59_000));
+  assert.equal(pendingCarryoverProposal(dir, REQUEST_ID, NOW + 15 * 60_000 + 1), undefined);
+  assert.throws(
+    () => approveCarryoverProposal(dir, REQUEST_ID, NOW + 15 * 60_000 + 1),
+    /CARRYOVER_APPROVAL_REQUIRED/,
+  );
+  registerCarryoverProposal(dir, binding, NOW);
+  const approved = approveCarryoverProposal(dir, REQUEST_ID, NOW + 15 * 60_000 - 1);
+  assert.ok(approved.token.startsWith("graft-carryover-grant.v1."));
 });

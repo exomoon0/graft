@@ -14,8 +14,13 @@ import { WebSocketServer } from "ws";
 import { SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
 import { graftCommands } from "../dist/commands.js";
 import { startMcpServer } from "../dist/mcp.js";
+import { GRAFT_REMOTE_CARRYOVER_TOOL } from "../dist/mcp-carryover.js";
 import { addRemote } from "../dist/remotes.js";
-import { formatRemoteCarryover, runRemoteCarryover } from "../dist/remote-carryover.js";
+import {
+  formatRemoteCarryover,
+  resolveLocalCarryoverProfile,
+  runRemoteCarryover,
+} from "../dist/remote-carryover.js";
 import {
   carryoverPolicyPath,
   evaluateRemoteReadiness,
@@ -67,7 +72,7 @@ async function tempDir(t, prefix = "graft-cli-carryover-") {
   return dir;
 }
 
-function fakeClient(handlers) {
+function fakeClient(handlers, approvals) {
   const calls = [];
   return {
     calls,
@@ -78,6 +83,13 @@ function fakeClient(handlers) {
         if (!handler) throw new Error(`unexpected carryover action ${body.action}`);
         return await handler(body);
       },
+      ...(approvals
+        ? {
+            async approvals(body) {
+              return await approvals(body);
+            },
+          }
+        : {}),
     },
   };
 }
@@ -174,6 +186,40 @@ test("ask surfaces the destination /approvals requirement and stops before expor
   assert.deepEqual(
     local.calls.map((call) => call.action),
     ["info"],
+  );
+});
+
+test("approval-required errors include the exact clickable remote /approvals URL", async () => {
+  const url = "http://100.64.12.34:4781/approvals#token=abc123_XYZ";
+  const local = fakeClient(happyHandlers({}, LOCAL_INFO));
+  const remote = fakeClient(
+    happyHandlers(
+      {
+        prepare: () => ({
+          ok: false,
+          error:
+            "CARRYOVER_APPROVAL_REQUIRED: human approval is required in /approvals for this exact carryover scope",
+        }),
+      },
+      REMOTE_INFO,
+    ),
+    async (body) => {
+      assert.deepEqual(body, { action: "url" });
+      return { ok: true, result: { url } };
+    },
+  );
+  await assert.rejects(
+    () => runRemoteCarryover(runInput(local, remote)),
+    (error) => {
+      assert.match(error.message, /CARRYOVER_APPROVAL_REQUIRED/);
+      assert.ok(error.message.includes(url), error.message);
+      assert.match(error.message, /approve the carryover request, then retry/);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    remote.calls.map((call) => call.action),
+    ["info", "prepare"],
   );
 });
 
@@ -574,4 +620,59 @@ test("explicit sourceTabId targets source export while tabId stays the destinati
   assert.equal(receipt.outcome, "verified-signed-in");
   assert.equal(local.calls.find((call) => call.action === "export").tabId, 11);
   assert.equal(remote.calls.find((call) => call.action === "import").tabId, 7);
+});
+
+test("MCP remote carryover schema makes profile optional while documenting auto-pick", () => {
+  assert.deepEqual(GRAFT_REMOTE_CARRYOVER_TOOL.inputSchema.required, [
+    "remote",
+    "requestId",
+    "site",
+    "account",
+  ]);
+  assert.match(GRAFT_REMOTE_CARRYOVER_TOOL.description, /profile is optional when exactly one/);
+});
+
+test("local carryover profile is auto-picked only when exactly one local Chrome profile is connected", async () => {
+  assert.equal(
+    await resolveLocalCarryoverProfile(undefined, async () => ({
+      browsers: [{ clientInstanceId: "only-id", name: "eval" }],
+    })),
+    "eval",
+  );
+  assert.equal(
+    await resolveLocalCarryoverProfile(undefined, async () => ({
+      browsers: [{ clientInstanceId: "only-id" }],
+    })),
+    "only-id",
+  );
+  await assert.rejects(
+    () => resolveLocalCarryoverProfile(undefined, async () => ({ browsers: [] })),
+    /CARRYOVER_PROFILE_REQUIRED: no local Chrome profile is connected/,
+  );
+  await assert.rejects(
+    () =>
+      resolveLocalCarryoverProfile(undefined, async () => ({
+        browsers: [
+          { clientInstanceId: "a", name: "work" },
+          { clientInstanceId: "b", name: "home" },
+        ],
+      })),
+    /CARRYOVER_PROFILE_REQUIRED: 2 local Chrome profiles are connected \(work, home\); pass --profile <profile>/,
+  );
+  assert.equal(
+    await resolveLocalCarryoverProfile("explicit", async () => {
+      throw new Error("should not list when --profile is given");
+    }),
+    "explicit",
+  );
+});
+
+test("the shipped Graft skill documents carryover without the removed --approve flag", async () => {
+  const skill = await readFile(new URL("../../../skills/graft/SKILL.md", import.meta.url), "utf8");
+  assert.equal(skill.includes("--approve"), false);
+  assert.match(
+    skill,
+    /graft remote carryover <name> --request <id> --site <site> --account <account>/,
+  );
+  assert.match(skill, /browser\.handoff\(\{kind:\s*"auth", site, account\}\)/);
 });

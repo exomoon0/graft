@@ -5,12 +5,14 @@ import { GraftClient, dataDirectory } from "./client.js";
 import {
   addRemote,
   authorizeRemote,
+  isPairUrl,
   listRemotes,
   redactSecrets,
   removeRemote,
   resolveHostTarget,
   revokeRemote,
   tokenSourceOf,
+  upsertRemote,
   validateRemoteName,
 } from "./remotes.js";
 import { runRemoteDoctor } from "./remote-doctor.js";
@@ -22,9 +24,15 @@ import {
   readCarryoverExclusions,
   unexcludeCarryoverSite,
 } from "./remote-readiness.js";
-import { formatRemoteCarryover, runRemoteCarryover } from "./remote-carryover.js";
+import {
+  formatRemoteCarryover,
+  resolveLocalCarryoverProfile,
+  runRemoteCarryover,
+} from "./remote-carryover.js";
 
 const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token TOKEN] [--profile <name> | --profiles <a,b>]
+       graft remote pair [--direct <ws-url>] [--no-relay] [--status] [--revoke <deviceId>] [--json]
+       graft remote join <graft-pair:...> [--name <remote>] [--json]
        graft remote list [--json]
        graft remote authorize <name> [--profiles <a,b>] [--profile <name>] [--clear-profile]
        graft remote remove <name>
@@ -33,12 +41,19 @@ const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token T
        graft remote doctor <name> [--profile <name|clientId>] [--site <site> --account <account>] [--json]
        graft remote readiness <name> --site <site> --account <account> [--profile <name|clientId>] [--json]
        graft remote declare <name> --site <site> --account <account> --mode <mode> --profile <profile> [--json]
-       graft remote carryover <name> --request <id> --site <site> --account <account> --profile <localProfile> [--target-profile <profile>] [--source-tab <tabId>] [--json]
+       graft remote carryover <name> --request <id> --site <site> --account <account> [--profile <localProfile>] [--target-profile <profile>] [--source-tab <tabId>] [--json]
        graft remote exclude <site> [--json]
        graft remote unexclude <site> [--json]
        graft remote exclusions [--json]
 
-Remotes are named Graft daemons reached over a private network (for example Tailscale).
+Remotes are named Graft daemons reached over a private network (for example Tailscale) or a
+zero-config P2P pairing link. On the host run graft remote pair (one-time ticket, 15 minutes)
+and on the other computer run graft remote join <ticket> --name <remote>: the ticket establishes
+a mutually authenticated, end-to-end encrypted link (direct when reachable, otherwise a free
+cloudflared relay fallback; capability is disclosed honestly). Pairing adds a pair://<id>
+remote whose Core connection rides the encrypted link, and it lets a paired source Chrome offer
+"Use my active <site> session" on the single auth hand-off card. No cookies, history or bookmarks
+are continuously synced.
 <url> is ws://host:port/core/v1 or wss://... . Tokens come from --token-env <ENV> at connect
 time (preferred) or from the config file, which is kept mode 0600. Tokens are never printed.
 remove forgets the local pairing only. revoke asks the remote daemon to revoke the device
@@ -63,9 +78,10 @@ NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER with
 It never copies cookies, tokens or browser storage and never switches profiles.
 
 remote carryover runs scoped on-demand per-site session carryover for one explicitly approved
-HumanRequest. The local source export resolves an open tab matching the site on --profile
-automatically (or uses --source-tab <tabId> when given); the destination still requires the
-exact approved waiting tab. Under carryoverPolicy=ask (default) the first run registers a proposal on the
+HumanRequest. --profile is optional: when exactly one local Chrome profile is connected it is
+picked automatically; with 0 or 2+ connected profiles pass --profile <localProfile>. The local
+source export resolves an open tab matching the site on that profile automatically (or uses
+--source-tab <tabId> when given); the destination still requires the exact approved waiting tab. Under carryoverPolicy=ask (default) the first run registers a proposal on the
 destination /approvals page and fails closed until the human approves that exact carryover scope
 there; rerun the same command to claim the single-use server-minted approval grant (allow skips
 the human approval step but still enforces exclusions and isolation): the local daemon exports
@@ -88,6 +104,8 @@ type RemoteAction = (
 
 const REMOTE_ACTIONS: Record<string, RemoteAction> = {
   add: (args, first, second) => addAction(args, first, second),
+  pair: (args) => pairAction(args),
+  join: (args, first) => joinAction(args, first),
   list: (args) => listAction(args),
   authorize: (args, first) => authorizeAction(args, first),
   remove: (args, first) => removeAction(args, first),
@@ -214,6 +232,134 @@ async function authorizeAction(args: Args, rawName: string | undefined): Promise
   return 0;
 }
 
+function directFlag(args: Args): string[] | undefined {
+  if (!has(args, "direct")) return undefined;
+  const raw = flag(args, "direct");
+  if (!raw) throw new Error("--direct needs a ws:// or wss:// URL.");
+  const values = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!values.length) throw new Error("--direct needs a ws:// or wss:// URL.");
+  return values;
+}
+
+function pairStatusRows(status: Record<string, unknown>): {
+  devices: Record<string, unknown>[];
+  pairings: Record<string, unknown>[];
+} {
+  return {
+    devices: Array.isArray(status.devices) ? (status.devices as Record<string, unknown>[]) : [],
+    pairings: Array.isArray(status.pairings) ? (status.pairings as Record<string, unknown>[]) : [],
+  };
+}
+
+function printPairStatus(status: Record<string, unknown>): void {
+  const { devices, pairings } = pairStatusRows(status);
+  if (!devices.length && !pairings.length) out("No paired devices or pairings.");
+  for (const device of devices)
+    out(
+      `device ${String(device.deviceId)} ${String(device.name ?? "")}\t${device.connected ? "connected" : "offline"}${device.mode ? ` (${String(device.mode)})` : ""}`,
+    );
+  for (const pairing of pairings)
+    out(
+      `pairing ${String(pairing.pairingId)} -> ${String(pairing.remoteHostName)}\t${pairing.connected ? "connected" : "offline"}${pairing.mode ? ` (${String(pairing.mode)})` : ""}`,
+    );
+}
+
+function printPairTicket(summary: Record<string, unknown>): void {
+  out(String(summary.ticket ?? ""));
+  out(
+    `Pairing ticket created (single use, expires in ${String(summary.expiresInSeconds ?? 900)} seconds). Keep it private; never paste it into chat or logs.`,
+  );
+  out(`Transport: ${String(summary.disclosure ?? "direct/relay capability unavailable")}`);
+  out("On the other computer run: graft remote join <ticket> --name <remote>");
+}
+
+async function pairAction(args: Args): Promise<number> {
+  const client = await GraftClient.connect({});
+  try {
+    if (has(args, "status")) {
+      const status = await client.pair({ action: "status" });
+      if (has(args, "json")) printJson(status);
+      else printPairStatus(status);
+      return 0;
+    }
+    if (has(args, "revoke")) {
+      const deviceId = flag(args, "revoke");
+      if (!deviceId) throw new Error("--revoke needs a device id from graft remote pair --status.");
+      const result = await client.pair({ action: "revoke", deviceId });
+      if (has(args, "json")) printJson({ deviceId, ...result });
+      else
+        out(
+          result.deviceRemoved || result.pairingRemoved
+            ? `Revoked pairing ${deviceId}.`
+            : `No paired device or pairing matched ${deviceId}.`,
+        );
+      return result.deviceRemoved || result.pairingRemoved ? 0 : 1;
+    }
+    const direct = directFlag(args);
+    const summary = await client.pair({
+      action: "create",
+      ...(direct ? { direct } : {}),
+      relay: !has(args, "no-relay"),
+    });
+    if (has(args, "json")) printJson(summary);
+    else printPairTicket(summary);
+    return 0;
+  } finally {
+    client.close();
+  }
+}
+
+function defaultRemoteName(hostName: string): string {
+  const cleaned = hostName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 32);
+  return cleaned || "paired";
+}
+
+function joinedRemoteName(nameFlag: string | undefined, joined: Record<string, unknown>): string {
+  return validateRemoteName(nameFlag ?? defaultRemoteName(String(joined.remoteHostName ?? "")));
+}
+
+async function joinAction(args: Args, first: string | undefined): Promise<number> {
+  const ticket = first ?? flag(args, "ticket");
+  if (!ticket)
+    throw new Error("Usage: graft remote join <graft-pair:...> [--name <remote>] [--json]");
+  const nameFlag = flag(args, "name");
+  if (has(args, "name") && !nameFlag) throw new Error("--name needs a remote name.");
+  const client = await GraftClient.connect({});
+  try {
+    const joined = await client.pair({
+      action: "join",
+      ticket,
+      ...(nameFlag ? { name: nameFlag } : {}),
+    });
+    const pairingId = String(joined.pairingId ?? "");
+    if (!pairingId) throw new Error("PAIRING_PROTOCOL_INVALID: the daemon returned no pairing id.");
+    const entry = await upsertRemote({
+      name: joinedRemoteName(nameFlag, joined),
+      url: `pair://${pairingId}`,
+      token: "pair-link",
+    });
+    if (has(args, "json")) {
+      printJson({ ...joined, name: entry.name, url: entry.url });
+    } else {
+      out(
+        `Joined ${String(joined.remoteHostName ?? "paired host")} over ${String(joined.mode ?? "direct")} and added remote ${entry.name} (${entry.url}).`,
+      );
+      out(`Use it with --host ${entry.name} (for example: graft remote doctor ${entry.name}).`);
+    }
+    return 0;
+  } finally {
+    client.close();
+  }
+}
+
 async function listAction(args: Args): Promise<number> {
   const remotes = await listRemotes();
   if (has(args, "json")) {
@@ -234,9 +380,26 @@ async function listAction(args: Args): Promise<number> {
   return 0;
 }
 
+async function forgetPairing(entry: { url: string } | undefined): Promise<void> {
+  if (!entry || !isPairUrl(entry.url)) return;
+  const pairingId = entry.url.replace(/^pair:\/\//i, "").split("/")[0] ?? "";
+  if (!pairingId) return;
+  let client: GraftClient | undefined;
+  try {
+    client = await GraftClient.connect({});
+    await client.pair({ action: "revoke", deviceId: pairingId });
+  } catch {
+    // The local daemon may be offline; the remote entry is still forgotten below.
+  } finally {
+    client?.close();
+  }
+}
+
 async function removeAction(args: Args, rawName: string | undefined): Promise<number> {
   if (!rawName) throw new Error(USAGE);
   const name = validateRemoteName(rawName);
+  const existing = (await listRemotes()).find((entry) => entry.name === name);
+  await forgetPairing(existing);
   const removed = await removeRemote(name);
   if (has(args, "json")) {
     printJson({
@@ -261,7 +424,9 @@ async function removeAction(args: Args, rawName: string | undefined): Promise<nu
 async function revokeAction(args: Args, rawName: string | undefined): Promise<number> {
   if (!rawName) throw new Error(USAGE);
   const name = validateRemoteName(rawName);
+  const entry = (await listRemotes()).find((candidate) => candidate.name === name);
   const outcome = await revokeRemote(name, { dataDir: dataDirectory(), env: process.env });
+  if (outcome.acknowledged) await forgetPairing(entry);
   if (has(args, "json")) {
     printJson(outcome);
     return outcome.acknowledged ? 0 : 1;
@@ -370,7 +535,7 @@ interface CarryoverFlags {
   requestId: string;
   site: string;
   account: string;
-  profile: string;
+  profile?: string;
   targetProfile?: string;
   sourceTabId?: number;
 }
@@ -391,15 +556,15 @@ function carryoverFlags(args: Args): CarryoverFlags {
   const profile = profileFlag(args, "profile");
   const targetProfile = profileFlag(args, "target-profile");
   const sourceTabId = optionalTabFlag(args, "source-tab");
-  if (!requestId || !site || !account || !profile)
+  if (!requestId || !site || !account)
     throw new Error(
-      "Usage: graft remote carryover <name> --request <id> --site <hostname> --account <account> --profile <localProfile> [--target-profile <profile>] [--source-tab <tabId>] [--json]",
+      "Usage: graft remote carryover <name> --request <id> --site <hostname> --account <account> [--profile <localProfile>] [--target-profile <profile>] [--source-tab <tabId>] [--json]",
     );
   return {
     requestId,
     site,
     account,
-    profile,
+    ...(profile ? { profile } : {}),
     ...(targetProfile ? { targetProfile } : {}),
     ...(sourceTabId !== undefined ? { sourceTabId } : {}),
   };
@@ -414,8 +579,9 @@ async function runCarryoverCommand(name: string, flags: CarryoverFlags) {
     remote = await GraftClient.connect({
       endpoint: target.endpoint,
       token: target.token,
-      invite: true,
+      invite: target.invite,
     });
+    const profile = await resolveLocalCarryoverProfile(flags.profile, () => local.browsers());
     return await runRemoteCarryover({
       local,
       remote,
@@ -423,7 +589,7 @@ async function runCarryoverCommand(name: string, flags: CarryoverFlags) {
       requestId: flags.requestId,
       site: flags.site,
       account: flags.account,
-      profile: flags.profile,
+      profile,
       ...(flags.targetProfile ? { targetProfile: flags.targetProfile } : {}),
       ...(flags.sourceTabId !== undefined ? { sourceTabId: flags.sourceTabId } : {}),
       dataDir,

@@ -67,6 +67,7 @@ import {
   type SiteRules,
 } from "./native-browser-site-rules.js";
 import { answeredHandoff, handleHandoffAnswer, handOffToUser } from "./native-browser-handoff.js";
+import { attentionRequestId } from "./attention-request-id.js";
 import { engineDebug } from "./native-debug-log.js";
 import { presentBrowserTask, presentsBrowserTask } from "./native-browser-layout.js";
 import { engineConfig } from "./engine-config.js";
@@ -607,12 +608,14 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
   const box = spotlight && Number.isFinite(spotlight.x) ? spotlight : undefined;
   if (start === true) {
     const token = {};
+    const startedAt = Date.now();
     const run = handOffToUser(
       target.tabId,
       text,
       () => startedHandoffs.get(target.tabId)?.token === token,
       box,
       meta,
+      startedAt,
     );
     startedHandoffs.set(target.tabId, { token, run, cellId: cell.run.cellId, protect });
     setTimeout(() => {
@@ -626,7 +629,17 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
       (error: unknown) =>
         Object.assign(entry, { disposition: "failed", code: describeCellError(error) }),
     );
-    return { started: true };
+    const requestId = await attentionRequestId(
+      cell.identity.clientInstanceId,
+      target.tabId,
+      startedAt,
+    );
+    return {
+      started: true,
+      requestId,
+      url: `/remote-view/requests/${requestId}`,
+      startedAt,
+    };
   }
   setWaiting(cell, true);
   try {

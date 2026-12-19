@@ -276,3 +276,32 @@ test("approvals watch NDJSON and takeover/handback carry the same typed request 
   assert.equal(await runApprovals(args(["handback", request.id]), handback.deps), 0);
   assert.match(handback.io.stdout, /Handed back w0123456789abcdef0123 to the agent/);
 });
+
+test("approvals open --host prints a Tailscale/P2P-reachable remote inbox URL and rejects a loopback-only one", async () => {
+  const reachable = harness({
+    remote: {
+      host: "box",
+      request: async (body) =>
+        body.action === "url"
+          ? { ok: true, result: { url: "http://100.64.12.34:4781/approvals#token=tok" } }
+          : { ok: true },
+    },
+  });
+  assert.equal(await runApprovals(args(["open"]), reachable.deps), 0);
+  assert.equal(reachable.io.stdout.trim(), "http://100.64.12.34:4781/approvals#token=tok");
+
+  const loopback = harness({
+    remote: {
+      host: "box",
+      request: async () => ({
+        ok: true,
+        result: { url: "http://127.0.0.1:4781/approvals#token=tok" },
+      }),
+    },
+  });
+  assert.equal(await runApprovals(args(["open"]), loopback.deps), 1);
+  assert.match(loopback.io.stderr, /EXECUTION_LOCATION_UNSUPPORTED/);
+  assert.match(loopback.io.stderr, /loopback-only/);
+  assert.match(loopback.io.stderr, /GRAFT_LISTEN_TAILNET=1 or a private P2P bind/);
+  assert.doesNotMatch(loopback.io.stderr, /run open on box/);
+});

@@ -11,3 +11,13 @@ export function registerApprovalsUrl(url: string | undefined): void {
 export function approvalsUrl(): string | undefined {
   return current;
 }
+
+/** Exact clickable /approvals link (with its token fragment) for human-approval errors. */
+export function carryoverApprovalRequiredMessage(
+  detail = "human approval is required in /approvals for this exact carryover scope",
+): string {
+  const url = approvalsUrl();
+  return url
+    ? `${detail}; open ${url}, approve the carryover request, then retry`
+    : `${detail}; open /approvals, approve the carryover request, then retry`;
+}

@@ -23,6 +23,8 @@ type Json = Record<string, unknown>;
 
 export interface CarryoverCoreClient {
   carryover(body: Json, timeoutMs?: number): Promise<Json>;
+  /** Optional: resolves the destination /approvals link for actionable approval errors. */
+  approvals?(body: { action: "url" }): Promise<Json>;
 }
 
 export interface RemoteCarryoverInput {
@@ -42,6 +44,35 @@ export interface RemoteCarryoverInput {
   tabId?: number;
   dataDir?: string;
   timeoutMs?: number;
+}
+
+async function approvalsLinkOf(client: CarryoverCoreClient): Promise<string | undefined> {
+  if (!client.approvals) return undefined;
+  try {
+    const reply = await client.approvals({ action: "url" });
+    if (reply.ok === false) return undefined;
+    const result =
+      reply.result && typeof reply.result === "object"
+        ? (reply.result as Record<string, unknown>)
+        : undefined;
+    return typeof result?.url === "string" && result.url.trim() ? result.url.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function withApprovalLink(client: CarryoverCoreClient, error: unknown): Promise<Error> {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!message.includes("CARRYOVER_APPROVAL_REQUIRED") || /\/approvals#token=/.test(message))
+    return error instanceof Error ? error : new Error(message);
+  const url = await approvalsLinkOf(client);
+  return url
+    ? new Error(`${message}; open ${url}, approve the carryover request, then retry`, {
+        cause: error,
+      })
+    : error instanceof Error
+      ? error
+      : new Error(message);
 }
 
 function requireText(value: string | undefined, label: string): string {
@@ -214,7 +245,9 @@ async function prepareRemoteCarryover(input: {
         ...(input.targetProfile ? { targetProfile: input.targetProfile } : {}),
       },
       input.timeoutMs,
-    ),
+    ).catch(async (error: unknown) => {
+      throw await withApprovalLink(input.remote, error);
+    }),
   );
   if (
     prepared.targetHost !== remoteInfo.hostName ||
@@ -225,12 +258,74 @@ async function prepareRemoteCarryover(input: {
     throw new Error(
       "CARRYOVER_GRANT_INVALID: destination daemon identity changed between info and prepare.",
     );
-  if (!prepared.grant)
+  if (!prepared.grant) {
+    const url = await approvalsLinkOf(input.remote);
     throw new Error(
-      "CARRYOVER_APPROVAL_REQUIRED: human approval in /approvals is required for scoped carryover.",
+      url
+        ? `CARRYOVER_APPROVAL_REQUIRED: human approval in /approvals is required for scoped carryover; open ${url}, approve the carryover request, then retry.`
+        : "CARRYOVER_APPROVAL_REQUIRED: human approval in /approvals is required for scoped carryover; run `graft approvals open --host <remote>` for the destination link, approve the carryover request, then retry.",
     );
+  }
   await pinCarryoverIssuer(input.dataDir, prepared.grantIssuer, prepared.grantIssuerPublicKey);
   return { prepared, localInfo };
+}
+
+interface LocalBrowserProfile {
+  label: string;
+  id: string;
+}
+
+function textField(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function profileFromRow(row: unknown): LocalBrowserProfile | undefined {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return undefined;
+  const record = row as Record<string, unknown>;
+  const name = textField(record.name);
+  const id = textField(record.clientInstanceId) ?? textField(record.id) ?? name;
+  if (!id) return undefined;
+  return { label: name ?? id, id };
+}
+
+function localBrowserProfiles(reply: Record<string, unknown>): LocalBrowserProfile[] {
+  const rows = Array.isArray(reply.browsers) ? (reply.browsers as unknown[]) : [];
+  return rows.map(profileFromRow).filter((item): item is LocalBrowserProfile => item !== undefined);
+}
+
+/**
+ * Resolves the local source Chrome profile for carryover: an explicit --profile always wins;
+ * otherwise exactly one connected local Chrome profile is picked automatically, and 0 or 2+
+ * connected profiles fail with a clear CARRYOVER_PROFILE_REQUIRED error.
+ */
+export async function resolveLocalCarryoverProfile(
+  requested: string | undefined,
+  listBrowsers: () => Promise<Record<string, unknown>>,
+): Promise<string> {
+  const explicit = requested?.trim();
+  if (explicit) return explicit;
+  let reply: Record<string, unknown>;
+  try {
+    reply = await listBrowsers();
+  } catch (error) {
+    throw new Error(
+      `CARRYOVER_PROFILE_REQUIRED: could not list local Chrome profiles (${error instanceof Error ? error.message : String(error)}); pass --profile <profile>.`,
+      { cause: error },
+    );
+  }
+  const profiles = localBrowserProfiles(reply);
+  if (profiles.length === 0)
+    throw new Error(
+      "CARRYOVER_PROFILE_REQUIRED: no local Chrome profile is connected; open Chrome with Graft loaded, or pass --profile <profile>.",
+    );
+  if (profiles.length > 1)
+    throw new Error(
+      `CARRYOVER_PROFILE_REQUIRED: ${profiles.length} local Chrome profiles are connected (${profiles
+        .map((profile) => profile.label)
+        .join(", ")}); pass --profile <profile>.`,
+    );
+  const only = profiles[0];
+  return only?.label ?? only?.id ?? "profile";
 }
 
 export async function runRemoteCarryover(input: RemoteCarryoverInput): Promise<CarryoverReceipt> {
