@@ -1,16 +1,41 @@
 // browser.handoff(tab, {bind, publicUrl, ttlSeconds}) opens the same single-use interactive
 // /handoff/<token> viewer as `graft handoff <tabId>`, straight from browser_code/MCP. It pauses
 // agent dispatch on that tab until Hand Back (or stop/expiry), and returns the daemon's structured
-// receipt (link/url, expiry, bind/mode, tab identity). The link carries a single-use token: never
-// log or store it beyond giving it to the person who will open it.
+// receipt (link/url, expiry, bind/mode, tab identity). browser.handoff({kind: "auth", site,
+// account}) opens one unified auth card whose human click is the approval for active-session
+// carryover or manual sign-in. The link carries a single-use token: never log or store it beyond
+// giving it to the person who will open it.
 export const browserHandoffApi = `
 async function __browserHandoff(tab, options = {}) {
-  var tabId = __tabId(tab);
-  if (tabId === undefined) throw Error('INVALID_TARGET: browser.handoff needs a tab id or a tab from browser.tabs()');
+  var auth = false;
+  var tabInput = tab;
+  if (tab && typeof tab === 'object' && !Array.isArray(tab) && tab.kind === 'auth') {
+    auth = true;
+    tabInput = tab.tab !== undefined ? tab.tab : tab.tabId;
+    options = tab;
+  } else if (options && typeof options === 'object' && !Array.isArray(options) && options.kind === 'auth') {
+    auth = true;
+  }
   if (options === null || typeof options !== 'object' || Array.isArray(options)) throw Error('INVALID_INPUT: browser.handoff options must be an object');
-  var allowed = {bind: true, publicUrl: true, ttlSeconds: true, reconnectGraceSeconds: true};
-  for (var key of Object.keys(options)) if (!allowed[key]) throw Error('INVALID_INPUT: browser.handoff does not accept option ' + JSON.stringify(key));
-  var request = {tabHandoff: 'start', tabId: tabId};
+  var request = {tabHandoff: 'start'};
+  if (auth) {
+    var authAllowed = {kind: true, site: true, account: true, tab: true, tabId: true, bind: true, publicUrl: true, ttlSeconds: true, reconnectGraceSeconds: true};
+    for (var authKey of Object.keys(options)) if (!authAllowed[authKey]) throw Error('INVALID_INPUT: browser.handoff does not accept option ' + JSON.stringify(authKey));
+    if (typeof options.site !== 'string' || !options.site.trim()) throw Error('INVALID_INPUT: browser.handoff site must be a non-empty string');
+    if (typeof options.account !== 'string' || !options.account.trim()) throw Error('INVALID_INPUT: browser.handoff account must be a non-empty string');
+    request.kind = 'auth';
+    request.site = options.site.trim();
+    request.account = options.account.trim();
+    var authTabId = options.tabId !== undefined ? __tabId(options.tabId) : options.tab !== undefined ? __tabId(options.tab) : undefined;
+    if ((options.tabId !== undefined || options.tab !== undefined) && authTabId === undefined) throw Error('INVALID_TARGET: browser.handoff tab must be a tab id or a tab from browser.tabs()');
+    if (authTabId !== undefined) request.tabId = authTabId;
+  } else {
+    var tabId = __tabId(tabInput);
+    if (tabId === undefined) throw Error('INVALID_TARGET: browser.handoff needs a tab id or a tab from browser.tabs()');
+    var allowed = {bind: true, publicUrl: true, ttlSeconds: true, reconnectGraceSeconds: true};
+    for (var key of Object.keys(options)) if (!allowed[key]) throw Error('INVALID_INPUT: browser.handoff does not accept option ' + JSON.stringify(key));
+    request.tabId = tabId;
+  }
   for (var field of ['bind', 'publicUrl']) {
     if (options[field] !== undefined) {
       if (typeof options[field] !== 'string' || !options[field].trim()) throw Error('INVALID_INPUT: browser.handoff ' + field + ' must be a non-empty string');

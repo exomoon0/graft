@@ -1,6 +1,14 @@
 import { readFile } from "node:fs/promises";
+import type { WebSocket } from "ws";
 import { fileURLToPath } from "node:url";
-import { BrowserExecutorHeartbeatReplySchema } from "@graft/protocol";
+import {
+  BrowserExecutorHeartbeatReplySchema,
+  EXTENSION_BUILD_MISMATCH_MESSAGE,
+  extensionBuildMismatch,
+  extensionBuildMismatchMessage,
+} from "@graft/protocol";
+
+export { EXTENSION_BUILD_MISMATCH_MESSAGE, extensionBuildMismatch, extensionBuildMismatchMessage };
 
 // The build-info.json written next to the built extension. Every heartbeat acknowledgement
 // carries it; an extension built from different revisions reloads itself. Reading on each ack
@@ -96,4 +104,27 @@ export function heartbeatReloadFrameFor(
     browserRunId: identity.browserRunId,
     reload: true,
   });
+}
+
+/** The mismatch line for any connected executor (or one whose 4003 close marked it). */
+export async function executorBuildMismatchMessage(
+  executors: ReadonlyMap<string, WebSocket>,
+  mismatched: ReadonlySet<string>,
+): Promise<string | undefined> {
+  const installed = await installedExtensionBuild();
+  if (!installed) return undefined;
+  for (const [id, socket] of executors) {
+    if (mismatched.has(id)) return EXTENSION_BUILD_MISMATCH_MESSAGE;
+    if (extensionBuildMismatch(reportedExtensionBuild(socket), installed))
+      return EXTENSION_BUILD_MISMATCH_MESSAGE;
+  }
+  return undefined;
+}
+
+/** True when an executor closed with the legacy 4003 mismatch/unsupported-response reason. */
+export function executorClosedAsBuildMismatch(code: number, reason: unknown): boolean {
+  if (code !== 4003) return false;
+  return /Unsupported daemon response|Invalid heartbeat acknowledgement|Extension build mismatch/i.test(
+    String(reason ?? ""),
+  );
 }

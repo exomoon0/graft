@@ -10,7 +10,7 @@ type Json = Record<string, unknown>;
 export const GRAFT_REMOTE_CARRYOVER_TOOL = {
   name: "graft_remote_carryover",
   description:
-    "Scoped on-demand per-site session carryover for one explicitly approved HumanRequest on a remote host: export only the approved site's cookies and DOMStorage from a local profile (never a full profile dump), transfer them in an ephemeral AES-256-GCM envelope over the authenticated daemon link, import/reload/verify the remote account, and automatically fall back to a live hand-off view on DBSC/rejection/2FA. Under carryoverPolicy=ask (default) the first call registers a proposal in the destination /approvals page and fails with CARRYOVER_APPROVAL_REQUIRED until the human approves it there; retry the same call to claim the single-use grant. Receipts are redacted and never contain cookie/storage values.",
+    "Scoped on-demand per-site session carryover for one explicitly approved HumanRequest on a remote host: export only the approved site's cookies and DOMStorage from a local profile (never a full profile dump), transfer them in an ephemeral AES-256-GCM envelope over the authenticated daemon link, import/reload/verify the remote account, and automatically fall back to a live hand-off view on DBSC/rejection/2FA. Under carryoverPolicy=ask (default) the first call registers a proposal in the destination /approvals page and fails with CARRYOVER_APPROVAL_REQUIRED until the human approves it there; retry the same call to claim the single-use grant. Source export resolves an open tab matching the site on the source profile automatically unless sourceTabId pins one; destination import keeps exact tab enforcement. Receipts are redacted and never contain cookie/storage values.",
   inputSchema: {
     type: "object",
     properties: {
@@ -20,6 +20,7 @@ export const GRAFT_REMOTE_CARRYOVER_TOOL = {
       account: { type: "string", minLength: 1, maxLength: 200 },
       profile: { type: "string", minLength: 1, maxLength: 80 },
       targetProfile: { type: "string", maxLength: 80 },
+      sourceTabId: { type: "integer", minimum: 0, maximum: 2147483647 },
       tabId: { type: "integer", minimum: 0, maximum: 2147483647 },
     },
     required: ["remote", "requestId", "site", "account", "profile"],
@@ -35,6 +36,7 @@ interface CarryoverArgs {
   account: string;
   profile: string;
   targetProfile?: string;
+  sourceTabId?: number;
   tabId?: number;
 }
 
@@ -58,6 +60,7 @@ function carryoverArgs(args: Json): CarryoverArgs {
     account: requiredText(args, "account"),
     profile: requiredText(args, "profile"),
     ...(targetProfile ? { targetProfile } : {}),
+    ...(typeof args.sourceTabId === "number" ? { sourceTabId: args.sourceTabId } : {}),
     ...(typeof args.tabId === "number" ? { tabId: args.tabId } : {}),
   };
 }
@@ -83,6 +86,7 @@ export async function remoteCarryoverCall(args: Json): Promise<unknown> {
       account: input.account,
       profile: input.profile,
       ...(input.targetProfile ? { targetProfile: input.targetProfile } : {}),
+      ...(input.sourceTabId !== undefined ? { sourceTabId: input.sourceTabId } : {}),
       ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
       dataDir,
     });

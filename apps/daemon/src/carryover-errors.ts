@@ -19,7 +19,8 @@ export type CarryoverErrorCode =
   | "CARRYOVER_SESSION_UNKNOWN"
   | "CARRYOVER_SESSION_EXPIRED"
   | "CARRYOVER_SOURCE_FAILED"
-  | "CARRYOVER_IMPORT_FAILED";
+  | "CARRYOVER_IMPORT_FAILED"
+  | "CARRYOVER_SOURCE_ACCOUNT_MISMATCH";
 
 export class CarryoverError extends Error {
   readonly code: CarryoverErrorCode;

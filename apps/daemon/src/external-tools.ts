@@ -145,10 +145,17 @@ export function externalToolDefinitions(): ExternalToolDefinition[] {
     {
       name: "browser_handoff",
       description:
-        "Open an interactive single-use hand-off viewer for one tab (the same viewer as graft handoff <tabId>) and pause the agent on that tab until Hand Back. Returns {id, url, link, expiresAt, ttlSeconds, bind, mode, tab}; give the person url (it carries a single-use token) and never log or store it. Read-only live viewers for rows/frames stay separate as browser.liveView().",
+        "Open one single-use hand-off link for a human. With {kind:'auth', site, account} it opens one unified sign-in card with two choices: use the active session already signed in on a paired Chrome (a real human click on the card is the approval for scoped carryover) or sign in manually in the live viewer. Give the person url (it carries a single-use token) and never log or store it; the caller never approves. With tabId it opens the existing live single-use viewer for one tab and pauses the agent on that tab until Hand Back. Returns {id, url, link, expiresAt, ttlSeconds, bind, mode, ...}; auth receipts also carry {kind:'auth', site, account, choices, source}. Read-only live viewers for rows/frames stay separate as browser.liveView().",
       inputSchema: {
         type: "object",
         properties: {
+          kind: {
+            type: "string",
+            enum: ["auth"],
+            description: "auth: unified sign-in card for {site, account}.",
+          },
+          site: { type: "string", minLength: 1, maxLength: 253 },
+          account: { type: "string", minLength: 1, maxLength: 200 },
           tabId: { type: "integer", minimum: 0 },
           tab: { type: "integer", minimum: 0, description: "Alias of tabId." },
           bind: { type: "string", minLength: 1, maxLength: 120 },
@@ -269,6 +276,27 @@ function browserHandoff(
   args: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<ExternalToolResult> {
+  if (args.kind === "auth") {
+    const options: Record<string, unknown> = {
+      kind: "auth",
+      site: args.site,
+      account: args.account,
+    };
+    for (const key of ["tabId", "tab", "bind", "publicUrl", "ttlSeconds", "reconnectGraceSeconds"])
+      if (args[key] !== undefined) options[key] = args[key];
+    return browserCode(
+      deps,
+      chatId,
+      workspace,
+      `return await browser.handoff(${JSON.stringify(options)})`,
+      args,
+      signal,
+    );
+  }
+  if (args.kind !== undefined)
+    return Promise.resolve(
+      asResult(errorResult(new Error("browser_handoff kind must be auth when provided"))),
+    );
   const rawTab = args.tabId !== undefined ? args.tabId : args.tab;
   if (typeof rawTab !== "number" || !Number.isSafeInteger(rawTab) || rawTab < 0)
     return Promise.resolve(

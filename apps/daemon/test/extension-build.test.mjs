@@ -4,6 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  EXTENSION_BUILD_MISMATCH_MESSAGE,
+  extensionBuildMismatch,
+  extensionBuildMismatchMessage,
   extensionPushDecision,
   heartbeatReloadFrameFor,
   noteExecutorIdentity,
@@ -62,4 +65,20 @@ test("per-socket notes round-trip and the reload frame carries the socket identi
   const legacy = {};
   noteReportedExtensionBuild(legacy, undefined);
   assert.equal(reportedExtensionBuild(legacy), null);
+});
+
+test("build mismatch detection names the exact reload line and treats unknown as not-yet-known", () => {
+  assert.equal(extensionBuildMismatch("build-207", "build-208"), true);
+  assert.equal(extensionBuildMismatch(null, "build-208"), true);
+  assert.equal(extensionBuildMismatch(undefined, "build-208"), false);
+  assert.equal(extensionBuildMismatch("build-208", "build-208"), false);
+  assert.equal(extensionBuildMismatch("build-207", undefined), false);
+  assert.equal(
+    extensionBuildMismatchMessage("build-207", "build-208"),
+    EXTENSION_BUILD_MISMATCH_MESSAGE,
+  );
+  assert.equal(
+    EXTENSION_BUILD_MISMATCH_MESSAGE,
+    "Extension build mismatch — reload Graft in chrome://extensions",
+  );
 });

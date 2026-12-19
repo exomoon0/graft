@@ -36,8 +36,12 @@ export function handleCoreHealth(
   const request = CoreHealthRequestSchema.safeParse(candidate);
   if (!request.success) return false;
   const { requestId } = request.data;
-  void browser.pingHealth().then(
-    (report) => send(socket, requestId, report, extra),
+  const installed =
+    typeof browser.installedExtensionBuild === "function"
+      ? browser.installedExtensionBuild()
+      : Promise.resolve(undefined);
+  void Promise.all([browser.pingHealth(), installed]).then(
+    ([report, installed]) => send(socket, requestId, report, extra, installed),
     () => send(socket, requestId, missed(), extra),
   );
   return true;
@@ -48,15 +52,21 @@ function send(
   requestId: string,
   report: HealthReport,
   extra?: () => Record<string, unknown>,
+  installedExtensionBuild?: string,
 ): void {
   if (socket.readyState !== WebSocket.OPEN) return;
-  socket.send(JSON.stringify(CoreHealthResultSchema.parse(healthResult(requestId, report, extra))));
+  socket.send(
+    JSON.stringify(
+      CoreHealthResultSchema.parse(healthResult(requestId, report, extra, installedExtensionBuild)),
+    ),
+  );
 }
 
 function healthResult(
   requestId: string,
   report: HealthReport,
   extra?: () => Record<string, unknown>,
+  installed?: string,
 ): Record<string, unknown> {
   return {
     kind: "core.health.result",
@@ -66,6 +76,7 @@ function healthResult(
     extension: report.extension,
     engine: report.engine,
     ...(report.extensionBuild !== undefined ? { extensionBuild: report.extensionBuild } : {}),
+    ...(installed ? { installedExtensionBuild: installed } : {}),
     protocolVersion: report.protocolVersion,
     ms: report.ms,
     ...(report.engineProtocol ? { engineProtocol: report.engineProtocol } : {}),

@@ -34,6 +34,16 @@ import { HttpError, readJsonBody, sameToken, sendJson } from "./http-util.js";
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const TICK_MS = 1_000;
 
+function displayHost(bind: string): string {
+  return bind.includes(":") && !bind.startsWith("[") ? `[${bind}]` : bind;
+}
+
+/** The Host header values the inbox answers to for one listener address and port. */
+export function approvalHostsFor(bind: string, port: number): Set<string> {
+  if (bind === "127.0.0.1" || bind === "::1") return loopbackHosts(port);
+  return new Set([`${displayHost(bind)}:${port}`.toLowerCase()]);
+}
+
 export interface ApprovalRow {
   id: string;
   site: string;
@@ -84,6 +94,8 @@ export interface ApprovalsDeps {
   hostName?: string;
   now?: () => number;
   port?: number;
+  /** Listener address: loopback by default; a tailnet address when the operator opted in. */
+  bind?: string;
 }
 
 /** Canonical request actions; legacy cancel/focus are deprecated aliases. */
@@ -193,11 +205,13 @@ function tokenOf(request: IncomingMessage, query?: URLSearchParams): string {
   return query?.get("t") ?? query?.get("token") ?? "";
 }
 
-/** Pages on loopback may post actions; other web origins may not (same rule as live viewers). */
-function originAllowed(origin: string | undefined): boolean {
+/** Same-origin pages (loopback or the configured tailnet host) may post actions. */
+function originAllowed(origin: string | undefined, request: IncomingMessage): boolean {
   if (!origin) return true;
   try {
     const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (parsed.host.toLowerCase() === String(request.headers.host ?? "").toLowerCase()) return true;
     return parsed.protocol === "http:" && LOOPBACK.has(parsed.hostname);
   } catch {
     return false;
@@ -452,7 +466,8 @@ async function serveAction(
   request: IncomingMessage,
   response: ServerResponse,
 ): Promise<void> {
-  if (!originAllowed(request.headers.origin)) throw new HttpError(403, "Origin not allowed");
+  if (!originAllowed(request.headers.origin, request))
+    throw new HttpError(403, "Origin not allowed");
   const body = await readJsonBody(request);
   const id = typeof body.id === "string" ? body.id : "";
   const outcome = await performApprovalAction(ctx.deps, id, body.action, ctx.now(), {
@@ -510,15 +525,16 @@ export async function startApprovalsServer(deps: ApprovalsDeps): Promise<Approva
       });
     });
   });
+  const bind = deps.bind ?? "127.0.0.1";
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(deps.port ?? 0, "127.0.0.1", () => {
-      ctx.hosts = loopbackHosts((server.address() as AddressInfo).port);
+    server.listen(deps.port ?? 0, bind, () => {
+      ctx.hosts = approvalHostsFor(bind, (server.address() as AddressInfo).port);
       resolve();
     });
   });
   const port = (server.address() as AddressInfo).port;
-  const origin = `http://127.0.0.1:${port}`;
+  const origin = `http://${displayHost(bind)}:${port}`;
   return {
     url: `${origin}/approvals#token=${ctx.token}`,
     origin,

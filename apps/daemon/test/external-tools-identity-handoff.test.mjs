@@ -59,8 +59,22 @@ test("browser_identity and browser_handoff are external tools and route through 
     ttlSeconds: 120,
   });
 
+  const auth = await run("browser_handoff", {
+    kind: "auth",
+    site: "x.com",
+    account: "@acct",
+  });
+  assert.equal(auth.isError, false);
+  assert.match(
+    calls.at(-1).codeCell.code,
+    /browser\.handoff\(\{"kind":"auth","site":"x\.com","account":"@acct"\}\)/,
+  );
+
   const invalid = await run("browser_handoff", { ttlSeconds: 60 });
   assert.equal(invalid.isError, true);
   assert.match(invalid.content[0].text, /non-negative tabId/);
-  assert.equal(calls.length, before + 1, "an invalid handoff never runs browser code");
+  const badKind = await run("browser_handoff", { kind: "other" });
+  assert.equal(badKind.isError, true);
+  assert.match(badKind.content[0].text, /kind must be auth/);
+  assert.equal(calls.length, before + 2, "invalid handoffs never run browser code");
 });

@@ -58,6 +58,10 @@ import {
   carryoverSummaryOfBundle,
 } from "./site-carryover-scope.js";
 import { summarizeSessionBundle } from "./session-bundle.js";
+import {
+  assertSourceAccountMatches,
+  type SourceAccountObserver,
+} from "./carryover-account-guard.js";
 export interface CarryoverWaiting {
   sync(): void;
   queue: { get(id: string): AttentionEntry | undefined };
@@ -74,6 +78,8 @@ export interface CoreCarryoverDeps {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   isConnected?: () => boolean;
+  /** Active-account observation on the source profile before any export (J30 guard). */
+  observeSource?: SourceAccountObserver;
 }
 
 interface PreparedSession {
@@ -429,6 +435,7 @@ async function exportAction(
     deps,
   );
   const account = binding.account;
+  await assertSourceAccountMatches(deps, scope, account, sourceProfile, request.tabId);
   await consumeCarryoverGrant(deps.directory, {
     token: request.grant,
     binding: grantBinding,
@@ -700,7 +707,7 @@ async function fallbackReceipt(
   });
 }
 
-async function runCarryover(
+export async function runCarryover(
   request: CoreCarryoverRequest,
   deps: CoreCarryoverDeps,
 ): Promise<unknown> {

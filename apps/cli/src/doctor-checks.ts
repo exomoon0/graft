@@ -1,6 +1,8 @@
 import type { SiteHealthCounter } from "./site-health-lines.js";
 import {
+  EXTENSION_BUILD_MISMATCH_MESSAGE,
   SUPPORTED_PROTOCOL_VERSION,
+  extensionBuildMismatch,
   chromeFlagPurpose,
   chromeFlagsFor,
   chromeRelaunchCommand,
@@ -75,6 +77,8 @@ export interface HealthView {
   engineProtocol?: ProtocolVersion;
   /** Running extension's reported build; null = connected but reports none; absent = unknown. */
   extensionBuild?: string | null;
+  /** The daemon's installed extension build, when known. */
+  installedExtensionBuild?: string;
   cdpFailures?: { label: string; count: number }[];
   siteHealth?: SiteHealthCounter[];
 }
@@ -182,6 +186,13 @@ function protocolCheck(report: HealthView | undefined): Check {
 }
 
 function extensionCheck(report: HealthView | undefined): Check {
+  if (extensionBuildMismatch(report?.extensionBuild, report?.installedExtensionBuild))
+    return line(
+      "extension",
+      "fail",
+      `${EXTENSION_BUILD_MISMATCH_MESSAGE}. The loaded extension is older or different from the daemon.`,
+      RELOAD,
+    );
   if (report?.engine)
     return line(
       "extension",
