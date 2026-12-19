@@ -224,6 +224,7 @@ test("happy path orchestrates info -> prepare -> export -> import and returns a 
   assert.equal(exportCall.grant, GRANT);
   assert.equal(exportCall.sourceProfile, "mac-profile");
   assert.equal(exportCall.host, "box");
+  assert.equal("tabId" in exportCall, false, "source export resolves its own site tab by default");
   assert.equal(importCall.grant, GRANT);
   assert.equal(importCall.sessionId, "session-1");
   const trustPath = join(dir, "carryover-grant-trust.json");
@@ -535,4 +536,42 @@ test("MCP graft_remote_carryover returns the redacted structured receipt", async
   assert.equal(wire.includes(secret), false);
   assert.equal(wire.includes("ciphertext-only"), false);
   assert.equal(wire.includes("envelope"), false);
+});
+
+test("source account mismatch error is surfaced redacted through the CLI/MCP path", async () => {
+  const local = fakeClient(
+    happyHandlers(
+      {
+        export: () => ({
+          ok: false,
+          error:
+            "CARRYOVER_SOURCE_ACCOUNT_MISMATCH: Currently active on source Chrome: @exomoon0. Switch to @acct in Chrome first, then click Approve.",
+        }),
+      },
+      LOCAL_INFO,
+    ),
+  );
+  const remote = fakeClient(happyHandlers({}, REMOTE_INFO));
+  await assert.rejects(
+    () => runRemoteCarryover(runInput(local, remote)),
+    (error) => {
+      assert.match(error.message, /CARRYOVER_SOURCE_ACCOUNT_MISMATCH/);
+      assert.match(error.message, /Currently active on source Chrome: @exomoon0/);
+      assert.match(error.message, /Switch to @acct in Chrome first, then click Approve/);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    remote.calls.map((call) => call.action),
+    ["info", "prepare"],
+  );
+});
+
+test("explicit sourceTabId targets source export while tabId stays the destination tab", async () => {
+  const local = fakeClient(happyHandlers({}, LOCAL_INFO));
+  const remote = fakeClient(happyHandlers({}, REMOTE_INFO));
+  const receipt = await runRemoteCarryover(runInput(local, remote, { sourceTabId: 11, tabId: 7 }));
+  assert.equal(receipt.outcome, "verified-signed-in");
+  assert.equal(local.calls.find((call) => call.action === "export").tabId, 11);
+  assert.equal(remote.calls.find((call) => call.action === "import").tabId, 7);
 });

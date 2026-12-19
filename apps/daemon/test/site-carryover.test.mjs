@@ -453,3 +453,33 @@ test("J29: allow still requires a grant and refuses protected sensitive hosts", 
   assert.match(protectedReply.error, /SITE_EXCLUDED/);
   assert.deepEqual(calls, { export: [], import: [], fallback: [] });
 });
+
+test("source active-account mismatch blocks export before transfer and stays retryable", async (t) => {
+  const dir = await tempDir(t);
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
+  clearPreparedCarryoverSessions(dir);
+  t.after(() => clearPreparedCarryoverSessions(dir));
+  const { runtime, calls } = fakeRuntime();
+  const { waiting } = waitingFor(authEntry());
+  let active = "@exomoon0";
+  const observeSource = async () => ({ signedIn: true, account: active });
+  const prepared = await callCarryover(dir, runtime, waiting, prepareBody(), { observeSource });
+  assert.equal(prepared.ok, true, prepared.error);
+  const blocked = await callCarryover(dir, runtime, waiting, exportBody(prepared), {
+    observeSource,
+  });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /CARRYOVER_SOURCE_ACCOUNT_MISMATCH/);
+  assert.match(
+    blocked.error,
+    /Currently active on source Chrome: @exomoon0\. Switch to @acct in Chrome first, then click Approve\./,
+  );
+  assert.equal(calls.export.length, 0, "no partial export");
+  assert.equal(calls.import.length, 0);
+  active = "@acct";
+  const exported = await callCarryover(dir, runtime, waiting, exportBody(prepared), {
+    observeSource,
+  });
+  assert.equal(exported.ok, true, exported.error);
+  assert.equal(calls.export.length, 1);
+});

@@ -97,6 +97,38 @@ async function resolveProfile(
   return id;
 }
 
+function chooseSourceTab(
+  tabs: { tabId: number; url: string; active?: boolean }[],
+  siteHost: string,
+): { tabId: number; url: string; active?: boolean } | undefined {
+  const matching = tabs.filter((tab) => siteMatchesUrl(siteHost, tab.url));
+  if (matching.length === 1) return matching[0];
+  const active = matching.filter((tab) => tab.active === true);
+  if (matching.length > 1 && active.length === 1) return active[0];
+  if (matching.length === 0 && tabs.length === 1) return tabs[0];
+  return undefined;
+}
+
+async function resolveExportTabTarget(
+  browser: BrowserControlService,
+  profileId: string,
+  scope: CarryoverScope,
+  tabId: number | undefined,
+): Promise<ResolvedTab> {
+  if (tabId !== undefined) return resolveTabTarget(browser, profileId, scope, tabId);
+  const tabs = browser
+    .remoteViewLink()
+    .remoteViewTabs(profileId)
+    .filter((tab) => tab.browser === profileId);
+  const chosen = chooseSourceTab(tabs, scope.host);
+  if (!chosen)
+    throw new CarryoverError(
+      "CARRYOVER_TAB_NOT_FOUND",
+      `no unambiguous open tab for ${scope.host} in the approved source profile; open the site or pass --source-tab <tabId>`,
+    );
+  return resolveTabTarget(browser, profileId, scope, chosen.tabId);
+}
+
 async function resolveTabTarget(
   browser: BrowserControlService,
   profileId: string,
@@ -430,7 +462,7 @@ export function createCarryoverRuntime(
   return {
     async exportScoped(input) {
       const profileId = await resolveProfile(browser, directory, input.profile);
-      const tab = await resolveTabTarget(browser, profileId, input.scope, input.tabId);
+      const tab = await resolveExportTabTarget(browser, profileId, input.scope, input.tabId);
       const session = browser.remoteViewLink().cdpSession(tab.target);
       try {
         const result = await exportScopedCarryoverViaCdp(

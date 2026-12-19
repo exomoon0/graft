@@ -31,7 +31,7 @@ const USAGE = `Usage: graft remote add <name> <url> [--token-env ENV | --token T
        graft remote doctor <name> [--profile <name|clientId>] [--site <site> --account <account>] [--json]
        graft remote readiness <name> --site <site> --account <account> [--profile <name|clientId>] [--json]
        graft remote declare <name> --site <site> --account <account> --mode <mode> --profile <profile> [--json]
-       graft remote carryover <name> --request <id> --site <site> --account <account> --profile <localProfile> [--target-profile <profile>] [--json]
+       graft remote carryover <name> --request <id> --site <site> --account <account> --profile <localProfile> [--target-profile <profile>] [--source-tab <tabId>] [--json]
        graft remote exclude <site> [--json]
        graft remote unexclude <site> [--json]
        graft remote exclusions [--json]
@@ -57,7 +57,9 @@ NEEDS_ONE_TIME_REMOTE_SIGNIN, BLOCKED_OFFLINE_HOST or UNSUPPORTED_CARRYOVER with
 It never copies cookies, tokens or browser storage and never switches profiles.
 
 remote carryover runs scoped on-demand per-site session carryover for one explicitly approved
-HumanRequest. Under carryoverPolicy=ask (default) the first run registers a proposal on the
+HumanRequest. The local source export resolves an open tab matching the site on --profile
+automatically (or uses --source-tab <tabId> when given); the destination still requires the
+exact approved waiting tab. Under carryoverPolicy=ask (default) the first run registers a proposal on the
 destination /approvals page and fails closed until the human approves that exact carryover scope
 there; rerun the same command to claim the single-use server-minted approval grant (allow skips
 the human approval step but still enforces exclusions and isolation): the local daemon exports
@@ -341,6 +343,16 @@ interface CarryoverFlags {
   account: string;
   profile: string;
   targetProfile?: string;
+  sourceTabId?: number;
+}
+
+function optionalTabFlag(args: Args, name: string): number | undefined {
+  const raw = flag(args, name);
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new Error(`--${name} must be a non-negative tab id.`);
+  return value;
 }
 
 function carryoverFlags(args: Args): CarryoverFlags {
@@ -349,9 +361,10 @@ function carryoverFlags(args: Args): CarryoverFlags {
   const account = flag(args, "account");
   const profile = profileFlag(args, "profile");
   const targetProfile = profileFlag(args, "target-profile");
+  const sourceTabId = optionalTabFlag(args, "source-tab");
   if (!requestId || !site || !account || !profile)
     throw new Error(
-      "Usage: graft remote carryover <name> --request <id> --site <hostname> --account <account> --profile <localProfile> [--target-profile <profile>] [--json]",
+      "Usage: graft remote carryover <name> --request <id> --site <hostname> --account <account> --profile <localProfile> [--target-profile <profile>] [--source-tab <tabId>] [--json]",
     );
   return {
     requestId,
@@ -359,6 +372,7 @@ function carryoverFlags(args: Args): CarryoverFlags {
     account,
     profile,
     ...(targetProfile ? { targetProfile } : {}),
+    ...(sourceTabId !== undefined ? { sourceTabId } : {}),
   };
 }
 
@@ -382,6 +396,7 @@ async function runCarryoverCommand(name: string, flags: CarryoverFlags) {
       account: flags.account,
       profile: flags.profile,
       ...(flags.targetProfile ? { targetProfile: flags.targetProfile } : {}),
+      ...(flags.sourceTabId !== undefined ? { sourceTabId: flags.sourceTabId } : {}),
       dataDir,
     });
   } finally {

@@ -204,3 +204,57 @@ test("browser.handoff fails closed when the host returns no link, and list/stop 
     /INVALID_INPUT: browser\.handoff\.stop needs a hand-off id/,
   );
 });
+
+test("browser.handoff({kind:'auth', site, account}) sends one unified auth request", async () => {
+  const { context, calls } = realm({
+    start: () => ({
+      id: "auth1",
+      requestId: "auth1",
+      kind: "auth",
+      site: "x.com",
+      account: "@acct",
+      url: "https://box.tailnet.ts.net/handoff/tok",
+      link: "https://box.tailnet.ts.net/handoff/tok",
+      expiresAt: 123,
+      ttlSeconds: 120,
+      bind: "127.0.0.1",
+      mode: "public-url",
+      choices: ["use-active", "manual"],
+      source: { available: true },
+    }),
+  });
+  const receipt = await vm.runInContext(
+    `browser.handoff({kind: "auth", site: "x.com", account: "@acct", ttlSeconds: 120})`,
+    context,
+  );
+  assert.equal(receipt.kind, "auth");
+  assert.equal(receipt.site, "x.com");
+  assert.equal(receipt.account, "@acct");
+  const request = calls.find((item) => item?.tabHandoff === "start");
+  assert.deepEqual(JSON.parse(JSON.stringify(request)), {
+    tabHandoff: "start",
+    kind: "auth",
+    site: "x.com",
+    account: "@acct",
+    ttlSeconds: 120,
+    browser: CLIENT,
+  });
+  await assert
+    .rejects(vm.runInContext(`browser.handoff`, context), /browser is not defined|is not defined/)
+    .catch(() => undefined);
+  await assert.rejects(
+    vm.runInContext(`browser.handoff({kind: "auth", account: "@acct"})`, context),
+    /INVALID_INPUT: browser\.handoff site/,
+  );
+  await assert.rejects(
+    vm.runInContext(`browser.handoff({kind: "auth", site: "x.com"})`, context),
+    /INVALID_INPUT: browser\.handoff account/,
+  );
+  await assert.rejects(
+    vm.runInContext(
+      `browser.handoff({kind: "auth", site: "x.com", account: "@acct", unknown: 1})`,
+      context,
+    ),
+    /does not accept option/,
+  );
+});

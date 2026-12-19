@@ -463,27 +463,27 @@ test("J32: expired grant or prepared session never exports or imports", async (t
   assert.equal(calls.import.length, 0);
 });
 
-function fakeRuntimeBrowser({ reloadCookies = [], reloadAccount, account = "@b" } = {}) {
-  let url = "https://x.com/login";
-  let epoch = 0;
+function fakeRuntimeBrowser(options = {}) {
+  const { reloadCookies = [], reloadAccount, account = "@b", initialCookies = [] } = options;
+  let url = "https://x.com/login",
+    epoch = 0;
   let accountNow = account;
-  let reloads = 0;
-  let observations = 0;
-  let cookies = [];
-  const storage = new Map();
-  const listeners = new Set();
-  const pinned = new Map();
+  let reloads = 0,
+    observations = 0;
+  let cookies = initialCookies.map((cookie) => ({ ...cookie }));
+  const storage = new Map(),
+    listeners = new Set(),
+    pinned = new Map();
   const target = { clientInstanceId: "profile-1", tabId: 7 };
   const emit = (method, params = {}) => {
     for (const listener of listeners) listener("profile-1", 7, method, params);
   };
   const storageKey = (params) =>
     `${params.storageId?.securityOrigin}:${params.storageId?.isLocalStorage}`;
-  const noop = () => ({});
   const handlers = {
-    "Network.enable": noop,
-    "DOMStorage.enable": noop,
-    "Page.enable": noop,
+    "Network.enable": () => ({}),
+    "DOMStorage.enable": () => ({}),
+    "Page.enable": () => ({}),
     "Network.getCookies": () => ({ cookies: cookies.map((c) => ({ ...c })) }),
     "Network.deleteCookies": (params) => {
       cookies = cookies.filter(
@@ -659,4 +659,46 @@ test("J30 runtime: sibling switcher or account change after reload fails isolati
       assert.equal(evaluated.reason, "isolation-unverified", scenario.name);
     else assert.equal(evaluated.reason, "account-mismatch", scenario.name);
   }
+});
+
+test("source export without a tabId resolves an open matching tab end-to-end", async (t) => {
+  const dir = await tempDir(t);
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
+  await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
+  const { browser } = fakeRuntimeBrowser({
+    account: "@b",
+    initialCookies: [
+      { name: "auth_token", value: "cookie-secret", domain: ".x.com", path: "/" },
+      { name: "ct0", value: "csrf-secret", domain: ".x.com", path: "/" },
+    ],
+  });
+  const runtime = createCarryoverRuntime(browser, dir);
+  const waiting = waitingFor(authEntry({ expected: { origin: "https://x.com", account: "@b" } }));
+  const prepared = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    prepareBody({ account: "@b", sourceProfile: "eval" }),
+    { browser },
+  );
+  assert.equal(prepared.ok, true, prepared.error);
+  const exported = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    exportBody(prepared, { account: "@b", sourceProfile: "eval" }),
+    { browser },
+  );
+  assert.equal(exported.ok, true, exported.error);
+  assert.equal(exported.result.envelope.meta.cookies, 2);
+  const imported = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    importBody(prepared, exported),
+    { browser },
+  );
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal(imported.result.outcome, "verified-signed-in");
+  assert.equal(imported.result.verifiedAccount, "@b");
 });

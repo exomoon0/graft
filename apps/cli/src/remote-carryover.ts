@@ -36,6 +36,9 @@ export interface RemoteCarryoverInput {
   profile: string;
   /** Remote Chrome profile (defaults to the waiting request's profile). */
   targetProfile?: string;
+  /** Exact source tab id; omitted resolves an open tab for the site on the source profile. */
+  sourceTabId?: number;
+  /** Exact destination tab id (the approved waiting request's tab). */
   tabId?: number;
   dataDir?: string;
   timeoutMs?: number;
@@ -252,7 +255,8 @@ export async function runRemoteCarryover(input: RemoteCarryoverInput): Promise<C
   });
   const grant = prepared.grant;
   if (!grant) throw new Error("CARRYOVER_APPROVAL_REQUIRED: carryover grant missing.");
-  const tab = input.tabId !== undefined ? { tabId: input.tabId } : {};
+  const sourceTab = input.sourceTabId !== undefined ? { tabId: input.sourceTabId } : {};
+  const destTab = input.tabId !== undefined ? { tabId: input.tabId } : {};
   const exported = CarryoverExportResultSchema.parse(
     await step(
       input.local,
@@ -267,7 +271,7 @@ export async function runRemoteCarryover(input: RemoteCarryoverInput): Promise<C
         publicKey: prepared.publicKey,
         binding: prepared.binding,
         grant,
-        ...tab,
+        ...sourceTab,
       },
       timeoutMs,
     ),
@@ -287,7 +291,7 @@ export async function runRemoteCarryover(input: RemoteCarryoverInput): Promise<C
         publicKey: exported.publicKey,
         binding: prepared.binding,
         grant,
-        ...tab,
+        ...destTab,
       },
       timeoutMs,
     ),

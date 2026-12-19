@@ -207,12 +207,13 @@ export function fakeRuntime({
 
 export function depsFor(directory, runtime, waiting, options = {}) {
   return {
-    browser: {},
+    browser: options.browser ?? {},
     directory,
     hostName: options.hostName ?? "box-host",
     runtime,
     ...(waiting ? { waiting } : {}),
     now: options.now ?? (() => NOW),
+    ...(options.observeSource ? { observeSource: options.observeSource } : {}),
   };
 }
 

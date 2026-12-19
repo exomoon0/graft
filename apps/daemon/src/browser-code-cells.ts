@@ -303,6 +303,17 @@ export class BrowserCodeCells {
     }, ACK_MS).unref?.();
   }
 
+  /** A mismatched extension closed its link: fail its pending cells at once with the fix line. */
+  failForExtensionMismatch(clientInstanceId: string, message: string): number {
+    let failed = 0;
+    for (const cell of [...this.cells.values()]) {
+      if (cell.clientInstanceId !== clientInstanceId) continue;
+      cell.finish(undefined, new Error(message));
+      failed += 1;
+    }
+    return failed;
+  }
+
   /** A browser reconnected: keep running cells alive and let them answer on the new socket. */
   rebind(clientInstanceId: string, socket: WebSocket): void {
     for (const [cellId, cell] of this.cells) {

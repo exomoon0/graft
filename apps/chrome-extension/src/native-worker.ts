@@ -213,7 +213,7 @@ async function connectExecutor(): Promise<ExecutorConnection> {
   if (linkDownTimer !== undefined) globalThis.clearTimeout(linkDownTimer);
   linkDownTimer = undefined;
   reportLink("up", "connected");
-  connection.heartbeatTimer = startExecutorHeartbeat(socket, identity, extensionBuild);
+  connection.heartbeatTimer = startExecutorHeartbeat(socket, identity, extensionBuild, true);
   connection.inventoryReady = synchronizeBrowserInventory(socket, identity).then(() =>
     installBrowserPopupGuard(socket),
   );

@@ -2,6 +2,7 @@
 // accessible HTML page for expired/spent links or refused page requests.
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { parseHandoffPublicUrl } from "./handoff-public-url.js";
 import { tabHandoffStatusHtml } from "./tab-handoff-html.js";
 
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -43,4 +44,14 @@ export function refuseSocket(socket: Duplex, status: number, message: string): v
     `HTTP/1.1 ${status} ${reason}\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
   );
   socket.destroy();
+}
+
+/** True when the viewer page is reached over HTTPS (public base or forwarded header). */
+export function secureHandoffRequest(
+  req: import("node:http").IncomingMessage,
+  publicUrl: string | undefined,
+): boolean {
+  const base = parseHandoffPublicUrl(publicUrl);
+  if (base?.protocol === "https:") return true;
+  return String(req.headers["x-forwarded-proto"] ?? "").toLowerCase() === "https";
 }

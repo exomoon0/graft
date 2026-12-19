@@ -282,3 +282,40 @@ test("the flags check names each missing flag with its purpose and prints the re
   const json = JSON.parse(formatDoctor(checks, true));
   assert.ok(json);
 });
+
+test("doctor fails on an extension/daemon build mismatch with the reload line", () => {
+  const base = facts().daemon;
+  const mismatch = doctorChecks(
+    facts({
+      daemon: {
+        ...base,
+        extensionBuild: JSON.stringify({ build: "older" }),
+        installedExtensionBuild: JSON.stringify({ build: "newer" }),
+      },
+    }),
+  ).find((check) => check.name === "extension");
+  assert.equal(mismatch.status, "fail");
+  assert.match(mismatch.detail, /Extension build mismatch — reload Graft in chrome:\/\/extensions/);
+  assert.match(mismatch.fix, /Reload the Graft extension/);
+  const legacy = doctorChecks(
+    facts({
+      daemon: {
+        ...base,
+        extensionBuild: null,
+        installedExtensionBuild: JSON.stringify({ build: "newer" }),
+      },
+    }),
+  ).find((check) => check.name === "extension");
+  assert.equal(legacy.status, "fail");
+  assert.match(legacy.detail, /Extension build mismatch/);
+  const matching = doctorChecks(
+    facts({
+      daemon: {
+        ...base,
+        extensionBuild: JSON.stringify({ build: "same" }),
+        installedExtensionBuild: JSON.stringify({ build: "same" }),
+      },
+    }),
+  ).find((check) => check.name === "extension");
+  assert.equal(matching.status, "ok");
+});

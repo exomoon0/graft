@@ -82,7 +82,8 @@ Copy `scripts/remote-host/remote-host.env.example` as a starting point. The impo
 | `GRAFT_REMOTE_SESSION_SECRET` | Secret for short-lived viewer session tokens (>= 16 chars). If unset, Graft creates `<dataDir>/remote-session.key` (0600). |
 | `GRAFT_REMOTE_VIEW_SERVER` | `1` starts the loopback preview/POST-exchange server. |
 | `GRAFT_REMOTE_VIEW_BASE_URL` | Public base URL used for one-tap links, e.g. `https://graft.example.test`. |
-| `GRAFT_HANDOFF_PUBLIC_URL` | Public HTTPS base URL for `graft handoff` live links (Tailscale Serve or reverse proxy, optional path prefix); `GRAFT_PUBLIC_URL` is the fallback. |
+| `GRAFT_HANDOFF_PUBLIC_URL` | Public HTTPS base URL for `graft handoff` live links and the unified auth card (Tailscale Serve or reverse proxy, optional path prefix); `GRAFT_PUBLIC_URL` is the fallback. |
+| `GRAFT_LISTEN_TAILNET` | `1` opts the managed daemon into its Tailscale listener; unified hand-off and approvals links then bind and use the machine's 100.64.0.0/10 tailnet address automatically (no manual `ssh -R` forward). Loopback remains the default. |
 | `GRAFT_HANDOFF_RECONNECT_GRACE_MS` | Viewer-cookie reconnect grace after a hand-off socket drops (default 60000; also `..._SECONDS`). |
 | `GRAFT_REMOTE_VIEW_PORT` | Loopback port for the remote-view server (`0` = random; read `remote-view-connection.json`). |
 | `GRAFT_REMOTE_VIEW_PROFILES` | Optional comma-separated browser-profile allowlist for viewer tokens and one-tap request opening (names or client ids); empty keeps all profiles allowed. |

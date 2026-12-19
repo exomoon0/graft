@@ -21,6 +21,9 @@ import { handleCoreLive, liveViewCall, liveViews } from "./live-view-route.js";
 import { handleCoreHandoff, tabHandoffCall } from "./tab-handoff.js";
 import { coreCarryoverDeps, handleCoreCarryover } from "./core-carryover.js";
 import { startRemoteViewServer, type RemoteViewServer } from "./remote-view-server.js";
+import { UnifiedHandoffService } from "./unified-handoff.js";
+import { defaultTailnetBind } from "./tailnet-bind.js";
+import { isTailnetAddress } from "./remote-bind.js";
 import { wireRequestRecords } from "./request-records.js";
 import { useChangeSets, useLiveViews, useTabHandoffs } from "./host-requests.js";
 import { handleBlockedSites } from "./core-blocked-sites.js";
@@ -111,11 +114,13 @@ export async function startCoreTransport(
   if (savedDaemonSettings) browser.setDomainPaceMs(savedDaemonSettings.domainPaceMs);
   const token = randomBytes(32).toString("base64url");
   browser.tabHandoffs().setDataDirectory(directory);
-  browser
-    .tabHandoffs()
-    .setPublicUrl(process.env.GRAFT_HANDOFF_PUBLIC_URL ?? process.env.GRAFT_PUBLIC_URL);
-  useLiveViews(liveViewCall);
-  useTabHandoffs((request) => tabHandoffCall(request, browser.tabHandoffs()));
+  const tailnetBind = installHandoffServices(
+    browser,
+    directory,
+    hostName,
+    extras,
+    options.remote?.host,
+  );
   const changeSets = new SqliteChangeSetsStore(directory);
   useChangeSets(changeSets);
   // The append-only event log: this daemon's epoch fences out any older owner's late writes.
@@ -158,18 +163,15 @@ export async function startCoreTransport(
   const remoteView = await startRemoteViewMount(directory, browser, hostName, deps);
   const offRemotePresence = remoteView ? wireRemoteView(remoteView, browser) : undefined;
   wireRequestRecords(directory, deps.waiting);
-  const viewer = approvalsViewerFor(remoteView);
-  const approvals = await startApprovalsInbox(directory, browser, deps.waiting, viewer, hostName);
-  if (deps.waiting)
-    extras.approvals = approvalCoreDeps({
-      browser,
-      waiting: deps.waiting,
-      directory,
-      hostName,
-      viewer,
-      remoteView,
-    });
-  registerApprovalsUrl(approvals?.url);
+  const approvals = await mountApprovals(
+    browser,
+    deps.waiting,
+    directory,
+    hostName,
+    tailnetBind,
+    remoteView,
+    extras,
+  );
   const patches = await startPatchesMount(directory);
   return {
     ...coreTransportLinks(approvals, patches, remote, remoteView),
@@ -191,6 +193,63 @@ export async function startCoreTransport(
       }),
   };
 }
+function installHandoffServices(
+  browser: BrowserControlService,
+  directory: string,
+  hostName: string,
+  extras: CoreRouteExtras,
+  remoteHost: string | undefined,
+): string | undefined {
+  browser
+    .tabHandoffs()
+    .setPublicUrl(process.env.GRAFT_HANDOFF_PUBLIC_URL ?? process.env.GRAFT_PUBLIC_URL);
+  const tailnetBind =
+    remoteHost && isTailnetAddress(remoteHost) ? remoteHost : defaultTailnetBind(process.env);
+  browser.tabHandoffs().setDefaultBind(tailnetBind);
+  const unifiedHandoff = new UnifiedHandoffService({
+    browser,
+    directory,
+    hostName,
+    env: process.env,
+  });
+  browser.tabHandoffs().setUnifiedHandler(unifiedHandoff);
+  extras.unifiedHandoff = unifiedHandoff;
+  useLiveViews(liveViewCall);
+  useTabHandoffs((request) => tabHandoffCall(request, browser.tabHandoffs()));
+  return tailnetBind;
+}
+
+async function mountApprovals(
+  browser: BrowserControlService,
+  waiting: AttentionRuntime | undefined,
+  directory: string,
+  hostName: string,
+  tailnetBind: string | undefined,
+  remoteView: RemoteViewServer | undefined,
+  extras: CoreRouteExtras,
+): Promise<ApprovalsServer | undefined> {
+  const viewer = approvalsViewerFor(remoteView);
+  const approvals = await startApprovalsInbox(
+    directory,
+    browser,
+    waiting,
+    viewer,
+    hostName,
+    tailnetBind,
+  );
+  if (waiting)
+    extras.approvals = approvalCoreDeps({
+      browser,
+      waiting,
+      directory,
+      hostName,
+      viewer,
+      remoteView,
+    });
+  registerApprovalsUrl(approvals?.url);
+  return approvals;
+}
+
 async function startRemoteIfConfigured(
   config: RemoteListenConfig | undefined,
   deps: CoreDeps,
@@ -234,6 +293,7 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   await liveViews.closeAll();
   webAuthnRelay.close();
   await browser.tabHandoffs().closeAll();
+  browser.tabHandoffs().setUnifiedHandler(undefined);
   useChangeSets(undefined);
   useTabHandoffs(undefined);
   clearInterval(cleanup.hygiene);
@@ -658,7 +718,11 @@ function routeAuthenticated(
           browser,
           directory,
           hostName: extras.hostName ?? hostIdentity(),
-          ...(deps.waiting ? { waiting: deps.waiting } : {}),
+          ...(extras.unifiedHandoff
+            ? { waiting: extras.unifiedHandoff.carryoverWaiting(deps.waiting) }
+            : deps.waiting
+              ? { waiting: deps.waiting }
+              : {}),
           ...(allowedProfiles ? { allowedProfiles } : {}),
         }),
       ),

@@ -2,6 +2,7 @@
 // `{tabHandoff: 'start'|'stop'|'list', ...}` from browser.handoff() via a host handler.
 import type { WebSocket } from "ws";
 import type { HandoffHandle, TabHandoffHub } from "./tab-handoff.js";
+import type { UnifiedAuthStart } from "./tab-handoff-unified.js";
 import { parseHandoffPublicUrl } from "./handoff-public-url.js";
 import { validateHandoffBind } from "./tab-handoff-bind.js";
 import {
@@ -16,6 +17,21 @@ const TAB_HANDOFF_START_KEYS = new Set([
   "tabHandoff",
   "tabId",
   "browser",
+  "bind",
+  "publicUrl",
+  "ttlSeconds",
+  "reconnectGraceSeconds",
+]);
+
+const TAB_HANDOFF_AUTH_KEYS = new Set([
+  "tabHandoff",
+  "kind",
+  "site",
+  "account",
+  "tabId",
+  "tab",
+  "browser",
+  "sourceProfile",
   "bind",
   "publicUrl",
   "ttlSeconds",
@@ -98,7 +114,53 @@ export function handoffReceipt(handle: HandoffHandle): Record<string, unknown> {
   };
 }
 
+function requiredAuthText(value: unknown, name: string): string {
+  if (typeof value !== "string" || !value.trim())
+    throw new Error(`INVALID_INPUT: browser.handoff ${name} must be a non-empty string`);
+  return value.trim();
+}
+
+function optionalAuthString(value: unknown, name: string): string | undefined {
+  if (value === undefined) return undefined;
+  return requiredAuthText(value, name);
+}
+
+function optionalTabId(value: unknown, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new Error(`INVALID_INPUT: browser.handoff ${name} must be a non-negative tab id`);
+  return value;
+}
+
+function authOptionsFrom(request: RequestBody, keys: ReadonlySet<string>): UnifiedAuthStart {
+  const extra = Object.keys(request).find((key) => !keys.has(key));
+  if (extra) throw new Error(`INVALID_INPUT: browser.handoff does not accept option ${extra}`);
+  const tabId = optionalTabId(request.tabId ?? request.tab, "tabId");
+  const browser = optionalAuthString(request.browser, "browser");
+  const sourceProfile = optionalAuthString(request.sourceProfile, "sourceProfile");
+  const bind = strictBind(request.bind);
+  const publicUrl = strictPublicUrl(request.publicUrl);
+  const ttlSeconds = strictTtl(request.ttlSeconds);
+  const reconnectGraceSeconds = strictGrace(request.reconnectGraceSeconds);
+  return {
+    kind: "auth",
+    site: requiredAuthText(request.site, "site"),
+    account: requiredAuthText(request.account, "account"),
+    ...(tabId !== undefined ? { tabId } : {}),
+    ...(browser ? { browser } : {}),
+    ...(sourceProfile ? { sourceProfile } : {}),
+    ...(bind ? { bind } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
+    ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    ...(reconnectGraceSeconds !== undefined ? { reconnectGraceSeconds } : {}),
+  };
+}
+
 async function startTabHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
+  if (request.kind === "auth")
+    return hub.startAuth(authOptionsFrom(request, TAB_HANDOFF_AUTH_KEYS));
+  if (request.kind !== undefined)
+    throw new Error("INVALID_INPUT: browser.handoff kind must be auth when provided");
   const extra = Object.keys(request).find((key) => !TAB_HANDOFF_START_KEYS.has(key));
   if (extra) throw new Error(`INVALID_INPUT: browser.handoff does not accept option ${extra}`);
   const tabId = request.tabId;
@@ -151,22 +213,47 @@ export function handleCoreHandoff(
   return true;
 }
 
-async function startHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
-  const tabId = Number(request.tabId);
-  if (!Number.isSafeInteger(tabId) || tabId < 0) throw new Error("Usage: graft handoff <tabId>");
-  return hub.start({
-    tabId,
-    ...(typeof request.browser === "string" && request.browser ? { browser: request.browser } : {}),
+function coreAuthOptions(request: RequestBody): UnifiedAuthStart {
+  const rest: RequestBody = { ...request };
+  delete rest.kind;
+  delete rest.handoff;
+  delete rest.requestId;
+  return authOptionsFrom(rest, TAB_HANDOFF_AUTH_KEYS);
+}
+
+function isCoreAuthRequest(request: RequestBody): boolean {
+  return (
+    request.handoffKind === "auth" ||
+    request.kind === "auth" ||
+    (request.site !== undefined && request.account !== undefined)
+  );
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+function coreHandoffStartOptions(request: RequestBody) {
+  const browser = nonEmptyString(request.browser);
+  const bind = nonEmptyString(request.bind);
+  const publicUrl = nonEmptyString(request.publicUrl);
+  return {
+    ...(browser ? { browser } : {}),
     ...(typeof request.ttlSeconds === "number" ? { ttlSeconds: request.ttlSeconds } : {}),
-    ...(typeof request.bind === "string" && request.bind ? { bind: request.bind } : {}),
-    ...(typeof request.publicUrl === "string" && request.publicUrl
-      ? { publicUrl: request.publicUrl }
-      : {}),
+    ...(bind ? { bind } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
     ...(typeof request.reconnectGraceSeconds === "number"
       ? { reconnectGraceSeconds: request.reconnectGraceSeconds }
       : {}),
     ...(request.tunnel === true ? { tunnel: true } : {}),
-  });
+  };
+}
+
+async function startHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
+  if (isCoreAuthRequest(request)) return hub.startAuth(coreAuthOptions(request));
+  const tabId = Number(request.tabId);
+  if (!Number.isSafeInteger(tabId) || tabId < 0) throw new Error("Usage: graft handoff <tabId>");
+  return hub.start({ tabId, ...coreHandoffStartOptions(request) });
 }
 
 async function runHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {

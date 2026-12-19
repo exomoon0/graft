@@ -109,3 +109,15 @@ export function handoffTokenFromPath(
   if (prefix && !prefixes.includes(prefix)) return undefined;
   return match[2];
 }
+
+/** Extracts a unified card action path: `/handoff/<token>/action` (same prefix rules). */
+export function handoffActionFromPath(
+  pathname: string,
+  prefixes: readonly string[],
+): { token: string; action: "action" } | undefined {
+  const match = /^(.*)\/handoff\/([A-Za-z0-9_-]{1,200})\/action$/.exec(pathname);
+  if (!match) return undefined;
+  const prefix = (match[1] ?? "").replace(/\/+$/, "");
+  if (prefix && !prefixes.includes(prefix)) return undefined;
+  return { token: match[2] ?? "", action: "action" };
+}

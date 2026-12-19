@@ -22,6 +22,7 @@ import { REMOTE_REQUEST_ID } from "./remote-session-token.js";
 export interface CoreRouteExtras {
   hostName?: string;
   approvals?: CoreApprovalDeps;
+  unifiedHandoff?: import("./unified-handoff.js").UnifiedHandoffService;
 }
 
 export function approvalCoreDeps(input: {

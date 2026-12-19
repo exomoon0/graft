@@ -27,8 +27,15 @@ import type { TabHandoffHub } from "./tab-handoff.js";
 import { BrowserRealmServer } from "@browserkit/engine/code-realm-server";
 import { managedLoopbackFor } from "./loopback-cdp.js";
 import { HealthPings, type HealthReport } from "./health-ping.js";
-import { reportedExtensionBuild } from "./extension-build.js";
+import {
+  EXTENSION_BUILD_MISMATCH_MESSAGE,
+  executorBuildMismatchMessage,
+  executorClosedAsBuildMismatch,
+  installedExtensionBuild,
+  reportedExtensionBuild,
+} from "./extension-build.js";
 import { BrowserInventoryRegistry } from "./browser-inventory-registry.js";
+import { codeUnavailable, pickCodeClient, waitForCodeClient } from "./browser-code-selection.js";
 import { browserInfoReply, connectionFor } from "./browser-identity.js";
 import {
   activeOwnerChats,
@@ -72,6 +79,7 @@ export class BrowserControlService {
   private readonly actionClients = new Map<string, boolean>();
   private readonly runtimeClients = new Set<string>();
   private readonly codeClients = new Set<string>();
+  private readonly extensionMismatch = new Set<string>();
   private startupTidied = new Set<string>();
   private startupTidy = false;
   private ownerTitles: ((chatId: string) => string | undefined) | undefined;
@@ -229,6 +237,7 @@ export class BrowserControlService {
     supportsRuntime = false,
     supportsCode = false,
   ): void {
+    this.extensionMismatch.delete(clientInstanceId);
     if (supportsCode) this.codeClients.add(clientInstanceId);
     else this.codeClients.delete(clientInstanceId);
     this.actionClients.set(clientInstanceId, supportsActions);
@@ -246,8 +255,12 @@ export class BrowserControlService {
     this.tidyOnStartup(clientInstanceId, socket);
     for (const hook of this.connectedHooks) hook(clientInstanceId, socket);
     this.cdpLink.browserReconnected(clientInstanceId);
-    socket.once("close", () => {
+    socket.once("close", (code, reason) => {
       realms.socketClosed(socket);
+      if (executorClosedAsBuildMismatch(code, reason)) {
+        this.extensionMismatch.add(clientInstanceId);
+        this.cells.failForExtensionMismatch(clientInstanceId, EXTENSION_BUILD_MISMATCH_MESSAGE);
+      }
       if (this.executors.get(clientInstanceId) === socket) {
         this.lastDrop = Date.now();
         this.cdpLink.browserDisconnected(clientInstanceId);
@@ -347,14 +360,15 @@ export class BrowserControlService {
     input: BrowserCodeCellInput,
     signal?: AbortSignal,
   ): Promise<string> {
+    const mismatch = await executorBuildMismatchMessage(this.executors, this.extensionMismatch);
+    if (mismatch) return JSON.stringify({ error: mismatch });
     const deadline = Date.now() + browserWaitMs(this.lastDrop);
-    let { clientInstanceId, available } = this.pickCodeClient(chatId);
-    // Wait for a reconnecting browser briefly; with none, fail in seconds not a minute.
-    while (!clientInstanceId && !available.length && !signal?.aborted && Date.now() < deadline) {
-      await new Promise((done) => setTimeout(done, 250));
-      ({ clientInstanceId, available } = this.pickCodeClient(chatId));
-    }
-    if (!clientInstanceId) return this.codeUnavailable(available);
+    const { clientInstanceId, available } = await waitForCodeClient(
+      () => this.pickCodeClient(chatId),
+      signal,
+      deadline,
+    );
+    if (!clientInstanceId) return codeUnavailable(available);
     const socket = this.executors.get(clientInstanceId);
     if (!socket) return JSON.stringify({ error: "BROWSER_OFFLINE" });
     const targets = this.liveTargets(chatId).filter((t) => t.clientInstanceId === clientInstanceId);
@@ -386,25 +400,7 @@ export class BrowserControlService {
     const available = this.allowedFor(chatId, [...this.codeClients]).filter((id) =>
       this.isInstanceAvailable(id),
     );
-    const preferred = associated
-      .map((target) => target.clientInstanceId)
-      .find((id) => available.includes(id));
-    return {
-      available,
-      ...(preferred
-        ? { clientInstanceId: preferred }
-        : available.length === 1
-          ? { clientInstanceId: available[0] }
-          : {}),
-    };
-  }
-  private codeUnavailable(available: string[]): string {
-    return JSON.stringify({
-      error: available.length ? "AMBIGUOUS_BROWSER" : "BROWSER_OFFLINE",
-      detail: available.length
-        ? "Several browsers are connected: pick one (graft tool/repl --browser <name>, names from graft browsers), or attach a tab from the intended browser first."
-        : "Chrome is not connected to Graft. Open Chrome with the Graft extension loaded (graft setup installs it), or reload Graft in chrome://extensions, then try again.",
-    });
+    return pickCodeClient({ associated, available });
   }
   private namedCell(chatId: string, input: BrowserCodeCellInput): BrowserCodeCellInput {
     // tabMode in Chrome decides space; a cell that named its own space keeps it.
@@ -453,6 +449,10 @@ export class BrowserControlService {
       budgetMs,
       (socket) => reportedExtensionBuild(socket),
     );
+  }
+  /** The build beside the daemon's installed extension, for health/doctor mismatch checks. */
+  installedExtensionBuild(): Promise<string | undefined> {
+    return installedExtensionBuild();
   }
   /** An engine health reply. Other host results are consumed so they do not drop the socket. */
   handleHealthReply(candidate: unknown): boolean {

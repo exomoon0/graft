@@ -216,6 +216,49 @@ reports the exact-tab `/remote-view` handoff shape for manual sign-in, and relie
 durable continuation journal and remote receipt ledger so a resumed request id never repeats a
 write.
 
+`graft remote carryover <name> ...` resolves an open tab matching the approved site on the source
+profile automatically when no source tab id is given, so live Mac->remote carryover works without
+a pre-supplied tab id; pass `--source-tab <tabId>` (or MCP `sourceTabId`) to pin a specific
+source tab. The destination import still requires the exact approved waiting tab id and fails
+closed without it.
+
+### 6.1 Unified auth hand-off card and active-account-only guard
+
+External agents no longer need to know about cookies, carryover CLI commands or `/approvals` URLs.
+They call `browser.handoff({kind: "auth", site, account})` (also MCP `browser_handoff`) and hand
+the person one single-use link. Opening it shows one card with two choices when a paired source
+Chrome profile is available:
+
+- **Use my active `<site>` session** — a real human click on that card is the approval. It mints
+  the existing Ed25519-signed single-use grant bound to the exact site/account/requestId/source
+  host/profile/destination host/profile/origins/expiry (J29), exports only the currently active
+  account on the paired source Chrome, strips known separable switcher artifacts such as
+  `auth_multi`, and fails closed on unknown or inseparable jars (J30). The caller/agent cannot
+  self-approve; every grant slot is single-use, and tamper/replay/expiry/revocation fail closed.
+- **Sign in manually** — falls back to the existing single-use live hand-off viewer in the same
+  browser tab.
+
+Before any export, Graft observes the source Chrome's active account. If the requested account is
+different, the card and the structured daemon/CLI/MCP error block before export with:
+
+`Currently active on source Chrome: <active>. Switch to <requested> in Chrome first, then click Approve.`
+
+The card keeps the link unspent after this pre-export block so the person can switch accounts in
+Chrome and click Approve again on the same card; nothing is exported or transferred until the
+source observation matches. Graft never tries to extract an account token from a switcher cookie.
+
+### 6.2 Reachable tailnet hand-off and approval links
+
+The loopback-only default is unchanged. When the daemon opts into Tailscale with
+`GRAFT_LISTEN_TAILNET=1` (or the standalone `--listen-tailnet` flag), the unified hand-off relay
+and approvals inbox bind the machine's Tailscale IPv4 address (100.64.0.0/10) and build their
+links from that reachable base, so no manual `ssh -R` port forward is needed. An explicit
+`GRAFT_HANDOFF_PUBLIC_URL` / `--public-url` HTTPS base (for example Tailscale Serve) still takes
+precedence and keeps its existing Host/path/auth checks. The relay still accepts only loopback or
+named private addresses, the one-time link token stays in the path and is spent by the first
+committed action, and the approvals page keeps its per-daemon token in the fragment and strict
+same-origin JSON action checks.
+
 ## 7. Controlled loopback verification
 
 `apps/cli/test/fixtures/loopback-carryover-service.mjs` is a local Node HTTP fixture (zero live
