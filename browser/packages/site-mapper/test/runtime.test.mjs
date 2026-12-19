@@ -564,6 +564,102 @@ test("error markers beside real data, or empty, are not soft errors", () => {
   }
 });
 
+test("F5/J11: expectsStructured rejects unexpected HTML login pages (OTP, passwordless) but keeps HTML operations", () => {
+  const url = "https://shop.example/data";
+  const html = (text) => ({
+    status: 200,
+    headers: { "content-type": "text/html" },
+    url,
+    text,
+    expectsStructured: true,
+  });
+  const otp = html(
+    "<!doctype html><html><body><form><input name='email'><input autocomplete='one-time-code'></form><p>We sent a code. Enter it to continue.</p></body></html>",
+  );
+  assert.match(softErrorReason(otp), /HTML sign-in form instead of structured data/);
+  assert.equal(isOk(otp), false);
+  assert.throws(
+    () => finishRead("items", otp),
+    (error) => error instanceof SoftError && /HTML sign-in form/.test(error.reason),
+  );
+  const passwordless = html(
+    "<!doctype html><html><body><h1>Sign in to continue</h1><p>Use your email link.</p></body></html>",
+  );
+  assert.match(softErrorReason(passwordless), /HTML sign-in form instead of structured data/);
+  assert.equal(isOk(passwordless), false);
+  const loginWallNoPassword = html(
+    "<form><input name='email'><button>Continue</button></form><p>Please log in to see orders.</p>",
+  );
+  assert.equal(isOk(loginWallNoPassword), false);
+  const genericHtml = html("<!doctype html><html><body><main>Maintenance</main></body></html>");
+  assert.match(
+    softErrorReason(genericHtml),
+    /unexpected HTML page instead of the recorded structured/,
+  );
+  assert.equal(isOk(genericHtml), false);
+  // An intentionally HTML operation (recorded text/html) keeps working.
+  const intentional = {
+    ...html("<!doctype html><html><body><h1>Sign in to continue</h1></body></html>"),
+    expectsStructured: false,
+  };
+  assert.equal(softErrorReason(intentional), undefined);
+  assert.equal(isOk(intentional), true);
+  assert.equal(
+    finishRead("htmlPage", intentional),
+    "<!doctype html><html><body><h1>Sign in to continue</h1></body></html>",
+  );
+  // A real JSON answer for a structured operation is never touched.
+  assert.equal(
+    softErrorReason({
+      status: 200,
+      headers: {},
+      url,
+      json: { items: [] },
+      expectsStructured: true,
+    }),
+    undefined,
+  );
+});
+
+test("F6/J12: an explicit null on a required input is a missing-required-field error, distinct from optional nulls", async (t) => {
+  const { model } = await shop(t);
+  const recorded = structuredClone(model);
+  const op = recorded.operations.find((item) => item.id === "listProducts");
+  op.params = [
+    ...op.params.map((param) => (param.name === "limit" ? { ...param, required: true } : param)),
+    { name: "note", in: "query", required: false, schema: { type: "string" }, examples: ["keep"] },
+  ];
+  const seen = [];
+  const api = await siteMapper(recorded.site, {
+    model: recorded,
+    transport: "direct",
+    session: false,
+    transports: {
+      direct: {
+        name: "direct",
+        send: async (request) => {
+          seen.push(request.url);
+          return { status: 200, headers: {}, json: { items: [] } };
+        },
+      },
+    },
+  });
+  await assert.rejects(
+    () => api.call("listProducts", { limit: null }),
+    (error) => error instanceof MissingParams && /query:limit/.test(error.message),
+  );
+  assert.equal(seen.length, 0, "no request is sent for a null required field");
+  await api.call("listProducts", { limit: 2, note: null });
+  assert.equal(seen.length, 1);
+  const sent = new URL(seen[0]);
+  assert.equal(sent.searchParams.get("limit"), "2");
+  assert.equal(
+    sent.searchParams.has("note"),
+    false,
+    "a null optional field is omitted, never replayed",
+  );
+});
+
 test("a login wall served with 200 is a soft error; a real failure status is not", () => {
   const wall = {
     status: 200,

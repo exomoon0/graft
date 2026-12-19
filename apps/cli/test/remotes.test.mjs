@@ -25,6 +25,7 @@ import {
   redactSecrets,
   removeRemote,
   remotesPath,
+  revokeRemote,
   resolveCliTarget,
   resolveHostTarget,
 } from "../dist/remotes.js";
@@ -37,6 +38,17 @@ async function tempDir(t, prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
 }
 
 function setEnv(t, key, value) {
@@ -59,7 +71,46 @@ function banSubprocesses(t) {
   });
 }
 
-async function startRemoteDaemon(t, { token, browsers = [], onRun, health = {} } = {}) {
+function daemonReply(message, { browsers, onRun, health, revoke }) {
+  const base = { requestId: message.requestId };
+  switch (message.kind) {
+    case "core.health":
+      return {
+        ...base,
+        kind: "core.health.result",
+        ok: true,
+        daemon: true,
+        extension: true,
+        engine: true,
+        protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+        ms: 1,
+        ...health,
+      };
+    case "core.browsers":
+      return { ...base, kind: "core.browsers.result", browsers };
+    case "core.browser.run":
+      return {
+        ...base,
+        kind: "core.browser.result",
+        value: onRun ? onRun(message) : (message.browser ?? "none"),
+      };
+    case "core.remote.revoke":
+      return {
+        ...base,
+        kind: "core.remote.revoke.result",
+        ...(revoke ? revoke(message) : { ok: true, revoked: true, connectionsClosed: 1 }),
+      };
+    case "core.tool.list":
+      return { ...base, kind: "core.tool.list.result", tools: [] };
+    case "ping":
+    case "core.ping":
+      return { ...base, kind: "core.ping.result", ok: true };
+    default:
+      return undefined;
+  }
+}
+
+async function startRemoteDaemon(t, { token, browsers = [], onRun, health = {}, revoke } = {}) {
   const connections = [];
   const invites = [];
   const hellos = [];
@@ -99,50 +150,8 @@ async function startRemoteDaemon(t, { token, browsers = [], onRun, health = {} }
         return;
       }
       requests.push(message);
-      if (message.kind === "core.health") {
-        socket.send(
-          JSON.stringify({
-            kind: "core.health.result",
-            requestId: message.requestId,
-            ok: true,
-            daemon: true,
-            extension: true,
-            engine: true,
-            protocolVersion: SUPPORTED_PROTOCOL_VERSION,
-            ms: 1,
-            ...health,
-          }),
-        );
-      } else if (message.kind === "core.browsers") {
-        socket.send(
-          JSON.stringify({
-            kind: "core.browsers.result",
-            requestId: message.requestId,
-            browsers,
-          }),
-        );
-      } else if (message.kind === "core.browser.run") {
-        const value = onRun ? onRun(message) : (message.browser ?? "none");
-        socket.send(
-          JSON.stringify({
-            kind: "core.browser.result",
-            requestId: message.requestId,
-            value,
-          }),
-        );
-      } else if (message.kind === "core.tool.list") {
-        socket.send(
-          JSON.stringify({
-            kind: "core.tool.list.result",
-            requestId: message.requestId,
-            tools: [],
-          }),
-        );
-      } else if (message.kind === "ping" || message.kind === "core.ping") {
-        socket.send(
-          JSON.stringify({ kind: "core.ping.result", requestId: message.requestId, ok: true }),
-        );
-      }
+      const reply = daemonReply(message, { browsers, onRun, health, revoke });
+      if (reply) socket.send(JSON.stringify(reply));
     });
   });
   t.after(async () => {
@@ -669,4 +678,104 @@ test("graft remote doctor fails closed on bad tokens, unhealthy extension, weak 
   assert.equal(remoteRouteCheck("ws://127.0.0.1:4781/core/v1").ok, true);
   assert.equal(remoteRouteCheck("ws://public.example.test:4781/core/v1").ok, false);
   assert.equal(remoteRouteCheck("ws://10.0.0.5:4781/core/v1").ok, false);
+});
+
+test("F7/J32: graft remote revoke is server-side and acknowledged before local removal; remove stays a local forget", async (t) => {
+  const home = await tempDir(t, "graft-remote-revoke-");
+  const token = "revoke-secret-token";
+  const daemon = await startRemoteDaemon(t, { token });
+  const env = { BOX_TOKEN: token };
+  assert.equal(
+    (await graft(home, ["remote", "add", "box", daemon.url, "--token-env", "BOX_TOKEN"])).code,
+    0,
+  );
+  const revoked = await graft(home, ["remote", "revoke", "box", "--json"], env);
+  assert.equal(revoked.code, 0, revoked.stderr + revoked.stdout);
+  const outcome = JSON.parse(revoked.stdout);
+  assert.equal(outcome.name, "box");
+  assert.equal(outcome.acknowledged, true);
+  assert.equal(outcome.localPairingRemoved, true);
+  assert.equal(outcome.connectionsClosed, 1);
+  assert.equal(revoked.stdout.includes(token), false);
+  assert.ok(daemon.requests.some((request) => request.kind === "core.remote.revoke"));
+  const listed = JSON.parse((await graft(home, ["remote", "list", "--json"])).stdout);
+  assert.equal(
+    listed.remotes.some((remote) => remote.name === "box"),
+    false,
+  );
+
+  // An unreachable daemon records a pending revocation and keeps the local pairing.
+  const closedPort = await freePort();
+  assert.equal(
+    (
+      await graft(home, [
+        "remote",
+        "add",
+        "offline",
+        `ws://127.0.0.1:${closedPort}/core/v1`,
+        "--token",
+        "offline-token-value",
+      ])
+    ).code,
+    0,
+  );
+  const pending = await graft(home, ["remote", "revoke", "offline", "--json"]);
+  assert.equal(pending.code, 1);
+  const pendingOutcome = JSON.parse(pending.stdout);
+  assert.equal(pendingOutcome.acknowledged, false);
+  assert.equal(pendingOutcome.localPairingRemoved, false);
+  assert.match(pendingOutcome.pendingSince, /^\d{4}-/);
+  const afterPending = await readRemotes(join(home, "data"));
+  assert.equal(
+    afterPending.find((entry) => entry.name === "offline")?.revokePendingAt?.length > 0,
+    true,
+  );
+  const listedPending = JSON.parse((await graft(home, ["remote", "list", "--json"])).stdout);
+  assert.equal(
+    listedPending.remotes.find((remote) => remote.name === "offline")?.revocationPending,
+    true,
+  );
+  const humanList = await graft(home, ["remote", "list"]);
+  assert.match(humanList.stdout, /offline\t.*revocation=pending/);
+
+  // The next revoke clears the pending state once the daemon acknowledges.
+  const acknowledged = await revokeRemote("offline", {
+    dataDir: join(home, "data"),
+    env: {},
+    request: async () => ({ ok: true, connectionsClosed: 0 }),
+  });
+  assert.equal(acknowledged.acknowledged, true);
+  assert.equal(acknowledged.localPairingRemoved, true);
+  assert.equal((await readRemotes(join(home, "data"))).length, 0);
+
+  // Local forget never claims remote revocation.
+  assert.equal(
+    (await graft(home, ["remote", "add", "desk", daemon.url, "--token", token])).code,
+    0,
+  );
+  const forgotten = await graft(home, ["remote", "remove", "desk"]);
+  assert.equal(forgotten.code, 0, forgotten.stderr);
+  assert.match(forgotten.stdout, /does not verify remote access revocation/);
+  assert.match(forgotten.stdout, /graft remote revoke desk/);
+  assert.equal(
+    daemon.requests.filter((request) => request.kind === "core.remote.revoke").length,
+    1,
+  );
+});
+
+test("F7/J32: a refusal from the remote daemon keeps the pairing and records pending revocation", async (t) => {
+  const home = await tempDir(t, "graft-remote-revoke-refused-");
+  const token = "refused-revoke-token";
+  const daemon = await startRemoteDaemon(t, {
+    token,
+    revoke: () => ({ ok: false, error: "the remote daemon refused the revocation" }),
+  });
+  assert.equal((await graft(home, ["remote", "add", "box", daemon.url, "--token", token])).code, 0);
+  const refused = await graft(home, ["remote", "revoke", "box", "--json"]);
+  assert.equal(refused.code, 1);
+  const outcome = JSON.parse(refused.stdout);
+  assert.equal(outcome.acknowledged, false);
+  assert.equal(outcome.localPairingRemoved, false);
+  assert.match(outcome.error, /refused the revocation/);
+  assert.equal((await readRemotes(join(home, "data"))).length, 1);
 });

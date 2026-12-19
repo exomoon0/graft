@@ -110,8 +110,46 @@ export function expectsStructuredResponse(
 
 const PASSWORD_FIELD =
   /<input\b(?:[^>"']|"[^"]*"|'[^']*')*?\s+type\s*=\s*(?:"password"|'password'|password(?=[\s/>]))/i;
+const OTP_FIELD =
+  /<input\b(?:[^>"']|"[^"]*"|'[^']*')*?\b(?:autocomplete\s*=\s*["']?one-time-code|name\s*=\s*["']?(?:otp|one[-_]?time[-_]?code|verification[-_]?code|passcode)\b)/i;
+const HTML_DOCUMENT =
+  /^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|form\b|main\b|div\b|section\b)/i;
 
-/** A login wall served with 200: redirected to sign-in or a password form in an API response. */
+function htmlResponse(response: RuntimeResponse, text: string): boolean {
+  const type = Object.entries(response.headers ?? {}).find(
+    ([name]) => name.toLowerCase() === "content-type",
+  )?.[1];
+  if (typeof type === "string" && /text\/html/i.test(type)) return true;
+  return HTML_DOCUMENT.test(text);
+}
+
+function loginMarker(text: string): boolean {
+  return LOGIN_FORM.test(text) || PASSWORD_FIELD.test(text) || OTP_FIELD.test(text);
+}
+
+function htmlSignInForm(text: string): boolean {
+  return [...text.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form\s*>/gi)].some((form) =>
+    loginMarker(form[1] ?? ""),
+  );
+}
+
+function structuredHtmlError(
+  response: RuntimeResponse,
+  text: string,
+  path: string | undefined,
+): string | undefined {
+  if (response.expectsStructured === true && htmlResponse(response, text))
+    return loginMarker(text)
+      ? `the call returned an HTML sign-in form instead of structured data with HTTP ${response.status}`
+      : `the call returned an unexpected HTML page instead of the recorded structured data with HTTP ${response.status}`;
+  const structured =
+    response.expectsStructured ?? Boolean(path && /\/(?:api|graphql)(?:\/|$)/i.test(path));
+  if (structured && htmlSignInForm(text))
+    return `the call returned an HTML sign-in form instead of structured data with HTTP ${response.status}`;
+  return undefined;
+}
+
+/** A login wall served with 200: redirected to sign-in or an HTML document where data was expected. */
 function loginWallSoftError(response: RuntimeResponse): string | undefined {
   if (response.json !== undefined) return undefined;
   const path = pathOf(response.url);
@@ -119,18 +157,9 @@ function loginWallSoftError(response: RuntimeResponse): string | undefined {
     /<!--[\s\S]*?-->|<(script|style|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
     "",
   );
-  if (path && LOGIN_PATH.test(path) && (LOGIN_FORM.test(text) || PASSWORD_FIELD.test(text)))
+  if (path && LOGIN_PATH.test(path) && loginMarker(text))
     return `the call landed on the sign-in page at ${path} with HTTP ${response.status}`;
-  const structured =
-    response.expectsStructured ?? Boolean(path && /\/(?:api|graphql)(?:\/|$)/i.test(path));
-  if (
-    structured &&
-    [...text.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form\s*>/gi)].some((form) =>
-      PASSWORD_FIELD.test(form[1] ?? ""),
-    )
-  )
-    return `the call returned an HTML sign-in form instead of structured data with HTTP ${response.status}`;
-  return undefined;
+  return structuredHtmlError(response, text, path);
 }
 
 /**

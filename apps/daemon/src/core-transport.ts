@@ -62,6 +62,12 @@ import {
   terminateClients,
 } from "./core-reliability.js";
 import { handleCoreSigninCapabilities } from "./core-signin-capabilities.js";
+import {
+  handleCoreRemoteRevoke,
+  loadRemoteRevocations,
+  remoteRevokeTarget,
+  tokenDigest,
+} from "./remote-revocation.js";
 import { webAuthnRelay } from "./webauthn-proxy-relay.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
 import type { McpBridge } from "./mcp-code-bridge.js";
@@ -423,6 +429,7 @@ function remoteAccessOf(
   request: IncomingMessage,
   config: RemoteListenConfig,
   listenPort: number,
+  revoked: ReadonlySet<string>,
 ): RemoteAccess {
   if (request.headers.origin) return { status: 403, error: "NATIVE_CLIENT_REQUIRED" };
   if (
@@ -431,7 +438,7 @@ function remoteAccessOf(
     })
   )
     return { status: 403, error: "HOST_NOT_ALLOWED" };
-  const scope = bearerScope(request.headers.authorization, config.token, config.readToken);
+  const scope = bearerScope(request.headers.authorization, config.token, config.readToken, revoked);
   if (!scope) return { status: 401, error: "AUTHENTICATION_FAILED" };
   return { scope };
 }
@@ -450,6 +457,8 @@ async function startRemoteListener(
   });
   let listenPort = config.port;
   const scopes = new WeakMap<object, RemoteScope>();
+  const revoked = loadRemoteRevocations(directory);
+  installRemoteRevoke(extras, directory, config, revoked, wss);
   wss.on("connection", (socket, request) => {
     const scope = scopes.get(request) ?? "full";
     const invite = randomBytes(32).toString("base64url");
@@ -469,7 +478,7 @@ async function startRemoteListener(
     );
   });
   const http = createServer((request, response) => {
-    const access = remoteAccessOf(request, config, listenPort);
+    const access = remoteAccessOf(request, config, listenPort, revoked);
     if (!access.scope) {
       writeRemoteReply(response, access.status ?? 401, access.error ?? "AUTHENTICATION_FAILED");
       return;
@@ -481,7 +490,7 @@ async function startRemoteListener(
       rejectUpgrade(socket, 404, "NOT_FOUND");
       return;
     }
-    const access = remoteAccessOf(request, config, listenPort);
+    const access = remoteAccessOf(request, config, listenPort, revoked);
     if (!access.scope) {
       rejectUpgrade(socket, access.status ?? 401, access.error ?? "AUTHENTICATION_FAILED");
       return;
@@ -525,6 +534,7 @@ async function startRemoteListener(
     port: address.port,
     resetConnections: () => terminateClients(wss.clients),
     close: async () => {
+      if (extras.remoteRevoke) extras.remoteRevoke = undefined;
       for (const socket of wss.clients) socket.terminate();
       await new Promise<void>((resolveClose) => wss.close(() => resolveClose()));
       await new Promise<void>((resolveClose) => http.close(() => resolveClose()));
@@ -532,16 +542,34 @@ async function startRemoteListener(
   };
 }
 
+/** Installs the server-side revocation hook on the remote listener's route extras. */
+function installRemoteRevoke(
+  extras: CoreRouteExtras,
+  directory: string,
+  config: RemoteListenConfig,
+  revoked: Set<string>,
+  wss: WebSocketServer,
+): void {
+  extras.remoteRevoke = remoteRevokeTarget({
+    directory,
+    tokens: [config.token, ...(config.readToken ? [config.readToken] : [])],
+    revoked,
+    terminate: (except) => terminateClients([...wss.clients].filter((client) => client !== except)),
+  });
+}
+
 /** Which device credential the bearer matched: full, read-only, or none (fail closed). */
 function bearerScope(
   header: string | undefined,
   fullToken: string,
   readToken: string | undefined,
+  revoked: ReadonlySet<string> = new Set(),
 ): RemoteScope | undefined {
   if (typeof header !== "string") return undefined;
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   if (!match) return undefined;
   const presented = match[1] ?? "";
+  if (revoked.has(tokenDigest(presented))) return undefined;
   if (tokensEqual(fullToken, presented)) return "full";
   if (readToken !== undefined && tokensEqual(readToken, presented)) return "read";
   return undefined;
@@ -698,6 +726,7 @@ function routeAuthenticated(
   candidate = guarded.candidate;
   const routes = [
     () => handleCoreSigninCapabilities(socket, candidate, browser),
+    () => handleCoreRemoteRevoke(socket, candidate, extras),
     () => webAuthnRelay.handleClientFrame(socket, candidate),
     () => handleCoreSiteAccount(socket, candidate, browser, directory),
     () => handleCoreApprovals(socket, candidate, extras.approvals),

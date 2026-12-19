@@ -23,6 +23,7 @@ export interface CoreRouteExtras {
   hostName?: string;
   approvals?: CoreApprovalDeps;
   unifiedHandoff?: import("./unified-handoff.js").UnifiedHandoffService;
+  remoteRevoke?: import("./remote-revocation.js").RemoteRevokeTarget | undefined;
 }
 
 export function approvalCoreDeps(input: {
@@ -46,7 +47,10 @@ export function approvalCoreDeps(input: {
       return true;
     },
     ...(remoteView
-      ? { releaseLease: (requestId) => remoteView.hub.releaseLeaseForRequest(requestId) }
+      ? {
+          releaseLease: (requestId: string, options?: { reconciled?: "human-confirmed" }) =>
+            remoteView.hub.releaseLeaseForRequest(requestId, options),
+        }
       : {}),
   };
 }

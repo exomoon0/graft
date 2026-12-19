@@ -1,6 +1,5 @@
 import {
   browserTapAllowed,
-  callPinnedRead,
   listConnectedBrowsers,
   mappedDeps,
   pinnedBrowser,
@@ -8,6 +7,11 @@ import {
   serverState,
   type ServerState,
 } from "./mcp-target-context.js";
+import {
+  authorizeCatalogTool,
+  dispatchCatalogTool,
+  listableCatalogTools,
+} from "./mcp-authorization.js";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { GraftClient, dataDirectory, type CoreConnectionOptions } from "./client.js";
@@ -27,12 +31,7 @@ import {
   mcpResult,
   mcpSessionFromMeta,
 } from "@graft/protocol";
-import {
-  CATALOG_SEARCH_TOOL,
-  callCatalogResult,
-  catalogMcpTool,
-  type CatalogTool,
-} from "./catalog.js";
+import { CATALOG_SEARCH_TOOL, catalogMcpTool, type CatalogTool } from "./catalog.js";
 import {
   bindCatalog,
   catalogReady,
@@ -541,13 +540,7 @@ function codeCall(
     graft,
     catalog: catalogTools,
     catalogReady,
-    callCatalog: (name, args) =>
-      targetCatalogCall(
-        name,
-        args,
-        catalogTools(),
-        Boolean(serverState().selector || serverState().target),
-      ),
+    callCatalog: (name, args) => dispatchCatalogTool(serverState(), name, args, catalogTools()),
     session: session ?? "mcp",
     callChat: async (name, args, cellSignal) =>
       callChatTool(await graft(), name, args, session, cellSignal),
@@ -603,37 +596,25 @@ async function fixedSurfaceCall(
   return undefined;
 }
 
-function targetCatalogCall(
-  name: string,
-  args: Json,
-  tools: readonly CatalogTool[],
-  pinned: boolean,
-): Promise<unknown> {
-  if (!pinned || name === "catalog_search")
-    return runToolSafely(() => callCatalogResult(name, args, tools), text);
-  return runToolSafely(async () => {
-    const tool = tools.find((candidate) => candidate.name === name);
-    if (!tool || tool.kind !== "operation" || tool.effect !== "read")
-      throw new Error("PERMISSION_NEEDED: a pinned catalog only dispatches granted mapped reads");
-    return callPinnedRead(tool, args, tools);
-  }, text);
-}
-
 async function siteScopeCall(
   name: string,
   args: Json,
   scope: NonNullable<ServerState["scope"]>,
-  pinned: boolean,
   context?: TaskContext,
 ): Promise<unknown> {
-  if (!scope.tools.some((tool) => tool.name === name))
+  const state = serverState();
+  const tool = scope.tools.find((candidate) => candidate.name === name);
+  const authorization = await authorizeCatalogTool(state, tool);
+  if (!authorization.granted)
     return runToolSafely(async () => {
       throw new Error(
-        `Unknown tool ${name}: this server serves only ${scope.site}'s mapped operations and abilities.`,
+        tool
+          ? (authorization.reason ?? `PERMISSION_NEEDED: ${name} is not authorized`)
+          : `Unknown tool ${name}: this server serves only ${scope.site}'s mapped operations and abilities.`,
       );
     }, text);
   await refuseIrreversibleSyncCall(name, context, scope.tools);
-  return targetCatalogCall(name, args, scope.tools, pinned);
+  return dispatchCatalogTool(state, name, args, scope.tools);
 }
 
 async function callToolResult(
@@ -647,22 +628,15 @@ async function callToolResult(
   // reaches the browser, a site, the daemon or a card. Only send_feedback may record it.
   const { args, intent } = stripIntent(params.arguments ?? {});
   const clean = { ...params, arguments: args };
-  const { scope: siteScope, surface, selector, target } = serverState();
-  if (siteScope)
-    return siteScopeCall(
-      params.name,
-      args,
-      siteScope,
-      Boolean(selector || target || surface === "mapped"),
-      context,
-    );
+  const { scope: siteScope, surface } = serverState();
+  if (siteScope) return siteScopeCall(params.name, args, siteScope, context);
   const fixed = await fixedSurfaceCall(clean, graft, session, signal, context, intent);
   if (fixed !== undefined) return fixed;
   if (params.name === "send_feedback" && surface === "full") return sendFeedbackCall(args, intent);
   if (params.name === "catalog_search" || params.name.startsWith("site__")) {
     await refreshCatalogIfStale();
     await refuseIrreversibleSyncCall(params.name, context);
-    return targetCatalogCall(params.name, args, catalogTools(), Boolean(selector || target));
+    return dispatchCatalogTool(serverState(), params.name, args, catalogTools());
   }
   if (CHAT_TOOLS.has(params.name))
     return callChatTool(await graft(), params.name, args, session, signal);
@@ -677,7 +651,14 @@ async function listToolsResult(graft: () => Promise<GraftClient>, modern: boolea
   // Every listed tool gains the optional `intent` property at this one listing point (both
   // transports); the source definitions stay untouched (catalog fingerprints hash them).
   if (siteScope)
-    return mcpListResult({ tools: intentTools(siteScope.tools.map(catalogMcpTool)) }, modern);
+    return mcpListResult(
+      {
+        tools: intentTools(
+          (await listableCatalogTools(serverState(), siteScope.tools)).map(catalogMcpTool),
+        ),
+      },
+      modern,
+    );
   if (surface === "mapped")
     return mcpListResult({ tools: intentTools(await mappedReadTools(mappedDeps())) }, modern);
   if (surface !== "full")
@@ -686,7 +667,8 @@ async function listToolsResult(graft: () => Promise<GraftClient>, modern: boolea
       modern,
     );
   const listed = await refreshCatalog(false);
-  const every = [...tools, ...listed.map(catalogMcpTool), ...(await chatTools(graft))];
+  const catalogListed = await listableCatalogTools(serverState(), listed);
+  const every = [...tools, ...catalogListed.map(catalogMcpTool), ...(await chatTools(graft))];
   return mcpListResult({ tools: intentTools(every) }, modern);
 }
 

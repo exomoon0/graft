@@ -652,3 +652,82 @@ test("two pinned site servers never cross endpoints and honor immediate grant re
   assert.equal(one.requests.length, 1);
   assert.equal(two.requests.length, 2);
 });
+
+test("F3/J14: one authorization predicate governs listed, direct and queued calls across local and pinned servers", async (t) => {
+  const { env, operation } = await fixture(t);
+  const oldPrincipal = process.env.GRAFT_GRANT_PRINCIPAL;
+  process.env.GRAFT_GRANT_PRINCIPAL = "fixture-agent";
+  t.after(() => {
+    if (oldPrincipal === undefined) delete process.env.GRAFT_GRANT_PRINCIPAL;
+    else process.env.GRAFT_GRANT_PRINCIPAL = oldPrincipal;
+  });
+  const endpoint = await fixtureEndpoint(t, "pinned");
+  const pinned = await startMcpServer(
+    {
+      site: SITE,
+      token: "fixture-remote-token",
+      browser: "work",
+      dataDir: env.GRAFT_DATA_DIR,
+      host: endpoint.host,
+    },
+    () => {},
+  );
+  t.after(() => pinned.close());
+  const name = operation.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 55);
+  const scope = { user: "fixture-agent", site: SITE, operation: operation.id };
+
+  const listed = async (server) => {
+    const result = await directMcpRequest(server, "tools/list", {});
+    return result.tools.map((tool) => tool.name);
+  };
+  const queued = async (server, args) => {
+    const { task } = await directMcpRequest(server, "tasks/create", { name, arguments: args });
+    try {
+      return await directMcpRequest(server, "tasks/result", { taskId: task.taskId });
+    } catch (error) {
+      return { isError: true, content: [{ type: "text", text: error.message }] };
+    }
+  };
+
+  // No grant: unlisted, direct denied, queued denied, nothing reaches the remote endpoint.
+  assert.equal((await listed(pinned)).includes(name), false, "ungranted operation is not listed");
+  const noGrantDirect = await directMcpCall(pinned, name, { q: "lamp" });
+  assert.equal(noGrantDirect.isError, true);
+  assert.match(noGrantDirect.content[0].text, /PERMISSION_NEEDED/);
+  const noGrantQueued = await queued(pinned, { q: "lamp" });
+  assert.equal(noGrantQueued.isError, true);
+  assert.match(noGrantQueued.content[0].text, /PERMISSION_NEEDED/);
+  assert.equal(endpoint.requests.length, 0);
+
+  // Grant: listed, direct and queued all dispatch identically.
+  await grantMappedRead(
+    { ...scope, effect: "read", paramBounds: { allowedKeys: ["q"] } },
+    env.GRAFT_DATA_DIR,
+  );
+  assert.equal((await listed(pinned)).includes(name), true, "granted operation is listed");
+  const grantedDirect = await directMcpCall(pinned, name, { q: "lamp" });
+  assert.equal(grantedDirect.isError, false, grantedDirect.content[0].text);
+  const grantedQueued = await queued(pinned, { q: "lamp" });
+  assert.equal(grantedQueued.isError, false, grantedQueued.content[0].text);
+  assert.equal(endpoint.requests.length, 2);
+
+  // Revoke: listed, direct and queued are denied again with the same predicate answer.
+  await revokeMappedReadGrant(scope, env.GRAFT_DATA_DIR);
+  assert.equal((await listed(pinned)).includes(name), false, "revoked operation is unlisted");
+  const revokedDirect = await directMcpCall(pinned, name, { q: "lamp" });
+  assert.equal(revokedDirect.isError, true);
+  assert.match(revokedDirect.content[0].text, /PERMISSION_NEEDED/);
+  const revokedQueued = await queued(pinned, { q: "lamp" });
+  assert.equal(revokedQueued.isError, true);
+  assert.match(revokedQueued.content[0].text, /PERMISSION_NEEDED/);
+  assert.equal(endpoint.requests.length, 2, "revoked calls never reach the remote endpoint");
+
+  // Local owner stdio server keeps working identically in all three grant states.
+  const local = stdioClient(env, ["--site", SITE]);
+  t.after(() => local.close());
+  await local.call("initialize", { protocolVersion: "2025-06-18" });
+  const localListed = (await local.call("tools/list", {})).tools.map((tool) => tool.name);
+  assert.ok(localListed.includes(name), "local server lists the site's operation");
+  const localCalled = await local.call("tools/call", { name, arguments: { q: "lamp" } });
+  assert.equal(localCalled.isError, false, localCalled.content?.[0]?.text);
+});

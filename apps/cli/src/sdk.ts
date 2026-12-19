@@ -59,6 +59,8 @@ export interface EvalOptions {
 export interface CallOptions {
   /** Connected Chrome profile to call in. Default: connect's browser. */
   browser?: string | undefined;
+  /** Saved output shape name (same projection as `graft call --shape` and MCP mapped tools). */
+  shape?: string | undefined;
 }
 
 export interface SitesOptions {
@@ -264,7 +266,9 @@ export class GraftClient {
 
   /**
    * Calls one mapped Site -> API operation in-process, using the same runtime and browser
-   * scoping as `graft call`. Params are the operation's named inputs.
+   * scoping as `graft call`. Params are the operation's named inputs. `options.shape` projects
+   * the answer through a saved output shape, exactly like `graft call --shape` and the MCP
+   * mapped tools; an unknown shape fails closed before any site request.
    */
   async call<T = unknown>(
     site: string,
@@ -278,6 +282,7 @@ export class GraftClient {
     try {
       const result = await callMappedOperation(site, operation, params, {
         ...(browser ? { browser } : {}),
+        ...(options.shape !== undefined ? { shape: options.shape } : {}),
         connectedBrowsers: () => this.browsers(),
         bridge: async () => this.bridge(),
         context: "GraftClient.call",

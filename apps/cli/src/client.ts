@@ -455,6 +455,11 @@ export class GraftClient {
     return this.ask("core.carryover", body, "core.carryover.result", timeoutMs);
   }
 
+  /** Server-side revocation of this remote pairing's device credential. */
+  remoteRevoke(timeoutMs = 10_000): Promise<Json> {
+    return this.ask("core.remote.revoke", {}, "core.remote.revoke.result", timeoutMs);
+  }
+
   /** The app-level health ping: daemon, extension and engine, not a socket ping. */
   health(timeoutMs = 2500): Promise<Json> {
     return this.ask("core.health", {}, "core.health.result", timeoutMs);

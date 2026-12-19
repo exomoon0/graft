@@ -89,7 +89,10 @@ export interface ApprovalsDeps {
   focus?: (entry: AttentionEntry) => boolean;
   viewer?: ApprovalsViewer;
   /** Releases a durable human lease for this request (human returns control to the agent). */
-  releaseLease?: (requestId: string) => Promise<{ released: boolean; detail?: string }>;
+  releaseLease?: (
+    requestId: string,
+    options?: { reconciled?: "human-confirmed" },
+  ) => Promise<{ released: boolean; detail?: string }>;
   /** This daemon's owning host name; a request bound to another host fails closed. */
   hostName?: string;
   now?: () => number;
@@ -377,6 +380,10 @@ function resolveAction(ctx: Ctx, id: string, action: "approve" | "deny"): Approv
   if (ctx.deps.directory) revokeCarryoverAuthority(ctx.deps.directory, id);
   if (!ctx.deps.waiting.resolve(id, answer))
     throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
+  // Approving an auth request is the human's own trusted confirmation: it also reconciles a
+  // held lease for a site with no exact active-account marker. Page text never does this.
+  if (action === "approve" && ctx.deps.releaseLease)
+    void ctx.deps.releaseLease(id, { reconciled: "human-confirmed" }).catch(() => undefined);
   return { ok: true, action, resolved: true, answer };
 }
 

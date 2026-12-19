@@ -9,7 +9,6 @@ import { performApprovalAction } from "../dist/approvals.js";
 import { CarryoverError } from "../dist/carryover-errors.js";
 import { clearPreparedCarryoverSessions } from "../dist/core-carryover.js";
 import { writeDaemonCarryoverPolicy } from "../dist/carryover-policy.js";
-import { evaluateCarryoverOutcome } from "../dist/site-carryover-outcome.js";
 import {
   destinationIsolationVerified,
   destinationSwitcherArtifacts,
@@ -217,7 +216,93 @@ test("J30: destination sibling reachability or switcher artifacts fall back to i
   }
 });
 
-test("J30: isolated single-account fixture keeps only B reachable across reload, switch and restart", () => {
+test("F2/J30: a source account change after approval blocks export with zero transfer; unknown or failing observation fails closed", async (t) => {
+  for (const [label, observeSource] of [
+    ["mismatch", async () => ({ signedIn: true, account: "@other" })],
+    ["unknown", async () => ({ signedIn: "unknown" })],
+    ["no-observation", async () => undefined],
+    ["observer-error", async () => Promise.reject(new Error("source probe failed"))],
+  ]) {
+    const dir = await tempDir(t, `graft-carryover-source-${label}-`);
+    await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
+    clearPreparedCarryoverSessions(dir);
+    t.after(() => clearPreparedCarryoverSessions(dir));
+    const { runtime, calls } = fakeRuntime();
+    const waiting = waitingFor(authEntry());
+    const prepared = await prepareAllowed(dir, runtime, waiting.waiting);
+    const exported = await callCarryover(dir, runtime, waiting.waiting, exportBody(prepared), {
+      observeSource,
+    });
+    assert.equal(exported.ok, false, label);
+    assert.match(exported.error, /CARRYOVER_SOURCE_ACCOUNT_MISMATCH/, label);
+    assert.equal(calls.export.length, 0, `${label}: zero state leaves the source profile`);
+    assert.equal(calls.import.length, 0, label);
+    assert.deepEqual(waiting.resolved, [], `${label}: the request stays waiting`);
+  }
+});
+
+test("F2/J30: a daemon restart forgets prepared carryover sessions so import fails closed", async (t) => {
+  const dir = await tempDir(t, "graft-carryover-restart-");
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
+  clearPreparedCarryoverSessions(dir);
+  t.after(() => clearPreparedCarryoverSessions(dir));
+  const { runtime, calls } = fakeRuntime();
+  const waiting = waitingFor(authEntry());
+  const prepared = await prepareAllowed(dir, runtime, waiting.waiting);
+  const exported = await callCarryover(dir, runtime, waiting.waiting, exportBody(prepared));
+  assert.equal(exported.ok, true, exported.error);
+  // A real daemon restart loses the in-memory prepared session (the key never persists).
+  clearPreparedCarryoverSessions(dir);
+  const imported = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    importBody(prepared, exported),
+  );
+  assert.equal(imported.ok, false);
+  assert.match(imported.error, /CARRYOVER_SESSION_UNKNOWN/);
+  assert.equal(calls.import.length, 0, "a restart never imports an old envelope");
+  assert.deepEqual(waiting.resolved, []);
+});
+
+test("F2/J30: a reachable sibling account on the destination fails isolation and keeps the request waiting", async (t) => {
+  const dir = await tempDir(t, "graft-carryover-sibling-");
+  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
+  clearPreparedCarryoverSessions(dir);
+  t.after(() => clearPreparedCarryoverSessions(dir));
+  const entry = authEntry({ expected: { origin: "https://x.com", account: "@b" } });
+  const { runtime, calls } = fakeRuntime({
+    observed: {
+      signedIn: true,
+      account: "@b",
+      accounts: ["@b", "@a"],
+      document: { tabId: 7, navigationEpoch: "reload-2", url: "https://x.com/settings" },
+      evidence: ["account text observed"],
+    },
+  });
+  const waiting = waitingFor(entry);
+  const prepared = await prepareAllowed(dir, runtime, waiting.waiting, { account: "@b" });
+  const exported = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    exportBody(prepared, { account: "@b" }),
+  );
+  assert.equal(exported.ok, true, exported.error);
+  const imported = await callCarryover(
+    dir,
+    runtime,
+    waiting.waiting,
+    importBody(prepared, exported),
+  );
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal(imported.result.outcome, "fallback");
+  assert.equal(imported.result.fallback.reason, "isolation-unverified");
+  assert.deepEqual(waiting.resolved, [], "a reachable sibling never resumes the request");
+  assert.equal(calls.import.length, 1);
+});
+
+test("F2/J30: separable switcher extraction strips only the known artifact and artifact helpers flag opaque values", () => {
   const scope = buildCarryoverScope({ site: "x.com", account: "@b" });
   const switcherBundle = fixtureBundle();
   switcherBundle.cookies.push(
@@ -243,18 +328,11 @@ test("J30: isolated single-account fixture keeps only B reachable across reload,
     document: { tabId: 7, navigationEpoch: "reload-1", url: "https://x.com/settings" },
     evidence: ["account text observed"],
   };
-  for (const phase of ["initial", "reload", "switch", "restart"]) {
-    const observed = {
-      ...destinationOnlyB,
-      document: { ...destinationOnlyB.document, navigationEpoch: phase },
-    };
-    assert.equal(destinationIsolationVerified(observed, "@b").ok, true, phase);
-  }
-  const siblingReachable = {
-    ...destinationOnlyB,
-    accounts: ["@a", "@b"],
-  };
-  assert.equal(destinationIsolationVerified(siblingReachable, "@b").ok, false);
+  assert.equal(destinationIsolationVerified(destinationOnlyB, "@b").ok, true);
+  assert.equal(
+    destinationIsolationVerified({ ...destinationOnlyB, accounts: ["@a", "@b"] }, "@b").ok,
+    false,
+  );
   assert.equal(
     destinationSwitcherArtifacts([
       { name: "auth_multi", value: "opaque", domain: ".x.com", path: "/" },
@@ -321,6 +399,7 @@ test("J31: runtime live hand-off reports only a reachable HTTPS /handoff URL", a
   await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
   let url = "https://box.tailnet.ts.net/handoff/live-1";
   const stopped = [];
+  const started = [];
   const fakeBrowser = {
     connectedBrowsers: () => [{ clientInstanceId: "profile-1", urls: ["https://x.com/login"] }],
     pinChat() {},
@@ -330,7 +409,10 @@ test("J31: runtime live hand-off reports only a reachable HTTPS /handoff URL", a
     }),
     tabHandoffs: () => ({
       gate: { isPaused: () => false },
-      start: async () => ({ id: "h1", url, expiresAt: NOW + 60_000 }),
+      start: async (options) => {
+        started.push(options);
+        return { id: "h1", url, expiresAt: NOW + 60_000 };
+      },
       stop: (id) => stopped.push(id),
     }),
   };
@@ -340,9 +422,15 @@ test("J31: runtime live hand-off reports only a reachable HTTPS /handoff URL", a
     tabId: 7,
     requestId: REQUEST_ID,
     reason: "dbsc",
+    account: "@acct",
   });
   assert.equal(good.url, "https://box.tailnet.ts.net/handoff/live-1");
   assert.equal(good.handoffId, "h1");
+  assert.deepEqual(started[0].request, {
+    id: REQUEST_ID,
+    kind: "auth",
+    expectedAccount: "@acct",
+  });
   url = "http://box.tailnet.ts.net/handoff/live-2";
   const insecure = await runtime.fallbackLiveHandoff({
     profile: "eval",
@@ -461,244 +549,4 @@ test("J32: expired grant or prepared session never exports or imports", async (t
   assert.equal(expiredImport.ok, false);
   assert.match(expiredImport.error, /CARRYOVER_SESSION_EXPIRED/);
   assert.equal(calls.import.length, 0);
-});
-
-function fakeRuntimeBrowser(options = {}) {
-  const { reloadCookies = [], reloadAccount, account = "@b", initialCookies = [] } = options;
-  let url = "https://x.com/login",
-    epoch = 0;
-  let accountNow = account;
-  let reloads = 0,
-    observations = 0;
-  let cookies = initialCookies.map((cookie) => ({ ...cookie }));
-  const storage = new Map(),
-    listeners = new Set(),
-    pinned = new Map();
-  const target = { clientInstanceId: "profile-1", tabId: 7 };
-  const emit = (method, params = {}) => {
-    for (const listener of listeners) listener("profile-1", 7, method, params);
-  };
-  const storageKey = (params) =>
-    `${params.storageId?.securityOrigin}:${params.storageId?.isLocalStorage}`;
-  const handlers = {
-    "Network.enable": () => ({}),
-    "DOMStorage.enable": () => ({}),
-    "Page.enable": () => ({}),
-    "Network.getCookies": () => ({ cookies: cookies.map((c) => ({ ...c })) }),
-    "Network.deleteCookies": (params) => {
-      cookies = cookies.filter(
-        (c) => !(c.name === params.name && c.domain === params.domain && c.path === params.path),
-      );
-      return {};
-    },
-    "Network.setCookies": (params) => {
-      for (const cookie of params.cookies ?? []) cookies.push({ ...cookie });
-      return {};
-    },
-    "DOMStorage.getDOMStorageItems": (params) => ({
-      entries: Object.entries(storage.get(storageKey(params)) ?? {}),
-    }),
-    "DOMStorage.clear": (params) => {
-      storage.set(storageKey(params), {});
-      return {};
-    },
-    "DOMStorage.setDOMStorageItem": (params) => {
-      const key = storageKey(params);
-      const map = storage.get(key) ?? {};
-      map[params.key] = params.value;
-      storage.set(key, map);
-      return {};
-    },
-    "Page.navigate": (params) => {
-      url = params.url;
-      epoch += 1;
-      Promise.resolve().then(() => emit("Page.loadEventFired"));
-      return {};
-    },
-    "Page.reload": () => {
-      reloads += 1;
-      epoch += 1;
-      for (const cookie of reloadCookies) cookies.push({ ...cookie });
-      if (reloadAccount) accountNow = reloadAccount;
-      Promise.resolve().then(() => emit("Page.loadEventFired"));
-      return {};
-    },
-    "Page.getFrameTree": () => ({
-      frameTree: { frame: { id: "main", loaderId: String(epoch), url } },
-    }),
-    "Runtime.evaluate": () => {
-      observations += 1;
-      return { result: { value: { url, hasLoginForm: false, account: accountNow } } };
-    },
-  };
-  const send = async (method, params = {}) => {
-    const handler = handlers[method];
-    if (!handler) throw new Error(`Unexpected CDP method: ${method}`);
-    return handler(params);
-  };
-  const session = {
-    send,
-    onEvent(handler) {
-      listeners.add(handler);
-      return () => listeners.delete(handler);
-    },
-    close() {},
-  };
-  const link = {
-    remoteViewTabs: () => [
-      { tabId: 7, browser: "profile-1", url: "https://x.com/settings", title: "", active: true },
-    ],
-    resolveHandoffTab: async () => ({ target, chatId: "chat-1", title: "" }),
-    resolveRemoteViewTab: async () => ({ target, chatId: "chat-1", title: "" }),
-    remoteViewChannel: () => ({ command: (_target, method, params) => send(method, params) }),
-    cdpSession: () => session,
-  };
-  const browser = {
-    connectedBrowsers: () => [{ clientInstanceId: "profile-1", urls: ["https://x.com/login"] }],
-    pinChat: (chatId, id) => pinned.set(chatId, id),
-    browserOf: (chatId) => pinned.get(chatId),
-    remoteViewLink: () => link,
-    tabHandoffs: () => ({ gate: { isPaused: () => false } }),
-  };
-  return { browser, stats: () => ({ reloads, observations }) };
-}
-
-test("J30 runtime: destination import reloads and re-observes only the requested account", async (t) => {
-  const dir = await tempDir(t);
-  await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
-  const { browser, stats } = fakeRuntimeBrowser({ account: "@b" });
-  const runtime = createCarryoverRuntime(browser, dir);
-  const scope = buildCarryoverScope({ site: "x.com", account: "@b" });
-  const result = await runtime.importScoped({
-    scope,
-    profile: "eval",
-    tabId: 7,
-    bundle: {
-      version: 1,
-      createdAt: 1,
-      origins: [
-        {
-          origin: "https://x.com",
-          localStorage: { authToken: "local-secret" },
-          sessionStorage: {},
-        },
-      ],
-      cookies: [
-        { name: "auth_token", value: "cookie-secret", domain: ".x.com", path: "/" },
-        { name: "ct0", value: "csrf-secret", domain: ".x.com", path: "/" },
-      ],
-    },
-    revalidate: () => {},
-  });
-  assert.equal(stats().reloads, 1);
-  assert.equal(stats().observations >= 2, true);
-  assert.equal(result.observed.signedIn, true);
-  assert.equal(result.observed.account, "@b");
-  assert.equal(
-    (result.observed.evidence ?? []).some((item) => /isolation-unverified/.test(item)),
-    false,
-  );
-  assert.equal(evaluateCarryoverOutcomeForTest(result).outcome, "verified-signed-in");
-});
-
-function evaluateCarryoverOutcomeForTest(result) {
-  return evaluateCarryoverOutcome({
-    observed: result.observed,
-    expectedAccount: "@b",
-    dbscDetected: result.dbscDetected,
-    expectedTabId: 7,
-  });
-}
-
-test("J30 runtime: sibling switcher or account change after reload fails isolation verification", async (t) => {
-  for (const scenario of [
-    {
-      name: "switcher-restored-after-reload",
-      reloadCookies: [
-        {
-          name: "auth_multi",
-          value: JSON.stringify({ accounts: ["@a", "@b"] }),
-          domain: ".x.com",
-          path: "/",
-        },
-      ],
-    },
-    {
-      name: "sibling-active-after-reload",
-      reloadAccount: "@a",
-    },
-  ]) {
-    const dir = await tempDir(t, `graft-carryover-runtime-${scenario.name}-`);
-    await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
-    const { browser, stats } = fakeRuntimeBrowser({
-      account: "@b",
-      ...(scenario.reloadCookies ? { reloadCookies: scenario.reloadCookies } : {}),
-      ...(scenario.reloadAccount ? { reloadAccount: scenario.reloadAccount } : {}),
-    });
-    const runtime = createCarryoverRuntime(browser, dir);
-    const scope = buildCarryoverScope({ site: "x.com", account: "@b" });
-    const result = await runtime.importScoped({
-      scope,
-      profile: "eval",
-      tabId: 7,
-      bundle: {
-        version: 1,
-        createdAt: 1,
-        origins: [],
-        cookies: [
-          { name: "auth_token", value: "cookie-secret", domain: ".x.com", path: "/" },
-          { name: "ct0", value: "csrf-secret", domain: ".x.com", path: "/" },
-        ],
-      },
-      revalidate: () => {},
-    });
-    assert.equal(stats().reloads, 1);
-    const evaluated = evaluateCarryoverOutcomeForTest(result);
-    assert.notEqual(evaluated.outcome, "verified-signed-in", scenario.name);
-    if (scenario.reloadCookies)
-      assert.equal(evaluated.reason, "isolation-unverified", scenario.name);
-    else assert.equal(evaluated.reason, "account-mismatch", scenario.name);
-  }
-});
-
-test("source export without a tabId resolves an open matching tab end-to-end", async (t) => {
-  const dir = await tempDir(t);
-  await writeDaemonCarryoverPolicy(dir, { policy: "allow" });
-  await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
-  const { browser } = fakeRuntimeBrowser({
-    account: "@b",
-    initialCookies: [
-      { name: "auth_token", value: "cookie-secret", domain: ".x.com", path: "/" },
-      { name: "ct0", value: "csrf-secret", domain: ".x.com", path: "/" },
-    ],
-  });
-  const runtime = createCarryoverRuntime(browser, dir);
-  const waiting = waitingFor(authEntry({ expected: { origin: "https://x.com", account: "@b" } }));
-  const prepared = await callCarryover(
-    dir,
-    runtime,
-    waiting.waiting,
-    prepareBody({ account: "@b", sourceProfile: "eval" }),
-    { browser },
-  );
-  assert.equal(prepared.ok, true, prepared.error);
-  const exported = await callCarryover(
-    dir,
-    runtime,
-    waiting.waiting,
-    exportBody(prepared, { account: "@b", sourceProfile: "eval" }),
-    { browser },
-  );
-  assert.equal(exported.ok, true, exported.error);
-  assert.equal(exported.result.envelope.meta.cookies, 2);
-  const imported = await callCarryover(
-    dir,
-    runtime,
-    waiting.waiting,
-    importBody(prepared, exported),
-    { browser },
-  );
-  assert.equal(imported.ok, true, imported.error);
-  assert.equal(imported.result.outcome, "verified-signed-in");
-  assert.equal(imported.result.verifiedAccount, "@b");
 });

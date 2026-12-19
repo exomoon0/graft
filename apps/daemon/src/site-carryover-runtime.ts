@@ -13,6 +13,7 @@ import type { BrowserControlService } from "./browser-control-service.js";
 import { targetIdentity } from "./browser-control-values.js";
 import { pin } from "./core-browsers.js";
 import { CarryoverError } from "./carryover-errors.js";
+import { assertSourceAccountMatches } from "./carryover-account-guard.js";
 import { sessionChatId } from "./site-browser.js";
 import { observeSiteAccount } from "./site-account-observer.js";
 import { exportScopedCarryoverViaCdp, importScopedCarryoverViaCdp } from "./site-carryover-cdp.js";
@@ -65,6 +66,8 @@ export interface CarryoverRuntime {
     tabId?: number;
     requestId: string;
     reason: CarryoverFallbackReason;
+    /** Approved account the waiting auth request expects; binds the relay lease on handback. */
+    account?: string;
   }): Promise<CarryoverLiveHandoffOutput>;
 }
 
@@ -190,15 +193,15 @@ function waitForPageLoad(
   session: { onEvent: (handler: EventListener) => () => void },
   target: BrowserTargetKey,
   timeoutMs = 3000,
-): Promise<void> {
+): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false;
-    const finish = () => {
+    const finish = (committed: boolean) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       off();
-      resolve();
+      resolve(committed);
     };
     const off = session.onEvent((clientId, tabId, method) => {
       if (
@@ -206,11 +209,20 @@ function waitForPageLoad(
         tabId === target.tabId &&
         method === "Page.loadEventFired"
       )
-        finish();
+        finish(true);
     });
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(() => finish(false), timeoutMs);
     timer.unref?.();
   });
+}
+
+/** The target's committed document epoch (its main frame loaderId), or undefined when unreadable. */
+async function committedDocumentEpoch(session: {
+  send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+}): Promise<string | undefined> {
+  const frame = record(record(record(await session.send("Page.getFrameTree", {})).frameTree).frame);
+  const loaderId = frame.loaderId;
+  return typeof loaderId === "string" && loaderId ? loaderId : undefined;
 }
 
 function mapDestinationCookies(response: unknown): SessionCookie[] {
@@ -317,6 +329,31 @@ function reachableHttpsHandoffUrl(url: string | undefined): boolean {
 type ImportScopedInput = Parameters<CarryoverRuntime["importScoped"]>[0];
 type FallbackHandoffInput = Parameters<CarryoverRuntime["fallbackLiveHandoff"]>[0];
 
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function reloadEpochProblems(
+  baseline: string | undefined,
+  target: BrowserTargetKey,
+  observed: Awaited<ReturnType<typeof observeSiteAccount>>,
+): string[] {
+  if (!baseline) return [];
+  const document = observed.document;
+  if (!document)
+    return ["isolation-unverified: the destination document was not observed after reload"];
+  const problems: string[] = [];
+  if (document.tabId !== target.tabId)
+    problems.push(
+      "isolation-unverified: the post-reload observation left the approved destination tab",
+    );
+  if (document.navigationEpoch === baseline)
+    problems.push(
+      "isolation-unverified: the destination document epoch did not change after reload",
+    );
+  return problems;
+}
+
 async function verifyDestinationReload(
   session: {
     send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -333,22 +370,35 @@ async function verifyDestinationReload(
 }> {
   let finalObserved = initialObserved;
   let finalIsolation = initialIsolation;
-  let reloadEvidence: string | undefined;
+  const problems: string[] = [];
+  // The baseline document epoch is captured before reload: verification requires a distinct new
+  // committed document epoch on the same target, never the pre-reload document observed again.
+  const baseline =
+    (await committedDocumentEpoch(session).catch(() => undefined)) ??
+    initialObserved.document?.navigationEpoch;
+  if (!baseline)
+    problems.push(
+      "isolation-unverified: the destination document epoch could not be read before reload",
+    );
+  let committed = false;
   try {
     const reloadLoad = waitForPageLoad(session, target);
     await session.send("Page.reload", {});
-    await reloadLoad;
+    committed = await reloadLoad;
   } catch {
-    reloadEvidence = "isolation-unverified: destination reload verification failed";
+    problems.push("isolation-unverified: destination reload verification failed");
   }
+  if (!committed)
+    problems.push("isolation-unverified: the destination reload did not commit a new document");
   input.revalidate?.();
   try {
     finalObserved = await observeDestination();
     finalIsolation = await inspectDestinationIsolation(session, input.scope);
   } catch {
-    reloadEvidence ??= "isolation-unverified: destination post-reload verification failed";
+    problems.push("isolation-unverified: destination post-reload verification failed");
   }
-  const evidence = [initialIsolation, finalIsolation, reloadEvidence]
+  problems.push(...reloadEpochProblems(baseline, target, finalObserved));
+  const evidence = [initialIsolation, finalIsolation, ...problems]
     .filter((item): item is string => Boolean(item))
     .join(" · ");
   return { observed: finalObserved, ...(evidence ? { evidence } : {}) };
@@ -432,7 +482,15 @@ async function fallbackHandoffForRuntime(
         requestPath,
         detail: `tab ${tabId} is no longer open in the approved profile; open ${requestPath} on the destination host`,
       };
-    const handle = await browser.tabHandoffs().start({ tabId, browser: profileId });
+    const handle = await browser.tabHandoffs().start({
+      tabId,
+      browser: profileId,
+      request: {
+        id: input.requestId,
+        kind: "auth",
+        ...(input.account ? { expectedAccount: input.account } : {}),
+      },
+    });
     if (!reachableHttpsHandoffUrl(handle.url)) {
       browser.tabHandoffs().stop(handle.id);
       return {
@@ -463,6 +521,15 @@ export function createCarryoverRuntime(
     async exportScoped(input) {
       const profileId = await resolveProfile(browser, directory, input.profile);
       const tab = await resolveExportTabTarget(browser, profileId, input.scope, input.tabId);
+      // A fresh active-account match on the source profile is required immediately before any
+      // state leaves it; mismatch or unknown fails closed with zero transfer (J30).
+      await assertSourceAccountMatches(
+        { browser, directory },
+        input.scope,
+        input.scope.account ?? "",
+        profileId,
+        tab.tabId,
+      );
       const session = browser.remoteViewLink().cdpSession(tab.target);
       try {
         const result = await exportScopedCarryoverViaCdp(

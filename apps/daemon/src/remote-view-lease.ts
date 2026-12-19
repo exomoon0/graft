@@ -68,6 +68,8 @@ export interface LeaseObservedState {
   accounts?: readonly string[];
   confirmation?: string | boolean;
   text?: string;
+  /** Trusted reconciliation only: the human confirmed the request; never set from page text. */
+  reconciled?: "human-confirmed";
 }
 
 export interface LeasePostconditionResult {
@@ -401,28 +403,41 @@ export function checkLeasePostcondition(
   return pagePostcondition(lease, url);
 }
 
-function authPostcondition(
+function authDocumentProblem(
   lease: RemoteViewLease,
   observed: LeaseObservedState,
   url: string,
-): LeasePostconditionResult {
+): string | undefined {
   if (
     !url ||
     observed.document?.tabId !== lease.tabId ||
     observed.document.url !== url ||
     isLoginDocument(url)
   )
-    return { ok: false, reason: "destination sign-in document was not verified" };
+    return "destination sign-in document was not verified";
   if (!originMatches(url, lease.expectedOrigin ?? originOf(lease.expectedUrl ?? lease.url)))
-    return { ok: false, reason: "destination tab changed origin" };
-  if (
-    !exactActiveAccount(
-      { ...observed, signedIn: observed.signedIn ?? "unknown" },
-      lease.expectedAccount ?? "",
-    )
-  )
-    return { ok: false, reason: "expected account was not observed on the destination tab" };
-  return { ok: true };
+    return "destination tab changed origin";
+  return undefined;
+}
+
+function authPostcondition(
+  lease: RemoteViewLease,
+  observed: LeaseObservedState,
+  url: string,
+): LeasePostconditionResult {
+  const problem = authDocumentProblem(lease, observed, url);
+  if (problem) return { ok: false, reason: problem };
+  const accountObserved = exactActiveAccount(
+    { ...observed, signedIn: observed.signedIn ?? "unknown" },
+    lease.expectedAccount ?? "",
+  );
+  // A site with no exact active-account marker (account-observation-unsupported) can still
+  // reconcile: only the daemon's trusted human confirmation of the request releases it, never
+  // page text, an arbitrary redirect or a boolean.
+  const reconciled =
+    observed.reconciled === "human-confirmed" && lease.kind === "auth" && Boolean(lease.requestId);
+  if (accountObserved || reconciled) return { ok: true };
+  return { ok: false, reason: "expected account was not observed on the destination tab" };
 }
 
 function confirmationObserved(lease: RemoteViewLease, observed: LeaseObservedState): boolean {
@@ -524,6 +539,66 @@ export async function releaseLeaseWithoutSession(input: {
   if (!input.book.release(lease))
     return { released: false, detail: "the handback could not be committed" };
   return { released: true };
+}
+
+/** Adds the trusted human confirmation to an auth handback recheck's observed facts. */
+export function observeWithReconciliation(
+  deps: RemoteViewHubDeps,
+  reconciled?: "human-confirmed",
+): RemoteViewHubDeps {
+  const observe = deps.observe;
+  if (!observe || !reconciled) return deps;
+  return {
+    ...deps,
+    observe: async (session, lease) => ({
+      ...((await observe(session, lease)) ?? {}),
+      reconciled,
+    }),
+  };
+}
+
+/** Request-scoped recovery: an auth lease may reconcile with the trusted human confirmation. */
+export async function releaseRequestLeaseWithoutSession(input: {
+  lease: RemoteViewLease;
+  listTabs: RemoteViewHubDeps["listTabs"];
+  resolveTarget: RemoteViewHubDeps["resolveTarget"];
+  book: HandoffLeaseBook;
+  observeHeld: () => Promise<LeaseObservedState | undefined>;
+  reconciled?: "human-confirmed";
+}): Promise<{ released: boolean; detail?: string }> {
+  return releaseLeaseWithoutSession({
+    lease: input.lease,
+    listTabs: input.listTabs,
+    resolveTarget: input.resolveTarget,
+    book: input.book,
+    ...(input.lease.kind === "auth"
+      ? {
+          observe: async () => ({
+            ...((await input.observeHeld()) ?? {}),
+            ...(input.reconciled ? { reconciled: input.reconciled } : {}),
+          }),
+        }
+      : {}),
+  });
+}
+
+/** Request-scoped recovery without a live session, including the handback notification. */
+export async function releaseRequestLease(input: {
+  lease: RemoteViewLease;
+  deps: RemoteViewHubDeps;
+  book: HandoffLeaseBook;
+  reconciled?: "human-confirmed";
+}): Promise<{ released: boolean; detail?: string }> {
+  const result = await releaseRequestLeaseWithoutSession({
+    lease: input.lease,
+    listTabs: input.deps.listTabs,
+    resolveTarget: input.deps.resolveTarget,
+    book: input.book,
+    observeHeld: () => observeHeldTab(input.deps, input.lease),
+    ...(input.reconciled ? { reconciled: input.reconciled } : {}),
+  });
+  if (result.released) notifyAuthHandback(input.deps, input.lease);
+  return result;
 }
 
 export function mayAdoptLease(

@@ -31,11 +31,11 @@ import {
   handoffLeaseBook,
   mayAdoptLease,
   notifyAuthHandback,
-  observeHeldTab,
   leaseKeys,
+  observeWithReconciliation,
   type HandoffLeaseBook,
   recheckLeaseTarget,
-  releaseLeaseWithoutSession,
+  releaseRequestLease,
   updateLeaseState,
   type RemoteViewLease,
 } from "./remote-view-lease.js";
@@ -233,26 +233,27 @@ export class RemoteViewHub {
     });
   }
 
-  async releaseLeaseForRequest(requestId: string): Promise<{ released: boolean; detail?: string }> {
+  async releaseLeaseForRequest(
+    requestId: string,
+    options?: { reconciled?: "human-confirmed" },
+  ): Promise<{ released: boolean; detail?: string }> {
     const lease = [...this.leases.values()].find(
       (item) => item.surface !== "relay" && item.requestId === requestId,
     );
     if (!lease) return { released: false, detail: "no human lease is held for this request" };
     const session = [...this.sessions.values()].find((item) => item.id === lease.sessionId);
     if (session) {
-      await this.handback(session);
+      await this.handback(session, options?.reconciled);
       if (this.leases.has(lease.targetKey))
         return { released: false, detail: "handback recheck failed" };
       return { released: true };
     }
-    const result = await releaseLeaseWithoutSession({
+    const result = await releaseRequestLease({
       lease,
-      listTabs: this.deps.listTabs,
-      resolveTarget: this.deps.resolveTarget,
+      deps: this.deps,
       book: this.leaseBook,
-      ...(lease.kind === "auth" ? { observe: () => observeHeldTab(this.deps, lease) } : {}),
+      ...(options?.reconciled ? { reconciled: options.reconciled } : {}),
     });
-    if (result.released) notifyAuthHandback(this.deps, lease);
     return result;
   }
   private assertCreateAllowed(principal: RemoteViewPrincipal): void {
@@ -567,7 +568,7 @@ export class RemoteViewHub {
     }
   }
 
-  private async handback(session: Session): Promise<void> {
+  private async handback(session: Session, reconciled?: "human-confirmed"): Promise<void> {
     const key = targetIdentity(session.target);
     const lease = this.leases.get(key);
     if (!lease && !session.pausedBySession) {
@@ -583,7 +584,11 @@ export class RemoteViewHub {
     session.draining = true; // Freeze human input while verifying the pinned document.
     let recheck: boolean;
     try {
-      recheck = await recheckLeaseTarget(session, lease, this.deps);
+      recheck = await recheckLeaseTarget(
+        session,
+        lease,
+        observeWithReconciliation(this.deps, reconciled),
+      );
     } catch {
       recheck = false;
     } finally {
