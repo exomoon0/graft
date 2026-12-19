@@ -20,7 +20,12 @@ import {
   parseHandoffPublicUrl,
   type HandoffPublicBase,
 } from "./handoff-public-url.js";
-import { handoffViewerCookie, handoffViewerSetCookie, safeEqualCookie } from "./handoff-cookies.js";
+import {
+  handoffViewerCookiePath,
+  handoffViewerCookies,
+  handoffViewerSetCookie,
+  safeEqualCookie,
+} from "./handoff-cookies.js";
 import {
   cssViewportByMetrics,
   frameGeometry,
@@ -497,6 +502,7 @@ export class TabHandoffHub {
         target.session.viewerCookie,
         remaining,
         secureHandoffRequest(req, target.session.publicUrl ?? this.publicUrl?.url),
+        handoffViewerCookiePath(target.session.ticket.token, target.session.publicUrl),
       ),
     });
     res.end(tabHandoffHtml(target.session.title));
@@ -508,10 +514,10 @@ export class TabHandoffHub {
   private spendUpgrade(
     session: Session,
     token: string,
-    cookie: string,
+    cookies: string[],
     socket: Duplex,
   ): Session | undefined {
-    if (cookie && !safeEqualCookie(session.viewerCookie, cookie))
+    if (cookies.length && !cookies.some((cookie) => safeEqualCookie(session.viewerCookie, cookie)))
       return this.refuseUpgrade(socket, "this hand-off belongs to another session");
     const ticket = this.tokens.consume(token);
     if (!ticket || ticket.sessionId !== session.id)
@@ -523,10 +529,10 @@ export class TabHandoffHub {
     const session = token ? this.sessionByToken(token) : undefined;
     if (!session || !this.server)
       return this.refuseUpgrade(socket, "this hand-off link has expired or been used");
-    const cookie = handoffViewerCookie(req);
+    const cookies = handoffViewerCookies(req);
     const unspent = token ? this.ticketUnspent(token) : false;
-    if (unspent) return this.spendUpgrade(session, token ?? "", cookie, socket);
-    if (!cookie || !safeEqualCookie(session.viewerCookie, cookie))
+    if (unspent) return this.spendUpgrade(session, token ?? "", cookies, socket);
+    if (!cookies.some((cookie) => safeEqualCookie(session.viewerCookie, cookie)))
       return this.refuseUpgrade(socket, "this hand-off link has expired or been used");
     return session;
   }
