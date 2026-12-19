@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { installAttention } from "../dist/attention-runtime.js";
+import { registerCarryoverProposal } from "../dist/carryover-grants.js";
 import {
   handleCoreApprovals,
   handleCorePatches,
@@ -136,6 +137,56 @@ test("core.approvals drives the unified request lifecycle (state/check/takeover/
   assert.equal(denied.result.answer, "cancelled");
   assert.deepEqual(answers, [["11111111-1111-4111-8111-111111111111", 12, "cancelled"]]);
   assert.deepEqual(focused, [], "viewer link avoids focusing");
+});
+
+test("core.approvals cannot mint a carryover approval grant (human /approvals only)", async (t) => {
+  const directory = await tempDir(t, "graft-core-approvals-carryover-");
+  const runtime = installAttention({
+    directory,
+    browser: {
+      pendingTabs: () => [
+        {
+          clientInstanceId: "11111111-1111-4111-8111-111111111111",
+          tabId: 12,
+          url: "https://x.com/login",
+          profile: "eval",
+          handoff: { message: "Please sign in", startedAt: 1_700_000_000_000, kind: "auth" },
+        },
+      ],
+      answerHandoff: () => true,
+    },
+    routines: () => [],
+    queue: { add: () => undefined },
+    log: () => undefined,
+  });
+  t.after(() => runtime.close());
+  runtime.sync();
+  const [entry] = runtime.queue.list();
+  registerCarryoverProposal(
+    directory,
+    {
+      sourceHost: "mac-host",
+      sourceProfile: "mac-profile",
+      destHost: "box-host",
+      destProfile: "eval",
+      origins: ["https://x.com"],
+      site: "x.com",
+      account: "@acct",
+      requestId: entry.id,
+    },
+    Date.now(),
+  );
+  const socket = fakeSocket();
+  const requestId = randomUUID();
+  handleCoreApprovals(
+    socket,
+    { kind: "core.approvals", requestId, action: "approve-carryover", id: entry.id },
+    { waiting: runtime, directory, hostName: "box-host" },
+  );
+  const reply = await waitReply(socket, requestId);
+  assert.equal(reply.ok, false);
+  assert.match(reply.error, /HUMAN_APPROVAL_REQUIRED/);
+  assert.equal(runtime.queue.list().length, 1);
 });
 
 test("core.patches reads the selected daemon's patches directory and connection file", async (t) => {

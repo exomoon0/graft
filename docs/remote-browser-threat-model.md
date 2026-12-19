@@ -116,8 +116,10 @@ timeout, and secret exfiltration through URLs, logs, push payloads, tab-send, or
     reports `READY_REMOTE_PROFILE`, `READY_DELEGATED_AUTH`, `NEEDS_ONE_TIME_REMOTE_SIGNIN`,
     `BLOCKED_OFFLINE_HOST` or `UNSUPPORTED_CARRYOVER` from an owner-only 0600 carryover policy plus
     verified host/profile reachability. The only credential path is explicit, approval-gated
-    scoped per-site carryover (`graft remote carryover --approve` / MCP
-    `graft_remote_carryover`): single approved site + auth subdomains, never a full profile dump,
+    scoped per-site carryover (`graft remote carryover` / MCP
+    `graft_remote_carryover`) with a server-signed single-use grant minted only by human
+    `/approvals` approval (or scoped policy=allow) and bound to exact hosts/profiles/origins/
+    account/request/expiry: single approved site + auth subdomains, never a full profile dump,
     explicit exclusion list fail-closed, ephemeral X25519 + AES-256-GCM envelope with AAD binding
     host/profile/site/account/requestId/operation, zero plaintext on disk/logs/agent/MCP,
     bounded counts/values, CDP import/reload + observed account verification, and automatic Layer

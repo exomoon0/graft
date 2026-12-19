@@ -1,13 +1,28 @@
-// The live browser adapter refuses transfer until single-account isolation can
-// be proven. Manual sign-in can still use an exact-tab hand-off.
+// Runtime adapter for scoped site carryover: resolves the exact authorized profile + tab, runs
+// scoped CDP export/import without exposing values to browser_code or logs, observes the
+// destination account truthfully, verifies destination isolation, and starts a Layer 2 HTTPS
+// live hand-off only when the site refuses carried cookies and a public base is reachable.
 import { randomUUID } from "node:crypto";
-import type { CarryoverFallbackReason, CarryoverObserved, CarryoverSummary } from "@graft/protocol";
+import type {
+  BrowserTargetKey,
+  CarryoverFallbackReason,
+  CarryoverObserved,
+  CarryoverSummary,
+} from "@graft/protocol";
 import type { BrowserControlService } from "./browser-control-service.js";
+import { targetIdentity } from "./browser-control-values.js";
 import { pin } from "./core-browsers.js";
 import { CarryoverError } from "./carryover-errors.js";
 import { sessionChatId } from "./site-browser.js";
-import type { CarryoverScope } from "./site-carryover-scope.js";
-import type { SessionBundle } from "./session-bundle.js";
+import { observeSiteAccount } from "./site-account-observer.js";
+import { exportScopedCarryoverViaCdp, importScopedCarryoverViaCdp } from "./site-carryover-cdp.js";
+import {
+  destinationSwitcherArtifacts,
+  destinationSwitcherStorageArtifacts,
+} from "./site-carryover-isolation.js";
+import { dbscSignalFromCdpEvent } from "./site-carryover-outcome.js";
+import { siteMatchesUrl, type CarryoverScope } from "./site-carryover-scope.js";
+import type { SessionBundle, SessionCookie } from "./session-bundle.js";
 
 export interface CarryoverExportOutput {
   bundle: SessionBundle;
@@ -53,6 +68,12 @@ export interface CarryoverRuntime {
   }): Promise<CarryoverLiveHandoffOutput>;
 }
 
+interface ResolvedTab {
+  target: BrowserTargetKey;
+  tabId: number;
+  url: string;
+}
+
 async function resolveProfile(
   browser: BrowserControlService,
   directory: string,
@@ -76,44 +97,358 @@ async function resolveProfile(
   return id;
 }
 
+async function resolveTabTarget(
+  browser: BrowserControlService,
+  profileId: string,
+  scope: CarryoverScope,
+  tabId: number | undefined,
+): Promise<ResolvedTab> {
+  if (tabId === undefined)
+    throw new CarryoverError(
+      "CARRYOVER_TAB_NOT_FOUND",
+      "no exact target tab id was approved for this carryover",
+    );
+  const tabs = browser.remoteViewLink().remoteViewTabs(profileId);
+  const match = tabs.find((tab) => tab.tabId === tabId && tab.browser === profileId);
+  if (!match)
+    throw new CarryoverError(
+      "CARRYOVER_TAB_NOT_FOUND",
+      `tab ${tabId} is not open in the approved profile`,
+    );
+  const resolved = await browser
+    .remoteViewLink()
+    .resolveHandoffTab(match.tabId, profileId)
+    .catch(() => undefined);
+  if (!resolved) throw new CarryoverError("CARRYOVER_TAB_NOT_FOUND", "the tab is not drivable");
+  if (resolved.target.clientInstanceId !== profileId || resolved.target.tabId !== match.tabId)
+    throw new CarryoverError("CARRYOVER_TAB_NOT_FOUND", "the exact target tab is not available");
+  if (browser.tabHandoffs().gate.isPaused(targetIdentity(resolved.target)))
+    throw new CarryoverError(
+      "CARRYOVER_TAB_NOT_FOUND",
+      "the tab is busy with a live hand-off; hand it back before carrying a session",
+    );
+  return { target: resolved.target, tabId: match.tabId, url: match.url };
+}
+
+function observedSubset(
+  observed: Awaited<ReturnType<typeof observeSiteAccount>>,
+  isolationEvidence?: string,
+): CarryoverObserved {
+  return {
+    signedIn: observed.signedIn,
+    ...(observed.document ? { document: observed.document } : {}),
+    ...(observed.account ? { account: observed.account } : {}),
+    ...(observed.accounts ? { accounts: observed.accounts } : {}),
+    ...(observed.evidence ? { evidence: observed.evidence } : {}),
+    ...(observed.observedAt ? { observedAt: observed.observedAt } : {}),
+    ...(observed.challenge ? { challenge: observed.challenge } : {}),
+    ...(isolationEvidence ? { evidence: [...(observed.evidence ?? []), isolationEvidence] } : {}),
+  };
+}
+
+type EventListener = (
+  clientInstanceId: string,
+  tabId: number,
+  method: string,
+  params: Record<string, unknown>,
+  sessionId?: unknown,
+) => void;
+
+function waitForPageLoad(
+  session: { onEvent: (handler: EventListener) => () => void },
+  target: BrowserTargetKey,
+  timeoutMs = 3000,
+): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      off();
+      resolve();
+    };
+    const off = session.onEvent((clientId, tabId, method) => {
+      if (
+        clientId === target.clientInstanceId &&
+        tabId === target.tabId &&
+        method === "Page.loadEventFired"
+      )
+        finish();
+    });
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+  });
+}
+
+function mapDestinationCookies(response: unknown): SessionCookie[] {
+  const raw = (response as { cookies?: unknown })?.cookies;
+  if (!Array.isArray(raw)) return [];
+  const cookies: SessionCookie[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const cookie = item as Record<string, unknown>;
+    if (
+      typeof cookie.name !== "string" ||
+      typeof cookie.value !== "string" ||
+      typeof cookie.domain !== "string"
+    )
+      continue;
+    cookies.push({
+      name: cookie.name,
+      value: cookie.value,
+      domain: cookie.domain,
+      path: typeof cookie.path === "string" ? cookie.path : "/",
+    });
+  }
+  return cookies;
+}
+
+interface DestinationOriginStorage {
+  origin: string;
+  localStorage: Record<string, string>;
+  sessionStorage: Record<string, string>;
+}
+
+function storageEntryMap(response: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  const rows = (response as { entries?: unknown })?.entries;
+  if (!Array.isArray(rows)) return out;
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 2) continue;
+    const [key, value] = row;
+    if (typeof key === "string" && typeof value === "string") out[key] = value;
+  }
+  return out;
+}
+
+function storageMissing(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not found|no storage|storage.*(missing|unavailable)|cannot find|does not exist/i.test(
+    message,
+  );
+}
+
+async function inspectDestinationIsolation(
+  session: { send: (method: string, params?: Record<string, unknown>) => Promise<unknown> },
+  scope: CarryoverScope,
+): Promise<string | undefined> {
+  let cookies: SessionCookie[];
+  try {
+    const response = await session.send("Network.getCookies", { urls: scope.origins });
+    cookies = mapDestinationCookies(response);
+  } catch {
+    return "isolation-unverified: destination cookie jar could not be inspected";
+  }
+  const cookieArtifacts = destinationSwitcherArtifacts(cookies);
+  if (cookieArtifacts.length)
+    return `isolation-unverified: multi-account switcher artifacts present (${cookieArtifacts.join(", ")})`;
+  const origins: DestinationOriginStorage[] = [];
+  for (const origin of scope.origins) {
+    const entry: DestinationOriginStorage = {
+      origin,
+      localStorage: {},
+      sessionStorage: {},
+    };
+    for (const [isLocalStorage, kind] of [
+      [true, "localStorage"],
+      [false, "sessionStorage"],
+    ] as const) {
+      try {
+        const response = await session.send("DOMStorage.getDOMStorageItems", {
+          storageId: { securityOrigin: origin, isLocalStorage },
+        });
+        entry[kind] = storageEntryMap(response);
+      } catch (error) {
+        if (!storageMissing(error))
+          return `isolation-unverified: destination ${kind} could not be inspected for ${origin}`;
+      }
+    }
+    origins.push(entry);
+  }
+  const storageArtifacts = destinationSwitcherStorageArtifacts(origins);
+  if (storageArtifacts.length)
+    return `isolation-unverified: multi-account switcher artifacts present (${storageArtifacts.join(", ")})`;
+  return undefined;
+}
+
+function reachableHttpsHandoffUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && /\/handoff\/[A-Za-z0-9_-]{1,200}$/.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+type ImportScopedInput = Parameters<CarryoverRuntime["importScoped"]>[0];
+type FallbackHandoffInput = Parameters<CarryoverRuntime["fallbackLiveHandoff"]>[0];
+
+async function verifyDestinationReload(
+  session: {
+    send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+    onEvent: (handler: EventListener) => () => void;
+  },
+  target: BrowserTargetKey,
+  input: ImportScopedInput,
+  observeDestination: () => Promise<Awaited<ReturnType<typeof observeSiteAccount>>>,
+  initialObserved: Awaited<ReturnType<typeof observeSiteAccount>>,
+  initialIsolation: string | undefined,
+): Promise<{
+  observed: Awaited<ReturnType<typeof observeSiteAccount>>;
+  evidence?: string;
+}> {
+  let finalObserved = initialObserved;
+  let finalIsolation = initialIsolation;
+  let reloadEvidence: string | undefined;
+  try {
+    const reloadLoad = waitForPageLoad(session, target);
+    await session.send("Page.reload", {});
+    await reloadLoad;
+  } catch {
+    reloadEvidence = "isolation-unverified: destination reload verification failed";
+  }
+  input.revalidate?.();
+  try {
+    finalObserved = await observeDestination();
+    finalIsolation = await inspectDestinationIsolation(session, input.scope);
+  } catch {
+    reloadEvidence ??= "isolation-unverified: destination post-reload verification failed";
+  }
+  const evidence = [initialIsolation, finalIsolation, reloadEvidence]
+    .filter((item): item is string => Boolean(item))
+    .join(" · ");
+  return { observed: finalObserved, ...(evidence ? { evidence } : {}) };
+}
+
+async function importScopedForRuntime(
+  browser: BrowserControlService,
+  directory: string,
+  input: ImportScopedInput,
+): Promise<CarryoverImportOutput> {
+  input.revalidate?.();
+  const profileId = await resolveProfile(browser, directory, input.profile);
+  const tab = await resolveTabTarget(browser, profileId, input.scope, input.tabId);
+  const session = browser.remoteViewLink().cdpSession(tab.target);
+  let dbscDetected = false;
+  const off = session.onEvent((clientId, tabId, method, params) => {
+    if (clientId !== tab.target.clientInstanceId || tabId !== tab.target.tabId) return;
+    if (dbscSignalFromCdpEvent(method, params)) dbscDetected = true;
+  });
+  try {
+    await session.send("Network.enable", {}).catch(() => undefined);
+    const load = waitForPageLoad(session, tab.target);
+    input.revalidate?.();
+    const result = await importScopedCarryoverViaCdp(
+      (method, params = {}) => session.send(method, params),
+      input.bundle,
+      {
+        scope: input.scope,
+        url: siteMatchesUrl(input.scope.host, tab.url) ? tab.url : input.scope.origin,
+      },
+    );
+    await load;
+    input.revalidate?.();
+    const observeDestination = () =>
+      observeSiteAccount(browser, directory, {
+        site: input.scope.host,
+        ...(input.scope.account ? { account: input.scope.account } : {}),
+        profile: profileId,
+        tabId: tab.tabId,
+      });
+    const initialObserved = await observeDestination();
+    const initialIsolation = await inspectDestinationIsolation(session, input.scope);
+    const verified = await verifyDestinationReload(
+      session,
+      tab.target,
+      input,
+      observeDestination,
+      initialObserved,
+      initialIsolation,
+    );
+    return {
+      summary: result.summary,
+      observed: observedSubset(verified.observed, verified.evidence),
+      dbscDetected,
+      reloaded: result.reloaded,
+    };
+  } finally {
+    off();
+    session.close();
+  }
+}
+
+async function fallbackHandoffForRuntime(
+  browser: BrowserControlService,
+  directory: string,
+  input: FallbackHandoffInput,
+): Promise<CarryoverLiveHandoffOutput> {
+  const requestPath = `/remote-view/requests/${input.requestId}`;
+  try {
+    const profileId = await resolveProfile(browser, directory, input.profile);
+    const tabId = input.tabId;
+    if (tabId === undefined)
+      return {
+        requestPath,
+        detail:
+          "no exact target tab was available for a live hand-off; open the request on the destination host",
+      };
+    const tabs = browser.remoteViewLink().remoteViewTabs(profileId);
+    if (!tabs.some((tab) => tab.tabId === tabId && tab.browser === profileId))
+      return {
+        requestPath,
+        detail: `tab ${tabId} is no longer open in the approved profile; open ${requestPath} on the destination host`,
+      };
+    const handle = await browser.tabHandoffs().start({ tabId, browser: profileId });
+    if (!reachableHttpsHandoffUrl(handle.url)) {
+      browser.tabHandoffs().stop(handle.id);
+      return {
+        requestPath,
+        detail:
+          "no reachable HTTPS hand-off link is configured; set GRAFT_HANDOFF_PUBLIC_URL on the destination host and retry, or sign in via the private hand-off page",
+      };
+    }
+    return {
+      url: handle.url,
+      handoffId: handle.id,
+      expiresAt: handle.expiresAt,
+      requestPath,
+    };
+  } catch (error) {
+    return {
+      requestPath,
+      detail: error instanceof Error ? error.message : "live hand-off could not start",
+    };
+  }
+}
+
 export function createCarryoverRuntime(
   browser: BrowserControlService,
   directory: string,
 ): CarryoverRuntime {
   return {
-    async exportScoped() {
-      throw new CarryoverError(
-        "UNSUPPORTED_CARRYOVER",
-        "single-account isolation cannot be verified; use a separate profile and the private sign-in hand-off",
-      );
-    },
-    async importScoped(input) {
-      input.revalidate?.();
-      throw new CarryoverError(
-        "UNSUPPORTED_CARRYOVER",
-        "single-account isolation cannot be verified; use the private sign-in hand-off",
-      );
-    },
-    async fallbackLiveHandoff(input) {
-      const requestPath = `/remote-view/requests/${input.requestId}`;
+    async exportScoped(input) {
+      const profileId = await resolveProfile(browser, directory, input.profile);
+      const tab = await resolveTabTarget(browser, profileId, input.scope, input.tabId);
+      const session = browser.remoteViewLink().cdpSession(tab.target);
       try {
-        const profileId = await resolveProfile(browser, directory, input.profile);
-        const tabId = input.tabId;
-        if (tabId === undefined)
-          return { requestPath, detail: "no target tab was available for a live hand-off" };
-        const handle = await browser.tabHandoffs().start({ tabId, browser: profileId });
+        const result = await exportScopedCarryoverViaCdp(
+          (method, params = {}) => session.send(method, params),
+          input.scope,
+        );
         return {
-          url: handle.url,
-          handoffId: handle.id,
-          expiresAt: handle.expiresAt,
-          requestPath,
+          bundle: result.bundle,
+          summary: result.summary,
+          skippedCookies: result.skippedCookies,
+          skippedOrigins: result.skippedOrigins,
+          warnings: result.warnings,
         };
-      } catch (error) {
-        return {
-          requestPath,
-          detail: error instanceof Error ? error.message : "live hand-off could not start",
-        };
+      } finally {
+        session.close();
       }
     },
+    importScoped: (input) => importScopedForRuntime(browser, directory, input),
+    fallbackLiveHandoff: (input) => fallbackHandoffForRuntime(browser, directory, input),
   };
 }

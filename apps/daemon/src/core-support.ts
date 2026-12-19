@@ -27,13 +27,15 @@ export interface CoreRouteExtras {
 export function approvalCoreDeps(input: {
   browser: BrowserControlService;
   waiting: AttentionRuntime;
+  directory: string;
   hostName: string;
   viewer?: ApprovalsViewer | undefined;
   remoteView?: RemoteViewServer | undefined;
 }): CoreApprovalDeps {
-  const { browser, waiting, hostName, viewer, remoteView } = input;
+  const { browser, waiting, directory, hostName, viewer, remoteView } = input;
   return {
     waiting,
+    directory,
     hostName,
     ...(viewer ? { viewer } : {}),
     focus: (entry) => {

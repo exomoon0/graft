@@ -30,6 +30,9 @@ const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const REQUEST_ID = "w0123456789abcdef0123";
 const PUBLIC_KEY = "A".repeat(43);
+const GRANT = "graft-carryover-grant.v1.payload.signature";
+const LOCAL_INFO = { hostName: "mac-host", grantPublicKey: "L".repeat(43) };
+const REMOTE_INFO = { hostName: "box-host", grantPublicKey: "R".repeat(43) };
 const BINDING = {
   version: 1,
   operation: "site-carryover",
@@ -79,8 +82,9 @@ function fakeClient(handlers) {
   };
 }
 
-function happyHandlers(overrides = {}) {
+function happyHandlers(overrides = {}, info = REMOTE_INFO) {
   return {
+    info: () => ({ ok: true, result: info }),
     prepare: (body) => ({
       ok: true,
       result: {
@@ -88,9 +92,12 @@ function happyHandlers(overrides = {}) {
         publicKey: PUBLIC_KEY,
         binding: BINDING,
         expiresAt: 1_800_000_060_000,
-        targetHost: "box-host",
+        targetHost: info.hostName,
         profile: "eval",
         tabId: 7,
+        grant: GRANT,
+        grantIssuer: info.hostName,
+        grantIssuerPublicKey: info.grantPublicKey,
       },
       ...(overrides.prepare ? overrides.prepare(body) : {}),
     }),
@@ -137,21 +144,37 @@ function runInput(local, remote, overrides = {}) {
     site: "x.com",
     account: "@acct",
     profile: "mac-profile",
-    approve: true,
     dataDir: overrides.dataDir ?? join(tmpdir(), "graft-cli-carryover-absent"),
     ...overrides,
   };
 }
 
-test("carryover requires explicit approval before any daemon call", async () => {
-  const local = fakeClient({});
-  const remote = fakeClient({});
-  await assert.rejects(
-    () => runRemoteCarryover(runInput(local, remote, { approve: false })),
-    /CARRYOVER_APPROVAL_REQUIRED/,
+test("ask surfaces the destination /approvals requirement and stops before export/import", async () => {
+  const local = fakeClient(happyHandlers({}, LOCAL_INFO));
+  const remote = fakeClient(
+    happyHandlers(
+      {
+        prepare: () => ({
+          ok: false,
+          error:
+            "CARRYOVER_APPROVAL_REQUIRED: human approval is required in /approvals for this exact carryover scope",
+        }),
+      },
+      REMOTE_INFO,
+    ),
   );
-  assert.equal(local.calls.length, 0);
-  assert.equal(remote.calls.length, 0);
+  await assert.rejects(
+    () => runRemoteCarryover(runInput(local, remote)),
+    /CARRYOVER_APPROVAL_REQUIRED.*\/approvals/,
+  );
+  assert.deepEqual(
+    remote.calls.map((call) => call.action),
+    ["info", "prepare"],
+  );
+  assert.deepEqual(
+    local.calls.map((call) => call.action),
+    ["info"],
+  );
 });
 
 test("excluded site fails closed before prepare/export/import", async (t) => {
@@ -171,29 +194,42 @@ test("excluded site fails closed before prepare/export/import", async (t) => {
   assert.equal(remote.calls.length, 0);
 });
 
-test("happy path orchestrates prepare -> export -> import and returns a redacted receipt", async () => {
-  const local = fakeClient(happyHandlers());
-  const remote = fakeClient(happyHandlers());
-  const receipt = await runRemoteCarryover(runInput(local, remote));
+test("happy path orchestrates info -> prepare -> export -> import and returns a redacted receipt", async (t) => {
+  const dir = await tempDir(t);
+  const local = fakeClient(happyHandlers({}, LOCAL_INFO));
+  const remote = fakeClient(happyHandlers({}, REMOTE_INFO));
+  const receipt = await runRemoteCarryover(runInput(local, remote, { dataDir: dir }));
   assert.equal(receipt.outcome, "verified-signed-in");
   assert.equal(receipt.ok, true);
   assert.equal(receipt.verifiedAccount, "@acct");
   assert.equal(receipt.requestResolved, true);
   assert.deepEqual(
     remote.calls.map((call) => call.action),
-    ["prepare", "import"],
+    ["info", "prepare", "import"],
   );
   assert.deepEqual(
     local.calls.map((call) => call.action),
-    ["export"],
+    ["info", "export"],
   );
-  assert.equal(remote.calls[0].approve, true);
-  assert.equal(remote.calls[0].host, "box");
-  assert.equal(local.calls[0].approve, true);
-  assert.equal(local.calls[0].sourceProfile, "mac-profile");
-  assert.equal(local.calls[0].host, "box");
-  assert.equal(remote.calls[1].approve, true);
-  assert.equal(remote.calls[1].sessionId, "session-1");
+  const prepare = remote.calls[1];
+  const exportCall = local.calls[1];
+  const importCall = remote.calls[2];
+  for (const call of [...local.calls, ...remote.calls]) {
+    assert.equal("approve" in call, false);
+    assert.equal("approved" in call, false);
+  }
+  assert.equal(prepare.host, "box");
+  assert.equal(prepare.sourceHost, "mac-host");
+  assert.equal(prepare.sourceProfile, "mac-profile");
+  assert.equal(exportCall.grant, GRANT);
+  assert.equal(exportCall.sourceProfile, "mac-profile");
+  assert.equal(exportCall.host, "box");
+  assert.equal(importCall.grant, GRANT);
+  assert.equal(importCall.sessionId, "session-1");
+  const trustPath = join(dir, "carryover-grant-trust.json");
+  assert.equal((await stat(trustPath)).mode & 0o777, 0o600);
+  const trust = JSON.parse(await readFile(trustPath, "utf8"));
+  assert.deepEqual(trust.issuers, [{ host: "box-host", publicKey: REMOTE_INFO.grantPublicKey }]);
   const text = JSON.stringify(receipt);
   assert.equal(text.includes("ciphertext-only-no-plaintext"), false);
   assert.equal(text.includes("envelope"), false);
@@ -220,8 +256,10 @@ test("fallback receipt is visible, non-successful and points at the live hand-of
     },
     detail: "carried session was not verified (two-factor); opened a live hand-off view instead",
   };
-  const local = fakeClient(happyHandlers());
-  const remote = fakeClient(happyHandlers({ import: () => ({ result: fallbackReceipt }) }));
+  const local = fakeClient(happyHandlers({}, LOCAL_INFO));
+  const remote = fakeClient(
+    happyHandlers({ import: () => ({ result: fallbackReceipt }) }, REMOTE_INFO),
+  );
   const receipt = await runRemoteCarryover(runInput(local, remote));
   assert.equal(receipt.ok, false);
   assert.equal(receipt.outcome, "fallback");
@@ -234,11 +272,17 @@ test("fallback receipt is visible, non-successful and points at the live hand-of
 });
 
 test("remote error messages are scrubbed and never echo the envelope", async () => {
-  const local = fakeClient(happyHandlers());
+  const local = fakeClient(happyHandlers({}, LOCAL_INFO));
   const remote = fakeClient(
-    happyHandlers({
-      prepare: () => ({ ok: false, error: "SITE_EXCLUDED: x.com Bearer top-secret-token-value" }),
-    }),
+    happyHandlers(
+      {
+        prepare: () => ({
+          ok: false,
+          error: "SITE_EXCLUDED: x.com Bearer top-secret-token-value",
+        }),
+      },
+      REMOTE_INFO,
+    ),
   );
   await assert.rejects(
     () => runRemoteCarryover(runInput(local, remote)),
@@ -292,7 +336,8 @@ test("CLI help and exclusion subcommands are wired without a daemon", async (t) 
   const command = graftCommands({}).find((item) => item.name === "remote");
   assert.match(command.help, /graft remote carryover/);
   assert.match(command.help, /graft remote exclude/);
-  assert.match(command.help, /--approve/);
+  assert.match(command.help, /\/approvals/);
+  assert.doesNotMatch(command.help, /--approve/);
   const home = await tempDir(t);
   const env = {
     ...process.env,
@@ -378,22 +423,26 @@ async function mcpCarryoverFixture(t) {
   });
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const local = await fakeCoreDaemon(t, {
-    handler: (message) => ({
-      ok: true,
-      action: message.action,
-      result: {
-        publicKey: ENVELOPE.publicKey,
-        envelope: ENVELOPE,
-        binding: BINDING,
-        summary: {
-          origins: 1,
-          cookies: 2,
-          localStorageEntries: 1,
-          sessionStorageEntries: 0,
-          skippedCookies: 1,
+    handler: (message) => {
+      if (message.action === "info")
+        return { ok: true, action: message.action, result: LOCAL_INFO };
+      return {
+        ok: true,
+        action: message.action,
+        result: {
+          publicKey: ENVELOPE.publicKey,
+          envelope: ENVELOPE,
+          binding: BINDING,
+          summary: {
+            origins: 1,
+            cookies: 2,
+            localStorageEntries: 1,
+            sessionStorageEntries: 0,
+            skippedCookies: 1,
+          },
         },
-      },
-    }),
+      };
+    },
   });
   t.after(() => local.close());
   await writeFile(
@@ -410,6 +459,8 @@ async function mcpCarryoverFixture(t) {
   const remote = await fakeCoreDaemon(t, {
     token: SECRET_TOKEN,
     handler: (message) => {
+      if (message.action === "info")
+        return { ok: true, action: message.action, result: REMOTE_INFO };
       if (message.action === "prepare")
         return {
           ok: true,
@@ -422,6 +473,9 @@ async function mcpCarryoverFixture(t) {
             targetHost: "box-host",
             profile: "eval",
             tabId: 7,
+            grant: GRANT,
+            grantIssuer: REMOTE_INFO.hostName,
+            grantIssuerPublicKey: REMOTE_INFO.grantPublicKey,
           },
         };
       return {
@@ -464,7 +518,6 @@ test("MCP graft_remote_carryover returns the redacted structured receipt", async
           site: "x.com",
           account: "@acct",
           profile: "mac-profile",
-          approve: true,
         },
       },
     },

@@ -17,6 +17,7 @@ export async function startApprovalsInbox(
   if (!waiting) return undefined;
   const approvals = await startApprovalsServer({
     waiting,
+    directory,
     ...(viewer ? { viewer } : {}),
     ...(hostName ? { hostName } : {}),
     focus: (entry) => {

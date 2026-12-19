@@ -14,6 +14,12 @@ import type { AttentionEntry } from "./attention-queue.js";
 import { humanRequestFromEntry } from "./human-request.js";
 import type { AttentionRuntime } from "./attention-runtime.js";
 import { approvalsHtml } from "./approvals-html.js";
+import {
+  approveCarryoverProposal,
+  pendingCarryoverProposal,
+  revokeCarryoverAuthority,
+  type PendingCarryoverProposal,
+} from "./carryover-grants.js";
 import { loopbackHosts, loopbackRefusal } from "./loopback-guard.js";
 import { HttpError, readJsonBody, sameToken, sendJson } from "./http-util.js";
 
@@ -55,6 +61,8 @@ export interface ApprovalRow {
   liveTab?: LiveTabRef;
   /** Live tab group reference on the owning host, when the tab belongs to a group. */
   liveGroup?: LiveTabGroupRef;
+  /** Pending carryover proposal awaiting explicit human approval in /approvals. */
+  carryover?: PendingCarryoverProposal;
 }
 
 /** A live tab viewer relay, when one is available; absent means the focus-local-tab fallback. */
@@ -65,6 +73,8 @@ export interface ApprovalsViewer {
 export interface ApprovalsDeps {
   /** The existing waiting runtime: queue rows in, resolve answers out. Nothing new is stored. */
   waiting: Pick<AttentionRuntime, "queue" | "resolve" | "sync">;
+  /** Daemon data directory: pending carryover proposals and minted grants live here. */
+  directory?: string;
   /** Brings a waiting entry's tab forward; only ever called from the takeover/open actions. */
   focus?: (entry: AttentionEntry) => boolean;
   viewer?: ApprovalsViewer;
@@ -77,7 +87,8 @@ export interface ApprovalsDeps {
 }
 
 /** Canonical request actions; legacy cancel/focus are deprecated aliases. */
-export type ApprovalAction = "open" | "takeover" | "handback" | "approve" | "deny" | "check";
+export type ApprovalAction =
+  "open" | "takeover" | "handback" | "approve" | "approve-carryover" | "deny" | "check";
 export interface ApprovalActionOutcome {
   ok: true;
   action: ApprovalAction;
@@ -89,6 +100,8 @@ export interface ApprovalActionOutcome {
   liveGroup?: LiveTabGroupRef;
   humanControl?: boolean;
   released?: boolean;
+  carryoverApproved?: boolean;
+  carryoverExpiresAt?: number;
   detail?: string;
   entry?: ApprovalRow;
   deprecated?: string;
@@ -118,11 +131,22 @@ function siteOf(url: string): string {
   }
 }
 
+function carryoverField(
+  entry: AttentionEntry,
+  nowMs: number,
+  directory: string | undefined,
+): { carryover?: PendingCarryoverProposal } {
+  if (!directory) return {};
+  const proposal = pendingCarryoverProposal(directory, entry.id, nowMs);
+  return proposal ? { carryover: proposal } : {};
+}
+
 /** One queue entry as one inbox row: site from its page address, elapsed from when it paused. */
 export function approvalRow(
   entry: AttentionEntry,
   nowMs: number,
   viewer?: ApprovalsViewer,
+  directory?: string,
 ): ApprovalRow {
   const viewerUrl = viewer?.viewerUrlFor(entry);
   const request = entry.request ?? humanRequestFromEntry(entry);
@@ -148,6 +172,7 @@ export function approvalRow(
     ...(viewerUrl ? { viewerUrl } : {}),
     ...(entry.order ? { order: scrubSecrets(entry.order) as CheckoutOrder } : {}),
     ...(entry.previousTotal ? { previousTotal: scrubSecrets(entry.previousTotal) } : {}),
+    ...carryoverField(entry, nowMs, directory),
   };
 }
 
@@ -155,8 +180,9 @@ export function approvalRows(
   entries: readonly AttentionEntry[],
   nowMs: number,
   viewer?: ApprovalsViewer,
+  directory?: string,
 ): ApprovalRow[] {
-  return entries.map((entry) => approvalRow(entry, nowMs, viewer));
+  return entries.map((entry) => approvalRow(entry, nowMs, viewer, directory));
 }
 
 function tokenOf(request: IncomingMessage, query?: URLSearchParams): string {
@@ -202,7 +228,12 @@ type Snapshot = { entries: ApprovalRow[]; count: number; now: number };
 function snapshot(ctx: Ctx): Snapshot {
   ctx.deps.waiting.sync();
   const at = ctx.now();
-  const entries = approvalRows(ctx.deps.waiting.queue.list(), at, ctx.deps.viewer);
+  const entries = approvalRows(
+    ctx.deps.waiting.queue.list(),
+    at,
+    ctx.deps.viewer,
+    ctx.deps.directory,
+  );
   return { entries, count: entries.length, now: at };
 }
 
@@ -261,11 +292,15 @@ function normalizeApprovalAction(raw: unknown): { action: ApprovalAction; deprec
     raw === "takeover" ||
     raw === "handback" ||
     raw === "approve" ||
+    raw === "approve-carryover" ||
     raw === "deny" ||
     raw === "check"
   )
     return { action: raw };
-  throw new HttpError(400, "Expected JSON {id, action: open|takeover|handback|approve|deny|check}");
+  throw new HttpError(
+    400,
+    "Expected JSON {id, action: open|takeover|handback|approve|approve-carryover|deny|check}",
+  );
 }
 
 function waitingEntry(ctx: Ctx, id: string): AttentionEntry {
@@ -323,9 +358,38 @@ async function handbackAction(ctx: Ctx, id: string): Promise<ApprovalActionOutco
 
 function resolveAction(ctx: Ctx, id: string, action: "approve" | "deny"): ApprovalActionOutcome {
   const answer = action === "approve" ? "done" : "cancelled";
+  // Cancelling/denying or finishing manually revokes every pending carryover authority for
+  // this request before the queue entry is released, so no later step can import.
+  if (ctx.deps.directory) revokeCarryoverAuthority(ctx.deps.directory, id);
   if (!ctx.deps.waiting.resolve(id, answer))
     throw new HttpError(404, `NOT_WAITING: nothing is waiting with id ${id}`);
   return { ok: true, action, resolved: true, answer };
+}
+
+function approveCarryoverAction(ctx: Ctx, id: string, nowMs?: number): ApprovalActionOutcome {
+  waitingEntry(ctx, id);
+  if (!ctx.deps.directory)
+    throw new HttpError(
+      503,
+      "CARRYOVER_APPROVAL_UNAVAILABLE: this daemon has no data directory for carryover grants",
+    );
+  try {
+    const approved = approveCarryoverProposal(ctx.deps.directory, id, nowMs ?? ctx.now());
+    return {
+      ok: true,
+      action: "approve-carryover",
+      resolved: false,
+      carryoverApproved: true,
+      carryoverExpiresAt: approved.payload.expiresAt,
+    };
+  } catch (error) {
+    throw new HttpError(409, error instanceof Error ? error.message : String(error));
+  }
+}
+
+export interface ApprovalActionOptions {
+  /** Only the local human `/approvals` page may mint a carryover approval grant. */
+  human?: boolean;
 }
 
 /** One canonical action over the waiting queue, shared by the inbox HTTP API and Core. */
@@ -334,11 +398,12 @@ export async function performApprovalAction(
   id: string,
   rawAction: unknown,
   nowMs?: number,
+  options: ApprovalActionOptions = {},
 ): Promise<ApprovalActionOutcome> {
   const normalized = normalizeApprovalAction(rawAction);
   if (!id) throw new HttpError(400, "An action needs a request id.");
   const ctx = actionContext(deps);
-  const outcome = await actionOutcome(ctx, id, normalized.action, nowMs);
+  const outcome = await actionOutcome(ctx, id, normalized.action, nowMs, options);
   return normalized.deprecated ? { ...outcome, deprecated: normalized.deprecated } : outcome;
 }
 
@@ -358,18 +423,27 @@ async function actionOutcome(
   id: string,
   action: ApprovalAction,
   nowMs?: number,
+  options: ApprovalActionOptions = {},
 ): Promise<ApprovalActionOutcome> {
   if (action === "check") {
     const entry = waitingEntry(ctx, id);
     return {
       ok: true,
       action,
-      entry: approvalRow(entry, nowMs ?? ctx.now(), ctx.deps.viewer),
+      entry: approvalRow(entry, nowMs ?? ctx.now(), ctx.deps.viewer, ctx.deps.directory),
     };
   }
   if (action === "open" || action === "takeover")
     return openLiveTab(ctx, waitingEntry(ctx, id), action);
   if (action === "handback") return await handbackAction(ctx, id);
+  if (action === "approve-carryover") {
+    if (!options.human)
+      throw new HttpError(
+        403,
+        "HUMAN_APPROVAL_REQUIRED: carryover approval can only be granted from the local /approvals page",
+      );
+    return approveCarryoverAction(ctx, id, nowMs);
+  }
   return resolveAction(ctx, id, action);
 }
 
@@ -381,8 +455,10 @@ async function serveAction(
   if (!originAllowed(request.headers.origin)) throw new HttpError(403, "Origin not allowed");
   const body = await readJsonBody(request);
   const id = typeof body.id === "string" ? body.id : "";
-  const outcome = await performApprovalAction(ctx.deps, id, body.action, ctx.now());
-  if (outcome.resolved) broadcast(ctx);
+  const outcome = await performApprovalAction(ctx.deps, id, body.action, ctx.now(), {
+    human: true,
+  });
+  if (outcome.resolved || outcome.carryoverApproved) broadcast(ctx);
   sendJson(response, 200, outcome);
 }
 

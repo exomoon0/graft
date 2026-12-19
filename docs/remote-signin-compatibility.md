@@ -146,9 +146,12 @@ surfaces; every action returns JSON for scripts and agents:
   `graft_remote_readiness` report truthful destination readiness for an explicit site/account
   scope; they never copy cookies or tokens and never switch profiles silently.
 - `graft remote carryover <name> --request <id> --site <site> --account <account> --profile
-  <localProfile> --approve [--json]` and MCP `graft_remote_carryover` perform explicit,
-  approval-gated, per-site scoped carryover (cookies + DOMStorage only, auth subdomains included,
-  excluded sites fail closed, ephemeral AES-256-GCM envelope, truthful observed-account
+  <localProfile> [--json]` and MCP `graft_remote_carryover` perform explicit, approval-gated,
+  per-site scoped carryover (human approval of the exact scope in `/approvals` mints a
+  server-signed single-use grant bound to hosts/profiles/origins/account/request/expiry; caller
+  booleans are ignored; cookies + DOMStorage only, auth subdomains included, excluded sites and
+  protected categories fail closed, multi-account switchers fail closed unless separable and
+  destination isolation is verified, ephemeral AES-256-GCM envelope, truthful observed-account
   verification, automatic live hand-off fallback on DBSC/rejection/2FA); receipts are redacted.
   `graft remote exclude|unexclude|exclusions` manage the fail-closed site-exclusion list.
 
