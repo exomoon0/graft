@@ -43,3 +43,11 @@ test("deep scrubbing of a wide adversarial object stays correct", () => {
   assert.equal(scrubbed.nested[0].token, "<redacted>");
   assert.equal(scrubbed.note.length, value.note.length, "non-card digit runs pass through");
 });
+
+test("an exact /approvals link keeps its token while other token assignments still redact", () => {
+  const url = "http://100.64.12.34:4781/approvals#token=abc123_XYZ";
+  const line = `open ${url}, then retry; token=other-secret`;
+  const scrubbed = scrubSecretText(line);
+  assert.ok(scrubbed.includes(url), scrubbed);
+  assert.ok(!scrubbed.includes("other-secret"), scrubbed);
+});

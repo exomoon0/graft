@@ -145,8 +145,8 @@ surfaces; every action returns JSON for scripts and agents:
   `graft remote doctor <name> [--site <site> --account <account>] [--json]` and MCP
   `graft_remote_readiness` report truthful destination readiness for an explicit site/account
   scope; they never copy cookies or tokens and never switch profiles silently.
-- `graft remote carryover <name> --request <id> --site <site> --account <account> --profile
-  <localProfile> [--json]` and MCP `graft_remote_carryover` perform explicit, approval-gated,
+- `graft remote carryover <name> --request <id> --site <site> --account <account> [--profile
+  <localProfile>] [--json]` and MCP `graft_remote_carryover` perform explicit, approval-gated,
   per-site scoped carryover (human approval of the exact scope in `/approvals` mints a
   server-signed single-use grant bound to hosts/profiles/origins/account/request/expiry; caller
   booleans are ignored; cookies + DOMStorage only, auth subdomains included, excluded sites and

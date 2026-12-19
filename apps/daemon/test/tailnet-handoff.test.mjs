@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { approvalHostsFor } from "../dist/approvals.js";
 import { defaultTailnetBind, tailnetListenEnabled } from "../dist/tailnet-bind.js";
+import { resolveRemoteViewConfig } from "../dist/remote-view-config.js";
 import { TabHandoffHub } from "../dist/tab-handoff.js";
 import { tabHandoffCall } from "../dist/tab-handoff-core.js";
 
@@ -112,4 +113,21 @@ test("unified auth hand-off uses a public tailnet base URL when configured", asy
   } finally {
     await hub.closeAll();
   }
+});
+
+test("remote-view request links follow the tailnet or P2P bind like approvals and hand-off", () => {
+  const loopback = resolveRemoteViewConfig({}, { interfaces });
+  assert.equal(loopback.config.bind.listen, "127.0.0.1");
+  const tailnet = resolveRemoteViewConfig({ GRAFT_LISTEN_TAILNET: "1" }, { interfaces });
+  assert.equal(tailnet.config.bind.listen, "100.64.12.34");
+  const p2p = resolveRemoteViewConfig(
+    {},
+    { interfaces: { eth0: interfaces.eth0 }, p2pBind: "192.168.1.20" },
+  );
+  assert.equal(p2p.config.bind.listen, "192.168.1.20");
+  const explicit = resolveRemoteViewConfig(
+    { GRAFT_LISTEN_TAILNET: "1", GRAFT_REMOTE_VIEW_BIND: "127.0.0.1" },
+    { interfaces },
+  );
+  assert.equal(explicit.config.bind.listen, "127.0.0.1");
 });

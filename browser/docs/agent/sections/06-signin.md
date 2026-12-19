@@ -72,9 +72,7 @@ back with `bu.handoff("...")` only for what is left: a code that never arrived, 
 approval on the user's device, a payment confirmation, a check that is still there after your
 try, or a choice that is theirs. Before a click that opens a passkey or 2FA prompt the page
 blocks on, start it first with `{start: true}` (help('signin')). In a routine or anything that must
-not block, `bu.handoff(message, {wait: false})` registers it and returns at once: it shows on the
-user's "Waiting on you" list (`graft attention`, the side panel), a routine's webhook gets one
-`handoff.requested` ping, and it clears by itself when the user finishes it.
+not block, `bu.handoff(message, {wait: false})` registers it and returns `{waiting: true, requestId, url}` at once (the request id matches the daemon HumanRequest and `url` is its `/remote-view/requests/<id>` link): it shows on the user's "Waiting on you" list (`graft attention`, the side panel), a routine's webhook gets one `handoff.requested` ping, and it clears by itself when the user finishes it.
 
 A bot wall or captcha (Cloudflare, DataDome, reCAPTCHA, hCaptcha and the like) logs a
 `[warn] challenge:` line when the page opens. Try passing it yourself first (up to 3 tries): click

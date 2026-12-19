@@ -35,7 +35,8 @@ watch    stream pauses as NDJSON lines ({"ts","event":"waiting"|"resolved","id",
          event as JSON to the URL (for a 24/7 agent notifying a phone), failures go to stderr
 
 Ids come from list. With --host <remote>, list/actions route to that daemon's unified request
-lifecycle (never the local files); the loopback inbox page link is local-only.`;
+lifecycle (never the local files), and open prints that daemon's inbox URL when it is reachable
+over Tailscale or a private P2P bind (a loopback-only remote inbox fails with a clear hint).`;
 
 export interface ApprovalsRemote {
   host: string;
@@ -268,12 +269,41 @@ async function postApproval(
   return 0;
 }
 
+function isLoopbackInboxUrl(value: string): boolean {
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 async function openInboxOnly(deps: ApprovalsDeps, connection: LoopbackConnection): Promise<number> {
   if (deps.remote) {
-    deps.stderr(
-      `EXECUTION_LOCATION_UNSUPPORTED: the approvals inbox page is loopback-only on ${deps.remote.host}; use --host with a request id or run open on ${deps.remote.host}.\n`,
-    );
-    return 1;
+    try {
+      const reply = await deps.remote.request({ action: "url" });
+      const record = reply && typeof reply === "object" ? (reply as Record<string, unknown>) : {};
+      if (record.ok === false)
+        throw new Error(String(record.error ?? "approvals inbox is unavailable"));
+      const result =
+        record.result && typeof record.result === "object"
+          ? (record.result as Record<string, unknown>)
+          : {};
+      const url = typeof result.url === "string" ? result.url : undefined;
+      if (!url) throw new Error("the remote daemon returned no approvals inbox URL");
+      if (isLoopbackInboxUrl(url)) {
+        deps.stderr(
+          `EXECUTION_LOCATION_UNSUPPORTED: the approvals inbox on ${deps.remote.host} is loopback-only; ` +
+            `start it with GRAFT_LISTEN_TAILNET=1 or a private P2P bind (graft remote pair), or use --host with a request id.\n`,
+        );
+        return 1;
+      }
+      deps.stdout(`${url}\n`);
+      return 0;
+    } catch (error) {
+      deps.stderr(`graft approvals: ${message(error)}\n`);
+      return 1;
+    }
   }
   deps.stdout(`${connection.url}\n`);
   return 0;

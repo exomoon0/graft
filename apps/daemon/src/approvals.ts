@@ -99,6 +99,8 @@ export interface ApprovalsDeps {
   port?: number;
   /** Listener address: loopback by default; a tailnet address when the operator opted in. */
   bind?: string;
+  /** The inbox page URL (with its token fragment), when the inbox server is running. */
+  approvalsUrl?: string;
 }
 
 /** Canonical request actions; legacy cancel/focus are deprecated aliases. */

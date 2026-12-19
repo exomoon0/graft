@@ -82,6 +82,13 @@ const STORAGE_FIX =
 const LATENCY_FIX = "Check the Tailscale link and reverse proxy, then retry.";
 
 export function remoteRouteCheck(endpoint: string): { ok: boolean; detail: string; note?: string } {
+  if (/^pair:\/\//i.test(endpoint.trim()))
+    return {
+      ok: true,
+      detail:
+        "paired encrypted P2P tunnel (direct preferred, relay fallback; frames are end-to-end encrypted).",
+      note: "Pairing does not use Tailscale; direct/relay capability is disclosed by graft remote pair.",
+    };
   let url: URL;
   try {
     url = new URL(endpoint);
@@ -251,7 +258,7 @@ interface DiagnoseState {
   now: () => number;
   summary: { url?: string; tokenSource?: string; profiles?: string[]; profile?: string };
   storage: RemoteDoctorCheck;
-  target?: { endpoint: string; token: string; invite: true };
+  target?: { endpoint: string; token: string; invite: boolean };
   route?: { ok: boolean; detail: string; note?: string };
   client?: GraftClient;
   connectError?: string;
@@ -324,7 +331,7 @@ async function buildDiagnoseState(options: RemoteDoctorOptions): Promise<Diagnos
   };
   try {
     const target = await resolveHostTarget(name, { dataDir, env });
-    state.target = { endpoint: target.endpoint, token: target.token, invite: true };
+    state.target = { endpoint: target.endpoint, token: target.token, invite: target.invite };
     state.tokenForRedaction = target.token;
     state.route = remoteRouteCheck(target.endpoint);
   } catch (error) {
@@ -335,7 +342,7 @@ async function buildDiagnoseState(options: RemoteDoctorOptions): Promise<Diagnos
     state.client = await GraftClient.connect({
       endpoint: state.target.endpoint,
       token: state.target.token,
-      invite: true,
+      invite: state.target.invite,
     });
   } catch (error) {
     state.connectError = redactSecrets(messageOf(error), [state.target.token]);

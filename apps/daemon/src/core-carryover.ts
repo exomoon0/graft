@@ -24,6 +24,7 @@ import {
 } from "@graft/protocol";
 import { WebSocket } from "ws";
 import { CarryoverError, carryoverErrorText } from "./carryover-errors.js";
+import { carryoverApprovalRequiredMessage } from "./approvals-url.js";
 import {
   claimGrantForPrepare,
   consumeCarryoverGrant,
@@ -185,7 +186,7 @@ function waitingEntry(deps: CoreCarryoverDeps, approvalId: string, now: number):
   if (!entry)
     throw new CarryoverError(
       "CARRYOVER_REQUEST_NOT_WAITING",
-      `no waiting HumanRequest matches ${approvalId}`,
+      `no waiting /approvals HumanRequest matches ${approvalId}; use an id from graft approvals list (an in-page auth hand-off row), not a viewer-only one-tap link or browser.handoff auth-card id (approve that card directly)`,
     );
   if (entry.expiresAt && Date.parse(entry.expiresAt) <= now)
     throw new CarryoverError("CARRYOVER_REQUEST_NOT_WAITING", "the approved request has expired");
@@ -267,10 +268,7 @@ async function prepareGrantToken(
     if (!needsFreshApproval(error)) throw error;
     if (requireHuman) {
       registerCarryoverProposal(deps.directory, binding, now);
-      throw new CarryoverError(
-        "CARRYOVER_APPROVAL_REQUIRED",
-        "human approval is required in /approvals for this exact carryover scope; open /approvals, approve the carryover request, then retry",
-      );
+      throw new CarryoverError("CARRYOVER_APPROVAL_REQUIRED", carryoverApprovalRequiredMessage());
     }
     mintPolicyAllowGrant(deps.directory, binding, now);
     return claimGrantForPrepare(deps.directory, binding, now, false).token;

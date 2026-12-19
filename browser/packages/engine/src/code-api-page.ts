@@ -648,8 +648,8 @@ var bu = Object.freeze({
     // {wait: false}: the same as {start: true}; the hand-off stays on the "Waiting on you" list
     // (graft attention, the side panel) until the user finishes it, and the cell goes on.
     if (options.start || options.wait === false) {
-      await __call({handoff: {...request, start: true}});
-      return Object.freeze({waiting: true, wait: () => bu.handoff(message, {target}), cancel: () => __call({handoff: {target, cancel: true}})});
+      var started = await __call({handoff: {...request, start: true}});
+      return Object.freeze({waiting: true, requestId: started && started.requestId, url: started && started.url, wait: () => bu.handoff(message, {target}), cancel: () => __call({handoff: {target, cancel: true}})});
     }
     var outcome = await __call({handoff: request});
     __states.delete(__key(target));

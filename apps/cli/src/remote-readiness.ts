@@ -120,7 +120,7 @@ export interface RemoteReadinessHandoff {
   route: "exact-tab";
   requestPath: "/remote-view/requests/<id>";
   expected: RemoteReadinessScope;
-  call: "bu.handoff(message, {kind: 'auth', wait: true})";
+  call: string;
 }
 
 export const READINESS_FRAMING = "groundwork-fallback";
@@ -169,7 +169,7 @@ function handoffFor(scope: RemoteReadinessScope): RemoteReadinessHandoff {
     route: "exact-tab",
     requestPath: "/remote-view/requests/<id>",
     expected: { site: scope.site, account: scope.account },
-    call: "bu.handoff(message, {kind: 'auth', wait: true})",
+    call: `browser.handoff({kind: "auth", site: ${JSON.stringify(scope.site)}, account: ${JSON.stringify(scope.account)}})`,
   };
 }
 
@@ -370,7 +370,7 @@ function statusDecision(
   return {
     status: "NEEDS_ONE_TIME_REMOTE_SIGNIN",
     reason,
-    nextStep: `Open ${scope.site} on ${destination.remote} (profile ${profile}), call bu.handoff(message, {wait: true}) to get the one-tap /remote-view exact-tab link, sign in once on the destination, Hand Back, then resume the durable continuation with the same request id.`,
+    nextStep: `Open ${scope.site} on ${destination.remote} (profile ${profile}), call browser.handoff({kind: "auth", site: ${JSON.stringify(scope.site)}, account: ${JSON.stringify(scope.account)}}) for the one unified sign-in card (its one-tap link is /remote-view/requests/<id>; use the active paired session or sign in manually), then resume the durable continuation with the same request id.`,
   };
 }
 
@@ -520,7 +520,7 @@ async function destinationFacts(
     client = await GraftClient.connect({
       endpoint: target.endpoint,
       token: target.token,
-      invite: true,
+      invite: target.invite,
     });
     const health = await client.health(timeoutMs);
     const browsers = await client.browsers().catch(() => undefined);

@@ -265,13 +265,6 @@ function storageEntryMap(response: unknown): Record<string, string> {
   return out;
 }
 
-function storageMissing(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /not found|no storage|storage.*(missing|unavailable)|cannot find|does not exist/i.test(
-    message,
-  );
-}
-
 async function inspectDestinationIsolation(
   session: { send: (method: string, params?: Record<string, unknown>) => Promise<unknown> },
   scope: CarryoverScope,
@@ -287,6 +280,7 @@ async function inspectDestinationIsolation(
   if (cookieArtifacts.length)
     return `isolation-unverified: multi-account switcher artifacts present (${cookieArtifacts.join(", ")})`;
   const origins: DestinationOriginStorage[] = [];
+  const unavailable: string[] = [];
   for (const origin of scope.origins) {
     const entry: DestinationOriginStorage = {
       origin,
@@ -302,9 +296,11 @@ async function inspectDestinationIsolation(
           storageId: { securityOrigin: origin, isLocalStorage },
         });
         entry[kind] = storageEntryMap(response);
-      } catch (error) {
-        if (!storageMissing(error))
-          return `isolation-unverified: destination ${kind} could not be inspected for ${origin}`;
+      } catch {
+        // A fresh or empty origin (for example x.com before it writes storage) has no DOMStorage
+        // entry yet: unavailable/empty is not a multi-account artifact. Only real switcher
+        // artifacts observed in the cookie jar or readable storage fail closed below.
+        unavailable.push(`${origin}:${kind}`);
       }
     }
     origins.push(entry);
@@ -312,6 +308,8 @@ async function inspectDestinationIsolation(
   const storageArtifacts = destinationSwitcherStorageArtifacts(origins);
   if (storageArtifacts.length)
     return `isolation-unverified: multi-account switcher artifacts present (${storageArtifacts.join(", ")})`;
+  if (unavailable.length)
+    return `isolation-storage-unavailable: destination DOMStorage unavailable/empty for ${unavailable.join(", ")}`;
   return undefined;
 }
 

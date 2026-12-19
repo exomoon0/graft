@@ -46,6 +46,13 @@ async function graft(home, args, env = {}) {
 }
 
 function approvalsReply(message) {
+  if (message.action === "url")
+    return {
+      kind: "core.approvals.result",
+      ok: true,
+      action: "url",
+      result: { url: "http://127.0.0.1:4781/approvals#token=remote-token" },
+    };
   if (message.action === "state")
     return {
       kind: "core.approvals.result",
@@ -357,6 +364,8 @@ test("--host routes approvals and attention actions remotely and rejects the loo
   const openInbox = await graft(home, ["approvals", "open", "--host", "box"], env);
   assert.equal(openInbox.code, 1);
   assert.match(openInbox.stderr, /EXECUTION_LOCATION_UNSUPPORTED/);
+  assert.match(openInbox.stderr, /loopback-only/);
+  assert.match(openInbox.stderr, /GRAFT_LISTEN_TAILNET=1 or a private P2P bind/);
   assert.ok(
     daemon.requests.some((message) => message.kind === "core.approvals"),
     "approvals actually talked to the remote daemon",

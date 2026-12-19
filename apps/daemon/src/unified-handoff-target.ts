@@ -20,6 +20,9 @@ export interface SourceSelection {
   siteTabId?: number;
   available: boolean;
   detail?: string;
+  /** Set when the source Chrome is on a paired device reached over the encrypted P2P link. */
+  deviceId?: string;
+  hostName?: string;
 }
 
 interface ProfileCandidate {

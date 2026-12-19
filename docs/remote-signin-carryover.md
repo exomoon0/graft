@@ -156,7 +156,7 @@ continuity.
 | --- | --- | --- |
 | `READY_REMOTE_PROFILE` | Owner declared a persistent sign-in for this exact site/account on the destination profile; host and authorized profile are reachable. | Proceed with `--host <remote> --browser <profile>@<remote>`; no second login. |
 | `READY_DELEGATED_AUTH` | Site/account is declared delegated-auth; destination can authorize independently. | Run the site's official OAuth/device-flow/API-token authorization on the destination, then continue. |
-| `NEEDS_ONE_TIME_REMOTE_SIGNIN` | Cookie-bound web session (or no declaration); destination is online but needs one manual sign-in. | Open the site on the destination profile, call `bu.handoff(message, {wait: true})` for the one-tap exact-tab `/remote-view` link, sign in once, Hand Back, resume with the same durable request id. |
+| `NEEDS_ONE_TIME_REMOTE_SIGNIN` | Cookie-bound web session (or no declaration); destination is online but needs one manual sign-in. | Open the site on the destination profile, call `browser.handoff({kind: "auth", site, account})` for the one unified sign-in card (use the active paired session or sign in manually), then resume with the same durable request id. |
 | `BLOCKED_OFFLINE_HOST` | Destination host is unreachable, its extension/engine is unhealthy, or the authorized profile is not connected. | Reconnect the private route/daemon/profile; never switch profiles. |
 | `UNSUPPORTED_CARRYOVER` | Owner declared this exact site/account unsupported for carryover (for example device-bound), or the site is on the explicit exclusion list. | Keep the task on the source host or use supported delegated auth/API; carryover fails closed. |
 
@@ -190,9 +190,9 @@ site/account scopes, unknown fields, unknown modes or invalid scopes fail closed
 The same 0600 file carries the owner carryover policy used by `graft settings`:
 
 - `carryoverPolicy=ask` (default) requires a human approval of the exact carryover scope in the
-  destination `/approvals` page, which mints a server-signed single-use grant bound to the exact
+  destination `/approvals` page (the `CARRYOVER_APPROVAL_REQUIRED` error includes the exact clickable link), which mints a server-signed single-use grant bound to the exact
   source/destination hosts and profiles, origins, account, request id and expiry. The first run
-  registers the proposal and fails closed until the owner clicks Approve carryover and retries.
+  registers the proposal (valid for 15 minutes) and fails closed until the owner clicks Approve carryover and retries.
 - `carryoverPolicy=allow` mints a scoped daemon grant for non-excluded sites without a human
   click; protected bank/payment/password-manager sites, exclusions and multi-account isolation
   checks still fail closed, and cookies still never touch the agent, model or disk.
@@ -216,11 +216,15 @@ reports the exact-tab `/remote-view` handoff shape for manual sign-in, and relie
 durable continuation journal and remote receipt ledger so a resumed request id never repeats a
 write.
 
-`graft remote carryover <name> ...` resolves an open tab matching the approved site on the source
-profile automatically when no source tab id is given, so live Mac->remote carryover works without
-a pre-supplied tab id; pass `--source-tab <tabId>` (or MCP `sourceTabId`) to pin a specific
-source tab. The destination import still requires the exact approved waiting tab id and fails
-closed without it.
+`graft remote carryover <name> ...` auto-picks the local source Chrome profile when exactly one
+is connected (`--profile` is required with 0 or 2+ connected profiles), and resolves an open tab
+matching the approved site on that profile automatically when no source tab id is given, so live
+Mac->remote carryover works without a pre-supplied tab id; pass `--source-tab <tabId>` (or MCP
+`sourceTabId`) to pin a specific source tab. The destination import still requires the exact
+approved waiting tab id and fails closed without it. The approved `/approvals` proposal is valid
+for 15 minutes and single-use; `CARRYOVER_APPROVAL_REQUIRED` errors include the exact clickable
+`/approvals` link. A `browser.handoff({kind: "auth", site, account})` card id is not a HumanRequest
+id: approve that card directly instead of passing it to carryover.
 
 ### 6.1 Unified auth hand-off card and active-account-only guard
 

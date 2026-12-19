@@ -678,6 +678,7 @@ export const CoreApprovalsRequestSchema = z
       "approve-carryover",
       "deny",
       "check",
+      "url",
     ]),
     id: z.string().min(1).max(64).optional(),
   })

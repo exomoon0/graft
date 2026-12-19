@@ -83,10 +83,11 @@ Copy `scripts/remote-host/remote-host.env.example` as a starting point. The impo
 | `GRAFT_REMOTE_VIEW_SERVER` | `1` starts the loopback preview/POST-exchange server. |
 | `GRAFT_REMOTE_VIEW_BASE_URL` | Public base URL used for one-tap links, e.g. `https://graft.example.test`. |
 | `GRAFT_HANDOFF_PUBLIC_URL` | Public HTTPS base URL for `graft handoff` live links and the unified auth card (Tailscale Serve or reverse proxy, optional path prefix); `GRAFT_PUBLIC_URL` is the fallback. |
-| `GRAFT_LISTEN_TAILNET` | `1` opts the managed daemon into its Tailscale listener; unified hand-off and approvals links then bind and use the machine's 100.64.0.0/10 tailnet address automatically (no manual `ssh -R` forward). Loopback remains the default. |
+| `GRAFT_LISTEN_TAILNET` | `1` opts the managed daemon into its Tailscale listener; unified hand-off, `/remote-view/requests/<id>` and approvals links then bind and use the machine's 100.64.0.0/10 tailnet address automatically (no manual `ssh -R` forward). Loopback remains the default. |
 | `GRAFT_HANDOFF_RECONNECT_GRACE_MS` | Viewer-cookie reconnect grace after a hand-off socket drops (default 60000; also `..._SECONDS`). |
 | `GRAFT_REMOTE_VIEW_PORT` | Loopback port for the remote-view server (`0` = random; read `remote-view-connection.json`). |
 | `GRAFT_REMOTE_VIEW_PROFILES` | Optional comma-separated browser-profile allowlist for viewer tokens and one-tap request opening (names or client ids); empty keeps all profiles allowed. |
+| `GRAFT_PAIR_BIND` | Optional named private address for the zero-config P2P pairing listener (loopback default). `graft remote pair` creates a 15-minute single-use ticket; direct endpoints are preferred and a free cloudflared quick tunnel is the relay fallback, disclosed honestly. |
 | `GRAFT_PUBLIC_URL`, `GRAFT_ALLOWED_HOSTS` | Public origin and accepted Host values for viewer and core ingress checks. |
 | `GRAFT_TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs whose forwarded headers are trusted. |
 | `GRAFT_HANDOFF_NOTIFY` | JSON notification config (or put `handoff-notify.json` in the data directory). |
@@ -309,9 +310,11 @@ unauthorized, ambiguous or offline profile without switching profiles; output is
 **Scoped, explicitly approved carryover (Layer 1) + live hand-off fallback (Layer 2).** When a
 remote host hits a sign-in gate for a site/account and the owner approves that HumanRequest, the
 owner can run `graft remote carryover <name> --request <id> --site <site> --account <account>
---profile <localProfile>` (or MCP `graft_remote_carryover`). Under the default `ask` policy the
-first run registers a scoped proposal on the destination and fails closed with
-`CARRYOVER_APPROVAL_REQUIRED`; the owner clicks Approve carryover on that request in the local
+[--profile <localProfile>]` (or MCP `graft_remote_carryover`); `--profile` is optional when
+exactly one local Chrome profile is connected and required with 0 or 2+ connected profiles.
+Under the default `ask` policy the first run registers a 15-minute scoped proposal on the
+destination and fails closed with `CARRYOVER_APPROVAL_REQUIRED`, whose error includes the exact
+clickable `/approvals` link; the owner clicks Approve carryover on that request in the
 `/approvals` page, and retrying the same command claims a server-signed single-use grant bound to
 the exact source/destination hosts and profiles, origins, account, request id and expiry. The
 local daemon exports only that site's cookies and DOMStorage (plus its auth subdomains; never a
@@ -346,7 +349,8 @@ Modes: `remote-profile` (one-time persistent sign-in on the destination profile)
 scoped carryover) and `unsupported` (device-bound or otherwise not safely carried). Optional
 `excludedSites: ["google.com", ...]` at the root fails closed for that site and its subdomains.
 Scoped carryover never reads or writes a full profile; without explicit approval the next step
-remains the exact-tab `/remote-view` handoff (`bu.handoff`) followed by the durable continuation
+remains the one unified sign-in card from `browser.handoff({kind: "auth", site, account})`
+(use the active paired session or sign in manually) followed by the durable continuation
 journal/receipt request id, so a resumed write is never duplicated. Live hand-off links can be
 served over HTTPS with `--public-url`/`GRAFT_HANDOFF_PUBLIC_URL` (path prefix preserved) and keep
 a configurable viewer-cookie reconnect grace window so refresh/prefetch/WebSocket blips do not

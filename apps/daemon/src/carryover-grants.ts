@@ -16,10 +16,11 @@ import {
 import { chmod, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CarryoverError } from "./carryover-errors.js";
+import { carryoverApprovalRequiredMessage } from "./approvals-url.js";
 
 export const CARRYOVER_GRANT_PREFIX = "graft-carryover-grant.v1";
 export const CARRYOVER_GRANT_TTL_MS = 120_000;
-export const CARRYOVER_PROPOSAL_TTL_MS = 300_000;
+export const CARRYOVER_PROPOSAL_TTL_MS = 15 * 60_000;
 export const CARRYOVER_GRANT_TRUST_FILE = "carryover-grant-trust.json";
 
 export interface CarryoverGrantBinding {
@@ -362,7 +363,9 @@ export function approveCarryoverProposal(
   if (!proposal)
     throw new CarryoverError(
       "CARRYOVER_APPROVAL_REQUIRED",
-      "no pending carryover proposal matches this waiting request",
+      carryoverApprovalRequiredMessage(
+        "no pending carryover proposal matches this waiting request",
+      ),
     );
   state.proposals.delete(requestId);
   const payload: CarryoverGrantPayload = {
@@ -472,10 +475,7 @@ function throwPrepareClaimFailure(scan: PrepareClaimScan): never {
     throw new CarryoverError("CARRYOVER_GRANT_EXPIRED", "the carryover approval grant has expired");
   if (scan.sawRevoked)
     throw new CarryoverError("CARRYOVER_GRANT_REVOKED", "the carryover approval grant was revoked");
-  throw new CarryoverError(
-    "CARRYOVER_APPROVAL_REQUIRED",
-    "human approval is required in /approvals for this exact carryover scope",
-  );
+  throw new CarryoverError("CARRYOVER_APPROVAL_REQUIRED", carryoverApprovalRequiredMessage());
 }
 
 /** Claims the server-side approved grant for `prepare` and consumes that single-use slot. */
@@ -519,10 +519,7 @@ function assertGrantMatchesInput(payload: CarryoverGrantPayload, input: ConsumeG
   if (payload.expiresAt <= input.now)
     throw new CarryoverError("CARRYOVER_GRANT_EXPIRED", "the carryover approval grant has expired");
   if (input.requireHuman && payload.approvedBy !== "human")
-    throw new CarryoverError(
-      "CARRYOVER_APPROVAL_REQUIRED",
-      "human approval is required in /approvals for this exact carryover scope",
-    );
+    throw new CarryoverError("CARRYOVER_APPROVAL_REQUIRED", carryoverApprovalRequiredMessage());
 }
 
 function consumeLocalGrant(
@@ -568,10 +565,7 @@ export async function consumeCarryoverGrant(
   input: ConsumeGrantInput,
 ): Promise<CarryoverGrantPayload> {
   if (!input.token?.trim())
-    throw new CarryoverError(
-      "CARRYOVER_APPROVAL_REQUIRED",
-      "human approval is required in /approvals for this exact carryover scope",
-    );
+    throw new CarryoverError("CARRYOVER_APPROVAL_REQUIRED", carryoverApprovalRequiredMessage());
   const parsed = parseGrantToken(input.token);
   verifyGrantSignature(parsed);
   const payload = parsed.payload;

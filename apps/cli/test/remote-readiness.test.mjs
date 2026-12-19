@@ -307,7 +307,6 @@ test("CLI remote readiness reports truthful statuses, framing and redaction", as
   assert.equal(delegated.code, 0, delegated.stdout + delegated.stderr);
   assert.equal(delegated.stdout.includes(SECRET), false);
   assert.equal(JSON.parse(delegated.stdout).status, "READY_DELEGATED_AUTH");
-
   await writePolicy(dataDir, [{ ...SCOPE, mode: "remote-profile" }]);
   const profile = await readinessCli(home, env);
   assert.equal(profile.code, 0, profile.stdout + profile.stderr);
@@ -319,10 +318,12 @@ test("CLI remote readiness reports truthful statuses, framing and redaction", as
   const signinBody = JSON.parse(signin.stdout);
   assert.equal(signinBody.status, "NEEDS_ONE_TIME_REMOTE_SIGNIN");
   assert.equal(signinBody.handoff.requestPath, "/remote-view/requests/<id>");
+  assert.match(signinBody.handoff.call, /browser\.handoff/);
+  assert.match(signinBody.handoff.call, /"app\.example\.test"/);
+  assert.match(signinBody.nextStep, /browser\.handoff\(\{kind: "auth"/);
   assert.equal(signinBody.framing, "groundwork-fallback");
   assert.match(signinBody.unresolvedGap, /remains unresolved/);
   assert.equal(signin.stdout.includes(SECRET), false);
-
   const doctor = await graft(
     home,
     ["remote", "doctor", "box", "--site", SCOPE.site, "--account", SCOPE.account, "--json"],
@@ -334,7 +335,7 @@ test("CLI remote readiness reports truthful statuses, framing and redaction", as
   assert.equal(doctorBody.readiness.status, "NEEDS_ONE_TIME_REMOTE_SIGNIN");
   assert.equal(doctorBody.checks.find((check) => check.name === "readiness").status, "fail");
   assert.match(doctorBody.checks.find((check) => check.name === "readiness").fix, /remote-view/);
-
+  assert.match(doctorBody.readiness.nextStep, /browser\.handoff\(\{kind: "auth"/);
   await writePolicy(dataDir, [{ ...SCOPE, mode: "unsupported" }]);
   const unsupported = await readinessCli(home, env);
   assert.equal(unsupported.code, 1);

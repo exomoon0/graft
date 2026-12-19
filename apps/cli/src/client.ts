@@ -51,6 +51,50 @@ async function readConnectionFile(): Promise<Record<string, unknown> | undefined
   }
 }
 
+function pairProxyRows(parsed: unknown): unknown[] {
+  if (!parsed || typeof parsed !== "object") return [];
+  const rows = (parsed as { pairings?: unknown }).pairings;
+  return Array.isArray(rows) ? (rows as unknown[]) : [];
+}
+
+function pairProxyPort(rows: unknown[], id: string): number | undefined {
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const record = row as { id?: unknown; port?: unknown };
+    if (record.id === id && typeof record.port === "number" && Number.isSafeInteger(record.port))
+      return record.port;
+  }
+  return undefined;
+}
+
+/** Resolves `pair://<pairing-id>` to the local encrypted pair-link Core proxy port. */
+async function resolvePairProxy(endpoint: string): Promise<string> {
+  const id = endpoint.replace(/^pair:\/\//i, "").split("/")[0] ?? "";
+  if (!id) throw new Error("Graft connection failed: pair:// URL is missing its pairing id.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      await readFile(join(dataDirectory(), "pair-proxy.json"), "utf8"),
+    ) as unknown;
+  } catch {
+    parsed = undefined;
+  }
+  const port = pairProxyPort(pairProxyRows(parsed), id);
+  if (port !== undefined) return `ws://127.0.0.1:${port}/core/v1`;
+  throw new Error(
+    `PAIR_LINK_OFFLINE: no local pairing proxy is running for ${id}; is Graft running and paired?`,
+  );
+}
+
+async function resolveEndpoint(endpoint: string): Promise<string> {
+  if (/^pair:\/\//i.test(endpoint)) return resolvePairProxy(endpoint);
+  if (!/^wss?:\/\//i.test(endpoint))
+    throw new Error(
+      `Graft connection failed: daemonUrl must be a ws:// or wss:// URL (or pair:// for a paired link), got ${endpoint}.`,
+    );
+  return endpoint;
+}
+
 async function resolveConnection(options: CoreConnectionOptions): Promise<{
   endpoint: string;
   token: string;
@@ -67,11 +111,7 @@ async function resolveConnection(options: CoreConnectionOptions): Promise<{
     throw new Error(
       "Graft connection failed: no daemon token was given and core-connection.json has none.",
     );
-  if (!/^wss?:\/\//i.test(endpoint))
-    throw new Error(
-      `Graft connection failed: daemonUrl must be a ws:// or wss:// URL, got ${endpoint}.`,
-    );
-  return { endpoint, token };
+  return { endpoint: await resolveEndpoint(endpoint), token };
 }
 
 /**
@@ -455,6 +495,23 @@ export class GraftClient {
     return this.ask("core.carryover", body, "core.carryover.result", timeoutMs);
   }
 
+  /** Zero-config P2P pairing: create a one-time ticket, join with one, status or revoke. */
+  async pair(
+    body: {
+      action: "create" | "join" | "status" | "revoke";
+      ticket?: string;
+      name?: string;
+      direct?: string[];
+      relay?: boolean;
+      deviceId?: string;
+    },
+    timeoutMs = 180_000,
+  ): Promise<Json> {
+    const reply = await this.ask("core.pair", body, "core.pair.result", timeoutMs);
+    if (reply.ok !== true) throw new Error(String(reply.error ?? "P2P pairing failed."));
+    return (reply.result as Json | undefined) ?? {};
+  }
+
   /** Server-side revocation of this remote pairing's device credential. */
   remoteRevoke(timeoutMs = 10_000): Promise<Json> {
     return this.ask("core.remote.revoke", {}, "core.remote.revoke.result", timeoutMs);
@@ -545,7 +602,7 @@ export class GraftClient {
   /** Unified HumanRequest lifecycle over Core (approvals/attention/remote-view). */
   approvals(
     body: {
-      action: "state" | "open" | "takeover" | "handback" | "approve" | "deny" | "check";
+      action: "state" | "open" | "takeover" | "handback" | "approve" | "deny" | "check" | "url";
       id?: string;
     },
     timeoutMs = 15_000,

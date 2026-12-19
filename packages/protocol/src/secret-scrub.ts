@@ -12,15 +12,29 @@ const ASSIGNED = /\b(password|passwd|pwd|secret|token|api[-_]?key)\s*[:=]\s*\S+/
 
 export const REDACTED = "<redacted>";
 
+// An exact /approvals inbox URL carries its one-time page token in the fragment on purpose: the
+// human-approval error must hand the person a clickable link. Keep that URL intact through the
+// secret scrub while every other token assignment is still redacted.
+const APPROVALS_LINK = /https?:\/\/[^\s"'<>]*\/approvals#token=[A-Za-z0-9_-]+/g;
+
 /** One string with tokens, card numbers and one-time codes replaced. */
 export function scrubSecretText(text: string): string {
-  const withoutTokens = text
+  const preserved: string[] = [];
+  const withPlaceholders = text.replace(APPROVALS_LINK, (match) => {
+    preserved.push(match);
+    return `__GRAFT_APPROVALS_LINK_${preserved.length - 1}__`;
+  });
+  const withoutTokens = withPlaceholders
     .replace(JWT, REDACTED)
     .replace(BEARER, (_match, kind: string) => `${kind} ${REDACTED}`)
     .replace(KEY_LIKE, REDACTED)
     .replace(ASSIGNED, (_match, key: string) => `${key}=${REDACTED}`)
     .replace(OTP_PHRASE, (_match, word: string, gap: string) => `${word}${gap}${REDACTED}`);
-  return redactCards(withoutTokens);
+  const restored = preserved.reduce(
+    (out, url, index) => out.split(`__GRAFT_APPROVALS_LINK_${index}__`).join(url),
+    redactCards(withoutTokens),
+  );
+  return restored;
 }
 
 /**

@@ -103,6 +103,20 @@ export function handleCoreApprovals(
   const now = deps.now ?? Date.now;
   void (async () => {
     try {
+      if (action === "url") {
+        if (!deps.approvalsUrl)
+          throw new Error("the approvals inbox is not running in this daemon");
+        return send(
+          socket,
+          CoreApprovalsResultSchema.parse({
+            kind: "core.approvals.result",
+            requestId,
+            ok: true,
+            action,
+            result: { url: deps.approvalsUrl },
+          }),
+        );
+      }
       if (action === "state") {
         deps.waiting.sync();
         const entries = approvalRows(deps.waiting.queue.list(), now(), deps.viewer, deps.directory);

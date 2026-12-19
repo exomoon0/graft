@@ -2,7 +2,9 @@
 // idle-lock and stream bounds. Defaults are loopback-only and fail closed; a host integration
 // (for example a remote-access config module) can pass a complete config or override fields.
 import { createHash, randomBytes } from "node:crypto";
+import { networkInterfaces } from "node:os";
 import { validateHandoffBind, type HandoffBind } from "./tab-handoff-bind.js";
+import { defaultTailnetBind } from "./tailnet-bind.js";
 
 export type RemoteViewScope = "view" | "control";
 export type RemoteViewFormat = "jpeg" | "webp";
@@ -195,8 +197,26 @@ function resolveTokens(
   return { tokens, generatedToken };
 }
 
+export interface RemoteViewConfigOptions {
+  /** Test seam for interface inspection when GRAFT_LISTEN_TAILNET=1. */
+  interfaces?: ReturnType<typeof networkInterfaces>;
+  /** Named private P2P bind address when a pairing listener is active. */
+  p2pBind?: string | undefined;
+}
+
+function resolveRemoteViewBind(
+  env: NodeJS.ProcessEnv,
+  options: RemoteViewConfigOptions,
+): HandoffBind {
+  const configured = env.GRAFT_REMOTE_VIEW_BIND?.trim();
+  if (configured) return validateHandoffBind(configured);
+  const tailnet = defaultTailnetBind(env, options.interfaces ?? networkInterfaces());
+  return validateHandoffBind(tailnet ?? options.p2pBind);
+}
+
 export function resolveRemoteViewConfig(
   env: NodeJS.ProcessEnv = process.env,
+  options: RemoteViewConfigOptions = {},
 ): ResolvedRemoteViewConfig {
   const allowedProfiles = parseProfiles(env.GRAFT_REMOTE_VIEW_PROFILES) ?? [];
   const { tokens, generatedToken } = resolveTokens(env, allowedProfiles);
@@ -215,7 +235,7 @@ export function resolveRemoteViewConfig(
     minQuality,
     95,
   );
-  const bind = validateHandoffBind(env.GRAFT_REMOTE_VIEW_BIND);
+  const bind = resolveRemoteViewBind(env, options);
   const config: RemoteViewConfig = {
     bearerTokens: tokens,
     signingKey,

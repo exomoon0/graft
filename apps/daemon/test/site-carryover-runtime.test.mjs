@@ -30,6 +30,7 @@ function fakeDestinationState(options) {
     loadEvent = "normal",
     epochOnReload = "increment",
     commitDelayMs = 0,
+    storageError,
   } = options;
   return {
     reloadCookies,
@@ -37,6 +38,7 @@ function fakeDestinationState(options) {
     loadEvent,
     epochOnReload,
     commitDelayMs,
+    storageError,
     url: "https://x.com/settings",
     epoch: 0,
     accountNow: account,
@@ -73,9 +75,10 @@ function fakeCdpHandlers(state) {
       for (const cookie of params.cookies ?? []) state.cookies.push({ ...cookie });
       return {};
     },
-    "DOMStorage.getDOMStorageItems": (params) => ({
-      entries: Object.entries(state.storage.get(storageKey(params)) ?? {}),
-    }),
+    "DOMStorage.getDOMStorageItems": (params) => {
+      if (state.storageError) throw new Error(state.storageError);
+      return { entries: Object.entries(state.storage.get(storageKey(params)) ?? {}) };
+    },
     "DOMStorage.clear": (params) => {
       state.storage.set(storageKey(params), {});
       return {};
@@ -222,6 +225,43 @@ function evaluateCarryoverOutcomeForTest(result) {
     expectedTabId: 7,
   });
 }
+
+test("J30 runtime: unavailable/empty destination DOMStorage is not treated as a switcher artifact", async (t) => {
+  for (const storageError of [
+    "DOMStorage.getDOMStorageItems: Storage not found",
+    "DOMStorage is not enabled",
+    "Cannot find storage for origin https://x.com",
+  ]) {
+    const dir = await tempDir(t, "graft-carryover-domstorage-");
+    await writeFile(join(dir, "browser-names.json"), JSON.stringify({ "profile-1": "eval" }));
+    const { browser } = fakeRuntimeBrowser({ account: "@b", storageError });
+    const runtime = createCarryoverRuntime(browser, dir);
+    const scope = buildCarryoverScope({ site: "x.com", account: "@b" });
+    const result = await runtime.importScoped({
+      scope,
+      profile: "eval",
+      tabId: 7,
+      bundle: {
+        version: 1,
+        createdAt: 1,
+        origins: [],
+        cookies: [
+          { name: "auth_token", value: "cookie-secret", domain: ".x.com", path: "/" },
+          { name: "ct0", value: "csrf-secret", domain: ".x.com", path: "/" },
+        ],
+      },
+      revalidate: () => {},
+    });
+    const evidence = (result.observed.evidence ?? []).join(" ");
+    assert.match(evidence, /isolation-storage-unavailable/, storageError);
+    assert.doesNotMatch(evidence, /isolation-unverified/, storageError);
+    assert.equal(
+      evaluateCarryoverOutcomeForTest(result).outcome,
+      "verified-signed-in",
+      storageError,
+    );
+  }
+});
 
 test("J30 runtime: sibling switcher or account change after reload fails isolation verification", async (t) => {
   for (const scenario of [
