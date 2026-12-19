@@ -212,7 +212,6 @@ function waitForPageLoad(
         finish(true);
     });
     const timer = setTimeout(() => finish(false), timeoutMs);
-    timer.unref?.();
   });
 }
 
