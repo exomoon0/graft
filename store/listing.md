@@ -36,7 +36,7 @@ What Graft can do:
   runs on your computer, has no server and no tracking, and asks before using extra permissions.
 
 Graft needs its free companion program on your computer. Setup steps:
-https://github.com/gillasg/graft
+https://github.com/exomoon0/graft
 
 ## Single purpose
 
@@ -207,4 +207,4 @@ carry out the task they asked for.
 ## Privacy policy URL
 
 Use the public link to `store/privacy-policy.md` on the default branch:
-https://github.com/gillasg/graft/blob/main/store/privacy-policy.md
+https://github.com/exomoon0/graft/blob/main/store/privacy-policy.md

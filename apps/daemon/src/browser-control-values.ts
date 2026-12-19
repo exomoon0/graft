@@ -123,16 +123,6 @@ export function browserWaitMs(lastDrop: number | undefined, now = Date.now()): n
     : NO_BROWSER_WAIT_MS;
 }
 
-/** Sends one browser.release body to every open executor socket. */
-export function broadcastRelease(
-  sockets: Iterable<WebSocket>,
-  body: Record<string, unknown>,
-): void {
-  for (const socket of sockets)
-    if (socket.readyState === WebSocket.OPEN)
-      socket.send(JSON.stringify({ kind: "browser.release", ...body }));
-}
-
 export interface PopupAdoption {
   socketClientId: string | undefined;
   associated(chatId: string, target: BrowserTargetKey): boolean;

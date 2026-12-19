@@ -382,6 +382,7 @@ export class GraftClient {
     body: {
       code: string;
       session: string;
+      tidyOnExit?: boolean;
       timeoutMs?: number;
       browser?: string;
       browserId?: string;

@@ -1,5 +1,8 @@
 # Graft
 
-Graft is browser control in the user's Chrome for coding agents: drive it one call at a time
-from a shell or over MCP. It runs with the user's logins in visible tabs: what you submit, send
-or buy is real. Graft has no agent or model of its own and needs no API key — your model drives.
+Drive signed-in Chrome via shell or MCP. Real actions; no model or API key.
+
+Optional Chrome debugging-banner flag:
+
+- **Windows/Linux:** add `--silent-debugger-extension-api` to the Chrome shortcut / `.desktop` launcher.
+- **macOS:** keep real Chrome in the Dock; wrapper apps duplicate it. Quit Chrome, then run `open -a "Google Chrome" --args --silent-debugger-extension-api`; or use a `RunAtLoad` LaunchAgent with that flag and `--no-startup-window`.

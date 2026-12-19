@@ -581,7 +581,14 @@ async function executeStep(
   if (isWriteStep(step)) activateClaim(request);
   const tab = await assertTarget(request);
   bindBrowserSession(step.target.tabId, request.chatId);
-  void noteAgentStep(step.target.tabId, request.chatId);
+  void noteAgentStep(step.target.tabId, request.chatId, () => {
+    try {
+      assertRequestActive(request);
+      return true;
+    } catch {
+      return false;
+    }
+  }).catch(() => undefined);
   touchSpace(request.chatId);
   // One step per tab at a time, under the lock for what the step shares.
   return scheduleStep(

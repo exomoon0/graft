@@ -1,4 +1,4 @@
-// The programmatic @exomoon/graft SDK: a direct Core WebSocket client over the running daemon,
+// The programmatic @exomoon0/graft SDK: a direct Core WebSocket client over the running daemon,
 // typed eval/call/sites, clean close semantics, and zero subprocess spawning. Pure node: all
 // daemon traffic goes to an in-process WebSocket stand-in, and the mapped call hits a local
 // HTTP fixture; no Chrome or real Graft daemon is involved.

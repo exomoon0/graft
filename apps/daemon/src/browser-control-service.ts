@@ -40,7 +40,6 @@ import { browserInfoReply, connectionFor } from "./browser-identity.js";
 import {
   activeOwnerChats,
   adoptPopup,
-  broadcastRelease,
   browserWaitMs,
   contextStale,
   CROSS_SESSION_HINT,
@@ -408,16 +407,16 @@ export class BrowserControlService {
     return title ? { ...input, ownerTitle: title } : input;
   }
   tidyChat(chatId: string): void {
-    broadcastRelease(this.executors.values(), { chatId, reset: false, tidy: true });
+    this.cdpLink.releaseTabs({ chatId, reset: false, tidy: true });
   }
   /** A routine check ended: close every tab it opened, even if its cell's cleanup never ran. */
   closeChatTabs(chatId: string): void {
-    broadcastRelease(this.executors.values(), { chatId, reset: false, closeAll: true });
+    this.cdpLink.releaseTabs({ chatId, reset: false, closeAll: true });
   }
   tidyOnStartup(clientInstanceId: string, socket: WebSocket): void {
     if (!this.startupTidy || this.startupTidied.has(clientInstanceId)) return;
     this.startupTidied.add(clientInstanceId);
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ kind: "browser.tidy" }));
+    this.cdpLink.tidyTabs(socket, clientInstanceId);
   }
   /** Connect reactions (password-saving sync, trigger listening): each registered hook runs. */
   private readonly connectedHooks: ((browserId: string, socket: WebSocket) => void)[] = [];
@@ -555,7 +554,7 @@ export class BrowserControlService {
       this.lastActive.delete(chatId);
       this.pacer.forget(chatId);
     }
-    broadcastRelease(this.executors.values(), { chatId, reset, ...(tidy ? { tidy } : {}) });
+    this.cdpLink.releaseTabs({ chatId, reset, ...(tidy ? { tidy } : {}) });
   }
   private async executeStep(
     chatId: string,

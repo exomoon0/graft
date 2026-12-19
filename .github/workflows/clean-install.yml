@@ -72,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           url="file://$(printf '%s' "$GITHUB_WORKSPACE" | tr '\\' '/')"
-          git config --global "url.$url.insteadof" "https://github.com/gillasg/graft.git"
+          git config --global "url.$url.insteadof" "https://github.com/exomoon0/graft.git"
           git config --global --get-regexp 'url\..*insteadof'
           echo "Installer clone redirected to $url"
 
@@ -272,7 +272,7 @@ jobs:
           folder="$EXTENSION_FOLDER"
           if [ "$RUNNER_OS" = "Windows" ]; then folder="$(cygpath -w "$folder")"; fi
           grep -Fi "$folder" "$RUNNER_TEMP/graft-guided.txt"
-          grep -q 'no special flags' "$RUNNER_TEMP/graft-guided.txt"
+          grep -F 'No Chrome flags required.' "$RUNNER_TEMP/graft-guided.txt" | grep -F 'optionally' | grep -F -- '--silent-debugger-extension-api'
           echo "Guided setup printed the three clicks and the extension folder."
 
       - name: Doctor (every check but the model check must be ok)

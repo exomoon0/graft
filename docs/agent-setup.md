@@ -13,9 +13,9 @@ You are helping a person connect Graft to the agent they use. Graft drives their
 
 Run `graft doctor` (Node.js 22.19.0 or newer is required). If `graft` is not found, ask to install it:
 
-- Prebuilt npm package: `npm install -g @exomoon/graft`, then `graft setup`
-- macOS / Linux one-liner: `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh | sh`
-- Windows (PowerShell) one-liner: `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 | iex`
+- Prebuilt npm package: `npm install -g @exomoon0/graft`, then `graft setup`
+- macOS / Linux one-liner: `curl -fsSL https://raw.githubusercontent.com/exomoon0/graft/main/install.sh | sh`
+- Windows (PowerShell) one-liner: `irm https://raw.githubusercontent.com/exomoon0/graft/main/install.ps1 | iex`
 - From a clone: `node scripts/setup.mjs`
 
 `graft setup` (which the installers run for you) opens `chrome://extensions`; the person loads the extension once (three clicks). Run `graft doctor` again until it reports no missing piece.
@@ -71,3 +71,17 @@ Ask before editing. If the person agrees, add this one line to their project's `
 ## Writes, safely
 
 A failed call carries `writeStatus` and `retryRule`. When `writeStatus` is `may_have_applied`, re-read the site to check what happened before you try again. When it lists `available`, pick one of those options.
+
+## Optional Chrome flags for recording
+
+Normal Graft setup does not require launch flags. If a dedicated Chrome instance used for
+recording drops frames or stalls while hidden, you may choose to launch that recorder
+with the following flags:
+
+- `--disable-renderer-backgrounding`
+- `--disable-background-timer-throttling`
+- `--disable-backgrounding-occluded-windows`
+- Windows only: `--disable-features=CalculateNativeWinOcclusion` (append the feature to any existing list).
+
+Keep these on a separate recorder shortcut if needed. They can increase CPU and power use
+and should not be added to a regular Chrome profile's launcher.

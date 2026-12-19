@@ -62,12 +62,14 @@ export function groupAgentTab(
   windowId: number,
   owner: string,
   ownerTitle?: string,
+  stillNeeded: () => boolean = () => true,
 ): Promise<void> {
   if (engineConfig.tabGroups !== true) return Promise.resolve();
   const queue = SHARED;
   const run = (pending.get(queue) ?? Promise.resolve()).then(async () => {
     if (!(await agentTabGroupingEnabled())) return;
     await restore();
+    if (!stillNeeded()) return;
     claimed.add(tabId);
     if ((await groupMode()) === "shared") {
       sharedMembers.set(tabId, owner);
@@ -157,10 +159,14 @@ const ADOPT_MS = 30_000;
 const userTabWork = new Map<number, { owner: string; since: number; steps: number }>();
 const adopted = new Map<number, string>();
 
-export async function noteAgentStep(tabId: number, owner: string): Promise<void> {
+export async function noteAgentStep(
+  tabId: number,
+  owner: string,
+  active: () => boolean = () => true,
+): Promise<void> {
   if (claimed.has(tabId) || adopted.has(tabId) || engineConfig.tabGroups !== true) return;
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-  if (!tab || tab.windowId === undefined) return;
+  if (!active() || !tab || tab.windowId === undefined || tab.pinned || tab.groupId >= 0) return;
   const current = userTabWork.get(tabId);
   // While the user is on the tab, nothing moves and the count starts over when they leave.
   if (tab.active || !current || current.owner !== owner) {
@@ -171,19 +177,35 @@ export async function noteAgentStep(tabId: number, owner: string): Promise<void>
   if (current.steps < ADOPT_STEPS && Date.now() - current.since < ADOPT_MS) return;
   userTabWork.delete(tabId);
   adopted.set(tabId, owner);
-  await groupAgentTab(tabId, tab.windowId, owner);
+  await groupAgentTab(tabId, tab.windowId, owner, undefined, active);
+  await save();
 }
 
-/** The run is over: tabs adopted from the user leave the agent's group. */
-async function releaseAdopted(owner: string): Promise<void> {
-  for (const [tabId, adopter] of [...adopted]) {
-    if (adopter !== owner) continue;
-    adopted.delete(tabId);
-    claimed.delete(tabId);
-    sharedMembers.delete(tabId);
-    await chrome.tabs.ungroup(tabId).catch(() => undefined);
+/** Give back only Graft's group membership, not a group the user moved the tab into. */
+export async function releaseAgentGroupTab(tabId: number): Promise<void> {
+  await restore();
+  await pending.get(SHARED)?.catch(() => undefined);
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  if (tab && isAgentGroupId(tab.groupId)) {
+    await chrome.tabs.ungroup(tabId);
+    const after = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (after && isAgentGroupId(after.groupId))
+      throw new Error(`TAB_UNGROUP_FAILED: Chrome kept tab ${tabId} in a Graft group`);
   }
-  for (const [tabId, work] of [...userTabWork]) if (work.owner === owner) userTabWork.delete(tabId);
+  adopted.delete(tabId);
+  claimed.delete(tabId);
+  sharedMembers.delete(tabId);
+  userTabWork.delete(tabId);
+  await save();
+}
+
+/** Finished work returns adopted user tabs, without closing them. */
+export async function releaseAdoptedTabs(owner?: string): Promise<void> {
+  await restore();
+  for (const [tabId, work] of userTabWork)
+    if (!owner || work.owner === owner) userTabWork.delete(tabId);
+  for (const [tabId, adopter] of [...adopted])
+    if (!owner || adopter === owner) await releaseAgentGroupTab(tabId).catch(() => undefined);
 }
 
 /** A tab the agent created and will group: claim it before Chrome can inherit a group. */
@@ -239,6 +261,8 @@ async function releaseAgentGroups(): Promise<void> {
     }
   }
   claimed.clear();
+  adopted.clear();
+  userTabWork.clear();
   await save();
 }
 
@@ -332,8 +356,9 @@ function colorFor(owner: string): Color {
 /** After a run: keep its tabs but get the group out of the way. */
 export async function collapseAgentGroups(owner: string): Promise<void> {
   await restore();
-  await releaseAdopted(owner);
-  const byWindow = groups.get(owner) ?? groups.get(SHARED);
+  await releaseAdoptedTabs(owner);
+  // Do not collapse another active agent’s shared group.
+  const byWindow = groups.get(owner) ?? (activeRunChats().size ? undefined : groups.get(SHARED));
   if (!byWindow) return;
   for (const record of [...byWindow.values()]) {
     const updated = await chrome.tabGroups
@@ -402,6 +427,13 @@ async function read(): Promise<(GroupRecord & { owner: string })[]> {
     string,
     unknown
   >;
+  const members = all[STORAGE_KEY + "-adopted"];
+  if (Array.isArray(members))
+    for (const entry of members)
+      if (Array.isArray(entry) && Number.isSafeInteger(entry[0]) && typeof entry[1] === "string") {
+        adopted.set(entry[0], entry[1]);
+        claimed.add(entry[0]);
+      }
   const stored = all[STORAGE_KEY];
   if (!Array.isArray(stored)) return [];
   return stored.filter(
@@ -420,9 +452,12 @@ function save(): Promise<void> {
   const records = [...groups].flatMap(([owner, byWindow]) =>
     [...byWindow.values()].map((record) => ({ owner, ...record })),
   );
+  const members = [...adopted];
   writing = writing
     .catch(() => undefined)
-    .then(() => chrome.storage.session.set({ [STORAGE_KEY]: records }))
+    .then(() =>
+      chrome.storage.session.set({ [STORAGE_KEY]: records, [STORAGE_KEY + "-adopted"]: members }),
+    )
     .catch(() => undefined);
   return writing;
 }

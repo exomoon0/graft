@@ -11,7 +11,7 @@
 //   node scripts/setup.mjs --extension  guided extension step only (used by `graft setup`)
 //   node scripts/setup.mjs --yes        non-interactive: short wait, no first-run tab (CI)
 //
-// From an installed prebuilt package (@exomoon/graft from npm) there is no pnpm-workspace.yaml at
+// From an installed prebuilt package (@exomoon0/graft from npm) there is no pnpm-workspace.yaml at
 // this root: the build step is already done inside the package, so setup skips straight to
 // the native host, the service, the command and the extension. From a clone it builds first.
 import { execFileSync } from "node:child_process";
@@ -64,7 +64,7 @@ if (!extensionOnly) {
   if (prebuilt && !built()) {
     say(
       "This prebuilt Graft package is missing its built files. Reinstall it with " +
-        "`npm install -g @exomoon/graft@latest`, then run `graft setup` again.",
+        "`npm install -g @exomoon0/graft@latest`, then run `graft setup` again.",
     );
     process.exit(1);
   }
@@ -97,7 +97,7 @@ say(extensionOnly ? "Loading the Graft extension" : "4/4 The extension");
 if (!existsSync(cli)) {
   say(
     "Graft is not built in this folder. Run `node scripts/setup.mjs` from a clone, or reinstall " +
-      "the prebuilt package (`npm install -g @exomoon/graft@latest`), then run `graft setup`.",
+      "the prebuilt package (`npm install -g @exomoon0/graft@latest`), then run `graft setup`.",
   );
   process.exit(1);
 }
@@ -208,7 +208,7 @@ function loadInstructions() {
     "  2. Click Load unpacked.",
     `  3. Paste the folder (${pasteKey}) and choose it.`,
     "The folder is on your clipboard: " + extension,
-    "A normal Chrome launch is fine; Graft needs no special flags.",
+    'No Chrome flags required. If Chrome’s "Graft started debugging this browser" banner gets in the way, you can optionally relaunch Chrome or pin a shortcut with --silent-debugger-extension-api.',
   ].join("\n");
 }
 

@@ -1,9 +1,9 @@
-// Clean-install smoke for the prebuilt @exomoon/graft tarball. This is the maintainer check
+// Clean-install smoke for the prebuilt @exomoon0/graft tarball. This is the maintainer check
 // behind `pnpm smoke:npm`: stage the package, `npm pack` it, install the tarball into a
 // throwaway global prefix with a temporary HOME, then prove the installed command answers
 // and the installed setup script registers the native host and extension into the temp
-// home. systemctl/loginctl/launchctl and browser binaries are stubbed to fail fast, so the
-// smoke can never stop, restart or launch a real service or browser on this machine.
+// home. Login-service setup is disabled, and browser, clipboard and service commands are
+// stubbed to fail fast; the smoke must not change the live browser or daemon.
 //
 //   node scripts/clean-install-smoke.mjs              stage + pack + install + verify
 //   node scripts/clean-install-smoke.mjs --skip-pack  reuse the dist-npm staging as-is
@@ -25,6 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appRoot, dataDirectory } from "../apps/native-host/node/paths.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = new Set(process.argv.slice(2));
@@ -93,6 +94,7 @@ function stubBinaries(folder) {
     "loginctl",
     "launchctl",
     "open",
+    "pbcopy",
     "xclip",
     "xsel",
     "wl-copy",
@@ -103,6 +105,8 @@ function stubBinaries(folder) {
     "chromium-browser",
     "brave",
     "brave-browser",
+    "microsoft-edge",
+    "microsoft-edge-stable",
   ];
   for (const name of names) {
     const path = join(folder, name);
@@ -125,15 +129,21 @@ function tempEnv(temp) {
     XDG_DATA_HOME: join(home, ".local", "share"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_RUNTIME_DIR: runtime,
+    GRAFT_RUNTIME_DIR: runtime,
+    GRAFT_DATA_DIR: join(home, "graft-data"),
+    GRAFT_INSTALL_SKIP_SERVICE: "1",
     PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
   };
 }
 
 function checkSetupArtifacts(env) {
-  const appRoot = join(env.XDG_DATA_HOME, "graft");
-  const config = join(appRoot, "host-config.json");
+  const location = { env, home: env.HOME };
+  const config = join(appRoot(location), "host-config.json");
   check("native host config written", existsSync(config), config);
-  check("stable extension copied", existsSync(join(appRoot, "data", "extension", "manifest.json")));
+  check(
+    "stable extension copied",
+    existsSync(join(dataDirectory(location), "extension", "manifest.json")),
+  );
   const messaging =
     process.platform === "darwin"
       ? join(env.HOME, "Library", "Application Support", "Google", "Chrome", "NativeMessagingHosts")
@@ -146,8 +156,8 @@ function checkSetupArtifacts(env) {
 
 function runSetupSmoke(prefix, temp) {
   const packageRoot = windows
-    ? join(prefix, "node_modules", "@graft", "cli")
-    : join(prefix, "lib", "node_modules", "@graft", "cli");
+    ? join(prefix, "node_modules", "@exomoon0", "graft")
+    : join(prefix, "lib", "node_modules", "@exomoon0", "graft");
   check("installed package layout found", existsSync(join(packageRoot, "scripts", "setup.mjs")));
   if (windows) {
     process.stdout.write("skip installed setup on Windows (exe compile is a real-setup step)\n");
