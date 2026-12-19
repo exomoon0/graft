@@ -243,6 +243,18 @@ export function parseRemoteFlags(argv: readonly string[]): RemoteFlags {
   return flags;
 }
 
+/** Parses opt-in remote bind settings from environment variables for supervised daemons. */
+export function parseRemoteEnv(env: NodeJS.ProcessEnv = process.env): RemoteFlags {
+  const flags: RemoteFlags = { listenTailnet: false };
+  const tailnet = env.GRAFT_LISTEN_TAILNET?.trim().toLowerCase();
+  if (tailnet === "1" || tailnet === "true") flags.listenTailnet = true;
+  const host = env.GRAFT_LISTEN_HOST?.trim();
+  if (host) flags.listenHost = host;
+  const port = env.GRAFT_REMOTE_PORT?.trim();
+  if (port) flags.remotePort = parseRemotePort(port);
+  return flags;
+}
+
 function splitFlag(arg: string): [string, string | undefined] {
   const equals = arg.indexOf("=");
   if (equals < 0) return [arg, undefined];

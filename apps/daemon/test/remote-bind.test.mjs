@@ -658,3 +658,27 @@ test("chmod 0644 on the remote token file is repaired to 0600 when reused", asyn
   assert.equal(config.token, "existing-token");
   assert.equal((await stat(tokenPath)).mode & 0o777, 0o600);
 });
+
+test("parseRemoteEnv enables opt-in tailnet listening for managed daemons and stays loopback-only by default", async (t) => {
+  const { parseRemoteEnv } = await import("../dist/remote-bind.js");
+  const dataDir = await mkdtemp(join(tmpdir(), "graft-remote-env-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const tailnetInterfaces = {
+    tailscale0: [{ address: "100.99.1.9", family: "IPv4", internal: false }],
+  };
+  assert.equal(
+    await resolveRemoteListenConfig(parseRemoteEnv({}), {
+      dataDir,
+      env: {},
+      interfaces: tailnetInterfaces,
+    }),
+    undefined,
+  );
+  const cfg = await resolveRemoteListenConfig(
+    parseRemoteEnv({ GRAFT_LISTEN_TAILNET: "1", GRAFT_REMOTE_PORT: "4799" }),
+    { dataDir, env: {}, interfaces: tailnetInterfaces },
+  );
+  assert.equal(cfg.host, "100.99.1.9");
+  assert.equal(cfg.port, 4799);
+  assert.throws(() => parseRemoteEnv({ GRAFT_REMOTE_PORT: "bad" }), /Invalid --remote-port/);
+});

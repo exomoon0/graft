@@ -1,4 +1,5 @@
 import { startStandaloneCore, acquireCoreLock } from "./core-startup.js";
+import { parseRemoteEnv, resolveRemoteListenConfig } from "./remote-bind.js";
 import { reserveSupervisorOutput } from "./supervisor-output.js";
 import { startCoreTransport } from "./core-transport.js";
 import { createInterface } from "node:readline";
@@ -77,7 +78,7 @@ async function runManagedDaemon(): Promise<void> {
     phase("native");
     transport = await startNativeTransport(extensionOrigin, runtime.browserControl);
     phase("core");
-    coreTransport = await startCoreTransport(dataDirectory, runtime, runtime.activity);
+    coreTransport = await startManagedCore(dataDirectory, runtime);
     stopWakeReset = startWakeGuard(runtime, coreTransport);
     phase("ready");
     writeReply("GRAFT_DAEMON_READY\n");
@@ -100,6 +101,16 @@ async function runManagedDaemon(): Promise<void> {
       await unlock();
     }
   }
+}
+
+async function startManagedCore(
+  dataDirectory: string,
+  runtime: ReturnType<typeof createProductionRuntime>,
+): Promise<Awaited<ReturnType<typeof startCoreTransport>>> {
+  const remote = await resolveRemoteListenConfig(parseRemoteEnv(process.env), {
+    dataDir: dataDirectory,
+  });
+  return startCoreTransport(dataDirectory, runtime, runtime.activity, remote ? { remote } : {});
 }
 
 function startWakeGuard(
