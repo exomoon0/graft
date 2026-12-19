@@ -6,7 +6,12 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HandoffPublicBase } from "./handoff-public-url.js";
 import { parseHandoffPublicUrl } from "./handoff-public-url.js";
-import { handoffViewerCookie, handoffViewerSetCookie, safeEqualCookie } from "./handoff-cookies.js";
+import {
+  handoffViewerCookiePath,
+  handoffViewerCookies,
+  handoffViewerSetCookie,
+  safeEqualCookie,
+} from "./handoff-cookies.js";
 import { validateHandoffBind } from "./tab-handoff-bind.js";
 import { clampReconnectGraceSeconds, clampTtl } from "./tab-handoff-config.js";
 import { serverBase } from "./tab-handoff-handle.js";
@@ -327,6 +332,7 @@ export class UnifiedHandoffRelay {
         session.viewerCookie,
         remaining,
         secureRequest(req, session.publicUrl),
+        handoffViewerCookiePath(session.token, session.publicUrl),
       ),
     });
     res.end(unifiedHandoffHtml(state));
@@ -349,14 +355,15 @@ export class UnifiedHandoffRelay {
   ): { session: UnifiedRelaySession; unspent: boolean } | { status: number; error: string } {
     const session = this.byToken(token);
     if (!session) return { status: 410, error: "this hand-off link has expired or been used" };
-    const cookie = handoffViewerCookie(req);
-    if (cookie && !safeEqualCookie(session.viewerCookie, cookie))
+    const cookies = handoffViewerCookies(req);
+    const matches = cookies.some((cookie) => safeEqualCookie(session.viewerCookie, cookie));
+    if (cookies.length && !matches)
       return { status: 403, error: "this hand-off belongs to another session" };
     if (session.actionTaken)
       return { status: 409, error: "this hand-off link has already been used" };
     if (session.actionPending) return { status: 409, error: "this hand-off is working" };
     const unspent = this.host.tokens.peek(token) !== undefined;
-    if (!unspent && !cookie)
+    if (!unspent && !matches)
       return { status: 410, error: "this hand-off link has already been opened" };
     return { session, unspent };
   }
@@ -392,6 +399,7 @@ export class UnifiedHandoffRelay {
         session.viewerCookie,
         remaining,
         secureRequest(req, session.publicUrl),
+        handoffViewerCookiePath(session.token, session.publicUrl),
       ),
     );
     sendJson(res, 200, {

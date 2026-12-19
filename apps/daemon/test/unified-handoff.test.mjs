@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import WebSocket from "ws";
 import { TabHandoffHub } from "../dist/tab-handoff.js";
 import { tabHandoffCall } from "../dist/tab-handoff-core.js";
 import { UnifiedHandoffService } from "../dist/unified-handoff.js";
@@ -378,4 +379,157 @@ test("F4/J31: the manual live view inherits the waiting auth request's binding",
     kind: "auth",
     expectedAccount: "@acct",
   });
+});
+
+function setCookieRecord(response) {
+  const raw = response.headers.get("set-cookie") ?? "";
+  const [pair = "", ...attrs] = raw.split(";").map((part) => part.trim());
+  const index = pair.indexOf("=");
+  const name = index >= 0 ? pair.slice(0, index) : "";
+  const value = index >= 0 ? pair.slice(index + 1) : "";
+  const pathAttr = attrs.find((attr) => /^Path=/i.test(attr));
+  return { name, value, path: pathAttr ? pathAttr.slice(5) : "/" };
+}
+
+function cookiePathMatches(cookiePath, requestPath) {
+  if (requestPath === cookiePath) return true;
+  if (!requestPath.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith("/") || requestPath[cookiePath.length] === "/";
+}
+
+/** Minimal browser cookie jar: only sends cookies whose Path matches the request path. */
+function headerFor(jar, url) {
+  const pathname = new URL(url).pathname;
+  return jar
+    .filter((cookie) => cookiePathMatches(cookie.path, pathname))
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .join("; ");
+}
+
+async function nextMessage(socket, messages, type, timeout = 3000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    const found = messages.find((message) => message.type === type);
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`viewer never received a ${type} message`);
+}
+
+function viewerSocket(url, options = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, options);
+    const messages = [];
+    socket.on("message", (data) => messages.push(JSON.parse(data.toString())));
+    socket.on("error", reject);
+    socket.on("open", () => resolve({ socket, messages }));
+  });
+}
+
+test("manual sign-in opens the child live viewer without a parent viewer-cookie collision", async (t) => {
+  const f = await fixture(t);
+  const receipt = await startAuth(f.hub);
+  const parentToken = receipt.url.split("/").pop();
+  const jar = [];
+
+  const parentPage = await fetch(receipt.url, {
+    headers: { cookie: headerFor(jar, receipt.url) },
+  });
+  assert.equal(parentPage.status, 200);
+  const parentCookie = setCookieRecord(parentPage);
+  jar.push(parentCookie);
+  assert.equal(parentCookie.name, "graft_handoff_viewer");
+  assert.equal(parentCookie.path, `/handoff/${parentToken}`, "cookie is scoped to this card link");
+  assert.equal(
+    headerFor(jar, receipt.url),
+    `graft_handoff_viewer=${parentCookie.value}`,
+    "the card path receives its cookie (including its /action subpath)",
+  );
+
+  const acted = await postAction(receipt.url, headerFor(jar, receipt.url), { action: "manual" });
+  assert.equal(acted.status, 200);
+  const body = await acted.json();
+  assert.equal(body.ok, true, body.error);
+  assert.equal(body.state.status, "manual");
+  const childUrl = body.redirect;
+  assert.match(childUrl, /^http:\/\/127\.0\.0\.1:\d+\/handoff\/[A-Za-z0-9_-]+$/);
+  assert.notEqual(childUrl, receipt.url);
+  const childToken = childUrl.split("/").pop();
+  assert.equal(
+    headerFor(jar, childUrl),
+    "",
+    "the parent cookie stays in the browser jar but is not sent to the child link",
+  );
+
+  const childPage = await fetch(childUrl, {
+    headers: headerFor(jar, childUrl) ? { cookie: headerFor(jar, childUrl) } : {},
+  });
+  assert.equal(childPage.status, 200, "redirect to the unspent child viewer succeeds");
+  assert.match(await childPage.text(), /Hand Back/);
+  const childCookie = setCookieRecord(childPage);
+  assert.equal(childCookie.path, `/handoff/${childToken}`);
+  jar.push(childCookie);
+
+  // An explicitly crossed cookie is still refused on the unspent child page.
+  const crossed = await fetch(childUrl, {
+    headers: { cookie: `graft_handoff_viewer=${parentCookie.value}` },
+  });
+  assert.equal(crossed.status, 403);
+
+  const viewer = await viewerSocket(childUrl.replace("http://", "ws://"), {
+    headers: { cookie: headerFor(jar, childUrl) },
+  });
+  await nextMessage(viewer.socket, viewer.messages, "state");
+  const listed = await tabHandoffCall({ tabHandoff: "list" }, f.hub);
+  const live =
+    listed.find((item) => item.id === body.state.id) ?? listed.find((item) => item.kind === "auth");
+  assert.ok(live, "the child tab hand-off is listed as active");
+  viewer.socket.send(JSON.stringify({ type: "handback" }));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+});
+
+test("a second independent unspent handoff link opens in the same browser cleanly", async (t) => {
+  const f = await fixture(t);
+  const first = await startAuth(f.hub);
+  const second = await startAuth(f.hub);
+  assert.notEqual(first.url, second.url);
+  const jar = [];
+
+  const firstPage = await fetch(first.url, { headers: { cookie: headerFor(jar, first.url) } });
+  assert.equal(firstPage.status, 200);
+  const firstCookie = setCookieRecord(firstPage);
+  jar.push(firstCookie);
+  assert.equal(firstCookie.path, `/handoff/${first.url.split("/").pop()}`);
+
+  const secondPage = await fetch(second.url, {
+    headers: headerFor(jar, second.url) ? { cookie: headerFor(jar, second.url) } : {},
+  });
+  assert.equal(secondPage.status, 200, "a second unspent link opens in the same browser");
+  const secondCookie = setCookieRecord(secondPage);
+  jar.push(secondCookie);
+  assert.equal(secondCookie.path, `/handoff/${second.url.split("/").pop()}`);
+  assert.notEqual(secondCookie.value, firstCookie.value);
+  assert.equal(jar.length, 2, "both path-scoped cookies coexist without overwriting each other");
+  assert.equal(headerFor(jar, first.url), `graft_handoff_viewer=${firstCookie.value}`);
+  assert.equal(headerFor(jar, second.url), `graft_handoff_viewer=${secondCookie.value}`);
+});
+
+test("a spent unified handoff visited with a mismatched cookie still gets 403", async (t) => {
+  const f = await fixture(t);
+  const receipt = await startAuth(f.hub);
+  const page = await fetch(receipt.url);
+  const cookie = cookieFrom(page);
+  const spent = await postAction(receipt.url, cookie, { action: "manual" });
+  assert.equal(spent.status, 200);
+  assert.equal((await spent.json()).ok, true);
+
+  const crossed = await fetch(receipt.url, {
+    headers: { cookie: "graft_handoff_viewer=some-other-browser-cookie" },
+  });
+  assert.equal(crossed.status, 403, "spent links refuse a mismatched viewer cookie");
+  assert.match(await crossed.text(), /another session/);
+  const cookieless = await fetch(receipt.url);
+  assert.equal(cookieless.status, 410, "spent links stay closed without their cookie");
+  const matching = await fetch(receipt.url, { headers: { cookie } });
+  assert.equal(matching.status, 200, "the original browser can still refresh the card");
 });

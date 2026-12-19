@@ -17,19 +17,51 @@ export function parseCookieHeader(header: string | string[] | undefined): Record
   return out;
 }
 
+export function handoffViewerCookies(req: {
+  headers: { cookie?: string | string[] | undefined };
+}): string[] {
+  const raw = Array.isArray(req.headers.cookie)
+    ? req.headers.cookie.join("; ")
+    : (req.headers.cookie ?? "");
+  const out: string[] = [];
+  for (const part of raw.split(";")) {
+    const index = part.indexOf("=");
+    if (index <= 0) continue;
+    if (part.slice(0, index).trim() !== HANDOFF_VIEWER_COOKIE) continue;
+    const value = part.slice(index + 1).trim();
+    if (value && !out.includes(value)) out.push(value);
+  }
+  return out;
+}
+
 export function handoffViewerCookie(req: {
   headers: { cookie?: string | string[] | undefined };
 }): string {
-  return parseCookieHeader(req.headers.cookie)[HANDOFF_VIEWER_COOKIE] ?? "";
+  return handoffViewerCookies(req)[0] ?? "";
+}
+
+/** Scope each viewer credential to its own hand-off link path, never the whole host. */
+export function handoffViewerCookiePath(token: string, publicUrl?: string): string {
+  let prefix = "";
+  if (publicUrl) {
+    try {
+      prefix = new URL(publicUrl).pathname.replace(/\/+$/, "");
+    } catch {
+      prefix = "";
+    }
+  }
+  return `${prefix}/handoff/${token}`;
 }
 
 export function handoffViewerSetCookie(
   token: string,
   maxAgeSeconds: number,
   secure: boolean,
+  path = "/",
 ): string {
+  const cookiePath = path.startsWith("/") ? path : "/";
   return (
-    `${HANDOFF_VIEWER_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; ` +
+    `${HANDOFF_VIEWER_COOKIE}=${token}; Path=${cookiePath}; HttpOnly; SameSite=Strict; ` +
     `Max-Age=${Math.max(0, Math.ceil(maxAgeSeconds))}${secure ? "; Secure" : ""}`
   );
 }
