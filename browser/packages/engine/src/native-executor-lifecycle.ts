@@ -144,6 +144,7 @@ export function startExecutorHeartbeat(
   socket: WebSocket,
   identity: BrowserIdentity,
   build?: () => string | undefined,
+  immediate = false,
 ): number {
   let acknowledged = Date.now();
   const onMessage = (event: MessageEvent) => {
@@ -183,9 +184,9 @@ export function startExecutorHeartbeat(
       socket.close(4004, "Executor heartbeat failed");
     }
   };
-  // Report the loaded build immediately so a mismatched daemon/extension pair is caught
-  // before the first cell instead of waiting a full heartbeat interval.
-  beat();
+  // Graft's native worker asks for one immediate beat so a mismatched daemon/extension pair is
+  // caught before the first cell instead of waiting a full heartbeat interval.
+  if (immediate) beat();
   const timer = globalThis.setInterval(beat, 20000);
   socket.addEventListener(
     "close",
