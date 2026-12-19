@@ -115,7 +115,7 @@ registerSetting("humanLikeInput", {
   },
 });
 registerSetting("cursor", {
-  about: "Show the agent's cursor and caption on the pages it works on",
+  about: "Show the agent's cursor on the pages it works on",
   values: ["shown", "hidden"],
   read: async () => ((await stored(HIDE_CURSOR_KEY, false)()) === true ? "hidden" : "shown"),
   write: (value) => chrome.storage.local.set({ [HIDE_CURSOR_KEY]: value === "hidden" }),
@@ -150,8 +150,8 @@ registerSetting("implicitFeedGuard", {
 });
 registerSetting("overlaySweeper", {
   about:
-    "Before acting, close a cookie banner, promo modal or onboarding tooltip that covers the page (reject and close buttons only). On by default",
+    "After a blocked action, try closing an ordinary promo or tutorial. Never dismiss consent or other protected prompts. Off by default",
   values: [true, false],
-  read: stored(SWEEPER_KEY, true),
+  read: stored(SWEEPER_KEY, false),
   write: store(SWEEPER_KEY),
 });

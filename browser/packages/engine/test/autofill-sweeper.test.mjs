@@ -20,8 +20,11 @@ import {
   controlIntent,
   obstructionKind,
   sweepDecision,
+  sweepClickExpression,
 } from "../dist/native-browser-sweeper.js";
-import { sweepPlan } from "../dist/native-browser-sweeper-runtime.js";
+import { maySweepTab, sweepPlan, sweeperOn } from "../dist/native-browser-sweeper-runtime.js";
+
+import { handoffActive } from "../dist/native-browser-control.js";
 
 const field = { left: 100, top: 200, width: 300, height: 40 };
 const menu = (url, overrides = {}) => ({
@@ -150,8 +153,13 @@ test("a sweep happens only when on, covering, and closable", () => {
     false,
   );
   assert.equal(
-    sweepDecision({ enabled: true, kind: "cookie", covering: true, controls, text: "cookies" })
-      .sweep,
+    sweepDecision({
+      enabled: true,
+      kind: "onboarding",
+      covering: true,
+      controls,
+      text: "Take a tour",
+    }).sweep,
     true,
   );
   assert.equal(
@@ -170,25 +178,102 @@ test("a full-width bar counts as covering, deterministically", () => {
   assert.match(SWEEP_SCAN, /viewport\.w \* 0\.8/);
 });
 
-test("a tried control is never re-planned on the verify re-scan", () => {
+test("a dismissed or already-tried control is not re-planned", () => {
   const scan = {
-    kindText: "We use cookies",
+    kindText: "Take a tour",
     covering: true,
-    controls: [
-      { label: "Accept all", x: 1, y: 2 },
-      { label: "Reject all", x: 3, y: 4 },
-      { label: "Close", x: 5, y: 6 },
-    ],
+    controls: [{ label: "Close", x: 3, y: 4 }],
   };
-  assert.equal(sweepPlan(scan, { enabled: true }).label, "Reject all");
-  const second = sweepPlan(scan, { enabled: true, tried: ["Reject all"] });
-  assert.equal(second.swept, true);
-  assert.equal(second.label, "Close", "the surviving banner gets its one second chance");
-  assert.equal(
-    sweepPlan(scan, { enabled: true, tried: ["Reject all", "Close"] }).swept,
-    false,
-    "then the sweep stops instead of clicking accept",
-  );
+  assert.equal(sweepPlan(scan, { enabled: true }).label, "Close");
+  assert.equal(sweepPlan(scan, { enabled: true, tried: ["Close"] }).swept, false);
+});
+
+test("the runtime requires explicit opt-in and refuses an active handoff lease", async (t) => {
+  let saved;
+  const previous = globalThis.chrome;
+  globalThis.chrome = { storage: { local: { get: async (key) => ({ [key]: saved }) } } };
+  t.after(() => {
+    globalThis.chrome = previous;
+    handoffActive(31, false);
+  });
+  for (const value of [undefined, false, "true"]) {
+    saved = value;
+    assert.equal(await sweeperOn(), false);
+  }
+  saved = true;
+  assert.equal(await sweeperOn(), true);
+  assert.equal(maySweepTab(31), true);
+  handoffActive(31, true);
+  assert.equal(maySweepTab(31), false);
+});
+
+test("commit cannot dismiss auth, consent, payment, protected-frame or handoff surfaces", () => {
+  const point = { label: "Close", x: 50, y: 50 };
+  let clicks = 0;
+  const box = { left: 0, top: 0, width: 100, height: 100 };
+  const button = {
+    innerText: "Close",
+    closest: () => null,
+    getBoundingClientRect: () => box,
+    contains: (hit) => hit === button,
+    click: () => {
+      clicks++;
+    },
+  };
+  let words = "Take a tour";
+  let hasFrame = false;
+  let hasCard = false;
+  let hasProtectedField = false;
+  let hit = button;
+  const node = {
+    id: "tour",
+    get innerText() {
+      return words;
+    },
+    getAttribute: () => null,
+    getBoundingClientRect: () => box,
+    querySelector: () => (hasProtectedField ? {} : null),
+    querySelectorAll: () => [button],
+  };
+  const document = {
+    querySelector: () => (hasCard ? {} : null),
+    querySelectorAll: (selector) =>
+      selector.startsWith("iframe") ? (hasFrame ? [node] : []) : [node],
+    elementFromPoint: () => hit,
+  };
+  const run = () =>
+    new Function(
+      "document",
+      "innerWidth",
+      "innerHeight",
+      "getComputedStyle",
+      "return " + sweepClickExpression(point),
+    )(document, 100, 100, () => ({ position: "fixed" }));
+  for (const text of [
+    "Take a tour: sign in",
+    "Promo and tracking consent",
+    "Payment discount",
+    "Handoff tutorial",
+  ]) {
+    words = text;
+    assert.equal(run(), null, text);
+  }
+  words = "Take a tour";
+  hasFrame = true;
+  assert.equal(run(), null, "protected iframe");
+  hasFrame = false;
+  hasCard = true;
+  assert.equal(run(), null, "Graft handoff card");
+  hasCard = false;
+  hasProtectedField = true;
+  assert.equal(run(), null, "form fields with no identifying text");
+  hasProtectedField = false;
+  hit = node;
+  assert.equal(run(), null, "unrelated surface covering the button");
+  assert.equal(clicks, 0);
+  hit = button;
+  assert.equal(run(), true, "a regular tutorial may be dismissed");
+  assert.equal(clicks, 1);
 });
 
 test("multi-account suggestions are matched explicitly, never by first index", () => {

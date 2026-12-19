@@ -20,7 +20,6 @@ const BOOLEAN_KEYS = [
   "passwordManagerAutofill",
   "webAuthenticationProxy",
   "backgroundMode",
-  "agentGlow",
   "overlaySweeper",
   "implicitFeedGuard",
   "notificationEvents",
@@ -48,8 +47,7 @@ export const settingsUsage = `  settings [get] [--json|--human]           the ag
       tabMode=${TAB_MODES.join("|")}
       idleTabMinutes=0|10|15|30|60                     (default 15)
       parkIdleMinutes=0|5|10|15|30                     (default 0)
-      agentGlow=true|false                             (default true)
-      overlaySweeper=true|false                        (default true)
+      overlaySweeper=true|false                        (default false)
       implicitFeedGuard=true|false                     (default false)
       notificationEvents=true|false                    (default false)
       domainPaceMs=0..${DOMAIN_PACE_MAX_MS}                            (default 250)
@@ -57,8 +55,8 @@ export const settingsUsage = `  settings [get] [--json|--human]           the ag
       recordAgentTabs=true|false humanLikeInput=true|false
       passwordManagerAutofill=true|false webAuthenticationProxy=true|false
 tabMode is shared-group by default: new agent tabs open inactive in your existing window in the one shared Graft tab group. per-agent-group gives each session its own group in that window; separate-window puts new tabs in their own unfocused window; ungrouped leaves them ungrouped in your window (same as tabGroups off).
-x for each carryover; allow skips that flag for non-excluded sites; off refuses carryover. carryoverExcludeSites is a comma-separated list of domains or *.domain patterns. Sensitive bank, payment and password-manager sites stay protected even when allow, and carryover cookies never touch the agent, model or disk.
-privateNetwork turns on the engine LAN/SSRF shield; privateNetworkPorts are the internal ports it treats as private. backgroundMode keeps normal runs from stealing focus. idleTabMinutes closes untouched agent tabs (0: never); parkIdleMinutes discards untouched owned background tabs from memory while keeping them (0: never). agentGlow, overlaySweeper, implicitFeedGuard and notificationEvents toggle the tab glow, the pre-action overlay sweeper, the opt-in implicit-feed guard and web-page notification events. domainPaceMs paces opens to the same domain across sessions (0 turns pacing off).
+carryoverPolicy ask requires human approval of the exact carryover scope in /approvals (single-use signed grant); allow mints a scoped daemon grant for non-excluded sites; off refuses carryover. carryoverExcludeSites is a comma-separated list of domains or *.domain patterns. Sensitive bank, payment and password-manager sites stay protected even when allow, and carryover cookies never touch the agent, model or disk.
+privateNetwork protects local and private addresses; privateNetworkPorts adds internal ports. backgroundMode avoids stealing focus. idleTabMinutes closes untouched agent tabs; parkIdleMinutes frees memory without closing them (0 disables either). overlaySweeper is an opt-in blocked-action retry for dismissible overlays. implicitFeedGuard and notificationEvents are opt-in. domainPaceMs paces same-domain opens (0 disables pacing).
 humanLikeInput is off by default (faster); set it true, or GRAFT_HUMAN_INPUT=1, for a stealth run.
 passwordManagerAutofill lets Graft click the first suggestion in your own password-manager menu on a sign-in form and suppresses Chrome's own dropdown while doing so, when Chrome lets Graft attach while the menu is open; if the menu blocks attach, click it yourself or use Chrome's saved logins. Off unless you turn it on.
 webAuthenticationProxy opts in to relaying remote WebAuthn/passkey requests to a connected local Graft client via Chrome's WebAuthn proxy. Off unless you turn it on. Blocked sites stay on graft block.`;

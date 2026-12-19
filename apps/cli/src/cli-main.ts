@@ -10,7 +10,6 @@ import { DaemonHost, installGraftCliHost } from "./host.js";
 import { applyCliTarget } from "./remote-cli.js";
 import { unknownCommandLine } from "./suggest.js";
 import { exitCodeFor } from "./exit-codes.js";
-import { runBlack } from "./black.js";
 import { formatUsage } from "./usage-format.js";
 import { assertRemoteCommandAllowed } from "./execution-location.js";
 
@@ -54,9 +53,6 @@ async function applyCommandTarget(name: string, args: ReturnType<typeof parseArg
 }
 
 async function main(argv: string[]): Promise<number> {
-  // `black` forwards its raw argv to graft-black: intercept before parsing, help handling and
-  // host install, so flags like `--json` and everything after `--` reach it verbatim.
-  if (argv[0] === "black") return runBlack(argv.slice(1));
   await installGraftCliHost(host);
   const commands = graftCommands(host);
   if (VERSION.has(argv[0] ?? "")) return printVersion();

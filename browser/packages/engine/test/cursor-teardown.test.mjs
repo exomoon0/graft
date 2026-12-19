@@ -1,7 +1,7 @@
 // Every terminal path leaves no cursor host behind: a paint still in flight when teardown
 // bumps the tab epoch must not resurrect the host, a replaced tab id rests the standing-in
-// tab, a navigation after teardown repaints no glow, and releasing the painter hides the
-// glyph so its host (glow included) removes itself. The glow itself is steady purple.
+// tab, a navigation after teardown repaints no cursor, and releasing the painter hides the
+// glyph so its host removes itself.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -73,25 +73,25 @@ test("teardown of a replaced tab id rests the tab standing in for it", async () 
   );
 });
 
-test("a navigation after teardown repaints no glow; a driven tab still resumes", async () => {
+test("a navigation after teardown repaints no cursor; a driven tab still resumes", async () => {
   paints.length = 0;
-  cursor.resumeAgentGlow(60);
+  cursor.resumeAgentCursor(60);
   await settle();
-  assert.equal(paintsFor(60).length, 0, "never-glowed tab stays clean");
-  await cursor.showAgentGlow(60);
+  assert.equal(paintsFor(60).length, 0, "never-driven tab stays clean");
+  cursor.showAgentCursor({ tabId: 60 }, 80, 90);
   await settle();
-  assert.equal(paintsFor(60).at(-1)?.update.glow, true);
+  assert.equal(paintsFor(60).at(-1)?.update.x, 80);
   await cursor.removeAgentCursor(60);
   paints.length = 0;
-  cursor.resumeAgentGlow(60);
+  cursor.resumeAgentCursor(60);
   await settle();
-  assert.equal(paintsFor(60).length, 0, "torn-down tab gets no fresh glow on navigation");
+  assert.equal(paintsFor(60).length, 0, "torn-down tab gets no fresh cursor on navigation");
   cursor.showAgentCursor({ tabId: 61 }, 120, 90);
   await settle();
   paints.length = 0;
-  cursor.resumeAgentGlow(61);
+  cursor.resumeAgentCursor(61);
   await settle();
-  assert.equal(paintsFor(61).at(-1)?.update.resume, true, "driven tab resumes cursor and glow");
+  assert.equal(paintsFor(61).at(-1)?.update.resume, true, "driven tab resumes the cursor");
 });
 
 test("clearing one session rests every tab even when one remove fails", async () => {
@@ -111,14 +111,6 @@ test("clearing one session rests every tab even when one remove fails", async ()
     true,
     "second tab still rested",
   );
-});
-
-test("the glow is steady purple with no shimmer animation", () => {
-  const source = cursorFunctionSource();
-  assert.doesNotMatch(source, /animation:edge/, "no pulsing edge animation on the glow");
-  assert.doesNotMatch(source, /@keyframes edge/, "no edge keyframes");
-  assert.match(source, /\.g\.on\{opacity:1\}/);
-  assert.match(CURSOR_TOKEN_CSS, /rgba\(139, 92, 246/, "purple tokens from 319d08b4");
 });
 
 test("finalize rests cursors before any bookkeeping that could throw", () => {
@@ -174,14 +166,12 @@ test("releasing the painter hides the glyph and the host leaves the page", (t) =
     for (const child of document.documentElement.children) if (child.__s) return child;
     return undefined;
   };
-  paint({ x: 400, y: 300, glow: true });
+  paint({ x: 400, y: 300 });
   const s = hostOf().__s;
   assert.equal(s.agent, true);
-  assert.equal(s.glow.classList.contains("on"), true, "glow shown while driving");
   paint({ release: true });
   assert.equal(s.cursorShown, false, "release hides the glyph");
   assert.equal(s.cursor.style.opacity, "0");
-  assert.equal(s.glow.classList.contains("on"), false, "release takes the glow down");
   t.mock.timers.tick(1300);
-  assert.equal(hostOf(), undefined, "host (glow and cursor inside it) leaves the DOM");
+  assert.equal(hostOf(), undefined, "host  leaves the DOM");
 });

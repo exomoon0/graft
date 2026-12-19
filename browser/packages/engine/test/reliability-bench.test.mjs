@@ -60,7 +60,6 @@ const { focusFilledPassword, forgetVaultCandidate, rememberVaultCandidate } =
 const { configureEngine } = await import("../dist/engine-config.js");
 
 configureEngine({
-  agentGlow: () => Promise.resolve(false),
   hideAgentCursor: () => Promise.resolve(true),
 });
 

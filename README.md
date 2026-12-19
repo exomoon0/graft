@@ -19,6 +19,8 @@ It does not run in a sandbox, a cloud VM or a headless copy. It drives the Chrom
 
 ## What it does
 
+See [FEATURES.md](FEATURES.md) for the public capability inventory and its limits.
+
 **1. Sites compile into APIs.** The first run explores a site and records the private API its own page calls. Graft compiles that into a typed ability. Later runs replay it at rung 0: no model call for the replay itself. When the site shifts, the replay notices and heals the mapping instead of failing. Mapped sites export as OpenAPI or MCP.
 
 ```sh
@@ -40,7 +42,7 @@ graft otp link          # open the verification link from the site's own domain
 
 **4. Proof receipts and the recorder.** Every answer carries a receipt of what was actually read and done, so a result can be checked rather than trusted. `graft record` captures a run as an editable folder (clip, per-tab takes, `events.json` with clip timing, any terminal cast and each action's metadata on the clip clock) for demos and bug reports.
 
-**5. A cursor, nothing more.** While an agent works, its tabs show only the subtle Obsidian cursor and a click ripple — no floating chat box, no working pill. The extension itself is a background worker with no toolbar popup or floating UI.
+**5. A cursor, nothing more.** While an agent works, its tabs show only the subtle Obsidian cursor and a click ripple — no floating chat box, edge glow, or working pill. When a human step is needed, one in-page card explains the request. The extension has no toolbar popup.
 
 **6. Live hand-off and approvals.** When a tab needs you, `graft handoff <tabId>` opens one tab in a live viewer at a single-use link: drive it yourself while the agent pauses on that tab, then Hand Back and the agent resumes on the exact tab. `--tunnel` additionally puts that link behind an ephemeral public tunnel (share it like a password — anyone holding it can drive the tab until it is spent or expires). Every tab paused on you — sign-in, human check, go-ahead — also collects in one approvals inbox served by the daemon on loopback at `/approvals` (its link, with token, is saved as `approvals-connection.json` in Graft's data folder), where Approve or Cancel answers the waiting tab.
 

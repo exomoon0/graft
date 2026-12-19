@@ -20,11 +20,7 @@ import {
   BACKGROUND_MODE_KEY,
   backgroundModeFromStored,
 } from "@browserkit/engine/native-browser-focus";
-import {
-  AGENT_GLOW_KEY,
-  PRIVATE_NETWORK_KEY,
-  PRIVATE_NETWORK_PORTS_KEY,
-} from "@browserkit/engine/engine-config";
+import { PRIVATE_NETWORK_KEY, PRIVATE_NETWORK_PORTS_KEY } from "@browserkit/engine/engine-config";
 import {
   AGENT_IN_FRONT_KEY,
   HIDE_AGENT_CURSOR_KEY,
@@ -32,7 +28,6 @@ import {
   NOTIFICATION_EVENTS_KEY,
   RECORD_AGENT_TABS_KEY,
   readAgentFlag,
-  readAgentFlagOr,
 } from "./agent-tab-view.js";
 
 const IDLE_CHOICES = [0, 10, 15, 30, 60] as const;
@@ -91,7 +86,6 @@ const STORAGE_FIELDS: ReadonlyArray<readonly [ExtensionSettingField, string]> = 
   ["webAuthenticationProxy", WEBAUTHN_PROXY_KEY],
   ["permissionMode", PERMISSION_MODE_KEY],
   ["backgroundMode", BACKGROUND_MODE_KEY],
-  ["agentGlow", AGENT_GLOW_KEY],
   ["overlaySweeper", SWEEPER_KEY],
   ["implicitFeedGuard", IMPLICIT_FEED_GUARD_KEY],
   ["notificationEvents", NOTIFICATION_EVENTS_KEY],
@@ -119,8 +113,7 @@ async function readAppliedSettings(): Promise<AgentSettings> {
     // Always resolved, never absent: an untouched profile reports the default shared-group.
     tabMode: await tabMode().catch(() => "shared-group" as const),
     backgroundMode: backgroundModeFromStored(await storedValue(BACKGROUND_MODE_KEY)),
-    agentGlow: await readAgentFlagOr(AGENT_GLOW_KEY, true),
-    overlaySweeper: await readBoolean(SWEEPER_KEY, true),
+    overlaySweeper: await readBoolean(SWEEPER_KEY, false),
     implicitFeedGuard: await readBoolean(IMPLICIT_FEED_GUARD_KEY, false),
     notificationEvents: await readAgentFlag(NOTIFICATION_EVENTS_KEY),
     idleTabMinutes: readChoice(await storedValue(IDLE_TAB_MINUTES_KEY), IDLE_CHOICES, 15),

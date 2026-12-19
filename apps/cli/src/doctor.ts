@@ -1,5 +1,4 @@
 import { has, type Args } from "browserkit/dist/args.js";
-import { resolveGraftBlack } from "./black.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { doctorChecks, formatDoctor, type DoctorFacts } from "./doctor-checks.js";
 import { formatDoctorFixes, skippedFix, type DoctorFixAction } from "./doctor-fix.js";
@@ -92,6 +91,5 @@ async function loadFacts(io: DoctorIo): Promise<DoctorFacts> {
     loginTask,
     dirs,
     ...(startError ? { startError } : {}),
-    black: resolveGraftBlack() ?? null,
   };
 }

@@ -97,15 +97,40 @@ function pathOf(url: string | undefined): string | undefined {
   }
 }
 
-/** A login wall served with 200: the URL went to a sign-in page and the body is its form. */
+/** The recorded successful body wins over URL heuristics. */
+export function expectsStructuredResponse(
+  responses: Record<string, { mime: string }>,
+): boolean | undefined {
+  const mimes = Object.entries(responses)
+    .filter(([status, response]) => /^2(?:\d\d|xx)$/i.test(status) && response.mime)
+    .map(([, response]) => response.mime);
+  if (!mimes.length) return undefined;
+  return mimes.every((mime) => /(?:\/|\+)json(?:\s*;|$)/i.test(mime));
+}
+
+const PASSWORD_FIELD =
+  /<input\b(?:[^>"']|"[^"]*"|'[^']*')*?\s+type\s*=\s*(?:"password"|'password'|password(?=[\s/>]))/i;
+
+/** A login wall served with 200: redirected to sign-in or a password form in an API response. */
 function loginWallSoftError(response: RuntimeResponse): string | undefined {
   if (response.json !== undefined) return undefined;
   const path = pathOf(response.url);
-  if (!path || !LOGIN_PATH.test(path)) return undefined;
-  const text = response.text ?? "";
-  return LOGIN_FORM.test(text)
-    ? `the call landed on the sign-in page at ${path} with HTTP ${response.status}`
-    : undefined;
+  const text = (response.text ?? "").replace(
+    /<!--[\s\S]*?-->|<(script|style|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
+    "",
+  );
+  if (path && LOGIN_PATH.test(path) && (LOGIN_FORM.test(text) || PASSWORD_FIELD.test(text)))
+    return `the call landed on the sign-in page at ${path} with HTTP ${response.status}`;
+  const structured =
+    response.expectsStructured ?? Boolean(path && /\/(?:api|graphql)(?:\/|$)/i.test(path));
+  if (
+    structured &&
+    [...text.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form\s*>/gi)].some((form) =>
+      PASSWORD_FIELD.test(form[1] ?? ""),
+    )
+  )
+    return `the call returned an HTML sign-in form instead of structured data with HTTP ${response.status}`;
+  return undefined;
 }
 
 /**
