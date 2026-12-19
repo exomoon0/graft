@@ -722,12 +722,51 @@ test("F3/J14: one authorization predicate governs listed, direct and queued call
   assert.match(revokedQueued.content[0].text, /PERMISSION_NEEDED/);
   assert.equal(endpoint.requests.length, 2, "revoked calls never reach the remote endpoint");
 
-  // Local owner stdio server keeps working identically in all three grant states.
+  // Ordinary local owner stdio server (--site without --surface mapped) stays explicitly separate.
   const local = stdioClient(env, ["--site", SITE]);
   t.after(() => local.close());
   await local.call("initialize", { protocolVersion: "2025-06-18" });
   const localListed = (await local.call("tools/list", {})).tools.map((tool) => tool.name);
-  assert.ok(localListed.includes(name), "local server lists the site's operation");
+  assert.ok(localListed.includes(name), "local owner server lists the site's operation");
   const localCalled = await local.call("tools/call", { name, arguments: { q: "lamp" } });
   assert.equal(localCalled.isError, false, localCalled.content?.[0]?.text);
+});
+
+test("F3/J14: restricted local stdio (--surface mapped --site) enforces no-grant -> grant -> revoke", async (t) => {
+  const { env, operation } = await fixture(t);
+  const oldPrincipal = process.env.GRAFT_GRANT_PRINCIPAL;
+  process.env.GRAFT_GRANT_PRINCIPAL = "fixture-agent";
+  t.after(() => {
+    if (oldPrincipal === undefined) delete process.env.GRAFT_GRANT_PRINCIPAL;
+    else process.env.GRAFT_GRANT_PRINCIPAL = oldPrincipal;
+  });
+  const name = operation.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 55);
+  const scope = { user: "fixture-agent", site: SITE, operation: operation.id };
+  const restricted = stdioClient(env, ["--surface", "mapped", "--site", SITE]);
+  t.after(() => restricted.close());
+  await restricted.call("initialize", { protocolVersion: "2025-06-18" });
+  assert.equal(
+    (await restricted.call("tools/list", {})).tools.some((x) => x.name === name),
+    false,
+  );
+  const denied = await restricted.call("tools/call", { name, arguments: { q: "lamp" } });
+  assert.equal(denied.isError, true);
+  assert.match(denied.content[0].text, /PERMISSION_NEEDED/);
+
+  await grantMappedRead(
+    { ...scope, effect: "read", paramBounds: { allowedKeys: ["q"] } },
+    env.GRAFT_DATA_DIR,
+  );
+  assert.equal(
+    (await restricted.call("tools/list", {})).tools.some((x) => x.name === name),
+    true,
+  );
+  await revokeMappedReadGrant(scope, env.GRAFT_DATA_DIR);
+  assert.equal(
+    (await restricted.call("tools/list", {})).tools.some((x) => x.name === name),
+    false,
+  );
+  const revoked = await restricted.call("tools/call", { name, arguments: { q: "lamp" } });
+  assert.equal(revoked.isError, true);
+  assert.match(revoked.content[0].text, /PERMISSION_NEEDED/);
 });

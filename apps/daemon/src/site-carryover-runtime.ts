@@ -280,7 +280,9 @@ async function inspectDestinationIsolation(
   if (cookieArtifacts.length)
     return `isolation-unverified: multi-account switcher artifacts present (${cookieArtifacts.join(", ")})`;
   const origins: DestinationOriginStorage[] = [];
-  const unavailable: string[] = [];
+  const emptyOrigins: string[] = [];
+  const failedInspection: string[] = [];
+  await session.send("DOMStorage.enable", {}).catch(() => undefined);
   for (const origin of scope.origins) {
     const entry: DestinationOriginStorage = {
       origin,
@@ -296,11 +298,16 @@ async function inspectDestinationIsolation(
           storageId: { securityOrigin: origin, isLocalStorage },
         });
         entry[kind] = storageEntryMap(response);
-      } catch {
-        // A fresh or empty origin (for example x.com before it writes storage) has no DOMStorage
-        // entry yet: unavailable/empty is not a multi-account artifact. Only real switcher
-        // artifacts observed in the cookie jar or readable storage fail closed below.
-        unavailable.push(`${origin}:${kind}`);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        // Only a legitimate uninitialized/empty origin (no storage created yet on the site) is
+        // treated as empty. Missing/disabled inspection capability (e.g. "DOMStorage is not
+        // enabled") must fail closed so unknown destination isolation never reports verified.
+        if (/(?:storage not found|cannot find storage|no storage for)/i.test(detail)) {
+          emptyOrigins.push(`${origin}:${kind}`);
+        } else {
+          failedInspection.push(`${origin}:${kind} (${detail})`);
+        }
       }
     }
     origins.push(entry);
@@ -308,8 +315,10 @@ async function inspectDestinationIsolation(
   const storageArtifacts = destinationSwitcherStorageArtifacts(origins);
   if (storageArtifacts.length)
     return `isolation-unverified: multi-account switcher artifacts present (${storageArtifacts.join(", ")})`;
-  if (unavailable.length)
-    return `isolation-storage-unavailable: destination DOMStorage unavailable/empty for ${unavailable.join(", ")}`;
+  if (failedInspection.length)
+    return `isolation-unverified: destination DOMStorage inspection failed for ${failedInspection.join(", ")}`;
+  if (emptyOrigins.length)
+    return `isolation-storage-empty: destination DOMStorage empty/uninitialized for ${emptyOrigins.join(", ")}`;
   return undefined;
 }
 

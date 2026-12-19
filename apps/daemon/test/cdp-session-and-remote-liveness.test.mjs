@@ -75,3 +75,52 @@ test("browserDisconnected clears active cdpSession tab registrations", () => {
   );
   assert.equal(afterDisconnect, false);
 });
+
+test("cdpSession binds once on first owner and releases once only after the final owner closes", () => {
+  const sent = [];
+  const socket = fakeSocket(sent);
+  const link = new BrowserCdpLink({
+    socketFor: (id) => (id === "client-1" ? socket : undefined),
+    sockets: () => [socket],
+    clientIdOf: (s) => (s === socket ? "client-1" : undefined),
+    ownerChatId: () => "chat-1",
+    inventories: () => undefined,
+    clientIds: () => ["client-1"],
+  });
+
+  const a = link.cdpSession({ clientInstanceId: "client-1", tabId: 55 });
+  const b = link.cdpSession({ clientInstanceId: "client-1", tabId: 55 });
+  assert.deepEqual(
+    sent.map((frame) => frame.kind),
+    ["cdp.bind"],
+  );
+
+  // Closing A twice must not release the shared extension binding while B is open.
+  a.close();
+  a.close();
+  assert.deepEqual(
+    sent.map((frame) => frame.kind),
+    ["cdp.bind"],
+  );
+
+  const received = [];
+  const off = b.onEvent((_c, tabId, method) => received.push({ tabId, method }));
+  assert.equal(
+    link.handleCdpFrame(
+      { kind: "cdp.event", tabId: 55, method: "Page.loadEventFired", params: {} },
+      socket,
+    ),
+    true,
+  );
+  assert.deepEqual(received, [{ tabId: 55, method: "Page.loadEventFired" }]);
+  off();
+
+  // Final close emits a single cdp.release and opens the post-release grace window.
+  b.close();
+  b.close();
+  assert.deepEqual(
+    sent.map((frame) => frame.kind),
+    ["cdp.bind", "cdp.release"],
+  );
+  assert.equal(link.handleCdpFrame({ kind: "cdp.detached", tabId: 55 }, socket), true);
+});
