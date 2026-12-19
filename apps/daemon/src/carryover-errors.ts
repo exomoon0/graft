@@ -1,6 +1,11 @@
 // Typed failures for scoped site carryover; messages never carry cookie or storage values.
 export type CarryoverErrorCode =
   | "CARRYOVER_APPROVAL_REQUIRED"
+  | "CARRYOVER_GRANT_INVALID"
+  | "CARRYOVER_GRANT_USED"
+  | "CARRYOVER_GRANT_EXPIRED"
+  | "CARRYOVER_GRANT_REVOKED"
+  | "CARRYOVER_ISOLATION_UNVERIFIED"
   | "CARRYOVER_REQUEST_NOT_WAITING"
   | "CARRYOVER_SCOPE_MISMATCH"
   | "SITE_EXCLUDED"

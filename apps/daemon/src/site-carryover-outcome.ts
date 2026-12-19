@@ -6,6 +6,7 @@ import {
   type CarryoverObserved,
   type CarryoverOutcome,
 } from "@graft/protocol";
+import { destinationIsolationVerified } from "./site-carryover-isolation.js";
 
 export interface CarryoverVerification {
   outcome: CarryoverOutcome;
@@ -54,6 +55,28 @@ function unverifiedObservation(observed: CarryoverObserved): CarryoverVerificati
   };
 }
 
+function isolationUnverified(observed: CarryoverObserved): boolean {
+  return (observed.evidence ?? []).some((item) => /isolation-unverified/i.test(item));
+}
+
+function observedWrongTab(observed: CarryoverObserved, expectedTabId: number | undefined): boolean {
+  return expectedTabId !== undefined && observed.document?.tabId !== expectedTabId;
+}
+
+function verifiedOutcome(
+  observed: CarryoverObserved,
+  expectedAccount: string,
+): CarryoverVerification {
+  if (!exactActiveAccount(observed, expectedAccount))
+    return { outcome: "fallback", reason: "account-mismatch" };
+  if (!destinationIsolationVerified(observed, expectedAccount).ok)
+    return { outcome: "fallback", reason: "isolation-unverified" };
+  return {
+    outcome: "verified-signed-in",
+    verifiedAccount: observed.account?.trim() || expectedAccount.trim(),
+  };
+}
+
 /** Evaluates observed facts and DBSC signals; never infers success without an account match. */
 export function evaluateCarryoverOutcome(input: {
   observed: CarryoverObserved | undefined;
@@ -65,13 +88,9 @@ export function evaluateCarryoverOutcome(input: {
   if (dbscDetected) return { outcome: "fallback", reason: "dbsc" };
   if (!observed) return { outcome: "fallback", reason: "observation-unknown" };
   if (twoFactorObserved(observed)) return { outcome: "fallback", reason: "two-factor" };
+  if (isolationUnverified(observed)) return { outcome: "fallback", reason: "isolation-unverified" };
   if (observed.signedIn !== true) return unverifiedObservation(observed);
-  if (input.expectedTabId !== undefined && observed.document?.tabId !== input.expectedTabId)
+  if (observedWrongTab(observed, input.expectedTabId))
     return { outcome: "fallback", reason: "observation-unknown" };
-  if (!exactActiveAccount(observed, expectedAccount))
-    return { outcome: "fallback", reason: "account-mismatch" };
-  return {
-    outcome: "verified-signed-in",
-    verifiedAccount: observed.account?.trim() || expectedAccount.trim(),
-  };
+  return verifiedOutcome(observed, expectedAccount);
 }

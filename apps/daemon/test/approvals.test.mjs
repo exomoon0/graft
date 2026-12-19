@@ -11,6 +11,7 @@ import test from "node:test";
 import { openChatStore } from "@graft/store";
 import { installAttention } from "../dist/attention-runtime.js";
 import { approvalRows, startApprovalsServer } from "../dist/approvals.js";
+import { registerCarryoverProposal } from "../dist/carryover-grants.js";
 import { approvalsHtml } from "../dist/approvals-html.js";
 import { BrowserControlService } from "../dist/browser-control-service.js";
 import { startCoreTransport } from "../dist/core-transport.js";
@@ -31,9 +32,10 @@ function tab(tabId, message, extra = {}) {
 async function fixture({ viewer } = {}) {
   const answers = [];
   const focused = [];
+  const directory = await mkdtemp(join(tmpdir(), "approvals-"));
   let pending = [tab(12, "Please sign in", { kind: "auth" })];
   const runtime = installAttention({
-    directory: await mkdtemp(join(tmpdir(), "approvals-")),
+    directory,
     browser: {
       pendingTabs: () => pending,
       answerHandoff: (client, tabId, answer) => {
@@ -49,6 +51,7 @@ async function fixture({ viewer } = {}) {
   });
   const server = await startApprovalsServer({
     waiting: runtime,
+    directory,
     now: () => NOW,
     focus: (entry) => {
       focused.push(entry.id);
@@ -68,6 +71,7 @@ async function fixture({ viewer } = {}) {
     });
   return {
     answers,
+    directory,
     focused,
     runtime,
     server,
@@ -126,6 +130,43 @@ test("kind labels cover human checks and go-aheads; a bad address yields no site
   );
   assert.equal(rows[3].site, "");
   assert.equal(rows[0].elapsedMs, 1_000);
+});
+
+test("human /approvals approve-carryover mints a scoped grant without resolving the request", async () => {
+  const fx = await fixture();
+  try {
+    const [entry] = fx.runtime.queue.list();
+    registerCarryoverProposal(
+      fx.directory,
+      {
+        sourceHost: "mac-host",
+        sourceProfile: "mac-profile",
+        destHost: "box-host",
+        destProfile: "eval",
+        origins: ["https://x.com"],
+        site: "x.com",
+        account: "@acct",
+        requestId: entry.id,
+      },
+      NOW,
+    );
+    const { body } = await fx.state();
+    assert.equal(body.entries[0].carryover.site, "x.com");
+    assert.equal(body.entries[0].carryover.sourceHost, "mac-host");
+    assert.match(approvalsHtml(), /Approve carryover/);
+    const res = await fx.post({ id: entry.id, action: "approve-carryover" });
+    assert.equal(res.status, 200);
+    const outcome = await res.json();
+    assert.equal(outcome.carryoverApproved, true);
+    assert.equal(outcome.resolved, false);
+    assert.equal(outcome.carryoverExpiresAt > NOW, true);
+    assert.deepEqual(fx.answers, [], "carryover approval does not answer the hand-off");
+    assert.equal(fx.runtime.queue.list().length, 1, "request stays waiting for the carryover");
+    const after = await fx.state();
+    assert.equal(after.body.entries[0].carryover, undefined);
+  } finally {
+    await fx.close();
+  }
 });
 
 test("approve answers done to the tab's browser and ends the queue entry", async () => {

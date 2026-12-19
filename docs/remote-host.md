@@ -297,12 +297,16 @@ unauthorized, ambiguous or offline profile without switching profiles; output is
 **Scoped, explicitly approved carryover (Layer 1) + live hand-off fallback (Layer 2).** When a
 remote host hits a sign-in gate for a site/account and the owner approves that HumanRequest, the
 owner can run `graft remote carryover <name> --request <id> --site <site> --account <account>
---profile <localProfile> --approve` (or MCP `graft_remote_carryover`). The local daemon exports
-only that site's cookies and DOMStorage (plus its auth subdomains; never a full profile dump),
-seals them in an ephemeral X25519 + AES-256-GCM envelope whose AAD binds host/profile/site/
-account/requestId/operation, and the remote daemon imports via CDP, reloads and truthfully
-observes the expected account. Explicit approval is required on every step; excluded sites and
-`unsupported`/`delegated-auth` declarations fail closed. If the site is DBSC-bound, rejects the
+--profile <localProfile>` (or MCP `graft_remote_carryover`). Under the default `ask` policy the
+first run registers a scoped proposal on the destination and fails closed with
+`CARRYOVER_APPROVAL_REQUIRED`; the owner clicks Approve carryover on that request in the local
+`/approvals` page, and retrying the same command claims a server-signed single-use grant bound to
+the exact source/destination hosts and profiles, origins, account, request id and expiry. The
+local daemon exports only that site's cookies and DOMStorage (plus its auth subdomains; never a
+full profile dump), seals them in an ephemeral X25519 + AES-256-GCM envelope whose AAD binds
+host/profile/site/account/requestId/operation, and the remote daemon imports via CDP, reloads and
+truthfully observes the expected account. Caller-supplied approval booleans are ignored; excluded
+sites, protected categories and `unsupported`/`delegated-auth` declarations fail closed. If the site is DBSC-bound, rejects the
 carried cookies or asks for 2FA, Graft automatically opens a live hand-off view and the
 redacted structured receipt states `outcome: "fallback"` with the reason and link; it never
 claims success without an observed account match. No cookie/storage value is written to disk,

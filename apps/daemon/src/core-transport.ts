@@ -80,7 +80,6 @@ import {
   type RemoteListenConfig,
   type RemoteScope,
 } from "./remote-bind.js";
-
 /** What the core transport needs from the runtime: browser control, the waiting runtime (the
  * approvals inbox and `graft attention`), the store (routine scopes) and the MCP bridge. */
 export interface CoreDeps {
@@ -173,6 +172,7 @@ export async function startCoreTransport(
     extras.approvals = approvalCoreDeps({
       browser,
       waiting: deps.waiting,
+      directory,
       hostName,
       viewer,
       remoteView,

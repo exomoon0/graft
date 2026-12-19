@@ -5,7 +5,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
+import { performApprovalAction } from "../dist/approvals.js";
 import { handleCoreCarryover } from "../dist/core-carryover.js";
+
+export const NOW = 1_800_000_000_000;
 
 export const SECRET_COOKIE = "cookie-secret-value-123";
 export const SECRET_LOCAL = "local-secret-value-456";
@@ -101,7 +104,10 @@ export function waitingFor(entry) {
     resolved,
     waiting: {
       sync() {},
-      queue: { get: (id) => queue.get(id) },
+      queue: {
+        get: (id) => queue.get(id),
+        list: () => [...queue.values()],
+      },
       resolve: (id, answer) => {
         resolved.push([id, answer]);
         queue.delete(id);
@@ -109,6 +115,21 @@ export function waitingFor(entry) {
       },
     },
   };
+}
+
+export async function approveCarryover(directory, waiting, options = {}) {
+  return await performApprovalAction(
+    {
+      waiting,
+      directory,
+      hostName: options.hostName ?? "box-host",
+      now: () => options.now ?? NOW,
+    },
+    options.requestId ?? REQUEST_ID,
+    "approve-carryover",
+    options.now ?? NOW,
+    { human: options.human === true },
+  );
 }
 
 export function authEntry(overrides = {}) {
@@ -127,7 +148,13 @@ export function authEntry(overrides = {}) {
   };
 }
 
-export function fakeRuntime({ observed, dbscDetected = false } = {}) {
+export function fakeRuntime({
+  observed,
+  dbscDetected = false,
+  bundle,
+  summary: overrideSummary,
+  exportError,
+} = {}) {
   const calls = { export: [], import: [], fallback: [] };
   const summary = {
     origins: 2,
@@ -141,9 +168,10 @@ export function fakeRuntime({ observed, dbscDetected = false } = {}) {
     runtime: {
       async exportScoped(input) {
         calls.export.push(input);
+        if (exportError) throw exportError;
         return {
-          bundle: fixtureBundle(),
-          summary,
+          bundle: bundle ?? fixtureBundle(),
+          summary: overrideSummary ?? summary,
           skippedCookies: 2,
           skippedOrigins: 1,
           warnings: [],
@@ -177,24 +205,24 @@ export function fakeRuntime({ observed, dbscDetected = false } = {}) {
   };
 }
 
-export function depsFor(directory, runtime, waiting) {
+export function depsFor(directory, runtime, waiting, options = {}) {
   return {
     browser: {},
     directory,
-    hostName: "box-host",
+    hostName: options.hostName ?? "box-host",
     runtime,
     ...(waiting ? { waiting } : {}),
-    now: () => 1_800_000_000_000,
+    now: options.now ?? (() => NOW),
   };
 }
 
-export async function callCarryover(directory, runtime, waiting, body) {
+export async function callCarryover(directory, runtime, waiting, body, options = {}) {
   const socket = fakeSocket();
   const requestId = randomUUID();
   const handled = handleCoreCarryover(
     socket,
     { kind: "core.carryover", requestId, ...body },
-    depsFor(directory, runtime, waiting),
+    depsFor(directory, runtime, waiting, options),
   );
   assert.equal(handled, true);
   return await waitReply(socket, requestId);
@@ -203,11 +231,50 @@ export async function callCarryover(directory, runtime, waiting, body) {
 export function prepareBody(overrides = {}) {
   return {
     action: "prepare",
-    approve: true,
     approvalId: REQUEST_ID,
     host: "box",
+    sourceHost: "box-host",
+    sourceProfile: "mac-profile",
     site: "x.com",
     account: "@acct",
     ...overrides,
   };
+}
+
+export function exportBody(prepared, overrides = {}) {
+  return {
+    action: "export",
+    approvalId: REQUEST_ID,
+    host: "box",
+    sourceHost: "box-host",
+    sourceProfile: "mac-profile",
+    site: "x.com",
+    account: "@acct",
+    publicKey: prepared.result.publicKey,
+    binding: prepared.result.binding,
+    grant: prepared.result.grant,
+    ...overrides,
+  };
+}
+
+export function importBody(prepared, exported, overrides = {}) {
+  return {
+    action: "import",
+    approvalId: REQUEST_ID,
+    host: "box",
+    sourceHost: "box-host",
+    sessionId: prepared.result.sessionId,
+    envelope: exported.result.envelope,
+    binding: prepared.result.binding,
+    grant: prepared.result.grant,
+    ...overrides,
+  };
+}
+
+/** Runs the policy=allow prepare step and returns its minted grant. */
+export async function prepareAllowed(directory, runtime, waiting, overrides = {}) {
+  const prepared = await callCarryover(directory, runtime, waiting, prepareBody(overrides));
+  assert.equal(prepared.ok, true, prepared.error);
+  assert.ok(prepared.result.grant, "allow prepare returns a server-minted grant");
+  return prepared;
 }

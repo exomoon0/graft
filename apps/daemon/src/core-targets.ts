@@ -105,7 +105,7 @@ export function handleCoreApprovals(
     try {
       if (action === "state") {
         deps.waiting.sync();
-        const entries = approvalRows(deps.waiting.queue.list(), now(), deps.viewer);
+        const entries = approvalRows(deps.waiting.queue.list(), now(), deps.viewer, deps.directory);
         return send(
           socket,
           CoreApprovalsResultSchema.parse({
@@ -121,7 +121,7 @@ export function handleCoreApprovals(
       if (!id) throw new Error(`NOT_WAITING: ${action} needs a request id`);
       const outcome = await performApprovalAction(deps, id, action, now());
       deps.waiting.sync();
-      const entries = approvalRows(deps.waiting.queue.list(), now(), deps.viewer);
+      const entries = approvalRows(deps.waiting.queue.list(), now(), deps.viewer, deps.directory);
       send(
         socket,
         CoreApprovalsResultSchema.parse({

@@ -46,8 +46,9 @@ live credentials.
   destination host/profile can proceed, needs one manual sign-in, is offline, is unsupported, or
   has a declared delegated-auth/remote-profile path. Readiness itself never copies
   cookies/tokens/storage, never switches profiles and fails safe to manual handoff.
-- Scoped on-demand carryover (`graft remote carryover ... --approve`, MCP
-  `graft_remote_carryover`): explicit approval per step, single-site cookies + DOMStorage scope
+- Scoped on-demand carryover (`graft remote carryover ...`, MCP
+  `graft_remote_carryover`): human `/approvals` approval of the exact scope, server-signed
+  single-use grant bound to hosts/profiles/origins/account/request/expiry, single-site cookies + DOMStorage scope
   with auth subdomains, explicit exclusion list (`graft remote exclude`), ephemeral encrypted
   envelope, CDP import + reload + observed account verification, and automatic Layer 2 live
   hand-off fallback on DBSC/rejected cookies/2FA with a structured receipt.
@@ -188,10 +189,13 @@ site/account scopes, unknown fields, unknown modes or invalid scopes fail closed
 
 The same 0600 file carries the owner carryover policy used by `graft settings`:
 
-- `carryoverPolicy=ask` (default) requires `--approve` for every carryover.
-- `carryoverPolicy=allow` lets an explicit `graft remote carryover` run without repeating
-  `--approve`; the scoped daemon steps still carry formal approval and cookies still never touch
-  the agent, model or disk.
+- `carryoverPolicy=ask` (default) requires a human approval of the exact carryover scope in the
+  destination `/approvals` page, which mints a server-signed single-use grant bound to the exact
+  source/destination hosts and profiles, origins, account, request id and expiry. The first run
+  registers the proposal and fails closed until the owner clicks Approve carryover and retries.
+- `carryoverPolicy=allow` mints a scoped daemon grant for non-excluded sites without a human
+  click; protected bank/payment/password-manager sites, exclusions and multi-account isolation
+  checks still fail closed, and cookies still never touch the agent, model or disk.
 - `carryoverPolicy=off` refuses carryover before any export or import.
 - `carryoverExcludeSites` is a comma-separated list of domains or `*.domain` patterns (for example
   `graft settings set carryoverExcludeSites=example.com,*.payments.example`). Exclusions always
