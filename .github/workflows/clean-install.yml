@@ -272,7 +272,7 @@ jobs:
           folder="$EXTENSION_FOLDER"
           if [ "$RUNNER_OS" = "Windows" ]; then folder="$(cygpath -w "$folder")"; fi
           grep -Fi "$folder" "$RUNNER_TEMP/graft-guided.txt"
-          grep -q 'no special flags' "$RUNNER_TEMP/graft-guided.txt"
+          grep -F 'No Chrome flags required.' "$RUNNER_TEMP/graft-guided.txt" | grep -F 'optionally' | grep -F -- '--silent-debugger-extension-api'
           echo "Guided setup printed the three clicks and the extension folder."
 
       - name: Doctor (every check but the model check must be ok)
