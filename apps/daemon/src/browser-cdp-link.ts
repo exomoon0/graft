@@ -44,6 +44,10 @@ export class BrowserCdpLink {
   private readonly waiters = new Map<string, Waiter>();
   /** Browser tabs a hand-off has bound (`cdp.bind` sent, not yet released), as `clientId/tabId`. */
   private readonly handedOffTabs = new Set<string>();
+  /** Refcounted short-lived CDP sessions (e.g. carryover) bound via `cdpSession()`, as `clientId/tabId`. */
+  private readonly sessionTabs = new Map<string, number>();
+  /** Short grace window after `cdp.release` so trailing in-flight `cdp.event`/`cdp.detached` frames don't close the extension socket with 1008. */
+  private readonly recentlyReleasedTabs = new Map<string, number>();
   private readonly listeners = new Set<EventListener>();
   private readonly presenceListeners = new Set<
     (clientInstanceId: string, connected: boolean) => void
@@ -105,9 +109,14 @@ export class BrowserCdpLink {
 
   private isHandedOffTab(message: Record<string, unknown>, socket: WebSocket): boolean {
     const clientId = this.deps.clientIdOf(socket);
-    return Boolean(
-      clientId && this.handedOffTabs.has(this.handedOffKey(clientId, Number(message.tabId))),
-    );
+    if (!clientId) return false;
+    const key = this.handedOffKey(clientId, Number(message.tabId));
+    if (this.handedOffTabs.has(key) || (this.sessionTabs.get(key) ?? 0) > 0) return true;
+    const graceUntil = this.recentlyReleasedTabs.get(key);
+    if (graceUntil === undefined) return false;
+    if (graceUntil > Date.now()) return true;
+    this.recentlyReleasedTabs.delete(key);
+    return false;
   }
 
   private settleWaiter(message: Record<string, unknown>): boolean {
@@ -157,6 +166,13 @@ export class BrowserCdpLink {
   }
 
   browserDisconnected(clientInstanceId: string): void {
+    const prefix = `${clientInstanceId}/`;
+    for (const key of this.handedOffTabs)
+      if (key.startsWith(prefix)) this.handedOffTabs.delete(key);
+    for (const key of this.sessionTabs.keys())
+      if (key.startsWith(prefix)) this.sessionTabs.delete(key);
+    for (const key of this.recentlyReleasedTabs.keys())
+      if (key.startsWith(prefix)) this.recentlyReleasedTabs.delete(key);
     this.handoffs.browserDisconnected(clientInstanceId);
     for (const listener of this.presenceListeners) listener(clientInstanceId, false);
   }
@@ -215,6 +231,9 @@ export class BrowserCdpLink {
     ): () => void;
     close(): void;
   } {
+    const key = this.handedOffKey(target.clientInstanceId, target.tabId);
+    this.sessionTabs.set(key, (this.sessionTabs.get(key) ?? 0) + 1);
+    this.recentlyReleasedTabs.delete(key);
     this.sendTo(target, {
       kind: "cdp.bind",
       tabId: target.tabId,
@@ -230,6 +249,13 @@ export class BrowserCdpLink {
       close: () => {
         if (closed) return;
         closed = true;
+        const remaining = (this.sessionTabs.get(key) ?? 1) - 1;
+        if (remaining <= 0) {
+          this.sessionTabs.delete(key);
+          this.recentlyReleasedTabs.set(key, Date.now() + 5_000);
+        } else {
+          this.sessionTabs.set(key, remaining);
+        }
         this.sendTo(target, { kind: "cdp.release", tabId: target.tabId });
       },
     };
@@ -282,7 +308,9 @@ export class BrowserCdpLink {
   private channel(): HandoffCdpChannel {
     return {
       bind: (target) => {
-        this.handedOffTabs.add(this.handedOffKey(target.clientInstanceId, target.tabId));
+        const key = this.handedOffKey(target.clientInstanceId, target.tabId);
+        this.handedOffTabs.add(key);
+        this.recentlyReleasedTabs.delete(key);
         this.sendTo(target, {
           kind: "cdp.bind",
           tabId: target.tabId,
@@ -290,7 +318,9 @@ export class BrowserCdpLink {
         });
       },
       release: (target) => {
-        this.handedOffTabs.delete(this.handedOffKey(target.clientInstanceId, target.tabId));
+        const key = this.handedOffKey(target.clientInstanceId, target.tabId);
+        this.handedOffTabs.delete(key);
+        this.recentlyReleasedTabs.set(key, Date.now() + 5_000);
         this.sendTo(target, { kind: "cdp.release", tabId: target.tabId });
       },
       command: (target, method, params) => this.command(target, method, params),
