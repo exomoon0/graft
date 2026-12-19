@@ -30,7 +30,7 @@ test("the flags fix prints the exact relaunch command for each OS", () => {
   }
   assert.ok(!chromeFlagsCommand("darwin").includes("CalculateNativeWinOcclusion"));
   assert.ok(!chromeFlagsCommand("linux").includes("CalculateNativeWinOcclusion"));
-  assert.ok(chromeFlagsCommand("win32").includes("CalculateNativeWinOcclusion"));
+  assert.ok(!chromeFlagsCommand("win32").includes("CalculateNativeWinOcclusion"));
 });
 
 test("a normal Chrome launch passes the flags check; the flags are optional", () => {
@@ -38,7 +38,7 @@ test("a normal Chrome launch passes the flags check; the flags are optional", ()
     (item) => item.name === "flags",
   );
   assert.equal(check?.status, "ok");
-  assert.match(check?.detail ?? "", /normal Chrome launch/);
+  assert.match(check?.detail ?? "", /No Chrome flags required/);
 });
 
 function facts(overrides = {}) {
@@ -126,8 +126,7 @@ test("each failed check names the one fix", () => {
   assert.equal(byName.extension.status, "fail");
   assert.match(byName.extension.fix, /Graft extension loaded/);
   assert.equal(byName.flags.status, "ok");
-  assert.match(byName.flags.detail, /normal Chrome launch/);
-  assert.match(byName.flags.fix, /Optional: quit Chrome, then relaunch/);
+  assert.match(byName.flags.detail, /already enabled/);
   assert.match(byName.supervisor.detail, /is not running\./);
   assert.match(byName.supervisor.fix, /Graft/);
   assert.match(byName.data.fix, /C:\\Graft\\data/);
@@ -266,21 +265,16 @@ test("runDoctor exits 1 and prints json when the daemon is down", async () => {
   }
 });
 
-test("the flags check names each missing flag with its purpose and prints the relaunch command", () => {
-  const partial = CHROME_FLAGS.filter((flag) => !flag.startsWith("--silent")).join(" ");
-  const checks = doctorChecks(
-    facts({ chromeCommandLines: [`google-chrome ${partial}`], platform: "linux" }),
-  );
+test("doctor provides only the optional debugger banner flag and never marks flags as unhealthy", () => {
+  const checks = doctorChecks(facts({ chromeCommandLines: ["google-chrome"], platform: "win32" }));
   const check = checks.find((item) => item.name === "flags");
   assert.equal(check?.status, "ok");
+  assert.match(check?.detail ?? "", /No Chrome flags required/);
   assert.match(
-    check?.detail ?? "",
-    /--silent-debugger-extension-api \(hides Chrome's debugger bar/,
+    formatDoctor(checks, false),
+    /banner gets in your way.+--silent-debugger-extension-api/,
   );
-  assert.doesNotMatch(check?.detail ?? "", /--extensions-on-chrome-urls/);
-  assert.match(formatDoctor(checks, false), /relaunch it with: google-chrome --extensions-on/);
-  const json = JSON.parse(formatDoctor(checks, true));
-  assert.ok(json);
+  assert.doesNotMatch(check?.detail ?? "", /--disable-|--extensions-on-chrome-urls/);
 });
 
 test("doctor fails on an extension/daemon build mismatch with the reload line", () => {

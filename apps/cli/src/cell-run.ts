@@ -23,6 +23,7 @@ export interface BrowserCell {
 
 export interface CellOptions {
   session?: string;
+  tidyOnExit?: boolean;
   timeoutMs?: number;
   browser?: string;
   browserId?: string;
@@ -42,6 +43,7 @@ export async function runCellOn(
   const result = (await client.browserRun({
     code,
     session,
+    ...(options.tidyOnExit ? { tidyOnExit: true } : {}),
     ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.browser ? { browser: options.browser } : {}),
     ...(options.browserId ? { browserId: options.browserId } : {}),

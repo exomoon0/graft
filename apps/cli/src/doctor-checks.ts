@@ -3,7 +3,6 @@ import {
   EXTENSION_BUILD_MISMATCH_MESSAGE,
   SUPPORTED_PROTOCOL_VERSION,
   extensionBuildMismatch,
-  chromeFlagPurpose,
   chromeFlagsFor,
   chromeRelaunchCommand,
   missingChromeFlags,
@@ -38,11 +37,8 @@ export function chromeFlagsCommand(
   return chromeRelaunchCommand(platform, flags);
 }
 
-// None of these flags is needed to use Graft: a normal Chrome launch pairs the extension and runs
-// every tool. They hide Chrome's debugger bar and keep background tabs' timers warm, so this check
-// is informational rather than a gate, but it names each missing flag and the relaunch command.
-const flagsFix = (platform: NodeJS.Platform): string =>
-  `Optional: quit Chrome, then relaunch it with: ${chromeFlagsCommand(platform)}`;
+const optionalBanner =
+  'If Chrome’s "Graft started debugging this browser" banner gets in your way, you can relaunch Chrome with --silent-debugger-extension-api or pin a Chrome shortcut with it.';
 
 export type CheckName =
   | "daemon"
@@ -211,15 +207,15 @@ function extensionCheck(report: HealthView | undefined): Check {
 }
 
 function flagsCheck(lines: string[], platform: NodeJS.Platform): Check {
-  const fix = flagsFix(platform);
   const missing = missingChromeFlags(lines, chromeFlagsFor(platform));
-  if (!missing.length) return line("flags", "ok", "Chrome has all of Graft's flags.", fix);
-  // Not a gate: Graft works without them; Chrome just shows its debugger bar and slows background tabs.
-  const listed = missing.map((flag) => `${flag} (${chromeFlagPurpose(flag)})`).join("; ");
-  return {
-    ...line("flags", "ok", `A normal Chrome launch works. Missing optional flags: ${listed}.`, fix),
-    note: fix,
-  };
+  return line(
+    "flags",
+    "ok",
+    missing.length
+      ? `No Chrome flags required. ${optionalBanner}`
+      : "No Chrome flags required. The optional debugger-banner flag is already enabled.",
+    optionalBanner,
+  );
 }
 
 function dataCheck(dirs: DataDir[]): Check {

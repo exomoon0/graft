@@ -155,6 +155,38 @@ export class BrowserCdpLink {
     return this.handoffs.gate.isPaused(key);
   }
 
+  /** Preserve only tabs with an exact active lease on this browser. */
+  private protectedTabs(clientInstanceId: string): number[] {
+    return (this.deps.inventories()?.get(clientInstanceId)?.tabs ?? [])
+      .filter(({ target }) => this.handoffs.gate.isPaused(targetIdentity(target)))
+      .map(({ target }) => target.tabId);
+  }
+
+  releaseTabs(body: Record<string, unknown>): void {
+    for (const socket of this.deps.sockets()) {
+      const id = this.deps.clientIdOf(socket);
+      if (!id || socket.readyState !== WebSocket.OPEN) continue;
+      const protectedTabIds = this.protectedTabs(id);
+      socket.send(
+        JSON.stringify({
+          kind: "browser.release",
+          ...body,
+          ...(protectedTabIds.length ? { protectedTabIds } : {}),
+        }),
+      );
+    }
+  }
+
+  tidyTabs(socket: WebSocket, clientInstanceId: string): void {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        kind: "browser.tidy",
+        protectedTabIds: this.protectedTabs(clientInstanceId),
+      }),
+    );
+  }
+
   /** Holds a browser-code cell while any of its tabs is handed off, to its wait deadline. */
   async holdCodeTargets(targets: BrowserTargetKey[], deadline: number): Promise<boolean> {
     for (const target of targets) {

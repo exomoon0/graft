@@ -35,6 +35,7 @@ if (existsSync(join(graftRepo, "skills", "graft"))) {
     parts.get("frontmatter"),
     MARKDOWN_HEADER,
     parts.get("00-intro"),
+    sections.get("00-chrome-launch"),
     guidanceText,
     parts.get("10-handoff"),
     parts.get("30-abilities"),

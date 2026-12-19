@@ -162,8 +162,9 @@ test("a split-paired agent tab returns to the agent group when the chat moves on
   assert.equal(tabs.get(4).groupId, -1, "a tab the agent did not open is never grouped");
 });
 
-test("a tab only Graft showed is not the user's: the run's tidy-up still closes it", async () => {
-  const { tidyChatTabs } = await import("../packages/engine/dist/native-browser-tab-cleanup.js");
+test("Split View closes temporary tabs and releases an explicitly kept tab", async () => {
+  const { keepAgentTabForUser, tidyChatTabs } =
+    await import("../packages/engine/dist/native-browser-tab-cleanup.js");
   const closed = [];
   globalThis.chrome.tabs.remove = async (id) => {
     closed.push(id);
@@ -180,10 +181,13 @@ test("a tab only Graft showed is not the user's: the run's tidy-up still closes 
     await presentBrowserTask(chatId, id);
     userSwitches(id);
   }
-  // The user really switches to 13 a while later, so 13 is theirs to keep.
-  await new Promise((done) => setTimeout(done, 2100));
+  // An explicitly kept tab survives; neither Graft nor user activation is a keep request.
   userSwitches(13);
+  await keepAgentTabForUser(13);
   await tidyChatTabs(chatId);
-  assert.ok(closed.includes(12) || closed.includes(14), "a Graft-only tab was closed");
-  assert.ok(!closed.includes(13), "the tab the user switched to stays");
+  assert.deepEqual(
+    closed.sort((a, b) => a - b),
+    [12, 14],
+  );
+  assert.equal(tabs.get(13).groupId, -1, "the kept tab returns to the user");
 });

@@ -1,7 +1,6 @@
 import { createInterface } from "node:readline/promises";
-import type { FlagResult } from "./chrome-flags.js";
 
-// Two opt-in questions at the end of `graft setup`. They only run on a terminal without --yes, so
+// The coding-agent opt-in only runs on a terminal without --yes, so
 // CI and scripted installs never wait on input. There is no model sign-in any more: Graft needs
 // no API key or model configuration to run.
 
@@ -9,7 +8,6 @@ export interface PromptDeps {
   interactive: boolean;
   ask: (question: string) => Promise<string>;
   say: (line: string) => void;
-  applyFlags: () => FlagResult;
   /** Ids of coding agents with a config on this machine. */
   detectAgents: () => Promise<string[]>;
   connectAgents: () => Promise<void>;
@@ -28,17 +26,6 @@ export async function setupPrompts(deps: PromptDeps): Promise<string[]> {
     asked.push(text);
     return yes(await deps.ask(`${text} ${fallback ? "[Y/n]" : "[y/N]"} `), fallback);
   };
-  if (
-    await question(
-      "Hide Chrome's 'debugging this browser' banner and keep background tabs fast?",
-      false,
-    )
-  ) {
-    const result = deps.applyFlags();
-    deps.say(
-      `${result.done ? "Done" : "Skipped"}: ${result.detail}. Undo with \`graft setup --undo-flags\`.`,
-    );
-  }
   const agents = await deps.detectAgents().catch(() => []);
   if (
     agents.length &&

@@ -93,11 +93,11 @@ Or tell your agent: _"Set up Graft by following `docs/agent-setup.md`."_
 The same package is a typed Node/TypeScript library that talks straight to the running daemon, with no subprocess:
 
 ```sh
-npm install @exomoon/graft
+npm install @exomoon0/graft
 ```
 
 ```js
-import { connect } from "@exomoon/graft";
+import { connect } from "@exomoon0/graft";
 
 const graft = await connect({ browser: "eval" }); // omit browser for the only connected profile
 const urls = await graft.eval("return (await browser.tabs()).map((tab) => tab.url)");
@@ -121,9 +121,9 @@ Requires Node.js 22.19.0 or newer (`node --version`); every installer checks the
 
 | Method               | Install                                                                                       |
 | -------------------- | --------------------------------------------------------------------------------------------- |
-| npm (prebuilt)       | `npm install -g @exomoon/graft`, then `graft setup`                                               |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/gillasg/graft/main/install.ps1 \| iex`                 |
-| macOS / Linux        | `curl -fsSL https://raw.githubusercontent.com/gillasg/graft/main/install.sh \| sh`            |
+| npm (prebuilt)       | `npm install -g @exomoon0/graft`, then `graft setup`                                               |
+| Windows (PowerShell) | `irm https://raw.githubusercontent.com/exomoon0/graft/main/install.ps1 \| iex`                 |
+| macOS / Linux        | `curl -fsSL https://raw.githubusercontent.com/exomoon0/graft/main/install.sh \| sh`            |
 | From a clone         | `node scripts/setup.mjs`                                                                      |
 
 The npm package is prebuilt — the bundled CLI, daemon, native host and extension, with no clone and no build to run. (That row needs the maintainer publish step described at the end of this section; the tarball commands there work from a built checkout today.) The one-line installers and the clone path build Graft from source instead. Either way the result is the same: the background service and the `graft` command are installed, then `graft setup` opens `chrome://extensions` with the extension folder on your clipboard. Chrome requires three clicks, once. That is the whole setup — no API key and no model configuration, because Graft has no embedded agent: your coding agent drives it over the CLI or MCP:
@@ -132,13 +132,13 @@ The npm package is prebuilt — the bundled CLI, daemon, native host and extensi
 2. Click **Load unpacked**.
 3. Paste the folder (Ctrl+V / Cmd+V) and choose it.
 
-No Chrome flags are needed. Re-run the install command to update; your data is kept. How an update runs depends on how Graft was installed: for the npm package, `npm install -g @exomoon/graft@latest && graft setup --again` (`graft update` itself says this when it finds no git checkout). For a clone or one-line install, `graft update` is the one update command: it waits for running work to finish, checks pnpm is reachable, fast-forwards the checkout, rebuilds, restarts the daemon, then runs `graft doctor` (whose verdict is the update's verdict). If the running extension reports an older build it reloads itself on the next heartbeat (about 20 seconds); if it reports no build, update opens `chrome://extensions`, prints the Reload instruction and exits non-zero until the extension is reloaded. `graft setup` ends with a first-run check (one real read in a hidden background tab, skipped with `--no-smoke`) and copy-paste MCP lines for other agents. Chrome shows a _Disable developer mode extensions_ banner for any unpacked extension; dismiss it and leave Developer mode on.
+No Chrome flags are needed. Re-run the install command to update; your data is kept. How an update runs depends on how Graft was installed: for the npm package, `npm install -g @exomoon0/graft@latest && graft setup --again` (`graft update` itself says this when it finds no git checkout). For a clone or one-line install, `graft update` is the one update command: it waits for running work to finish, checks pnpm is reachable, fast-forwards the checkout, rebuilds, restarts the daemon, then runs `graft doctor` (whose verdict is the update's verdict). If the running extension reports an older build it reloads itself on the next heartbeat (about 20 seconds); if it reports no build, update opens `chrome://extensions`, prints the Reload instruction and exits non-zero until the extension is reloaded. `graft setup` ends with a first-run check (one real read in a hidden background tab, skipped with `--no-smoke`) and copy-paste MCP lines for other agents. Chrome shows a _Disable developer mode extensions_ banner for any unpacked extension; dismiss it and leave Developer mode on.
 
 - Data lives in `~/.local/share/graft` (Linux), `~/Library/Application Support/Graft` (macOS) or `%LOCALAPPDATA%\Graft` (Windows).
 - Linux: `sudo loginctl enable-linger "$USER"` keeps the service running while you are logged out (optional).
 - Custom `--user-data-dir`: copy `com.graft.native_host.json` from the default profile into `<user-data-dir>/NativeMessagingHosts/`.
 - From a clone: `node scripts/setup.mjs` — that one command installs dependencies, builds, registers the native host and service, installs the command and skill, then walks through the extension. Nothing else is needed by hand.
-- Maintainers, prebuilt tarball: `pnpm build && pnpm pack:npm` stages the `@exomoon/graft` package in `dist-npm/`; `npm pack ./dist-npm` makes `exomoon-graft-<version>.tgz` (`npm install -g ./exomoon-graft-<version>.tgz` installs it). `pnpm smoke:npm` packs, installs into a throwaway prefix and temp home, and verifies the command and setup without touching real services. Publishing is a separate manual step (`npm publish ./dist-npm`); building a tarball never publishes. A tarball staged on Windows also carries the compiled native-host exe; staged elsewhere, Windows setup compiles that one exe with `csc.exe` (shipped with Windows) on first run.
+- Maintainers, prebuilt tarball: `pnpm build && pnpm pack:npm` stages the `@exomoon0/graft` package in `dist-npm/`; `npm pack ./dist-npm` makes `exomoon0-graft-<version>.tgz` (`npm install -g ./exomoon0-graft-<version>.tgz` installs it). `pnpm smoke:npm` packs, installs into a throwaway prefix and temp home, and verifies the command and setup without touching real services. Publishing is a separate manual step (`npm publish ./dist-npm`); building a tarball never publishes. A tarball staged on Windows also carries the compiled native-host exe; staged elsewhere, Windows setup compiles that one exe with `csc.exe` (shipped with Windows) on first run.
 
 Setup also installs a Graft skill in `~/.agents/skills` and `~/.claude/skills`, so agents on this machine find it from their shell (`graft tools`, `graft tool browser_code '{...}' --session s`). `graft install` sets it up again, and also links the `patches-design` skill beside it — how to design polished local Patches pages (the loopback site-call/watchers refresh, layout, empty/error states and read-only rules), with a copyable example in `examples/patches/watcher-dashboard/`.
 
@@ -201,7 +201,7 @@ benchmarks/         kernel, chaos, stealth and installed-host benches
 - The extension socket accepts only this install's own `chrome-extension://` origin plus a short-lived connection grant delivered by the native messaging host; any other origin is refused, and a web page cannot mint a grant or complete the handshake.
 - The CLI socket accepts only clients that send no `Origin`; local pages that carry a token (approvals, viewer) check it on every state-changing request.
 - Secrets are resolved on this machine and matched to the tab's real origin before any read; they are typed or filled into the page by the engine and are not returned to agent code.
-- Graft keeps no passwords of its own; the Chrome flags that hide the debugger banner or keep background timers warm are opt-in (`--quiet-bar`) and off by default.
+- Graft keeps no passwords of its own. Chrome needs no launch flags. If its debugger banner gets in your way, you can optionally use `--silent-debugger-extension-api`.
 - Bringing a tab to the front is opt-in per call (for example sign-in with a password-manager extension); reads, watchers and hand-offs otherwise stay in background tabs and never activate the tab.
 - These boundaries cover Graft's local surfaces, not the sites you sign in to: whatever is typed into a page — by you, or by an agent holding a hand-off link — that page receives.
 

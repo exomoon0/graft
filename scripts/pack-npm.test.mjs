@@ -1,4 +1,4 @@
-// The staged @exomoon/graft manifest must be installable outside the workspace: publishable
+// The staged @exomoon0/graft manifest must be installable outside the workspace: publishable
 // name and bin, real (never workspace:) dependencies, and the repo-mirrored layout the
 // bundled CLI and daemon resolve their files against.
 import assert from "node:assert/strict";
@@ -23,7 +23,9 @@ const workspace = (relative) =>
 
 test("the staged manifest is a publishable npm package, not a workspace member", () => {
   const manifest = packageManifest("0.1.0", { ws: "8.22.0" });
-  assert.equal(manifest.name, "@exomoon/graft");
+  assert.equal(manifest.name, "@exomoon0/graft");
+  assert.equal(workspace("apps/cli/package.json").name, manifest.name);
+  assert.equal(manifest.repository.url, "git+https://github.com/exomoon0/graft.git");
   assert.equal(manifest.private, undefined);
   assert.equal(manifest.publishConfig.access, "public");
   assert.equal(manifest.main, "./apps/cli/dist/sdk.js");
@@ -151,7 +153,7 @@ test("the packed tarball carries the patches-design skill and the watcher-dashbo
   });
   assert.equal(packed.status, 0, packed.stderr);
   const tarballs = (await readdir(packDir)).filter((name) => name.endsWith(".tgz"));
-  assert.equal(tarballs.length, 1, packed.stdout);
+  assert.deepEqual(tarballs, ["exomoon0-graft-0.1.0.tgz"], packed.stdout);
   const listed = spawnSync("tar", ["-tzf", join(packDir, tarballs[0])], { encoding: "utf8" });
   assert.equal(listed.status, 0, listed.stderr);
   const entries = new Set(listed.stdout.split("\n").filter(Boolean));
@@ -177,7 +179,7 @@ test("the packed tarball carries the patches-design skill and the watcher-dashbo
 });
 
 async function unpackProject(root, projectDir, tarball) {
-  const packageDir = join(projectDir, "node_modules", "@exomoon", "graft");
+  const packageDir = join(projectDir, "node_modules", "@exomoon0", "graft");
   mkdirSync(packageDir, { recursive: true });
   const extracted = spawnSync("tar", ["-xzf", tarball, "--strip-components=1", "-C", packageDir], {
     encoding: "utf8",
@@ -207,7 +209,7 @@ async function verifyPackedImport(projectDir) {
   await writeFile(
     join(projectDir, "probe.mjs"),
     `import assert from "node:assert/strict";
-import { connect, GraftClient } from "@exomoon/graft";
+import { connect, GraftClient } from "@exomoon0/graft";
 assert.equal(typeof connect, "function");
 assert.equal(typeof GraftClient, "function");
 for (const method of ["status", "browsers", "sites", "eval", "call", "close"])
@@ -231,7 +233,7 @@ function verifyPackedTypes(root, projectDir) {
   type ConnectOptions,
   type GraftStatus,
   type SiteSummary,
-} from "@exomoon/graft";
+} from "@exomoon0/graft";
 const options: ConnectOptions = { browser: "eval", daemonUrl: "ws://127.0.0.1:1/core/v1", token: "t" };
 const client: Promise<GraftClient> = connect(options);
 const status: Promise<GraftStatus> = client.then((graft) => graft.status());

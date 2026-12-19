@@ -13,38 +13,32 @@ import {
 
 const WINDOWS_FLAG = "--disable-features=CalculateNativeWinOcclusion";
 
-test("the canonical list is the six decided flags, none a stealth tell", () => {
-  assert.deepEqual(CHROME_FLAGS, [
-    "--extensions-on-chrome-urls",
-    "--silent-debugger-extension-api",
-    "--disable-renderer-backgrounding",
-    "--disable-background-timer-throttling",
-    "--disable-backgrounding-occluded-windows",
-    "--disable-features=CalculateNativeWinOcclusion",
-  ]);
+test("the only normal launch recommendation is the optional debugger banner flag", () => {
+  assert.deepEqual(CHROME_FLAGS, ["--silent-debugger-extension-api"]);
   for (const item of CHROME_LAUNCH_FLAGS) assert.ok(item.purpose.length > 0);
-  for (const bad of ["--test-type", "--no-sandbox"])
-    assert.ok(!CHROME_FLAGS.some((flag) => flag.startsWith(bad)));
 });
 
 test("merging folds into an existing --disable-features list and never duplicates", () => {
-  const merged = mergeChromeFlags(["--profile-directory=A", "--disable-features=Foo"]);
+  const merged = mergeChromeFlags(
+    ["--profile-directory=A", "--disable-features=Foo"],
+    [WINDOWS_FLAG],
+  );
   assert.deepEqual(
     merged.filter((arg) => arg.startsWith("--disable-features=")),
     ["--disable-features=Foo,CalculateNativeWinOcclusion"],
   );
   assert.equal(merged[0], "--profile-directory=A");
-  assert.deepEqual(mergeChromeFlags(merged), merged);
+  assert.deepEqual(mergeChromeFlags(merged, [WINDOWS_FLAG]), merged);
   const twoLists = mergeChromeFlags(["--disable-features=A", "--disable-features=B,A"]);
   assert.deepEqual(
     twoLists.filter((arg) => arg.startsWith("--disable-features=")),
-    ["--disable-features=A,B,CalculateNativeWinOcclusion"],
+    ["--disable-features=A,B"],
   );
 });
 
 test("missing-flag detection reads the feature inside a merged list", () => {
-  const line = `chrome ${CHROME_FLAGS.slice(0, 5).join(" ")} --disable-features=Foo,CalculateNativeWinOcclusion`;
-  assert.deepEqual(missingChromeFlags([line]), []);
+  const line = "chrome --disable-features=Foo,CalculateNativeWinOcclusion";
+  assert.deepEqual(missingChromeFlags([line], [WINDOWS_FLAG]), []);
   assert.deepEqual(missingChromeFlags(["chrome --disable-features=Foo"]), CHROME_FLAGS);
   assert.deepEqual(missingChromeFlags([]), CHROME_FLAGS);
   assert.deepEqual(missingChromeFlags(["chrome --silent-debugger-extension-api-x"]), CHROME_FLAGS);
@@ -99,7 +93,7 @@ test("the launch argv spawns Chrome with the silent debugger flag on every OS, n
   );
 });
 
-test("only Windows gets the occlusion flag; the notice's words are plain", () => {
+test("the optional notice is the same on every platform and uses plain words", () => {
   assert.deepEqual(
     chromeFlagsFor("darwin"),
     CHROME_FLAGS.filter((f) => f !== WINDOWS_FLAG),
@@ -113,6 +107,6 @@ test("only Windows gets the occlusion flag; the notice's words are plain", () =>
     assert.ok(item.summary.length > 0);
     assert.equal(chromeFlagSummary(item.flag), item.summary);
   }
-  assert.match(chromeFlagSummary(WINDOWS_FLAG), /Windows/);
+  assert.equal(chromeFlagSummary(WINDOWS_FLAG), WINDOWS_FLAG);
   assert.equal(chromeFlagSummary("--not-a-flag"), "--not-a-flag");
 });

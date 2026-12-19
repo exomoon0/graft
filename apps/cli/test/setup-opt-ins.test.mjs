@@ -38,6 +38,7 @@ test("Linux: copies the system .desktop, adds flags once, keeps user args, undo 
   for (const flag of CHROME_FLAGS) assert.equal(count(text, flag), 2);
   assert.match(text, /Exec=\/usr\/bin\/google-chrome-stable --user-flag --\S.* %U/);
   assert.match(text, /--silent-debugger-extension-api/);
+  assert.doesNotMatch(text, /--disable-|--extensions-on-chrome-urls/);
   assert.equal(readFileSync(source, "utf8"), DESKTOP);
   undoChromeFlags(env);
   assert.equal(existsSync(target), false);
@@ -106,7 +107,6 @@ const deps = (answers, over = {}) => {
       interactive: true,
       ask: async () => answers.shift() ?? "",
       say: () => {},
-      applyFlags: () => (done.push("flags"), { done: true, detail: "ok" }),
       detectAgents: async () => ["codex"],
       connectAgents: async () => void done.push("agents"),
       ...over,
@@ -123,14 +123,14 @@ test("non-interactive (--yes / no TTY) asks nothing and does nothing", async () 
   assert.deepEqual(done, []);
 });
 
-test("defaults: flags off, other agents' configs untouched, and nothing else is asked", async () => {
-  const { done, deps: d } = deps(["", ""]);
-  assert.equal((await setupPrompts(d)).length, 2);
+test("default setup leaves other agents untouched and never prompts about flags", async () => {
+  const { done, deps: d } = deps([""]);
+  assert.equal((await setupPrompts(d)).length, 1);
   assert.deepEqual(done, []);
 });
 
 test("other agents' configs change only on an explicit yes", async () => {
-  const { done, deps: d } = deps(["", "y"]);
+  const { done, deps: d } = deps(["y"]);
   await setupPrompts(d);
   assert.deepEqual(done, ["agents"]);
 });
@@ -139,7 +139,7 @@ test("no agents on this machine skips that question", async () => {
   const { done, deps: d } = deps(["y"], {
     detectAgents: async () => [],
   });
-  assert.equal((await setupPrompts(d)).length, 1);
-  assert.deepEqual(done, ["flags"]);
+  assert.equal((await setupPrompts(d)).length, 0);
+  assert.deepEqual(done, []);
   assert.equal(yes("No", true), false);
 });

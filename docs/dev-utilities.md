@@ -1,7 +1,7 @@
 # Developer utilities
 
 Five clean, browser-free utilities live in `@graft/utilities` and are re-exported by the
-`@exomoon/graft` SDK. They need neither the running daemon nor Chrome: everything is local
+`@exomoon0/graft` SDK. They need neither the running daemon nor Chrome: everything is local
 SQLite, HTTP, or JSON, and nothing touches proxy, stealth, or anti-detect state.
 
 Run `graft <command> --help` for the arguments and flags of one command.
@@ -107,5 +107,5 @@ import {
   XrayInspector,
   parseXrayConfig,
   exportXrayRecords,
-} from "@exomoon/graft";
+} from "@exomoon0/graft";
 ```

@@ -1,3 +1,4 @@
+import { releaseAdoptedTabs } from "./native-browser-groups.js";
 import { removeAgentCursor, showAgentBadge } from "./native-browser-cursor.js";
 import {
   attachBlockKind,
@@ -86,8 +87,7 @@ export function browserDebuggerAttached(tabId: number): boolean {
   return attachments.has(followReplacement(tabId));
 }
 
-// A mutating run attaches once and stays attached until it ends; the debugger leaves 20 s after
-// the run, never between its steps (a detach/attach cycle mid-run flashes Chrome's debugging bar).
+// Detach 20 s after a run, not between steps that would flash Chrome’s debugger bar.
 export const RUN_END_DETACH_MS = 20_000;
 const IDLE_DETACH_MS = 90_000;
 const runs = new Map<string, number>();
@@ -105,6 +105,7 @@ export function endBrowserRun(chatId: string): void {
     return;
   }
   runs.delete(chatId);
+  void releaseAdoptedTabs(chatId).catch(() => undefined);
   for (const [tabId, entry] of attachments) {
     if (entry.chatId !== chatId) continue;
     if (entry.timer !== undefined) clearTimeout(entry.timer);
@@ -389,7 +390,11 @@ export async function releaseBrowserTab(tabId: number): Promise<boolean> {
   return true;
 }
 
-export async function releaseBrowserSessions(chatId?: string, reset = false): Promise<void> {
+export async function releaseBrowserSessions(
+  chatId?: string,
+  reset = false,
+  protectedTabIds: ReadonlySet<number> = new Set(),
+): Promise<void> {
   releaseBrowserEvents(chatId);
   // A finished session's explicit shares end with it; a nameless release ends every share.
   if (chatId) forgetChatShares(chatId);
@@ -398,13 +403,11 @@ export async function releaseBrowserSessions(chatId?: string, reset = false): Pr
       if (!chatId || owner === chatId) cancelled.delete(tabId);
   const tabs = [...owners].filter(([, owner]) => !chatId || owner === chatId);
   for (const [tabId] of tabs) {
-    // Immediate, issued before the detach below: a hidden tab frozen by the detach must not
-    // strand a fading/glide-home host (the daemon-drop teardown race). Fire-and-forget: a
-    // scripting call that never answers must not hold the release (or the detach) hostage.
+    // Remove the cursor before detaching; a hung script must not block release.
     void removeAgentCursor(tabId, true);
     owners.delete(tabId);
     if (reset || !chatId) cancelled.delete(tabId);
-    await detach(tabId);
+    if (!protectedTabIds.has(tabId)) await detach(tabId);
   }
   persistBrowserOwners(owners);
 }
@@ -427,9 +430,7 @@ function forget(tabId: number): void {
   void chrome.action.setTitle({ tabId, title: engineConfig.idleTitle }).catch(() => undefined);
 }
 
-// Every step of attaching has a time limit (cdp/send.ts): a hung renderer answers no command, and an
-// attach that waits forever wedges the whole cell. A frozen tab is woken once
-// (Page.setWebLifecycleState); one that still does not answer is TAB_UNRESPONSIVE.
+// Bound attaches; a frozen tab gets one wake attempt before TAB_UNRESPONSIVE.
 const ATTACH_MS = 10_000;
 
 async function attachOnce(tabId: number): Promise<void> {
@@ -742,16 +743,21 @@ const requestEpochs = new Map<string, number>();
 
 export function releaseBrowserExecutor(): void {
   for (const [chatId, epoch] of chatEpochs) chatEpochs.set(chatId, epoch + 1);
+  void releaseAdoptedTabs().catch(() => undefined);
   void releaseBrowserSessions();
 }
 export function handleBrowserRelease(candidate: unknown): boolean {
+  const raw = (candidate as { protectedTabIds?: unknown } | null)?.protectedTabIds;
+  const protectedTabIds = new Set<number>(
+    Array.isArray(raw) ? raw.filter((id) => Number.isSafeInteger(id) && id >= 0) : [],
+  );
   if (
     typeof candidate === "object" &&
     candidate !== null &&
     "kind" in candidate &&
     candidate.kind === "browser.tidy"
   ) {
-    void tidyAllChatTabs();
+    void tidyAllChatTabs(protectedTabIds);
     return true;
   }
   if (
@@ -764,11 +770,16 @@ export function handleBrowserRelease(candidate: unknown): boolean {
   )
     return false;
   chatEpochs.set(candidate.chatId, (chatEpochs.get(candidate.chatId) ?? 0) + 1);
-  void releaseBrowserSessions(candidate.chatId, "reset" in candidate && candidate.reset === true);
-  // The end of a run: close the tabs it no longer needs.
-  // A finished routine check: none of its tabs outlive it, even after a timeout.
-  if ("closeAll" in candidate && candidate.closeAll === true) void resetChatTabs(candidate.chatId);
-  else if ("tidy" in candidate && candidate.tidy === true) void tidyChatTabs(candidate.chatId);
+  void releaseBrowserSessions(
+    candidate.chatId,
+    "reset" in candidate && candidate.reset === true,
+    protectedTabIds,
+  );
+  if ("closeAll" in candidate && candidate.closeAll === true)
+    void resetChatTabs(candidate.chatId, protectedTabIds);
+  else if ("tidy" in candidate && candidate.tidy === true)
+    void tidyChatTabs(candidate.chatId, protectedTabIds);
+  else void releaseAdoptedTabs(candidate.chatId).catch(() => undefined);
   return true;
 }
 export function registerBrowserRequest(request: BrowserExecutorRequest): void {

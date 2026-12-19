@@ -27,7 +27,7 @@ const page = await scrape("https://shop.example/p/lamp", { formats: ["markdown",
 ## Requirements
 
 - Node.js 22.19 or newer.
-- For browser fetching: Chrome or Edge with [Graft](https://github.com/gillasg/graft) installed. Without it, everything runs over plain HTTP. Apps that already drive a browser can use theirs instead: `useBrowser({ run, status, close })`, where `run(code, { session, timeoutMs })` runs browser code.
+- For browser fetching: Chrome or Edge with [Graft](https://github.com/exomoon0/graft) installed. Without it, everything runs over plain HTTP. Apps that already drive a browser can use theirs instead: `useBrowser({ run, status, close })`, where `run(code, { session, timeoutMs })` runs browser code.
 
 ## Commands
 

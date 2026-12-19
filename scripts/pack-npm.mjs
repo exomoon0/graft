@@ -1,11 +1,11 @@
-// Stages the publishable prebuilt `@exomoon/graft` npm package in dist-npm/ (gitignored).
+// Stages the publishable prebuilt `@exomoon0/graft` npm package in dist-npm/ (gitignored).
 //
 // Run after `pnpm build`:
 //
 //   pnpm pack:npm
-//   npm pack ./dist-npm                                  # → exomoon-graft-<version>.tgz
-//   npm install -g ./exomoon-graft-<version>.tgz             # install from the tarball
-//   npm install -g @exomoon/graft                            # once published (maintainer step:
+//   npm pack ./dist-npm                                  # → exomoon0-graft-<version>.tgz
+//   npm install -g ./exomoon0-graft-<version>.tgz             # install from the tarball
+//   npm install -g @exomoon0/graft                            # once published (maintainer step:
 //                                                        #   npm publish ./dist-npm)
 //
 // Why a staging folder instead of publishing apps/cli: that package is private and depends
@@ -94,7 +94,7 @@ export function externalDependencies(cliManifest, daemonManifest) {
   for (const [name, manifest] of wanted) {
     const version = manifest?.dependencies?.[name];
     if (!version || version.startsWith("workspace:")) {
-      throw new Error(`Cannot stage @exomoon/graft: ${name} has no publishable version`);
+      throw new Error(`Cannot stage @exomoon0/graft: ${name} has no publishable version`);
     }
     dependencies[name] = version;
   }
@@ -104,7 +104,7 @@ export function externalDependencies(cliManifest, daemonManifest) {
 /** The staged package's manifest: the publishable form of apps/cli/package.json. */
 export function packageManifest(version, dependencies) {
   return {
-    name: "@exomoon/graft",
+    name: "@exomoon0/graft",
     version,
     description:
       "Graft: drive your real Chrome from the CLI and MCP. Prebuilt CLI, daemon, " +
@@ -132,7 +132,7 @@ export function packageManifest(version, dependencies) {
       "LICENSE",
     ],
     engines: { node: `>=${nodeVersionLabel()}` },
-    repository: { type: "git", url: "git+https://github.com/gillasg/graft.git" },
+    repository: { type: "git", url: "git+https://github.com/exomoon0/graft.git" },
     publishConfig: { access: "public" },
     dependencies,
   };
@@ -235,7 +235,7 @@ export async function stagePackage(root, out, versionOverride) {
   const missing = missingArtifacts(root);
   if (missing.length) {
     throw new Error(
-      `Cannot stage @exomoon/graft; run \`pnpm build\` first. Missing:\n${missing.map((m) => `  ${m}`).join("\n")}`,
+      `Cannot stage @exomoon0/graft; run \`pnpm build\` first. Missing:\n${missing.map((m) => `  ${m}`).join("\n")}`,
     );
   }
   const cliManifest = JSON.parse(await readFile(join(root, "apps", "cli", "package.json"), "utf8"));
@@ -264,7 +264,7 @@ export async function stagePackage(root, out, versionOverride) {
       force: true,
     },
   );
-  // The SDK bundle keeps its TypeScript declarations beside it for `import ... from "@exomoon/graft"`.
+  // The SDK bundle keeps its TypeScript declarations beside it for `import ... from "@exomoon0/graft"`.
   await cp(
     join(root, "apps", "cli", "dist", "sdk.d.ts"),
     join(out, "apps", "cli", "dist", "sdk.d.ts"),
@@ -282,8 +282,8 @@ async function main() {
   const out = join(root, "dist-npm");
   const { version, files, bytes } = await stagePackage(root, out);
   process.stdout.write(
-    `Staged @exomoon/graft ${version} in ${out} (${files} files, ${(bytes / 1e6).toFixed(1)} MB, no node_modules)\n` +
-      `Next: npm pack ./dist-npm && npm install -g ./exomoon-graft-${version}.tgz\n` +
+    `Staged @exomoon0/graft ${version} in ${out} (${files} files, ${(bytes / 1e6).toFixed(1)} MB, no node_modules)\n` +
+      `Next: npm pack ./dist-npm && npm install -g ./exomoon0-graft-${version}.tgz\n` +
       `Smoke-test it first: pnpm smoke:npm\n`,
   );
 }

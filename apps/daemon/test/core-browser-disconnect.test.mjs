@@ -74,3 +74,27 @@ test("a finished cell's session still releases when its last client later closes
   // No reset: a later client rebinds this session with its realm intact.
   assert.deepEqual(releases[0].raw, { release: true, tidy: true });
 });
+
+test("one-shot REPL closes only when the last REPL client for its scoped session exits", async () => {
+  const browser = fakeBrowser();
+  browser.execute = (chatId, id, raw, signal) => {
+    browser.calls.push({ chatId, raw, signal });
+    return Promise.resolve(JSON.stringify({ value: 2 }));
+  };
+  const first = socket();
+  const second = socket();
+  const sdk = socket();
+  for (const ws of [first, second])
+    handleBrowserRun(ws, { ...run(), session: "cli", tidyOnExit: true }, browser, "/tmp");
+  handleBrowserRun(sdk, { ...run(), session: "sdk" }, browser, "/tmp");
+  await new Promise((done) => setTimeout(done, 10));
+  assert.equal(first.sent[0].value, 2);
+  first.emit("close");
+  sdk.emit("close");
+  assert.equal(browser.calls.filter((call) => call.raw.release).length, 0);
+  second.emit("close");
+  const releases = browser.calls.filter((call) => call.raw.release);
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].chatId, browser.calls[0].chatId);
+  assert.deepEqual(releases[0].raw, { release: true, tidy: true });
+});

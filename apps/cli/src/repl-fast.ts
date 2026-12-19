@@ -33,7 +33,7 @@ class LeanRunner {
       remote: Boolean(target),
       browsers: () => client.browsers(),
     });
-    const result = await runCellOn(client, code, { ...options, ...dispatch });
+    const result = await runCellOn(client, code, { ...options, ...dispatch, tidyOnExit: true });
     if (result.error)
       throw Object.assign(new Error(cellErrorMessage(result)), { output: result.output });
     return result;

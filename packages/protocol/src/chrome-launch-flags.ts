@@ -1,6 +1,4 @@
-// The one list of Chrome launch flags Graft asks for. Setup, the launchers, `graft doctor` and the
-// side panel's notice all read it, so they never drift. None is a stealth tell: no --test-type,
-// no --no-sandbox, no fingerprint flags. All are optional; a normal Chrome launch runs every tool.
+// A normal Chrome launch needs no flags. The only general opt-in hides the debugger banner.
 
 export const CHROME_FEATURE_FLAG = "CalculateNativeWinOcclusion";
 
@@ -17,35 +15,9 @@ export interface ChromeLaunchFlag {
 
 export const CHROME_LAUNCH_FLAGS: readonly ChromeLaunchFlag[] = [
   {
-    flag: "--extensions-on-chrome-urls",
-    purpose: "lets Graft work on chrome:// pages",
-    summary: "working on chrome:// pages",
-  },
-  {
     flag: "--silent-debugger-extension-api",
-    purpose: "hides Chrome's debugger bar while Graft drives a page",
-    summary: "the debugger bar out of the way",
-  },
-  {
-    flag: "--disable-renderer-backgrounding",
-    purpose: "keeps background tabs at full speed",
-    summary: "background tabs at full speed",
-  },
-  {
-    flag: "--disable-background-timer-throttling",
-    purpose: "keeps timers in background tabs on time",
-    summary: "background timers on time",
-  },
-  {
-    flag: "--disable-backgrounding-occluded-windows",
-    purpose: "keeps covered windows running",
-    summary: "covered windows still running",
-  },
-  {
-    flag: `--disable-features=${CHROME_FEATURE_FLAG}`,
-    purpose: "stops Windows from pausing windows it thinks are hidden",
-    summary: "Windows pausing windows it thinks are hidden",
-    windowsOnly: true,
+    purpose: "hides Chrome's debugger banner while Graft drives a page",
+    summary: "hiding Chrome's debugger banner",
   },
 ];
 
@@ -57,12 +29,11 @@ export function chromePlatform(platform: string): ChromePlatform {
   return "linux";
 }
 
-/** The flags that mean something on this OS: the Windows occlusion flag never shows on macOS or Linux. */
+/** Normal setup offers the same optional debugger-banner switch on every OS. */
 export function chromeFlagsFor(platform: string): readonly string[] {
-  const os = chromePlatform(platform);
-  return CHROME_LAUNCH_FLAGS.filter((item) => !item.windowsOnly || os === "win32").map(
-    (item) => item.flag,
-  );
+  return CHROME_LAUNCH_FLAGS.filter(
+    (item) => !item.windowsOnly || chromePlatform(platform) === "win32",
+  ).map((item) => item.flag);
 }
 
 const FEATURES = "--disable-features=";

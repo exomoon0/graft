@@ -128,16 +128,19 @@ test("a tab queue wait is bounded and a timed-out waiter never runs its work", a
   }
 });
 
-test("a timed-out cell keeps its opened tabs with the chat for the normal tidy", async () => {
+test("a timed-out cell leaves its temporary tab tracked so the final tidy can close it", async () => {
+  let live = true;
   globalThis.chrome = {
     storage: {
       local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
       session: undefined,
     },
     tabs: {
-      get: async (id) => (id === 88 ? tab(KEY_A, { tabId: 88 }) : undefined),
+      get: async (id) => (live && id === 88 ? { id, windowId: 1, groupId: -1 } : undefined),
       query: async () => [],
-      remove: async () => undefined,
+      remove: async () => {
+        live = false;
+      },
       update: async () => undefined,
     },
     windows: { getLastFocused: async () => ({ id: 1, focused: true }) },
@@ -151,9 +154,9 @@ test("a timed-out cell keeps its opened tabs with the chat for the normal tidy",
   };
   const { keepAgentTabs, tidyChatTabs } = await import("../dist/native-browser-tab-cleanup.js");
   keepAgentTabs("chat-1", [{ tabId: 88 }]);
-  // The tab is still live and belongs to chat-1; the end-of-run tidy keeps exactly one tab.
   const closed = await tidyChatTabs("chat-1");
-  assert.deepEqual(closed, []);
+  assert.deepEqual(closed, [88]);
+  assert.equal(live, false);
 });
 
 test("a failed cell keeps only tabs it opened, never a tab it attached to", async () => {

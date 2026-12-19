@@ -17,8 +17,7 @@ test("missingFromChromeCommandLines reports this platform's missing flags", () =
   assert.deepEqual(missingFromChromeCommandLines(["google-chrome --profile-directory=Default"]), [
     ...EXPECTED,
   ]);
-  if (process.platform !== "win32")
-    assert.ok(!missingFromChromeCommandLines(["google-chrome"]).includes(WINDOWS_FLAG));
+  assert.ok(!missingFromChromeCommandLines(["google-chrome"]).includes(WINDOWS_FLAG));
 });
 
 test("missingFromChromeCommandLines reports empty when Chrome carries all flags", () => {

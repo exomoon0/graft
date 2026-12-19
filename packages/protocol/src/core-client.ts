@@ -228,6 +228,8 @@ export const CoreBrowserRunRequestSchema = z
     requestId: z.string().uuid(),
     code: z.string().min(1).max(CORE_BROWSER_CODE_MAX),
     session: z.string().min(1).max(100),
+    /** Interactive and one-shot CLI REPLs end tab ownership when the last client exits. */
+    tidyOnExit: z.boolean().optional(),
     timeoutMs: z.number().int().min(1000).max(CORE_BROWSER_TIMEOUT_MAX).optional(),
     /** A name from `graft browsers`: the session runs only in that Chrome profile. */
     browser: z.string().min(1).max(40).optional(),

@@ -82,7 +82,8 @@ export function handleBrowserRun(
       )
       .then(parseCell);
   const chatId = sessionChatId("external", browserId ? session + "\u0000" + browserId : session);
-  trackChatClient(socket, browser, chatId);
+  if (request.data.tidyOnExit || session === "site-to-api")
+    trackChatClient(socket, browser, chatId);
   const done = track(socket, browser, chatId, controller);
   const answer: Promise<Cell> = runCell(
     chatId,
@@ -117,7 +118,6 @@ const chatClients = new Map<string, Set<WebSocket>>();
  * tabs past a client's exit (their in-flight abandon above is unchanged).
  */
 function trackChatClient(socket: WebSocket, browser: BrowserControlService, chatId: string): void {
-  if (chatId !== sessionChatId("external", "site-to-api")) return;
   let clients = chatClients.get(chatId);
   if (!clients) chatClients.set(chatId, (clients = new Set()));
   if (clients.has(socket)) return;

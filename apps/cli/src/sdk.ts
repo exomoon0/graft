@@ -1,4 +1,4 @@
-// Programmatic Node/TypeScript entry point for @exomoon/graft. It talks to the running Graft
+// Programmatic Node/TypeScript entry point for @exomoon0/graft. It talks to the running Graft
 // daemon over the same local Core WebSocket as the CLI; it never spawns a child process or
 // launches a browser of its own. Browser code runs in the user's connected Chrome through the
 // daemon, and mapped site calls reuse the compiled Site -> API runtime directly in-process.

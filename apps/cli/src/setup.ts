@@ -37,7 +37,7 @@ async function setup(host: DaemonHost, args: Args): Promise<number> {
       say("The native host is registered by Graft's installer; nothing to skip.");
   }
   execFileSync(process.execPath, [script, ...flags], { cwd: root, stdio: "inherit" });
-  await finishSetup(host, args, root, flagEnv);
+  await finishSetup(host, args, root);
   return 0;
 }
 
@@ -47,12 +47,7 @@ function flagsOnly(args: Args, flagEnv: FlagEnv): number {
   return result.done ? 0 : 1;
 }
 
-async function finishSetup(
-  host: DaemonHost,
-  args: Args,
-  root: string,
-  flagEnv: FlagEnv,
-): Promise<void> {
+async function finishSetup(host: DaemonHost, args: Args, root: string): Promise<void> {
   const say = (line: string) => process.stdout.write(line + "\n");
   const interactive = !has(args, "yes") && process.stdin.isTTY === true && !process.env.CI;
   const bridge = join(root, "browser", "apps", "bridge", "dist");
@@ -80,7 +75,6 @@ async function finishSetup(
     interactive,
     ask: terminalAsk(),
     say,
-    applyFlags: () => applyChromeFlags(flagEnv),
     detectAgents: async () => {
       if (has(args, "connect-agents")) return [];
       const table = (await import(pathToFileURL(join(bridge, "agent-table.js")).href)) as {
@@ -111,11 +105,10 @@ flags are needed. --again repeats any missing install step (native host, service
 When a browser is connected it ends with a first-run check -- one real read in a hidden
 background tab, timed -- and copy-paste MCP lines for other agents. --no-smoke skips that read;
 a failed read warns but never fails setup.
-On a terminal it then offers two opt-ins, each off unless you say yes: Chrome launch flags and
-adding Graft's MCP server to your coding agents' configs. Graft never edits another agent's
-config without that yes or --connect-agents. No API key or model setup is needed.
---quiet-bar adds the optional Chrome flags to your Chrome launcher (Linux .desktop, Windows
-shortcuts, macOS "Graft Chrome" app); --undo-flags removes them again.`,
+On a terminal it offers to connect other coding agents. Graft never edits another agent's
+config without a yes or --connect-agents. No API key or model setup is needed.
+If Chrome's debugging banner gets in your way, optionally relaunch Chrome or pin a shortcut with
+--silent-debugger-extension-api (--quiet-bar sets up that shortcut; --undo-flags undoes it).`,
       run: (args) => setup(host, args),
     },
   ];

@@ -444,8 +444,8 @@ export interface RebuildOverrides extends PnpmProbeDeps {
 function prebuiltNpmUpdateLine(root: string, gitInjected: boolean): string | undefined {
   if (gitInjected || existsSync(join(root, ".git"))) return undefined;
   return (
-    "This Graft was installed as the prebuilt @exomoon/graft npm package, not a git checkout, " +
-    "so `graft update` cannot pull it. Update with: npm install -g @exomoon/graft@latest && graft setup --again\n"
+    "This Graft was installed as the prebuilt @exomoon0/graft npm package, not a git checkout, " +
+    "so `graft update` cannot pull it. Update with: npm install -g @exomoon0/graft@latest && graft setup --again\n"
   );
 }
 

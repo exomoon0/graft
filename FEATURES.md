@@ -5,7 +5,7 @@ Graft connects a CLI, MCP server and Node SDK to a Chrome profile you choose. In
 ## Browser control
 
 - Read visible page content, accessibility information or screenshots. Open and switch tabs; click, type, scroll, drag, use shortcuts, and upload or download files. Inspect and fill visible forms from browser code. Page actions depend on the target still being present and allowed.
-- Run JavaScript through the browser-code API. Named sessions keep tabs and variables between calls. Use `graft repl` in a terminal or `graft tool browser_code` from another program.
+- Run JavaScript through the browser-code API. Named sessions keep JavaScript variables between calls. When the last `graft repl` client exits, its temporary tabs close; `page.keep()` leaves a tab open and ungroups it. Use `graft tool browser_code` from another program.
 - Agent tabs can run in the background. Settings control tab grouping, focus, idle cleanup, blocked sites and other permissions. An optional overlay sweep is off by default. It can attempt to close a narrow class of promos and tutorials after a blocked action; authentication, consent, payments, protected frames and human control are not sweep targets.
 - The working cursor shows where input goes. A human request has one adaptive card when the page can display it. There is no persistent caption, edge glow, or toolbar popup.
 
@@ -40,5 +40,5 @@ Graft connects a CLI, MCP server and Node SDK to a Chrome profile you choose. In
 
 - `graft commands` and `graft settings` list the available CLI surface and settings. Use `graft doctor` to check connectivity. Some browser-data tools require one-time Chrome permissions.
 - `graft mcp` serves browser code and catalog search over stdio; `graft mcp --http` serves Streamable HTTP. Use `graft mcp --site example.com` to expose the chosen mapped site's tools rather than the general browser surface. Target, grants and credentials still govern actual calls.
-- The Node SDK from `@exomoon/graft` connects to the daemon directly. It exposes browser code and mapped operations without running the CLI as a subprocess. Browser-free local utilities include `graft cache`, `graft queue`, `graft poll`, `graft bundle-diff`, and `graft xray`.
+- The Node SDK from `@exomoon0/graft` connects to the daemon directly. It exposes browser code and mapped operations without running the CLI as a subprocess. Browser-free local utilities include `graft cache`, `graft queue`, `graft poll`, `graft bundle-diff`, and `graft xray`.
 - Start with `graft setup`. Use `graft update` for checkout-based installs; npm installations update through npm and then setup as described in the [README](README.md).
