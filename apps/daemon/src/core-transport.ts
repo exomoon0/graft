@@ -612,8 +612,9 @@ function authenticate(
         `UPDATE_REQUIRED:${SUPPORTED_PROTOCOL_VERSION.major}.${SUPPORTED_PROTOCOL_VERSION.minor}`,
       );
     watchSocketHealth(socket);
-    // A killed CLI can leave its socket half-open: its work stops when its pid is gone too.
-    watchClientSocket(socket, hello.data.clientPid);
+    // A killed local CLI can leave its socket half-open: watch its pid only for same-host clients.
+    // A remote device's pid belongs to another machine and would fail ESRCH on this host after 2s.
+    if (!options.remoteDevice) watchClientSocket(socket, hello.data.clientPid);
     socket.send(
       JSON.stringify({ kind: "core.ready", protocolVersion: SUPPORTED_PROTOCOL_VERSION }),
     );
