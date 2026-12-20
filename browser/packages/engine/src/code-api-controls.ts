@@ -61,7 +61,17 @@ function __pageControls(arg) {
     return '';
   };
   var byId = (el, id) => { var root = el.getRootNode(); return (root.getElementById && root.getElementById(id)) || document.getElementById(id); };
-  var ownText = (el) => el.innerText || el.textContent || '';
+  // One-evaluation text cache shared across the shadow/frame roots this scan walks. It lives
+  // only inside this call and is discarded when the frame evaluation returns, never persisted
+  // on the page or shared between scans, frames or navigations.
+  var textCache = new WeakMap();
+  var ownText = (el) => {
+    var hit = textCache.get(el);
+    if (hit !== undefined) return hit;
+    var value = el.innerText || el.textContent || '';
+    textCache.set(el, value);
+    return value;
+  };
   var labelOf = (el) => {
     var ids = el.getAttribute('aria-labelledby');
     var named = ids ? clean(ids.split(' ').map((id) => { var n = byId(el, id); return n ? ownText(n) : ''; }).join(' ')) : '';

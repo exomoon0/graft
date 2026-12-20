@@ -6,7 +6,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-const built = readFileSync(new URL("../dist/observe/scan.js", import.meta.url), "utf8");
+const built = [
+  readFileSync(new URL("../dist/observe/scan.js", import.meta.url), "utf8"),
+  readFileSync(new URL("../dist/observe/root-text-cache.js", import.meta.url), "utf8"),
+].join("\n");
 
 function source(name) {
   const start = built.indexOf(`function ${name}(`);
@@ -89,6 +92,9 @@ const scan = run([
   "accessibleName",
   "pseudoText",
   "ownsText",
+  "rootOwnText",
+  "rootInnerText",
+  "rootTextContent",
   "ownOverlayHost",
   "ownMarked",
   "clippedAway",

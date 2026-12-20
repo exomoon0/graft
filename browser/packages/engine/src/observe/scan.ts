@@ -12,6 +12,14 @@ import {
   type ResolvedClickable,
 } from "./types.js";
 import { pageStateFlags } from "./page-state.js";
+import {
+  clearRootTextCache,
+  createRootTextCache,
+  rootInnerText,
+  rootOwnText,
+  rootTextContent,
+  type RootTextCache,
+} from "./root-text-cache.js";
 
 const SCAN = { clickables: true, cap: CLICKABLE_CAP, ms: CLICKABLE_MS, nodeLimit: 4000 };
 
@@ -94,9 +102,14 @@ async function evaluateScan(
 }
 
 function scanExpression(): string {
-  const text = `(${collectVisibleText.toString()})()`;
-  const extra = `(${collectClickables.toString()})(${JSON.stringify(SCAN)})`;
+  const text = `(${collectVisibleText.toString()})(__rootTextCache)`;
+  const extra = `(${collectClickables.toString()})(${JSON.stringify(SCAN)}, __rootTextCache)`;
   const helpers = [
+    createRootTextCache,
+    clearRootTextCache,
+    rootOwnText,
+    rootInnerText,
+    rootTextContent,
     pushRoot,
     textRegion,
     visibleLine,
@@ -122,7 +135,7 @@ function scanExpression(): string {
   ]
     .map((fn) => fn.toString())
     .join("\n");
-  return `(() => {\n${helpers}\nvar OWN_MARKER = Symbol.for('graft.own.node');\nlet text = ""; let extra = { clickables: [], offscreen: [] }; let state = { loading: false, dialog: false }; try { text = ${text}; } catch (e) {}\ntry { extra = ${extra}; } catch (e) {}\ntry { state = pageStateFlags(document); } catch (e) {}\nreturn { text: text, clickables: extra.clickables || [], offscreen: extra.offscreen || [], loading: state.loading === true, dialog: state.dialog === true };\n})()`;
+  return `(() => {\n${helpers}\nvar OWN_MARKER = Symbol.for('graft.own.node');\nlet text = ""; let extra = { clickables: [], offscreen: [] }; let state = { loading: false, dialog: false };\nvar __rootTextCache = createRootTextCache();\ntry {\ntry { text = ${text}; } catch (e) {}\ntry { extra = ${extra}; } catch (e) {}\ntry { state = pageStateFlags(document); } catch (e) {}\nreturn { text: text, clickables: extra.clickables || [], offscreen: extra.offscreen || [], loading: state.loading === true, dialog: state.dialog === true };\n} finally { clearRootTextCache(__rootTextCache); }\n})()`;
 }
 
 function asScan(value: unknown): PageScan {
@@ -231,7 +244,7 @@ function pickSelectors(selectors: string[]): (Element | null)[] {
   });
 }
 
-function collectVisibleText(): string {
+function collectVisibleText(cache?: RootTextCache): string {
   const roots: (Document | ShadowRoot)[] = [document];
   const lines: { text: string; region: number }[] = [];
   const visible = new WeakMap<Element, boolean>();
@@ -247,9 +260,13 @@ function collectVisibleText(): string {
         const element = node as Element;
         pushRoot(element, roots);
         // An icon, a separator or a heading whose only words come from CSS ::before/::after.
-        if (pseudoBudget > 0 && !pseudoChecked.has(element) && !element.textContent?.trim()) {
+        if (
+          pseudoBudget > 0 &&
+          !pseudoChecked.has(element) &&
+          !rootTextContent(element, cache).trim()
+        ) {
           pseudoChecked.add(element);
-          const pseudo = pseudoText(element);
+          const pseudo = pseudoText(element, cache);
           if (pseudo) {
             pseudoBudget -= 1;
             lines.push({ text: pseudo, region: textRegion(element.parentElement) });
@@ -338,12 +355,15 @@ function clippedAway(element: Element): boolean {
   return false;
 }
 
-function collectClickables(options: {
-  clickables: boolean;
-  cap: number;
-  ms: number;
-  nodeLimit: number;
-}): {
+function collectClickables(
+  options: {
+    clickables: boolean;
+    cap: number;
+    ms: number;
+    nodeLimit: number;
+  },
+  cache?: RootTextCache,
+): {
   clickables: { text: string; selector: string; offscreen: boolean; kind?: string }[];
   offscreen: string[];
 } {
@@ -356,7 +376,7 @@ function collectClickables(options: {
   const taken: Element[] = [];
   const roots: ParentNode[] = [document];
   for (let index = 0; index < roots.length && Date.now() - started <= options.ms; index++) {
-    scanRoot(roots[index], roots, options, started, taken, clickables, offscreen);
+    scanRoot(roots[index], roots, options, started, taken, clickables, offscreen, cache);
   }
   return { clickables, offscreen: offscreen.slice(0, 80) };
 }
@@ -369,21 +389,22 @@ function scanRoot(
   taken: Element[],
   clickables: { text: string; selector: string; offscreen: boolean; kind?: string }[],
   offscreen: string[],
+  cache?: RootTextCache,
 ): void {
   if (!root) return;
   for (const el of root.querySelectorAll("*")) {
     if (Date.now() - started > options.ms || clickables.length >= options.cap) return;
     if (el.shadowRoot) roots.push(el.shadowRoot);
-    noteOffscreen(el, offscreen);
-    const hit = clickableOf(el, taken);
+    noteOffscreen(el, offscreen, cache);
+    const hit = clickableOf(el, taken, cache);
     if (hit) clickables.push(hit);
   }
 }
 
-function noteOffscreen(el: Element, offscreen: string[]): void {
+function noteOffscreen(el: Element, offscreen: string[], cache?: RootTextCache): void {
   if (offscreen.length >= 80) return;
   const role = axRole(el);
-  const name = accessibleName(el).slice(0, 80);
+  const name = accessibleName(el, cache).slice(0, 80);
   if (!role || !name || !outsideViewport(el)) return;
   offscreen.push(`${role}|${name}`);
 }
@@ -391,6 +412,7 @@ function noteOffscreen(el: Element, offscreen: string[]): void {
 function clickableOf(
   el: Element,
   taken: Element[],
+  cache?: RootTextCache,
 ): { text: string; selector: string; offscreen: boolean; kind?: string } | null {
   if (taken.some((node) => node.contains(el))) return null;
   // A scrolling panel and a canvas are actable like a control even without a role.
@@ -398,7 +420,7 @@ function clickableOf(
     if (!rendered(el) || ownOverlayHost(el) || ownMarked(el)) return null;
     if (!outsideViewport(el) && !armed(el) && el.tagName !== "CANVAS") return null;
     const text =
-      clickableText(el) || (el.tagName === "CANVAS" ? canvasLabel(el) : "scrolling panel");
+      clickableText(el, cache) || (el.tagName === "CANVAS" ? canvasLabel(el) : "scrolling panel");
     if (!text) return null;
     taken.push(el);
     return {
@@ -409,19 +431,19 @@ function clickableOf(
     };
   }
   if (!armed(el)) return null;
-  const text = clickableText(el);
+  const text = clickableText(el, cache);
   if (!text) return null;
   taken.push(el);
   return { text, selector: cssPath(el), offscreen: outsideViewport(el) };
 }
 
 /** What a person reads on a control: its label, its contents, then any CSS pseudo text. */
-function clickableText(el: Element): string {
-  const own = (el.getAttribute("aria-label") || (el as HTMLElement).innerText || "")
+function clickableText(el: Element, cache?: RootTextCache): string {
+  const own = (el.getAttribute("aria-label") || rootInnerText(el, cache))
     .replace(/\s+/g, " ")
     .trim();
   if (own) return own.slice(0, 80);
-  return accessibleName(el).slice(0, 80);
+  return accessibleName(el, cache).slice(0, 80);
 }
 
 /** A canvas has no words of its own: its box is what the agent needs to aim at. */
@@ -434,17 +456,16 @@ function canvasLabel(el: Element): string {
  * The accessible name, as far as a scan can tell: aria-labelledby (following aria-owns too),
  * aria-label, the element's own text, text pulled in by aria-owns, and CSS ::before/::after.
  */
-function accessibleName(el: Element): string {
+function accessibleName(el: Element, cache?: RootTextCache): string {
   const ids = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean);
   const named = ids
     .map((id) => el.ownerDocument.getElementById(id))
     .filter((target): target is HTMLElement => Boolean(target))
-    .map((target) => target.innerText || target.textContent || "")
+    .map((target) => rootOwnText(target, cache))
     .join(" ");
-  const owned = ownsText(el);
-  const own =
-    el.getAttribute("aria-label") || named || (el as HTMLElement).innerText || el.textContent || "";
-  const pseudo = pseudoText(el);
+  const owned = ownsText(el, cache);
+  const own = el.getAttribute("aria-label") || named || rootOwnText(el, cache);
+  const pseudo = pseudoText(el, cache);
   return [own, owned, pseudo]
     .map((part) => part.replace(/\s+/g, " ").trim())
     .filter(Boolean)
@@ -453,18 +474,22 @@ function accessibleName(el: Element): string {
 }
 
 /** aria-owns adds elements elsewhere in the document to this control's name. */
-function ownsText(el: Element): string {
+function ownsText(el: Element, cache?: RootTextCache): string {
   const owned = (el.getAttribute("aria-owns") ?? "")
     .split(/\s+/)
     .filter(Boolean)
     .map((id) => el.ownerDocument.getElementById(id))
     .filter((target): target is HTMLElement => Boolean(target))
-    .map((target) => target.innerText || target.textContent || "");
+    .map((target) => rootOwnText(target, cache));
   return owned.join(" ");
 }
 
 /** Text a control draws with ::before/::after (an icon font, a toggle's "On"/"Off"). */
-function pseudoText(el: Element): string {
+function pseudoText(el: Element, cache?: RootTextCache): string {
+  if (cache) {
+    const known = cache.pseudo.get(el);
+    if (known !== undefined) return known;
+  }
   const parts: string[] = [];
   for (const pseudo of ["::before", "::after"] as const) {
     let content = "";
@@ -476,7 +501,9 @@ function pseudoText(el: Element): string {
     const quoted = /^["'](.*)["']$/.exec(content.trim());
     if (quoted && quoted[1] && quoted[1] !== "none") parts.push(quoted[1]);
   }
-  return parts.join(" ").replace(/\s+/g, " ").trim();
+  const text = parts.join(" ").replace(/\s+/g, " ").trim();
+  if (cache) cache.pseudo.set(el, text);
+  return text;
 }
 
 /**

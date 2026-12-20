@@ -25,12 +25,40 @@ interface Subscription {
   error?: string;
 }
 const subscriptions = new Map<string, Subscription>();
+/** Per-tab index so the event pump does no work for tabs nobody listens on. */
+const subscriptionsByTab = new Map<number, Set<string>>();
+
+function addSubscription(id: string, entry: Subscription): void {
+  subscriptions.set(id, entry);
+  let ids = subscriptionsByTab.get(entry.target.tabId);
+  if (!ids) subscriptionsByTab.set(entry.target.tabId, (ids = new Set()));
+  ids.add(id);
+}
+
+function removeSubscription(id: string): void {
+  const entry = subscriptions.get(id);
+  if (!entry) return;
+  subscriptions.delete(id);
+  const ids = subscriptionsByTab.get(entry.target.tabId);
+  if (!ids) return;
+  ids.delete(id);
+  if (!ids.size) subscriptionsByTab.delete(entry.target.tabId);
+}
+
+/** True while at least one agent-visible event listener is attached to this tab. */
+export function hasBrowserEventSubscribers(tabId: number): boolean {
+  return (subscriptionsByTab.get(tabId)?.size ?? 0) > 0;
+}
+
 export function publishBrowserEvent(
   tabId: number,
   method: string,
   params: Record<string, unknown>,
   sessionId?: string,
 ): void {
+  // Fast path: no listener on this tab means no redaction, admission or queue work at all.
+  // A subscribe registers its tab synchronously, so the very next event is delivered again.
+  if (!hasBrowserEventSubscribers(tabId)) return;
   // Agent-visible stream only: protected frames are redacted here (suppress by default);
   // the engine's own internal listeners keep their events. Retract/restore synthetics
   // are published through the same queue below, never re-filtered.
@@ -45,9 +73,16 @@ function enqueueBrowserEvent(
   params: Record<string, unknown>,
   sessionId?: string,
 ): void {
-  for (const [id, entry] of subscriptions) {
+  const ids = subscriptionsByTab.get(tabId);
+  if (!ids?.size) return;
+  for (const id of [...ids]) {
+    const entry = subscriptions.get(id);
+    if (!entry) {
+      ids.delete(id);
+      continue;
+    }
     if (entry.expires < Date.now()) {
-      subscriptions.delete(id);
+      removeSubscription(id);
       entry.error = "Subscription expired";
       entry.wake?.();
       continue;
@@ -113,11 +148,11 @@ export function invalidateBrowserEvents(tabId: number, reason: string): void {
     }
 }
 export function releaseBrowserEvents(chatId?: string): void {
-  for (const [id, entry] of subscriptions)
+  for (const [id, entry] of [...subscriptions])
     if (!chatId || entry.chatId === chatId) {
       entry.error = "Browser workflow released";
       entry.wake?.();
-      subscriptions.delete(id);
+      removeSubscription(id);
     }
 }
 type EventRequest = BrowserExecutorRequest & {
@@ -133,7 +168,7 @@ export async function executeBrowserEvent(
     entry = subscriptions.get(id);
   assertSubscription(entry, request);
   if (step.action === "dispose") {
-    subscriptions.delete(id);
+    removeSubscription(id);
     entry.error = "Subscription disposed";
     entry.wake?.();
     if (shouldReleaseChooser(entry))
@@ -182,11 +217,11 @@ async function subscribe(
   debuggee: chrome.debugger.Debuggee & { sessionId?: string },
 ): Promise<unknown> {
   const step = request.step;
-  for (const [id, entry] of subscriptions)
+  for (const [id, entry] of [...subscriptions])
     if (entry.expires < Date.now()) {
       entry.error = "Subscription expired";
       entry.wake?.();
-      subscriptions.delete(id);
+      removeSubscription(id);
     }
 
   if (
@@ -213,7 +248,7 @@ async function subscribe(
       },
     );
   const subscriptionId = crypto.randomUUID();
-  subscriptions.set(subscriptionId, {
+  addSubscription(subscriptionId, {
     chatId: request.chatId,
     target: step.target,
     event: step.event,
