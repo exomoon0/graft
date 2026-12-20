@@ -45,8 +45,8 @@ bridgeSuite(
       assert.match(result.imagePath, /captcha\/captcha-\d+\.png$/);
       assert.ok(existsSync(result.imagePath), `crop saved: ${result.imagePath}`);
       const size = pngSize(result.imagePath);
-      assert.ok(size.width >= 300 && size.width < 1280, `tight crop width ${size.width}`);
-      assert.ok(size.height >= 500 && size.height < 900, `tight crop height ${size.height}`);
+      assert.ok(size.width >= 300 && size.width < 400, `tight crop width ${size.width}`);
+      assert.ok(size.height >= 300 && size.height < 600, `tight crop height ${size.height}`);
     });
 
     await t.test("solve clicks a simple checkbox once and reports cleared", async () => {
@@ -59,7 +59,7 @@ bridgeSuite(
           "captcha-solve",
           `page = await browser.openTab(${JSON.stringify(base + "#checkbox")});
            const outcome = await captcha.solve({timeoutMs: 8000});
-           const token = await page.evaluate(() => document.querySelector("[name=g-recaptcha-response]").value);
+           const token = await page.evaluate(() => window.__captchaToken || "");
            console.log("SOLVED " + JSON.stringify({...outcome, token}));`,
         ],
         { env },

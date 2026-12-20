@@ -79,7 +79,7 @@
           aria-label="I am not a robot"
           tabindex="0"
           onclick="
-            document.querySelector('[name=g-recaptcha-response]').value = 'token';
+            window.__captchaToken = 'token';
             this.closest('[data-stage-section]').remove();
           "
         ></div>
@@ -101,7 +101,7 @@
           tabindex="0"
           style="position: relative"
           onclick="
-            document.querySelector('[name=cf-turnstile-response]').value = 'token';
+            window.__captchaToken = 'token';
             this.closest('[data-stage-section]').remove();
           "
         ></div>

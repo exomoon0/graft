@@ -6,6 +6,7 @@
   "bridge.e2e.test.mjs": 44.8,
   "bring-to-front.e2e.test.mjs": 12.5,
   "canary.e2e.test.mjs": 7.9,
+  "captcha.e2e.test.mjs": 8,
   "cdp-bound.e2e.test.mjs": 13.4,
   "cdp.e2e.test.mjs": 5.9,
   "challenge-wait.e2e.test.mjs": 23.1,
