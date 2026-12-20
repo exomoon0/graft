@@ -13,12 +13,11 @@ You are helping a person connect Graft to the agent they use. Graft drives their
 
 Run `graft doctor` (Node.js 22.19.0 or newer is required). If `graft` is not found, ask to install it:
 
-- Prebuilt npm package: `npm install -g @exomoon0/graft`, then `graft setup`
 - macOS / Linux one-liner: `curl -fsSL https://raw.githubusercontent.com/exomoon0/graft/main/install.sh | sh`
 - Windows (PowerShell) one-liner: `irm https://raw.githubusercontent.com/exomoon0/graft/main/install.ps1 | iex`
 - From a clone: `node scripts/setup.mjs`
 
-`graft setup` (which the installers run for you) opens `chrome://extensions`; the person loads the extension once (three clicks). Run `graft doctor` again until it reports no missing piece.
+The source installers run setup, then the person loads or reloads the extension in `chrome://extensions`. If setup cannot open that page or copy the folder path, open it manually and use the printed path. Follow any permission or PATH instructions. Run `graft doctor` again, then verify Chrome with the read-only check below.
 
 ## 2. Add the MCP server
 
@@ -58,14 +57,14 @@ Offer the person three concrete things to try, for example:
 
 1. "Summarize the article in my current tab."
 2. "Find the cheapest flight from Delhi to Mumbai next Friday and list the top three, without booking."
-3. "Map the site I am on into an API so later runs are instant."
+3. "Capture this flow and inspect which operations I can reuse."
 
 ## 5. Offer one line for `AGENTS.md`
 
 Ask before editing. If the person agrees, add this one line to their project's `AGENTS.md`:
 
 ```md
-- Use the Graft MCP tools (`browser_code`, `crawl`, `site_mapper`) for anything that needs my real Chrome; read back the site before retrying any failed write.
+- Use the Graft MCP tools (`browser_code`, `catalog_search`) for anything that needs my real Chrome; read back the site before retrying any failed write.
 ```
 
 ## Writes, safely
