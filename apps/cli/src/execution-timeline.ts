@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { scrubSecretText } from "@graft/protocol";
+import { HandoffCheckpointSchema, scrubSecretText, type HandoffCheckpoint } from "@graft/protocol";
 import { dataDirectory } from "./client.js";
 
 // Unified Execution Timeline: a read-only projection of execution events across the CLI cell
@@ -27,6 +27,8 @@ export interface ExecutionEvent {
   site?: string;
   routineId?: string;
   requestId?: string;
+  observedPageRead?: boolean;
+  handoffCheckpoints?: HandoffCheckpoint[];
 }
 
 export interface ExecutionSummary {
@@ -47,6 +49,8 @@ export interface TimelineOptions {
   dataDir?: string;
   executionId?: string;
   limit?: number;
+  /** Skip standalone notifications/watchers when selecting the newest recorded run. */
+  runsOnly?: boolean;
 }
 
 export const executionEventPath = (dataDir: string = dataDirectory()): string =>
@@ -72,6 +76,15 @@ function finite(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+function parseCheckpoints(value: unknown): { handoffCheckpoints?: HandoffCheckpoint[] } {
+  if (!Array.isArray(value)) return {};
+  const handoffCheckpoints = value.slice(0, 64).flatMap((item: unknown) => {
+    const parsed = HandoffCheckpointSchema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+  return handoffCheckpoints.length ? { handoffCheckpoints } : {};
+}
+
 function sanitizeEvent(event: ExecutionEvent): ExecutionEvent {
   const clean: ExecutionEvent = {
     executionId: cleanText(event.executionId, 160) ?? "unknown",
@@ -79,6 +92,8 @@ function sanitizeEvent(event: ExecutionEvent): ExecutionEvent {
     kind: event.kind,
     phase: cleanText(event.phase, 60) ?? "completed",
     source: event.source,
+    ...(event.observedPageRead === true ? { observedPageRead: true } : {}),
+    ...parseCheckpoints(event.handoffCheckpoints),
   };
   const summary = cleanText(event.summary, 240);
   if (summary) clean.summary = summary;
@@ -147,6 +162,8 @@ async function readExecutionEvents(dataDir: string): Promise<ExecutionEvent[]> {
       kind: kindOf(row.kind),
       phase: typeof row.phase === "string" ? row.phase : "completed",
       source: sourceOf(row.source),
+      ...(row.observedPageRead === true ? { observedPageRead: true } : {}),
+      ...parseCheckpoints(row.handoffCheckpoints),
       ...(typeof row.summary === "string" ? { summary: row.summary } : {}),
       ...(typeof row.ok === "boolean" ? { ok: row.ok } : {}),
       ...(typeof row.durationMs === "number" ? { durationMs: row.durationMs } : {}),
@@ -298,6 +315,11 @@ export async function projectTimeline(options: TimelineOptions = {}): Promise<Ti
   }
   const summaries = [...grouped.entries()]
     .map(([executionId, list]) => summarize(executionId, list))
+    .filter(({ kind }) => !options.runsOnly || ["execution", "operation", "receipt"].includes(kind))
+    .filter(
+      ({ executionId }) =>
+        !options.runsOnly || grouped.get(executionId)?.some(({ source }) => source !== "events"),
+    )
     .sort((a, b) => (Date.parse(b.latestTs) || 0) - (Date.parse(a.latestTs) || 0));
   const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 10) || 10));
   const executions = summaries.slice(0, limit);

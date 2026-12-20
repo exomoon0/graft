@@ -603,6 +603,7 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
       ...meta,
     },
     disposition: "running",
+    tStart: Date.now(),
   };
   cell.steps.push(entry);
   const box = spotlight && Number.isFinite(spotlight.x) ? spotlight : undefined;
@@ -625,6 +626,7 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
       (outcome) =>
         Object.assign(entry, {
           disposition: outcome === "cancelled" ? "failed" : "completed",
+          handoffDecision: typeof outcome === "object" ? "choice-recorded" : outcome,
         }),
       (error: unknown) =>
         Object.assign(entry, { disposition: "failed", code: describeCellError(error) }),
@@ -646,6 +648,7 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
     const outcome = await handOffToUser(target.tabId, text, () => !cell.done, box, meta);
     Object.assign(entry, {
       disposition: outcome === "cancelled" ? "failed" : "completed",
+      handoffDecision: typeof outcome === "object" ? "choice-recorded" : outcome,
     });
     return await answeredHandoff(target.tabId, outcome, protect);
   } catch (error) {

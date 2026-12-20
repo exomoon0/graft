@@ -34,6 +34,17 @@ export const HUMAN_REQUEST_ACTIONS = [
 ] as const;
 export type HumanRequestAction = (typeof HUMAN_REQUEST_ACTIONS)[number];
 
+/** Shareable evidence from a browser cell, not an approval or resumption authority. */
+export const HandoffCheckpointSchema = z
+  .object({
+    kind: z.enum(["auth", "captcha", "checkpoint", "stop-before-write", "stop-before-payment"]),
+    decision: z.enum(["unknown", "handed-back", "cancelled", "choice-recorded"]),
+    at: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+export type HandoffCheckpoint = z.infer<typeof HandoffCheckpointSchema>;
+
 export const HumanRequestStateSchema = z.enum([
   "waiting",
   "opened",

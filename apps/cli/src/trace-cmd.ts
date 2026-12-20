@@ -16,6 +16,10 @@ export function parseTraceLast(raw: string | true | undefined): number {
 }
 
 async function runTrace(args: Args): Promise<number> {
+  if (args.positional[0] === "export") {
+    const { traceExport } = await import("./trace-export.js");
+    return traceExport(args);
+  }
   const dataDir = dataDirectory();
   const session = args.positional[0] ?? (await latestTraceSession(dataDir));
   if (!session) {
@@ -39,6 +43,13 @@ export function traceCommand(): Command {
     group: "Graft",
     summary: "the last tool calls per session, one compact line each (no arguments or secrets)",
     help: `Usage: graft trace [<session>] [--last N] [--json]
+       graft trace export <run-id|latest> --format md|html [--out <path>]
+
+Export a recorded local run as shareable Markdown (default) or standalone HTML. Find run
+IDs with graft status. An existing output file is never overwritten; omit --out for stdout.
+Only recorded site domains, readback evidence and human checkpoints are included. Missing
+evidence is reported as unknown. Export does not connect to Chrome or publish anything.
+
 
 Prints the newest trace lines for a session (the most recently active one when none is named):
 one compact JSON object per tool call — ts, session, tabId, op, durationMs, ok,

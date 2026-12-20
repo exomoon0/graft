@@ -6,6 +6,7 @@ import {
   browserCodeActionsOf,
   browserCodeTraceFields,
   type BrowserCodeActionTrace,
+  type HandoffCheckpoint,
 } from "@graft/protocol";
 import { join } from "node:path";
 import { createGraftHostHandler } from "./host-requests.js";
@@ -14,6 +15,7 @@ import { cellWorkspaceCall } from "./workspace-call.js";
 import { serveMcpCall, type McpBridge } from "./mcp-code-bridge.js";
 import { WebSocket } from "ws";
 import type { BrowserControlService } from "./browser-control-service.js";
+import { handoffCheckpointsOf, observedPageReadOf } from "./receipt-checkpoints.js";
 import { pin } from "./core-browsers.js";
 
 // `graft repl`, and every command that needs the browser, run browser code in the user's Chrome
@@ -33,6 +35,8 @@ interface Cell {
   actions_completed?: boolean;
   /** Allowlisted recorder action metadata from the envelope steps (never values/secrets). */
   actions?: BrowserCodeActionTrace[];
+  observedPageRead?: boolean;
+  handoffCheckpoints?: HandoffCheckpoint[];
 }
 
 export function handleBrowserRun(
@@ -225,6 +229,7 @@ function parseCell(output: string): Cell {
     // the CLI's `graft trace` line can only ever hold tabId, origin+path and the boolean.
     const trace = browserCodeTraceFields(parsed);
     const actions = browserCodeActionsOf(parsed);
+    const handoffCheckpoints = handoffCheckpointsOf(parsed);
     return {
       ...(parsed.value !== undefined ? { value: parsed.value } : {}),
       ...(parsed.output ? { output: parsed.output.slice(0, MAX_OUTPUT) } : {}),
@@ -236,6 +241,8 @@ function parseCell(output: string): Cell {
         ? { actions_completed: trace.actionsCompleted }
         : {}),
       ...(actions.length ? { actions } : {}),
+      ...(observedPageReadOf(parsed) ? { observedPageRead: true } : {}),
+      ...(handoffCheckpoints.length ? { handoffCheckpoints } : {}),
     };
   } catch {
     return { error: "The browser returned an unreadable answer." };

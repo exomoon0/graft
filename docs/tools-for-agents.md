@@ -108,6 +108,17 @@ To design such a page, use the packaged `patches-design` skill (`skills/patches-
 
 `graft status` shows Graft, connected browsers, pending hand-offs, the Patches link, raw observed per-site request counters and the recent execution timeline. The site counters are facts only — recent success count, 429 count, error count and median latency from the low-level `browser.fetch`/page-request boundary (rolling last 100 observations per site) — shown only here and in `graft doctor` (both with `--json`); there is no retry policy, alert, memory or dashboard. `graft status <execution-id>` prints every event of one execution; `--json` returns the projection. The timeline projects CLI cell runs (`cli-journal.jsonl` and `execution-events.jsonl`), watcher/handoff events (`mcp-events.jsonl`) and remote task journal entries (`remote-task-journal.jsonl`). On MCP the full surface exposes `graft_timeline {executionId?, limit?}` with the same projection. There is no dashboard.
 
+To share a run without sharing its logs, use `graft trace export latest --format md` or
+`graft trace export latest --format html --out receipt.html`. Replace `latest` with a run ID from
+`graft status` to select one explicitly. Markdown can be pasted into an audit or PR; HTML opens
+offline. This exports only local records, never publishes, and does not overwrite a file.
+
+The export separates an observed page read from a checked website outcome. A hand-back is not
+proof that a write or payment happened. Older runs may lack evidence; the export says
+`unknown` rather than inferring success. Site domains are included when recorded, but full URLs,
+profile/account details, request IDs, inputs, page contents and human answers are left out.
+Review the receipt before sharing.
+
 ## Daemon libraries (not agent-callable)
 
 These shipped as daemon modules. At this commit they have no CLI command, MCP tool or `browser_code` surface, so agents cannot call them; they are listed here so the record stays accurate:
