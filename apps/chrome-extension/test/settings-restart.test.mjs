@@ -20,6 +20,7 @@ const profileChanges = {
   tabMode: "separate-window",
   overlaySweeper: true,
   implicitFeedGuard: true,
+  adBlock: false,
   notificationEvents: true,
   idleTabMinutes: 0,
   parkIdleMinutes: 5,
@@ -288,6 +289,7 @@ async function verifyEffects(module, fixture, pageId, toggled, advance) {
   assert.equal(module.mayBringToFront({ ...policy, backgroundMode: true }), toggled);
   assert.equal(await module.placementSpace({}, () => "tabs"), toggled ? "window" : "tabs");
   assert.equal(await module.agentTabGroupingEnabled(), true);
+  assert.equal(await module.engineConfig.adBlock(), !toggled);
   const write = () => module.assertTabLocks(pageId, { op: "fill" });
   if (toggled) await assert.rejects(write, /PERMISSION_READ_ONLY/);
   else await write();

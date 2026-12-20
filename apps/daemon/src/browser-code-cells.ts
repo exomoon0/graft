@@ -21,6 +21,8 @@ export interface BrowserCodeCellInput {
   space?: "window" | "tabs";
   /** Observed host/profile identity for this browser, carried into the cell's realm. */
   connection?: { hostName: string; profileName: string | null };
+  /** Per-run ad/tracker blocker override (false opts out; omitted uses the stored setting). */
+  adBlock?: boolean;
   /** Human-verification assistance is only for cells the user started. */
   onCall: (request: unknown) => Promise<unknown>;
   onProgress: (steps: Record<string, unknown>[]) => void;
@@ -259,6 +261,7 @@ export class BrowserCodeCells {
             code: input.code,
             targets,
             timeoutMs: bounded.timeoutMs,
+            ...(input.adBlock !== undefined ? { adBlock: input.adBlock } : {}),
             ...(input.ownerTitle ? { ownerTitle: input.ownerTitle } : {}),
             ...(input.space ? { space: input.space } : {}),
             ...(input.connection ? { connection: input.connection } : {}),

@@ -72,7 +72,15 @@ export function handleToolRequest(
     runningTools.get(requestId)?.abort();
     return true;
   }
-  const { tool, session, browser, browserId, watcherPrincipal, arguments: input } = request.data;
+  const {
+    tool,
+    session,
+    browser,
+    browserId,
+    watcherPrincipal,
+    arguments: input,
+    adBlock,
+  } = request.data;
   const selector = browser ?? browserId;
   const principal = remoteDevice ? "mcp:remote:device" : watcherPrincipal;
   const callerSession =
@@ -97,6 +105,7 @@ export function handleToolRequest(
               ? deps.browserControl.browserOf(sessionChatId("external", scopedSession))
               : undefined),
         ),
+        adBlock,
       ),
     )
     .finally(done)
@@ -119,6 +128,7 @@ async function callTool(
   input: Record<string, unknown>,
   signal: AbortSignal,
   owner: ReturnType<typeof watcherOwner>,
+  adBlock?: boolean,
 ): Promise<{ content: unknown[]; isError: boolean }> {
   if (tool === EXTERNAL_ROUTINE_TOOL.name) {
     const value = await runExternalRoutine({
@@ -145,6 +155,7 @@ async function callTool(
     session,
     input,
     signal,
+    adBlock,
   );
 }
 

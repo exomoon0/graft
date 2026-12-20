@@ -8,6 +8,7 @@ import { GraftClient as DaemonClient } from "./client.js";
 import { errorTextOf, receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
 import { cellErrorMessage } from "./cell-run.js";
 import { resolveHostTarget, resolveRemoteProfile } from "./remotes.js";
+import { adBlockEnvValue, adBlockOptedOutByEnv } from "@browserkit/engine/adblock-filter";
 
 export interface ConnectOptions {
   /** Default connected Chrome profile to use for eval and mapped calls (name from graft browsers). */
@@ -21,6 +22,11 @@ export interface ConnectOptions {
   daemonUrl?: string | undefined;
   /** Daemon token. For `host`, overrides the remote's configured token/env resolution. */
   token?: string | undefined;
+  /**
+   * Local ads/tracking blocking from the cached filter rules (on by default). Set `false` to opt out; omitted uses
+   * the extension's stored `adBlock` setting. GRAFT_AD_BLOCK=0 also opts out.
+   */
+  adBlock?: boolean | undefined;
 }
 
 export interface GraftStatus {
@@ -54,6 +60,8 @@ export interface EvalOptions {
   browser?: string | undefined;
   /** Cell timeout in milliseconds (the daemon's default is 60 s). */
   timeoutMs?: number | undefined;
+  /** Per-eval ad/tracker blocker override; omitted uses connect's adBlock or the stored setting. */
+  adBlock?: boolean | undefined;
 }
 
 export interface CallOptions {
@@ -107,6 +115,7 @@ export class GraftClient {
     private readonly defaultBrowser: string | undefined,
     private readonly hostLabel: string,
     private readonly definitionSourceValue: "local" | "remote",
+    private readonly adBlock: boolean | undefined,
   ) {}
 
   /** Where this client's browser work runs: "local" or the selected remote name/URL. */
@@ -176,13 +185,19 @@ export class GraftClient {
         token: target.token,
         invite: target.invite,
       });
-      return new GraftClient(daemon, browser, target.name ?? target.endpoint, "remote");
+      return new GraftClient(
+        daemon,
+        browser,
+        target.name ?? target.endpoint,
+        "remote",
+        connectAdBlock(options),
+      );
     }
     const daemon = await DaemonClient.connect({
       ...(options.daemonUrl !== undefined ? { endpoint: options.daemonUrl } : {}),
       ...(options.token !== undefined ? { token: options.token } : {}),
     });
-    return new GraftClient(daemon, options.browser, "local", "local");
+    return new GraftClient(daemon, options.browser, "local", "local", connectAdBlock(options));
   }
 
   /** Whether this client's connection was closed. */
@@ -245,6 +260,7 @@ export class GraftClient {
         session: "sdk",
         ...(options.browser !== undefined ? { browser: options.browser } : {}),
         ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options.adBlock !== undefined ? { adBlock: options.adBlock } : {}),
       });
       this.recordReceipt({
         operation: "browser_code",
@@ -323,15 +339,18 @@ export class GraftClient {
       session: string;
       browser?: string;
       timeoutMs?: number;
+      adBlock?: boolean;
     },
   ): Promise<unknown> {
     this.assertOpen();
     const browser = options.browser ?? this.defaultBrowser;
+    const adBlock = options.adBlock ?? this.adBlock;
     const result = await this.daemon.browserRun({
       code,
       session: options.session,
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(browser ? { browser } : {}),
+      ...(adBlock !== undefined ? { adBlock } : {}),
     });
     if (typeof result.error === "string" && result.error) throw cellError(result);
     return result.value;
@@ -344,11 +363,17 @@ export class GraftClient {
           session: options.session ?? "sdk",
           ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
           ...(options.browser !== undefined ? { browser: options.browser } : {}),
+          ...(this.adBlock !== undefined ? { adBlock: this.adBlock } : {}),
         }),
       status: async () => ({ browsers: (await this.browsers()).length }),
       close: () => undefined,
     };
   }
+}
+
+function connectAdBlock(options: ConnectOptions): boolean | undefined {
+  if (options.adBlock !== undefined) return options.adBlock;
+  return adBlockOptedOutByEnv(adBlockEnvValue()) ? false : undefined;
 }
 
 /** Opens one connection to a running Graft daemon. */

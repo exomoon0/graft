@@ -18,6 +18,8 @@ Annotations follow the effect. `readOnlyHint` is true for a read. `destructiveHi
 
 ## Restrictions
 
+Browser-driven runs apply Graft's local ads-and-tracking filter (network blocking, exceptions, cosmetic hiding, local replacement resources) by default; opt out for a run with `--no-ad-block` or `GRAFT_AD_BLOCK=0`, or persistently with `graft settings set adBlock=false` / SDK `adBlock: false`. Blocked counts appear in cell receipts (`adBlock`) and site health counters.
+
 The API pause after a bot check, the human volume cap, API pacing and the 10-minute `429` slowdown are protections, not permissions. A call answer may carry `restrictionNotices`: `{code, restriction, reason, overridable, howToOverride, plainEnglish}`. Relay the plain sentence, then lift the restriction when the user asks.
 
 - `site_restrictions` shows what is in force and lifts it: `{site, unpauseApi?, volumeCap?, pace?, clear429?, persist?}`. `volumeCap` is `off`, `reset` or `{readsPerMinute, writesPerSecond, lanes}`; `pace` is `reset` or `{perSecond, burst}`.

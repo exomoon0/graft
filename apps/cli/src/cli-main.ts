@@ -8,6 +8,7 @@ import { commandHelp, type Command } from "browserkit/dist/usage.js";
 import { graftCommands } from "./commands.js";
 import { DaemonHost, installGraftCliHost } from "./host.js";
 import { applyCliTarget } from "./remote-cli.js";
+import { applyAdBlockArgs } from "./adblock-options.js";
 import { unknownCommandLine } from "./suggest.js";
 import { exitCodeFor } from "./exit-codes.js";
 import { formatUsage } from "./usage-format.js";
@@ -58,6 +59,7 @@ async function main(argv: string[]): Promise<number> {
   if (VERSION.has(argv[0] ?? "")) return printVersion();
   if (HELP.has(argv[0] ?? "")) return printHelp(commands, argv.slice(1));
   const args = parseArgs(argv);
+  applyAdBlockArgs(host, args);
   const [name, ...rest] = args.positional;
   if (!name) {
     out(formatUsage(commands, "graft", false));

@@ -1,3 +1,4 @@
+import { adBlockEnvValue, adBlockOptedOutByEnv } from "@browserkit/engine/adblock-filter";
 import {
   browserTapAllowed,
   listConnectedBrowsers,
@@ -209,6 +210,7 @@ async function callChatTool(
       arguments: rest,
       watcherPrincipal: watcherContext().owner.principal,
       ...browser,
+      ...(adBlockOptedOutByEnv(adBlockEnvValue()) ? { adBlock: false } : {}),
     },
     undefined,
     signal,
@@ -763,6 +765,7 @@ async function toolValue(
       arguments: args,
       watcherPrincipal: watcherContext().owner.principal,
       ...browser,
+      ...(adBlockOptedOutByEnv(adBlockEnvValue()) ? { adBlock: false } : {}),
     },
     undefined,
     signal,

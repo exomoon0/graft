@@ -81,21 +81,27 @@ call instead of 40 KB of prose. --json prints the matching tools.`,
       group: "Graft",
       summary: "run one browser tool",
       help: `Usage: graft tool <browser_code|browser_tabs|browser_context|browser_identity|browser_handoff|crawl|site_mapper|routine> '<json>'
-       [--session name] [--browser name] [--json] [--no-color]
+       [--session name] [--browser name] [--json] [--no-color] [--no-ad-block]
 
 --browser keeps the session in one Chrome profile (a name from graft browsers), needed when more
 than one is connected. --json prints one machine-readable envelope (no ANSI); output is plain automatically when stdout
-is not a terminal.`,
+is not a terminal. --no-ad-block opts browser runs out of the default local ads/tracking blocker
+for this call (or set GRAFT_AD_BLOCK=0).`,
       run: async (args) => {
         const session = flag(args, "session");
         const browser = flag(args, "browser");
-        return runTool(await host.connect(), [
-          ...args.positional,
-          ...(session ? ["--session", session] : []),
-          ...(browser ? ["--browser", browser] : []),
-          ...(has(args, "json") ? ["--json"] : []),
-          ...(has(args, "no-color") ? ["--no-color"] : []),
-        ]);
+        const adBlock = host.adBlock();
+        return runTool(
+          await host.connect(),
+          [
+            ...args.positional,
+            ...(session ? ["--session", session] : []),
+            ...(browser ? ["--browser", browser] : []),
+            ...(has(args, "json") ? ["--json"] : []),
+            ...(has(args, "no-color") ? ["--no-color"] : []),
+          ],
+          adBlock !== undefined ? { adBlock } : {},
+        );
       },
     },
     {

@@ -186,11 +186,13 @@ export async function callExternalTool(
   session: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  adBlock?: boolean,
 ): Promise<ExternalToolResult> {
   const full = args.__uxFull === true;
   const clean = { ...args };
   delete clean.__uxFull;
-  const execute = (): Promise<ExternalToolResult> => dispatch(deps, name, session, clean, signal);
+  const execute = (): Promise<ExternalToolResult> =>
+    dispatch(deps, name, session, clean, signal, adBlock);
   return full ? fullOutput(execute) : execute();
 }
 
@@ -200,12 +202,13 @@ async function dispatch(
   session: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  adBlock?: boolean,
 ): Promise<ExternalToolResult> {
   const chatId = sessionChatId("external", session);
   if (deps.watcherOwner) rememberWatcherSession(chatId, deps.watcherOwner.principal);
   const workspace = join(deps.dataDirectory, "workspaces", chatId);
   await mkdir(workspace, { recursive: true });
-  const simple = await simpleBrowserTool(deps, name, chatId, workspace, args, signal);
+  const simple = await simpleBrowserTool(deps, name, chatId, workspace, args, signal, adBlock);
   if (simple !== undefined) return simple;
   try {
     if (name === "crawl")
@@ -233,8 +236,10 @@ async function simpleBrowserTool(
   workspace: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  adBlock?: boolean,
 ): Promise<ExternalToolResult | undefined> {
-  if (name === "browser_tabs") return browserCode(deps, chatId, workspace, TABS_CODE, args, signal);
+  if (name === "browser_tabs")
+    return browserCode(deps, chatId, workspace, TABS_CODE, args, signal, adBlock);
   if (name === "browser_identity")
     return browserCode(
       deps,
@@ -243,21 +248,23 @@ async function simpleBrowserTool(
       "return await browser.identity.connection()",
       args,
       signal,
+      adBlock,
     );
-  if (name === "browser_handoff") return browserHandoff(deps, chatId, workspace, args, signal);
+  if (name === "browser_handoff")
+    return browserHandoff(deps, chatId, workspace, args, signal, adBlock);
   if (name === "browser_code") {
     const code = typeof args.code === "string" ? args.code : "";
     if (!code.trim()) return asResult(errorResult(new Error("browser_code needs code")));
     if (code.length > 16_000)
       return asResult(errorResult(new Error("browser_code code is over 16000 characters")));
-    return browserCode(deps, chatId, workspace, code, args, signal);
+    return browserCode(deps, chatId, workspace, code, args, signal, adBlock);
   }
   if (name === "browser_context") {
     const input = {
       ...(typeof args.request === "string" ? { request: args.request } : {}),
       ...(typeof args.days === "number" ? { days: args.days } : {}),
     };
-    return browserCode(deps, chatId, workspace, browserContextCode(input), args, signal);
+    return browserCode(deps, chatId, workspace, browserContextCode(input), args, signal, adBlock);
   }
   return undefined;
 }
@@ -275,6 +282,7 @@ function browserHandoff(
   workspace: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  adBlock?: boolean,
 ): Promise<ExternalToolResult> {
   if (args.kind === "auth") {
     const options: Record<string, unknown> = {
@@ -291,6 +299,7 @@ function browserHandoff(
       `return await browser.handoff(${JSON.stringify(options)})`,
       args,
       signal,
+      adBlock,
     );
   }
   if (args.kind !== undefined)
@@ -312,6 +321,7 @@ function browserHandoff(
     `return await browser.handoff(${rawTab}, ${JSON.stringify(options)})`,
     args,
     signal,
+    adBlock,
   );
 }
 
@@ -322,6 +332,7 @@ async function browserCode(
   code: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  adBlock?: boolean,
 ): Promise<ExternalToolResult> {
   const timeoutMs =
     typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
@@ -348,6 +359,7 @@ async function browserCode(
       codeCell: {
         code,
         timeoutMs,
+        ...(adBlock !== undefined ? { adBlock } : {}),
         ownerTitle: "Session · " + chatId.slice(0, 8),
         onCall: (request) =>
           host(request, { source: "external", scope: chatId }) ??

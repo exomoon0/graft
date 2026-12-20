@@ -179,17 +179,26 @@ async function invocationOf(rest: string[]): Promise<ToolInvocation> {
   };
 }
 
-/** graft tool <name> [json | @file | - | key=value ...] [--session s] [--json] [--no-color] */
-export async function runTool(client: GraftClient, rest: string[]): Promise<number> {
-  const call = await invocationOf(rest);
-  const started = Date.now();
-  const reply = await client.tool({
+function toolCallBody(call: ToolInvocation, adBlock: boolean | undefined): Json {
+  return {
     kind: "core.tool.call",
     tool: call.name,
     session: call.session,
     arguments: { ...call.input, ...(call.asJson ? { __uxFull: true } : {}) },
     ...(call.browser ? { browser: call.browser } : {}),
-  });
+    ...(adBlock !== undefined ? { adBlock } : {}),
+  };
+}
+
+/** graft tool <name> [json | @file | - | key=value ...] [--session s] [--json] [--no-color] */
+export async function runTool(
+  client: GraftClient,
+  rest: string[],
+  options: { adBlock?: boolean } = {},
+): Promise<number> {
+  const call = await invocationOf(rest);
+  const started = Date.now();
+  const reply = await client.tool(toolCallBody(call, options.adBlock));
   // One allowlisted trace line per finished call (graft trace). Never the input. The fields are
   // the daemon's envelope derivation (reply tabId/url/actions_completed); the value fallbacks
   // stay for tools whose own result object carries them at the top level.

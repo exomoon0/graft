@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { adBlockEnvValue, adBlockOptedOutByEnv } from "@browserkit/engine/adblock-filter";
 import { randomUUID } from "node:crypto";
 import type { CoreConnectionOptions, GraftClient } from "./client.js";
 import { resolveRemoteProfile, type ResolvedRemoteTarget } from "./remotes.js";
@@ -117,6 +118,7 @@ async function runPinnedMappedRead(
   const result = await client.browserRun({
     session: `mcp-read-${randomUUID()}`,
     ...boundDispatch(expected),
+    ...(adBlockOptedOutByEnv(adBlockEnvValue()) ? { adBlock: false } : {}),
     code: `return await siteMapper.call(${JSON.stringify(body)});`,
   });
   if (result.error) throw new Error(String(result.error));

@@ -386,6 +386,7 @@ export class GraftClient {
       timeoutMs?: number;
       browser?: string;
       browserId?: string;
+      adBlock?: boolean;
     },
     timeoutMs?: number,
   ): Promise<Json> {

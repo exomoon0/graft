@@ -23,6 +23,7 @@ import {
 } from "./native-browser-tab-cleanup.js";
 import { ownerTitle } from "./native-browser-owner.js";
 import { enableQuietTab } from "./native-browser-quiet.js";
+import { syncAdBlockTab } from "./native-browser-adblock.js";
 import { announceForeground } from "./native-browser-focus-notice.js";
 import { refreshInventoryTab } from "./native-inventory-client.js";
 import { BrowserActionError, assertOpenable, sameIdentity } from "./native-browser-common.js";
@@ -94,6 +95,7 @@ async function finishOpen(
     step.ownerTitle ?? ownerTitle(request.chatId),
   );
   if (step.quiet) await enableQuietTab(created.id, { ads: step.ads === true });
+  await syncAdBlockTab(created.id, { chatId: request.chatId }).catch(() => false);
   const navigation = await retryBlankOpen(
     created.id,
     step.url,

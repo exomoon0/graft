@@ -91,6 +91,8 @@ const SWITCHES: Record<string, string> = {
   "--quiet": "quiet",
   "-h": "help",
   "--help": "help",
+  "--no-ad-block": "no-ad-block",
+  "--ad-block": "ad-block",
 };
 
 /** Headers whose values are session secrets: never printed by --include. */

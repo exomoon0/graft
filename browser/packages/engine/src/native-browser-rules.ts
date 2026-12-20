@@ -168,8 +168,10 @@ async function addRules(tabId: number, rules: Omit<Rule, "id">[]): Promise<unkno
 }
 
 async function tabRules(tabId: number): Promise<Rule[]> {
-  return (await chrome.declarativeNetRequest.getSessionRules()).filter((rule) =>
-    rule.condition.tabIds?.includes(tabId),
+  // page.rules owns ids below 500000; other engine features (ad blocking, quiet tabs, site
+  // rules, boosts) keep their own higher id ranges and must stay invisible here.
+  return (await chrome.declarativeNetRequest.getSessionRules()).filter(
+    (rule) => rule.id < 500_000 && rule.condition.tabIds?.includes(tabId),
   );
 }
 

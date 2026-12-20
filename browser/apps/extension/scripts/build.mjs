@@ -42,4 +42,15 @@ await Promise.all(copies.map(([from, to]) => copyFile(from, join(output, to))));
 // The cursor painter the engine injects into the extension's isolated world on web pages.
 const cursorPage = await import("@browserkit/engine/cursor-page");
 await writeFile(join(output, cursorPage.CURSOR_SCRIPT_FILE), cursorPage.cursorScriptSource());
+// Local replacement resources for redirect filter rules.
+const adblock = join(output, "adblock");
+await mkdir(adblock, { recursive: true });
+await Promise.all([
+  writeFile(join(adblock, "noop.js"), "/* Graft ad-block no-op */\n"),
+  writeFile(join(adblock, "noop.txt"), ""),
+  writeFile(
+    join(adblock, "noop.gif"),
+    Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+  ),
+]);
 process.stdout.write(`Built the extension at ${output}\n`);

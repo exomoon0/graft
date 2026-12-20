@@ -47,8 +47,23 @@ export async function buildExtension() {
   );
   await writeManifest(output);
   await writeCursorPage(output);
+  await writeAdBlockResources(output);
   await writeFile(join(output, "build-info.json"), buildInfo);
   process.stdout.write(`Built native extension at ${output}\n`);
+}
+
+// Local replacement resources for redirect filter rules (tiny no-op JS/text/image).
+async function writeAdBlockResources(output) {
+  const folder = join(output, "adblock");
+  await mkdir(folder, { recursive: true });
+  await Promise.all([
+    writeFile(join(folder, "noop.js"), "/* Graft ad-block no-op */\n"),
+    writeFile(join(folder, "noop.txt"), ""),
+    writeFile(
+      join(folder, "noop.gif"),
+      Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+    ),
+  ]);
 }
 
 async function writeCursorPage(output) {

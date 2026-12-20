@@ -22,6 +22,7 @@ import {
   backgroundModeFromStored,
 } from "@browserkit/engine/native-browser-focus";
 import {
+  AD_BLOCK_KEY,
   configureEngine,
   PRIVATE_NETWORK_KEY,
   PRIVATE_NETWORK_PORTS_KEY,
@@ -92,6 +93,7 @@ const STORAGE_FIELDS: ReadonlyArray<readonly [ExtensionSettingField, string]> = 
   ["backgroundMode", BACKGROUND_MODE_KEY],
   ["overlaySweeper", SWEEPER_KEY],
   ["implicitFeedGuard", IMPLICIT_FEED_GUARD_KEY],
+  ["adBlock", AD_BLOCK_KEY],
   ["notificationEvents", NOTIFICATION_EVENTS_KEY],
   ["idleTabMinutes", IDLE_TAB_MINUTES_KEY],
   ["parkIdleMinutes", PARK_IDLE_MINUTES_KEY],
@@ -145,6 +147,7 @@ async function readAppliedSettings(): Promise<AgentSettings> {
     backgroundMode: await readBackgroundMode(),
     overlaySweeper: await readBoolean(SWEEPER_KEY, false),
     implicitFeedGuard: await readBoolean(IMPLICIT_FEED_GUARD_KEY, false),
+    adBlock: await readBoolean(AD_BLOCK_KEY, true),
     notificationEvents: await readAgentFlag(NOTIFICATION_EVENTS_KEY),
     idleTabMinutes: readChoice(await storedValue(IDLE_TAB_MINUTES_KEY), IDLE_CHOICES, 15),
     parkIdleMinutes: readChoice(await storedValue(PARK_IDLE_MINUTES_KEY), PARK_CHOICES, 0),

@@ -34,6 +34,7 @@ export const DEFAULT_AGENT_GLOW = true;
 export const DEFAULT_OVERLAY_SWEEPER = true;
 export const DEFAULT_IMPLICIT_FEED_GUARD = false;
 export const DEFAULT_NOTIFICATION_EVENTS = false;
+export const DEFAULT_AD_BLOCK = true;
 
 const SITE_LABEL =
   /(^|[.-])(bank|banking|payment|payments|paypal|wallet|password|passwords|vault|1password|bitwarden|lastpass|dashlane|keeper|keepersecurity|stripe|braintree|venmo|cashapp|revolut|wise)([.-]|$)/i;
@@ -157,6 +158,8 @@ const AgentSettingsFields = {
   overlaySweeper: z.boolean(),
   /** Opt-in guard for route-triggered implicit feed loads behind a settings route or dialog. */
   implicitFeedGuard: z.boolean(),
+  /** Local ads/tracking blocking on Graft-driven tabs using cached filter rules (on by default). */
+  adBlock: z.boolean(),
   /** Send web-page notifications to Graft's event log (graft events, notification routines). */
   notificationEvents: z.boolean(),
   /** Close agent tabs nobody touched for this many minutes (0: never). */
@@ -194,6 +197,7 @@ export const AgentSettingsSchema = z
     backgroundMode: AgentSettingsFields.backgroundMode.default(true),
     overlaySweeper: AgentSettingsFields.overlaySweeper.default(false),
     implicitFeedGuard: AgentSettingsFields.implicitFeedGuard.default(false),
+    adBlock: AgentSettingsFields.adBlock.default(true),
     notificationEvents: AgentSettingsFields.notificationEvents.default(false),
     idleTabMinutes: AgentSettingsFields.idleTabMinutes.default(15),
     parkIdleMinutes: AgentSettingsFields.parkIdleMinutes.default(0),

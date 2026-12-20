@@ -22,6 +22,7 @@ export interface BrowserCell {
   actions?: unknown;
   observedPageRead?: boolean;
   handoffCheckpoints?: HandoffCheckpoint[];
+  adBlock?: { enabled: boolean; blocked: number };
 }
 
 export interface CellOptions {
@@ -30,6 +31,7 @@ export interface CellOptions {
   timeoutMs?: number;
   browser?: string;
   browserId?: string;
+  adBlock?: boolean;
 }
 
 export const journalPath = (): string => join(dataDirectory(), "cli-journal.jsonl");
@@ -50,6 +52,7 @@ export async function runCellOn(
     ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.browser ? { browser: options.browser } : {}),
     ...(options.browserId ? { browserId: options.browserId } : {}),
+    ...(options.adBlock !== undefined ? { adBlock: options.adBlock } : {}),
   })) as BrowserCell;
   await record(session, result, Date.now() - started, executionId, options.browser);
   return result;

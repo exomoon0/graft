@@ -6,6 +6,7 @@ Graft connects a CLI, MCP server and Node SDK to a Chrome profile you choose. In
 
 - Read visible page content, accessibility information or screenshots. Open and switch tabs; click, type, scroll, drag, use shortcuts, and upload or download files. Inspect and fill visible forms from browser code. Page actions depend on the target still being present and allowed.
 - Run JavaScript through the browser-code API. Named sessions keep JavaScript variables between calls. When the last `graft repl` client exits, its temporary tabs close; `page.keep()` leaves a tab open and ungroups it. Use `graft tool browser_code` from another program.
+- Graft-driven tabs block common ads and trackers by default with cached local filter rules (network blocking, allow exceptions, cosmetic hiding, and local no-op replacement resources), failing open when unavailable. Blocked counts are tracked in session and site telemetry. Opt out with `--no-ad-block` / `--ad-block`, `GRAFT_AD_BLOCK=0`, `graft settings set adBlock=false`, or the SDK `adBlock: false` option.
 - Agent tabs can run in the background. Settings control tab grouping, focus, idle cleanup, blocked sites and other permissions. An optional overlay sweep is off by default. It can attempt to close a narrow class of promos and tutorials after a blocked action; authentication, consent, payments, protected frames and human control are not sweep targets.
 - The working cursor shows where input goes. A human request has one adaptive card when the page can display it. There is no persistent caption, edge glow, or toolbar popup.
 

@@ -1,3 +1,4 @@
+import { adBlockEnabled } from "./adblock-filter.js";
 import {
   BACKGROUND_MODE_KEY,
   backgroundModeFromStored,
@@ -7,6 +8,8 @@ import {
 /** chrome.storage.local keys the engine and Graft's settings surface share. */
 export const PRIVATE_NETWORK_KEY = "private-network";
 export const PRIVATE_NETWORK_PORTS_KEY = "private-network-ports";
+/** chrome.storage.local key for the ad/tracker blocker (on unless explicitly false). */
+export const AD_BLOCK_KEY = "graft-ad-block";
 export const DEFAULT_PRIVATE_NETWORK_PORTS = [3000, 5173, 8080] as const;
 
 // Host-specific presentation. Each extension that embeds the engine sets these once at startup.
@@ -73,6 +76,11 @@ export interface EngineConfig {
    */
   implicitFeedGuard?: () => Promise<boolean>;
   /**
+   * Whether Graft-driven tabs use the local ads/tracking blocker. On by default;
+   * `adBlock: false` or GRAFT_AD_BLOCK=0 turns it off.
+   */
+  adBlock?: () => Promise<boolean>;
+  /**
    * Multiplier for CDP time limits. 1 is the table. Raise it on a slow machine; there is no
    * automatic read retry, because a retry would hit the single-flight rule and fail at once.
    */
@@ -136,6 +144,13 @@ export const engineConfig: EngineConfig = {
         unknown
       >
     )["graft-implicit-feed-guard"] === true,
+  adBlock: async () => {
+    const stored = (await chrome.storage.local.get(AD_BLOCK_KEY).catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    return adBlockEnabled(stored[AD_BLOCK_KEY]);
+  },
   defaultSpace: () => "tabs",
   cdpLimitFactor: 1,
 };

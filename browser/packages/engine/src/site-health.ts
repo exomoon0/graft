@@ -9,6 +9,8 @@ export interface SiteHealthCounter {
   rateLimitCount: number;
   errorCount: number;
   medianLatencyMs: number;
+  /** Requests blocked by the local ad/tracker blocker for this site (omitted when zero). */
+  blockedCount?: number;
 }
 
 interface Observation {
@@ -22,6 +24,7 @@ export const SITE_HEALTH_WINDOW = 100;
 const MAX_SITES = 100;
 
 const observations = new Map<string, Observation[]>();
+const blocked = new Map<string, number>();
 
 /** The site key for a URL: lower-case host, no www, loopback keeps its port. */
 export function siteHealthKey(url: string): string | undefined {
@@ -83,21 +86,50 @@ function median(values: number[]): number {
   return Math.round(value);
 }
 
+/** Count one request the local ad/tracker blocker stopped for a page's site. */
+export function recordBlockedRequest(input: { url: string; count?: number }): void {
+  const site = siteHealthKey(input.url);
+  if (!site) return;
+  const delta =
+    typeof input.count === "number" && Number.isFinite(input.count) && input.count > 0
+      ? Math.floor(input.count)
+      : 1;
+  blocked.set(site, (blocked.get(site) ?? 0) + delta);
+  if (blocked.size > MAX_SITES) {
+    const oldest = blocked.keys().next().value as string | undefined;
+    if (oldest !== undefined) blocked.delete(oldest);
+  }
+}
+
+/** Snapshot of blocked request counts per site, sorted by site. */
+export function siteBlockedSnapshot(): { site: string; blockedCount: number }[] {
+  return [...blocked.entries()]
+    .map(([site, blockedCount]) => ({ site, blockedCount }))
+    .sort((left, right) => left.site.localeCompare(right.site));
+}
+
 /** Snapshot of every observed site, sorted by site, bounded to the recent window per site. */
 export function siteHealthSnapshot(): SiteHealthCounter[] {
-  return [...observations.entries()]
-    .map(([site, list]) => ({
-      site,
-      samples: list.length,
-      successCount: list.filter((item) => item.ok).length,
-      rateLimitCount: list.filter((item) => item.rateLimited).length,
-      errorCount: list.filter((item) => !item.ok && !item.rateLimited).length,
-      medianLatencyMs: median(list.map((item) => item.latencyMs)),
-    }))
+  const sites = new Set([...observations.keys(), ...blocked.keys()]);
+  return [...sites]
+    .map((site) => {
+      const list = observations.get(site) ?? [];
+      const blockedCount = blocked.get(site) ?? 0;
+      return {
+        site,
+        samples: list.length,
+        successCount: list.filter((item) => item.ok).length,
+        rateLimitCount: list.filter((item) => item.rateLimited).length,
+        errorCount: list.filter((item) => !item.ok && !item.rateLimited).length,
+        medianLatencyMs: median(list.map((item) => item.latencyMs)),
+        ...(blockedCount > 0 ? { blockedCount } : {}),
+      };
+    })
     .sort((left, right) => left.site.localeCompare(right.site));
 }
 
 /** Tests only: clear all observed counters. */
 export function resetSiteHealth(): void {
   observations.clear();
+  blocked.clear();
 }
