@@ -36,12 +36,16 @@ export async function chromeArgsFor(
     if (extension)
       args.push(`--load-extension=${extension}`, `--disable-extensions-except=${extension}`);
   }
+  if (entry.locale) args.push(`--lang=${entry.locale}`);
   if (options.headless) args.push("--headless=new");
   // Rule: --no-sandbox is added ONLY on Linux, ONLY headless, and ONLY in a server
   // environment (root, CI, or GRAFT_CHROME_NO_SANDBOX set) where Chrome's sandbox
   // cannot run. Never on macOS/Windows, never headed.
   if (shouldUseNoSandbox(process.platform, Boolean(options.headless))) args.push("--no-sandbox");
   const routing = requestedProxyRouting(options) ?? persistedProxyRouting(entry);
+  if (routing.proxyPacUrl || routing.proxyServer) {
+    args.push("--webrtc-ip-handling-policy=disable_non_proxied_udp");
+  }
   if (routing.proxyPacUrl) {
     // PAC routing runs inside Chrome directly; fixed --proxy-server launches chain through
     // the loopback guard proxy so policy is enforced before every outbound socket.

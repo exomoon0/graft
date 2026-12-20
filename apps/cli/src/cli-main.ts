@@ -50,6 +50,10 @@ async function applyCommandTarget(name: string, args: ReturnType<typeof parseArg
     await applyCliTarget(host, { ...args, flags: sourceFlags });
     return;
   }
+  if (name === "otp" && args.positional[1] === "fetch") {
+    // The opt-in local IMAP helper uses --host for the IMAP server, never as a remote daemon.
+    return;
+  }
   await applyCliTarget(host, args);
 }
 

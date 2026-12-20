@@ -1,4 +1,5 @@
 import { flag, has, type Args } from "browserkit/dist/args.js";
+import { readSecret } from "./secret-input.js";
 import type { Command } from "browserkit/dist/usage.js";
 import type { DaemonHost } from "./host.js";
 
@@ -6,6 +7,8 @@ import type { DaemonHost } from "./host.js";
 // own signed-in webmail tab (Gmail, Outlook, Proton) or Google Messages for web, and goes straight
 // into the page. Nothing is connected or stored (no IMAP, no OAuth, no mailbox password), and the
 // code or link is never printed: the answer says only whether it worked and where it came from.
+// The opt-in local `graft otp fetch --imap` helper is separate: read-only EXAMINE/BODY.PEEK
+// against a mailbox the caller names, with the password only from env or stdin, never stored.
 
 const SECONDS = 90;
 
@@ -20,14 +23,68 @@ export function otpCell(action: "fill" | "link", tabId: number, waitMs: number):
 
 const ACTIVE_TAB = `(async () => (await browser.activeTab())?.id ?? null)()`;
 
-type OtpAction = "fill" | "link";
+type OtpAction = "fill" | "link" | "fetch";
 type OtpResult = { filled?: boolean; opened?: boolean; from?: string; reason?: string } | undefined;
 
 function actionOf(args: Args): OtpAction {
   const action = args.positional[0];
-  if (action !== "fill" && action !== "link")
-    throw new Error("Usage: graft otp fill|link [--tab <id>] [--wait <seconds>] [--json]");
+  if (action !== "fill" && action !== "link" && action !== "fetch")
+    throw new Error(
+      "Usage: graft otp fill|link [--tab <id>] [--wait <seconds>] [--json] | graft otp fetch --imap [--json]",
+    );
   return action;
+}
+
+function optionalFlag(args: Args, name: string): string | undefined {
+  if (!has(args, name)) return undefined;
+  const value = args.flags[name];
+  if (typeof value !== "string") throw new Error(`--${name} needs a value.`);
+  return value;
+}
+
+// eslint-disable-next-line complexity -- one branch per optional IMAP CLI flag
+async function fetchImapOtp(args: Args): Promise<number> {
+  if (has(args, "password"))
+    throw new Error(
+      "IMAP credentials are read from GRAFT_IMAP_PASSWORD (or --stdin) only; --password is not accepted.",
+    );
+  if (!has(args, "imap"))
+    throw new Error(
+      "Usage: graft otp fetch --imap [--host <host>] [--user <user>] [--from <text>] [--subject <text>] [--window <seconds>] [--timeout <ms>] [--json]",
+    );
+  const host = optionalFlag(args, "host") ?? process.env.GRAFT_IMAP_HOST ?? "";
+  const user = optionalFlag(args, "user") ?? process.env.GRAFT_IMAP_USER ?? "";
+  const password = has(args, "stdin")
+    ? await readSecret("IMAP password: ")
+    : (process.env.GRAFT_IMAP_PASSWORD ?? "");
+  const port =
+    optionalFlag(args, "port") !== undefined ? Number(optionalFlag(args, "port")) : undefined;
+  const windowSeconds =
+    optionalFlag(args, "window") !== undefined ? Number(optionalFlag(args, "window")) : undefined;
+  const timeoutRaw = optionalFlag(args, "timeout");
+  const timeoutMs = timeoutRaw !== undefined ? Math.min(Number(timeoutRaw), 30_000) : undefined;
+  const from = optionalFlag(args, "from");
+  const subject = optionalFlag(args, "subject");
+  const mailbox = optionalFlag(args, "mailbox");
+  const { fetchOtpViaImap } = await import("@graft/utilities");
+  const result = await fetchOtpViaImap({
+    host,
+    user,
+    password,
+    ...(port !== undefined ? { port } : {}),
+    ...(windowSeconds !== undefined ? { windowSeconds } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(from !== undefined ? { from } : {}),
+    ...(subject !== undefined ? { subject } : {}),
+    ...(mailbox !== undefined ? { mailbox } : {}),
+  });
+  if (has(args, "json")) process.stdout.write(JSON.stringify(result) + "\n");
+  else if (result.found)
+    process.stdout.write(
+      `${result.code}\n(from ${result.from ?? "unknown sender"}${result.timestamp ? `, ${result.timestamp}` : ""})\n`,
+    );
+  else process.stdout.write("No matching one-time code was found in the mailbox window.\n");
+  return result.found ? 0 : 1;
 }
 
 async function tabFor(host: DaemonHost, args: Args): Promise<number> {
@@ -61,6 +118,7 @@ function outcome(action: OtpAction, result: OtpResult): { ok: boolean; line: str
 
 async function otp(host: DaemonHost, args: Args): Promise<number> {
   const action = actionOf(args);
+  if (action === "fetch") return fetchImapOtp(args);
   const tabId = await tabFor(host, args);
   const seconds = waitSeconds(args);
   const result = (await host.runInBrowser(otpCell(action, tabId, seconds * 1000), {
@@ -81,15 +139,22 @@ export function otpCommand(host: DaemonHost): Command {
     summary: "Fast OTP: fill a sign-in code or open a magic link from your signed-in webmail",
     help: `Usage: graft otp fill [--tab <id>] [--wait <seconds>] [--json]
        graft otp link [--tab <id>] [--wait <seconds>] [--json]
+       graft otp fetch --imap [--host <host>] [--user <user>] [--from <text>] [--subject <text>]
+         [--window <seconds>] [--timeout <ms>] [--json]
 
 fill waits for the one-time code the site just sent, reads it from your own signed-in webmail tab
 in Chrome (Gmail, Outlook or Proton) or Google Messages for web, types it into the page's code
 field and submits it. link opens the verification link the site just mailed, from the site's own
 domain, in the tab. The tab is the active one unless --tab names it; --wait defaults to 90 s.
 
-Graft connects no mailbox and stores nothing: no IMAP, no OAuth, no passwords. Only mail from the
-site in the tab is read, payment and transfer codes are skipped, and the code or link is never
-printed: you see whether it worked and where it came from.`,
+By default Graft connects no mailbox and stores nothing: no IMAP, no OAuth, no passwords. Only
+mail from the site in the tab is read, payment and transfer codes are skipped, and the code or link
+is never printed: you see whether it worked and where it came from.
+
+Optional local IMAP helper (opt-in, never the default): graft otp fetch --imap reads only with
+IMAP EXAMINE and BODY.PEEK (mail is never marked seen or changed), has a bounded timeout/window,
+and takes the password only from GRAFT_IMAP_PASSWORD or --stdin. Credentials are never stored,
+logged or printed; host/user can come from GRAFT_IMAP_HOST/GRAFT_IMAP_USER or --host/--user.`,
     run: (args) => otp(host, args),
   };
 }

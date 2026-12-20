@@ -534,3 +534,50 @@ test("CLI commands list local profiles, sync scoped cookies, and stay host-only"
   assert.match(command.help, /Host-only/);
   assert.match(command.help, /--browser/);
 });
+
+test("graft space seed thin-wraps host-only scoped cookie sync and never prints values", async (t) => {
+  const fx = await fixture(t);
+  openCookieDb(fx.defaultDb, [
+    cookieRow({ host_key: "app.example.com", name: "sid", value: "SPACE_SEED_SECRET" }),
+    cookieRow({ host_key: "other.test", name: "other", value: "SPACE_OTHER_SECRET" }),
+  ]);
+  const env = { ...fx.env, GRAFT_DATA_DIR: fx.dataDir };
+  const created = await runCli(["space", "create", "seedme", "--isolated", "--json"], env);
+  assert.equal(created.code, 0, created.stderr);
+  assert.equal(JSON.parse(created.stdout).space.profile, "space-seedme");
+
+  const seeded = await runCli(
+    [
+      "space",
+      "seed",
+      "seedme",
+      "--from-browser",
+      "chrome",
+      "--source-profile",
+      "Default",
+      "--domain",
+      "example.com",
+      "--json",
+    ],
+    env,
+  );
+  assert.equal(seeded.code, 0, seeded.stderr);
+  const report = JSON.parse(seeded.stdout);
+  assert.equal(report.copied, 1);
+  assert.equal(report.targetProfile, "space-seedme");
+  assert.equal(report.domains[0].domain, "example.com");
+  assertNoSecrets(seeded.stdout + seeded.stderr, ["SPACE_SEED_SECRET", "SPACE_OTHER_SECRET"]);
+  const rows = readCookieRows(
+    join(fx.dataDir, "chrome-profiles", "space-seedme", "Default", "Network", "Cookies"),
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].value, "SPACE_SEED_SECRET");
+
+  // Shared Spaces have no duplicate profile to seed.
+  const shared = await runCli(
+    ["space", "seed", "shared", "--source-profile", "Default", "--domain", "example.com"],
+    env,
+  );
+  assert.equal(shared.code, 1);
+  assert.match(shared.stderr, /Shared/);
+});

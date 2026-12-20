@@ -34,9 +34,11 @@ import {
   type GuardProxyHandle,
 } from "./guard-proxy-process.js";
 import {
+  assertLocationMatches,
   assertNetworkPolicyMatches,
   requestedNetworkPolicy,
   resolveNetworkPolicy,
+  withLocation,
   withNetworkPolicy,
 } from "./profile-policy.js";
 
@@ -70,6 +72,9 @@ export interface ManagedProfile {
   /** Stored proxy routing for this profile; mutually exclusive, see profile-proxy.ts. */
   proxyServer?: string | undefined;
   proxyPacUrl?: string | undefined;
+  /** Stored timezone (IANA name, passed as TZ to Chrome) and locale (`--lang`). */
+  timezone?: string | undefined;
+  locale?: string | undefined;
   /** Stored transport policy for the guard proxy; both default true. */
   allowPrivateNetwork?: boolean | undefined;
   allowLoopback?: boolean | undefined;
@@ -107,6 +112,10 @@ export interface LaunchOptions {
   proxyServer?: string | undefined;
   /** PAC URL for this launch; persisted on the profile, replacing any stored routing. */
   proxyPacUrl?: string | undefined;
+  /** Timezone for this launch (IANA name, applied as TZ); persisted on the profile. */
+  timezone?: string | undefined;
+  /** UI locale for this launch (for example en-US, applied as --lang); persisted on the profile. */
+  locale?: string | undefined;
   /** Transport policy override for this launch; persisted on the profile. */
   allowPrivateNetwork?: boolean | undefined;
   allowLoopback?: boolean | undefined;
@@ -123,7 +132,7 @@ export interface StopResult {
 /** Everything the manager needs from the outside world, injectable for tests (no real Chrome). */
 export interface ProfileDeps {
   dataDir: string;
-  spawnChrome?: (file: string, args: string[]) => ChildProcess;
+  spawnChrome?: (file: string, args: string[], env?: NodeJS.ProcessEnv) => ChildProcess;
   killPid?: (pid: number, signal: NodeJS.Signals) => void;
   isAlive?: (pid: number) => boolean;
   probePort?: (port: number) => Promise<boolean>;
@@ -255,6 +264,7 @@ export class ProfileManager {
       await this.verifyOwnership(entry, entry.pid);
       assertProxyRoutingMatches(checked, requested, persistedProxyRouting(entry));
       assertNetworkPolicyMatches(checked, requestedPolicy, entry);
+      assertLocationMatches(checked, options, entry);
       // Headless reuse is quiet: never focus a headless profile's window.
       if (!options.headless) await this.focus(entry).catch(() => undefined);
       return { ...(await this.assessLive(entry, checked)), reused: true };
@@ -279,12 +289,15 @@ export class ProfileManager {
               ? { sandboxDeadlineAt: options.sandbox.deadlineAt }
               : {}),
           };
-    entry = withNetworkPolicy(
-      withProxyRouting(
-        { ...entry, port, pid: undefined, launchedAt: this.deps.now(), ...sandbox },
-        routing,
+    entry = withLocation(
+      withNetworkPolicy(
+        withProxyRouting(
+          { ...entry, port, pid: undefined, launchedAt: this.deps.now(), ...sandbox },
+          routing,
+        ),
+        policy,
       ),
-      policy,
+      options,
     );
     entry = await this.spawnProfileChrome(checked, entry, chrome, options);
     return this.finishLaunch(checked, entry, options);
@@ -370,7 +383,8 @@ export class ProfileManager {
       const started = await this.startGuardFor(checked, entry);
       guard = started.guard;
       const args = await this.chromeArgs(started.guarded, options);
-      const child = (this.deps.spawnChrome ?? defaultSpawn)(chrome, args);
+      const env = started.guarded.timezone ? { TZ: started.guarded.timezone } : undefined;
+      const child = (this.deps.spawnChrome ?? defaultSpawn)(chrome, args, env);
       const pid = child.pid;
       if (pid === undefined)
         throw new Error(
@@ -605,6 +619,7 @@ export class ProfileManager {
       await this.verifyOwnership(listed, listed.pid);
       assertProxyRoutingMatches(checked, requested, persistedProxyRouting(listed));
       assertNetworkPolicyMatches(checked, requestedPolicy, listed);
+      assertLocationMatches(checked, options, listed);
       if (await this.isReady(listed))
         return { ...(await this.assessLive(listed, checked)), reused: true };
       // Alive but unresponsive: stop only this managed pid, then relaunch below.

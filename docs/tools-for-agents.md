@@ -122,10 +122,21 @@ proof that a write or payment happened. Older runs may lack evidence; the export
 profile/account details, request IDs, inputs, page contents and human answers are left out.
 Review the receipt before sharing.
 
+## Spaces, profiles and network checks
+
+`graft space` manages named working lanes over the existing managed Chrome profile building block:
+
+- `graft space use [name]` defaults to the shared Space, which uses the existing signed-in Chrome profile and session/tab-group lane with no duplicate profile. An exclusive SQLite lease with TTL and heartbeat keeps one worker/agent as owner; `graft space stop [name]` releases it, expiry and dead-owner crash takeover are clean, and a live conflict returns `SPACE_LOCKED` with the holder and expiry.
+- Passing `--proxy` or `--isolated` on `graft space create <name>` makes an isolated Space that binds a dedicated managed profile (`space-<name>`) underneath, with its own cookies, storage, guard-proxied routing, timezone (TZ) and locale (`--lang`).
+- `graft space list|stop|remove|health` manage and inspect Spaces; `health` reports signed-in, logged-out, blocked, locked, stopped, offline or unknown from live leases and observed browser facts.
+- `graft space doctor [name]` and `graft proxy check` report exit IP, country/city, offline ASN classification (residential/datacenter/VPN/unknown), timezone/locale match and WebRTC/DNS leak status using only free public sources (Cloudflare trace and ipwho.is), never paid APIs. Unobserved facts are reported as unknown/unsupported. When a Space's browser is connected the doctor probes through that profile; otherwise it checks the shell route.
+- `graft space seed <name> --from-browser <browser> --source-profile <name> --domain <host> [--domain ...]` is a host-only CLI-only thin wrapper over scoped `graft cookies sync`. It never prints cookie values, refuses remote hosts, is not an MCP/LLM tool, and only works for isolated Spaces (the shared Space has no duplicate profile).
+- `graft browsers` remains the connected/managed profile command; `graft profile` is a backwards-compatible alias for managed profile actions (`list`, `create`, `launch`, `open`, `stop`, `ensure`, `remove`) while preserving the older single-profile `path`, `install`, `proxy` and nameless `launch` actions.
+
 ## Daemon libraries (not agent-callable)
 
 These shipped as daemon modules. At this commit they have no CLI command, MCP tool or `browser_code` surface, so agents cannot call them; they are listed here so the record stays accurate:
 
-- Read-only IMAP OTP fetch (`apps/daemon/src/imap-otp.ts`): TLS IMAP4rev1 subset using `EXAMINE` and `BODY.PEEK` only, so mail is never marked seen or mutated; credentials stay in memory and are scrubbed from errors.
+- Read-only IMAP OTP fetch (`packages/utilities/src/imap-otp.ts`): TLS IMAP4rev1 subset using `EXAMINE` and `BODY.PEEK` only, so mail is never marked seen or mutated; credentials stay in memory and are scrubbed from errors. Fast OTP (`graft otp fill`, `bu.fillCode`) remains the default and connects no mailbox; the optional local CLI helper `graft otp fetch --imap` takes the password only from `GRAFT_IMAP_PASSWORD` or stdin, uses bounded timeouts, and is never an MCP tool.
 - Host-bound secret fetch (`apps/daemon/src/secret-fetch.ts`): a secret registered for exact host bindings is attached only over HTTPS to those hosts, resolved at send time, kept out of audit records and sanitized responses; cross-host, cross-port and downgrade redirects are refused.
 - Encrypted session bundles (`apps/daemon/src/session-sync.ts`, `apps/daemon/src/session-sync-cdp.ts`): AES-256-GCM with a scrypt-derived key, fresh salt/IV per write, 0600 files, fail-closed decryption, and CDP export/import of cookies/storage with counts-only inspection.

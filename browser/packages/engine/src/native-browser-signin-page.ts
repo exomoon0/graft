@@ -47,17 +47,17 @@ export function isCodeFieldText(wordsText: string, nameIdText: string): boolean 
       .filter(Boolean);
   const t = toks(wordsText);
   const idt = toks(nameIdText);
-  return (
-    (t.includes("otp") ||
-      t.includes("totp") ||
-      t.includes("2fa") ||
-      t.includes("mfa") ||
-      t.includes("passcode") ||
-      t.includes("code") ||
-      t.includes("verify") ||
-      t.includes("verification")) &&
-    !idt.some((w) => ["user", "username", "email", "login", "phone", "mobile"].includes(w))
-  );
+  const explicitOtp = t.some((w) => ["otp", "totp", "2fa", "mfa", "passcode"].includes(w));
+  // Sites name email-code fields `email_otp` / `sudo_email_otp` and mask them with placeholders
+  // such as `XXXXXXXX` (or X X X X X X X X). Both identify a code field even when the name also
+  // carries an identity word like "email", which otherwise keeps a username field out.
+  const maskPlaceholder =
+    /(?:^|[^A-Za-z0-9])(?:[Xx•·*]{4,})(?=$|[^A-Za-z0-9])/.test(String(wordsText || "")) ||
+    /(?:^|\s)[Xx](?:\s+[Xx]){3,}(?=\s|$)/.test(String(wordsText || ""));
+  const genericCode = t.some((w) => ["code", "verify", "verification"].includes(w));
+  if (!explicitOtp && !maskPlaceholder && !genericCode) return false;
+  if (explicitOtp || maskPlaceholder) return true;
+  return !idt.some((w) => ["user", "username", "email", "login", "phone", "mobile"].includes(w));
 }
 
 /** Marks the visible username, password, one-time-code field and submit button. */

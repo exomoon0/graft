@@ -1,4 +1,4 @@
-import { has, type Args } from "browserkit/dist/args.js";
+import { flag, has, type Args } from "browserkit/dist/args.js";
 import { out, printJson } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { dataDirectory } from "./client.js";
@@ -162,6 +162,15 @@ function launchLine(name: string, entry: ProfileEntry): string {
     : `Launched profile ${name} (pid ${entry.pid}, port ${entry.port}). Use it with --browser ${name}.`;
 }
 
+function locationFromArgs(args: Args): { timezone?: string; locale?: string } {
+  const timezone = flag(args, "timezone");
+  const locale = flag(args, "locale");
+  return {
+    ...(timezone !== undefined ? { timezone } : {}),
+    ...(locale !== undefined ? { locale } : {}),
+  };
+}
+
 async function launchManaged(args: Args, name: string, profiles: ProfileManager): Promise<number> {
   const port = args.flags.port !== undefined ? Number(args.flags.port) : undefined;
   const entry = await profiles.launch(name, {
@@ -169,6 +178,7 @@ async function launchManaged(args: Args, name: string, profiles: ProfileManager)
     port,
     ...proxyRoutingFromArgs(args),
     ...networkPolicyFromArgs(args),
+    ...locationFromArgs(args),
   });
   out(has(args, "json") ? JSON.stringify(entry) : launchLine(name, entry));
   return entry.readiness === "process_started" ? 1 : 0;
@@ -185,6 +195,18 @@ function ensureLine(name: string, entry: ProfileEntry): string {
   return `Profile ${name} is ${entry.status}.`;
 }
 
+async function removeManaged(args: Args, name: string, profiles: ProfileManager): Promise<number> {
+  const removed = await profiles.remove(name);
+  out(
+    has(args, "json")
+      ? JSON.stringify(removed)
+      : removed.wasRunning
+        ? `Removed profile ${name} (its Chrome was running and was stopped first).`
+        : `Removed profile ${name}.`,
+  );
+  return 0;
+}
+
 async function managedOne(
   host: DaemonHost,
   action: string,
@@ -195,8 +217,20 @@ async function managedOne(
   const name = validateProfileName(target);
   if (action === "create") return createManaged(args, name, profiles);
   if (action === "stop") return stopManaged(args, name, profiles);
+  if (action === "remove") return removeManaged(args, name, profiles);
   if (action === "ensure") return ensureManaged(args, name, profiles);
   return launchManaged(args, name, profiles);
+}
+
+/** Shared by `graft browsers` and the `graft profile` alias for managed profile actions. */
+export async function runManagedProfileAction(
+  host: DaemonHost,
+  action: string,
+  target: string | undefined,
+  args: Args,
+): Promise<number> {
+  if (action === "list") return managedList(args);
+  return managedOne(host, action, target, args);
 }
 
 /** `graft browsers ensure <name>`: quiet reuse or relaunch of a managed profile. */
@@ -207,12 +241,22 @@ async function ensureManaged(args: Args, name: string, profiles: ProfileManager)
     port,
     ...proxyRoutingFromArgs(args),
     ...networkPolicyFromArgs(args),
+    ...locationFromArgs(args),
   });
   out(has(args, "json") ? JSON.stringify(entry) : ensureLine(name, entry));
   return entry.readiness === "control_ready" ? 0 : 1;
 }
 
-const MANAGED_ACTIONS = new Set(["list", "create", "launch", "open", "stop", "ensure"]);
+export const MANAGED_PROFILE_ACTIONS = new Set([
+  "list",
+  "create",
+  "launch",
+  "open",
+  "stop",
+  "ensure",
+  "remove",
+]);
+const MANAGED_ACTIONS = MANAGED_PROFILE_ACTIONS;
 
 /** `graft browsers sandbox [url]` / `... sandbox stop <name>`: the sandbox runner, locally managed. */
 async function sandboxAction(
@@ -286,7 +330,8 @@ export function browsersCommands(host: DaemonHost): Command[] {
          [--allow-private-network <true|false>] [--allow-loopback <true|false>] [--json]
        graft browsers ensure <name> [--headless] [--port <n>] [--proxy-server <scheme://host:port> | --proxy-pac-url <url>]
          [--allow-private-network <true|false>] [--allow-loopback <true|false>] [--json]
-       graft browsers stop <name>
+       graft browsers stop|remove <name>
+       [--timezone <iana>] [--locale <tag>]
        graft browsers sandbox [url] [--headless] [--port <n>] [--ttl <seconds>]
        graft browsers sandbox stop <name>
        graft browsers name <id|name> <new name>

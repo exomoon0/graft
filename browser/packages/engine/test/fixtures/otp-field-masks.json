@@ -1,0 +1,37 @@
+[
+  {
+    "label": "sudo email otp",
+    "name": "sudo_email_otp",
+    "id": "sudo_email_otp",
+    "placeholder": "XXXXXXXX",
+    "expectedCodeField": true
+  },
+  {
+    "label": "Email OTP",
+    "name": "email_otp",
+    "id": "email_otp",
+    "placeholder": "",
+    "expectedCodeField": true
+  },
+  {
+    "label": "Verification code",
+    "name": "code",
+    "id": "code",
+    "placeholder": "XXXXXXXX",
+    "expectedCodeField": true
+  },
+  {
+    "label": "Email address",
+    "name": "email",
+    "id": "email",
+    "placeholder": "you@example.com",
+    "expectedCodeField": false
+  },
+  {
+    "label": "Username",
+    "name": "userCode",
+    "id": "userCode",
+    "placeholder": "barcode",
+    "expectedCodeField": false
+  }
+]
