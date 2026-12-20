@@ -1,7 +1,7 @@
 // One authenticated pair-link session: encrypted frame decode, bounded presence, client RPC
 // settlement, and the encrypted Core stream that lets a paired remote use `--host` without
 // exposing the host's local Core token.
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import {
   SUPPORTED_PROTOCOL_VERSION,
@@ -152,7 +152,7 @@ export async function openCoreStream(
       JSON.stringify({
         kind: "core.hello",
         protocolVersion: SUPPORTED_PROTOCOL_VERSION,
-        clientId: randomBytes(16).toString("hex"),
+        clientId: randomUUID(),
         surface: "cli",
         clientPid: process.pid,
         token: connection.token,
