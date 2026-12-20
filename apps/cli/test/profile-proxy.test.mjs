@@ -28,11 +28,21 @@ function fakeChrome() {
   const alive = new Set();
   const killed = [];
   const spawned = [];
+  const guards = [];
   let nextPid = 4000;
+  let nextGuardPid = 6000;
+  let nextGuardPort = 45_000;
   let clock = 1_700_000_000_000;
   const state = { ready: true, launching: false };
   const deps = (dataDir) => ({
     dataDir,
+    spawnGuardProxy: async (config) => {
+      const pid = nextGuardPid++;
+      const port = nextGuardPort++;
+      guards.push({ pid, port, config });
+      return { pid, port, attachChrome() {} };
+    },
+    stopGuardProxy: async () => undefined,
     spawnChrome: (file, args) => {
       const pid = nextPid++;
       alive.add(pid);
@@ -67,7 +77,7 @@ function fakeChrome() {
       state.launching = false;
     }
   };
-  return { alive, killed, spawned, state, deps, launch };
+  return { alive, killed, spawned, guards, state, deps, launch };
 }
 
 async function withManager(run) {
@@ -202,13 +212,19 @@ test("sameProxyRouting compares kind and value", () => {
   assert.equal(sameProxyRouting({ proxyServer: SERVER_A }, {}), false);
 });
 
-test("launch persists proxyServer and passes the exact Chrome arg", async () => {
-  await withManager(async ({ dir, manager, spawned, launch }) => {
+test("launch persists proxyServer and chains Chrome through the guard proxy", async () => {
+  await withManager(async ({ dir, manager, spawned, guards, launch }) => {
     const entry = await launch(manager, "eval", { proxyServer: SERVER_A });
     assert.equal(entry.proxyServer, SERVER_A);
     assert.equal(entry.proxyPacUrl, undefined);
     assert.equal(spawned.length, 1);
-    assert.ok(spawned[0].args.includes(`--proxy-server=${SERVER_A}`));
+    assert.equal(guards.length, 1);
+    assert.equal(guards[0].config.upstreamProxy, SERVER_A);
+    assert.ok(
+      spawned[0].args.includes(`--proxy-server=http://127.0.0.1:${guards[0].port}`),
+      "Chrome talks to the loopback guard, not directly to the upstream",
+    );
+    assert.ok(spawned[0].args.includes("--proxy-bypass-list=<-loopback>"));
     assert.equal(
       spawned[0].args.some((arg) => arg.startsWith("--proxy-pac-url=")),
       false,
@@ -234,15 +250,15 @@ test("launch persists proxyPacUrl and passes the exact Chrome arg", async () => 
   });
 });
 
-test("a fresh profile launched without flags has no proxy args and no stored routing", async () => {
-  await withManager(async ({ dir, manager, spawned, launch }) => {
+test("a fresh profile launched without flags uses the guard proxy but stores no routing", async () => {
+  await withManager(async ({ dir, manager, spawned, guards, launch }) => {
     const entry = await launch(manager, "eval");
     assert.equal(entry.proxyServer, undefined);
     assert.equal(entry.proxyPacUrl, undefined);
-    assert.equal(
-      spawned[0].args.some((arg) => arg.startsWith("--proxy-")),
-      false,
-    );
+    assert.equal(guards.length, 1);
+    assert.equal(guards[0].config.upstreamProxy, undefined);
+    assert.ok(spawned[0].args.includes(`--proxy-server=http://127.0.0.1:${guards[0].port}`));
+    assert.ok(spawned[0].args.includes("--proxy-bypass-list=<-loopback>"));
     const stored = (await readState(dir)).profiles.eval;
     assert.equal("proxyServer" in stored, false);
     assert.equal("proxyPacUrl" in stored, false);
@@ -250,20 +266,22 @@ test("a fresh profile launched without flags has no proxy args and no stored rou
 });
 
 test("omitted flags on relaunch reuse the stored routing (across manager instances)", async () => {
-  await withManager(async ({ dir, manager, spawned, deps, launch }) => {
+  await withManager(async ({ dir, manager, spawned, guards, deps, launch }) => {
     await launch(manager, "eval", { proxyServer: SERVER_A });
     await manager.stop("eval", 0);
     const again = new ProfileManager(deps(dir));
     const relaunched = await launch(again, "eval");
     assert.equal(relaunched.proxyServer, SERVER_A);
     assert.equal(spawned.length, 2);
-    assert.ok(spawned[1].args.includes(`--proxy-server=${SERVER_A}`));
+    assert.equal(guards.length, 2);
+    assert.equal(guards[1].config.upstreamProxy, SERVER_A);
+    assert.ok(spawned[1].args.includes(`--proxy-server=http://127.0.0.1:${guards[1].port}`));
     assert.equal((await readState(dir)).profiles.eval.proxyServer, SERVER_A);
   });
 });
 
 test("passing a flag for a stopped profile replaces stored routing and clears the other kind", async () => {
-  await withManager(async ({ dir, manager, spawned, launch }) => {
+  await withManager(async ({ dir, manager, spawned, guards, launch }) => {
     await launch(manager, "eval", { proxyServer: SERVER_A });
     await manager.stop("eval", 0);
     const pacLaunched = await launch(manager, "eval", { proxyPacUrl: PAC });
@@ -274,17 +292,19 @@ test("passing a flag for a stopped profile replaces stored routing and clears th
       spawned[1].args.some((arg) => arg.startsWith("--proxy-server=")),
       false,
     );
-    let stored = (await readState(dir)).profiles.eval;
-    assert.equal(stored.proxyPacUrl, PAC);
-    assert.equal(stored.proxyServer, undefined);
+    const storedPac = (await readState(dir)).profiles.eval;
+    assert.equal(storedPac.proxyPacUrl, PAC);
+    assert.equal(storedPac.proxyServer, undefined);
     await manager.stop("eval", 0);
     await launch(manager, "eval", { proxyServer: SERVER_B });
-    assert.ok(spawned[2].args.includes(`--proxy-server=${SERVER_B}`));
+    assert.equal(guards.length, 2, "PAC launch bypassed the guard; fixed proxy chained it");
+    assert.equal(guards[1].config.upstreamProxy, SERVER_B);
+    assert.ok(spawned[2].args.includes(`--proxy-server=http://127.0.0.1:${guards[1].port}`));
     assert.equal(
       spawned[2].args.some((arg) => arg.startsWith("--proxy-pac-url=")),
       false,
     );
-    stored = (await readState(dir)).profiles.eval;
+    const stored = (await readState(dir)).profiles.eval;
     assert.equal(stored.proxyServer, SERVER_B);
     assert.equal(stored.proxyPacUrl, undefined);
   });

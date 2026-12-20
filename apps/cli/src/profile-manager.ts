@@ -1,22 +1,19 @@
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { constants } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   defaultFetchJson,
   gracefulCloseChrome,
   readInstanceIdFromChrome,
 } from "./profile-chrome-io.js";
 import { profileNotRunningHint } from "./hints.js";
-import {
-  defaultIsAlive,
-  defaultKillPid,
-  defaultSpawn,
-  probeTcpPort,
-  shouldUseNoSandbox,
-} from "./profile-process.js";
+import { chromeArgsFor } from "./profile-chrome-args.js";
+import { bindBrowserName, defaultExtensionDir } from "./profile-files.js";
+export { bindBrowserName, defaultExtensionDir } from "./profile-files.js";
+import { PORT_BASE, PORT_SPAN, preferredPort, validateProfileName } from "./profile-naming.js";
+export { preferredPort, validateProfileName } from "./profile-naming.js";
+import { defaultIsAlive, defaultKillPid, defaultSpawn, probeTcpPort } from "./profile-process.js";
 import {
   assessLiveEntry,
   extensionNextStep,
@@ -30,6 +27,18 @@ import {
   requestedProxyRouting,
   withProxyRouting,
 } from "./profile-proxy.js";
+import {
+  spawnGuardProxyProcess,
+  stopGuardProxyProcess,
+  type GuardProxyConfig,
+  type GuardProxyHandle,
+} from "./guard-proxy-process.js";
+import {
+  assertNetworkPolicyMatches,
+  requestedNetworkPolicy,
+  resolveNetworkPolicy,
+  withNetworkPolicy,
+} from "./profile-policy.js";
 
 export { gracefulCloseChrome, readInstanceIdFromChrome };
 import {
@@ -61,6 +70,12 @@ export interface ManagedProfile {
   /** Stored proxy routing for this profile; mutually exclusive, see profile-proxy.ts. */
   proxyServer?: string | undefined;
   proxyPacUrl?: string | undefined;
+  /** Stored transport policy for the guard proxy; both default true. */
+  allowPrivateNetwork?: boolean | undefined;
+  allowLoopback?: boolean | undefined;
+  /** Live loopback guard proxy started for this launch; cleared on stop. */
+  guardProxyPid?: number | undefined;
+  guardProxyPort?: number | undefined;
   /** Ephemeral sandbox session metadata: owning CLI pid and wall-clock deadline. */
   sandboxOwnerPid?: number | undefined;
   sandboxDeadlineAt?: number | undefined;
@@ -92,6 +107,9 @@ export interface LaunchOptions {
   proxyServer?: string | undefined;
   /** PAC URL for this launch; persisted on the profile, replacing any stored routing. */
   proxyPacUrl?: string | undefined;
+  /** Transport policy override for this launch; persisted on the profile. */
+  allowPrivateNetwork?: boolean | undefined;
+  allowLoopback?: boolean | undefined;
   /** Ephemeral sandbox session marker, used only to recover stale sandbox profiles. */
   sandbox?: { ownerPid?: number | undefined; deadlineAt?: number | undefined } | undefined;
 }
@@ -124,36 +142,18 @@ export interface ProfileDeps {
   lockTimeoutMs?: number;
   /** Whether the daemon lists this extension instance as connected for control. */
   controlReady?: (clientInstanceId: string) => Promise<boolean>;
+  /** Starts the loopback network-policy guard proxy (faked in tests; real detached helper by default). */
+  spawnGuardProxy?: (config: GuardProxyConfig) => Promise<GuardProxyHandle>;
+  /** Stops a profile's guard proxy pid (faked in tests). */
+  stopGuardProxy?: (pid: number | undefined) => Promise<void> | void;
 }
 
 const STATE_FILE = "profiles.json";
-const NAMES_FILE = "browser-names.json";
 const PID_FILE = "graft-chrome.pid";
 const OWNER_FILE = "graft-owner.token";
-const PORT_BASE = 21_000;
-const PORT_SPAN = 6_000;
 const STOP_GRACE_MS = 3_000;
 
 type State = { profiles: Record<string, ManagedProfile> };
-
-/** A profile name is one safe directory segment: letters, digits, dash, underscore. */
-export function validateProfileName(name: string | undefined): string {
-  const checked = String(name ?? "")
-    .trim()
-    .toLowerCase();
-  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(checked))
-    throw new Error(
-      "Usage: graft browsers <create|launch|stop> <name> (a-z, 0-9, - and _, up to 32 characters).",
-    );
-  return checked;
-}
-
-/** The deterministic first-choice debugging port for a name; launch probes forward from it. */
-export function preferredPort(name: string): number {
-  let hash = 0;
-  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return PORT_BASE + (hash % PORT_SPAN);
-}
 
 export class ProfileManager {
   private readonly locks: ProfileLocks;
@@ -246,6 +246,7 @@ export class ProfileManager {
 
   private async launchLocked(checked: string, options: LaunchOptions): Promise<ProfileEntry> {
     const requested = requestedProxyRouting(options);
+    const requestedPolicy = requestedNetworkPolicy(options);
     const listed = (await this.readState()).profiles[checked];
     let entry: ManagedProfile = listed ?? (await this.createLocked(checked));
     await assertManagedProfileDir(this.deps.dataDir, checked, entry.userDataDir);
@@ -253,11 +254,14 @@ export class ProfileManager {
     if (entry.pid !== undefined && this.deps.isAlive(entry.pid)) {
       await this.verifyOwnership(entry, entry.pid);
       assertProxyRoutingMatches(checked, requested, persistedProxyRouting(entry));
+      assertNetworkPolicyMatches(checked, requestedPolicy, entry);
       // Headless reuse is quiet: never focus a headless profile's window.
       if (!options.headless) await this.focus(entry).catch(() => undefined);
       return { ...(await this.assessLive(entry, checked)), reused: true };
     }
+    entry = await this.cleanupGuard(checked, entry);
     const routing = requested ?? persistedProxyRouting(entry);
+    const policy = resolveNetworkPolicy(entry, requestedPolicy);
     const port = await this.allocatePort(entry, options.port);
     const chrome = await this.deps.findChrome();
     if (!chrome)
@@ -275,28 +279,65 @@ export class ProfileManager {
               ? { sandboxDeadlineAt: options.sandbox.deadlineAt }
               : {}),
           };
-    entry = withProxyRouting(
-      { ...entry, port, pid: undefined, launchedAt: this.deps.now(), ...sandbox },
-      routing,
+    entry = withNetworkPolicy(
+      withProxyRouting(
+        { ...entry, port, pid: undefined, launchedAt: this.deps.now(), ...sandbox },
+        routing,
+      ),
+      policy,
     );
     entry = await this.spawnProfileChrome(checked, entry, chrome, options);
     return this.finishLaunch(checked, entry, options);
   }
 
-  /** Spawns Chrome for the entry, records pid + ownership markers, and persists state. */
-  private async spawnProfileChrome(
+  private async stopGuardPid(name: string, pid: number | undefined): Promise<void> {
+    if (this.deps.stopGuardProxy) return this.deps.stopGuardProxy(pid);
+    await stopGuardProxyProcess(this.deps.dataDir, name, pid);
+  }
+
+  /** Stops any guard proxy left by a previous launch and clears its live fields. */
+  private async cleanupGuard(name: string, entry: ManagedProfile): Promise<ManagedProfile> {
+    if (entry.guardProxyPid !== undefined)
+      await this.stopGuardPid(name, entry.guardProxyPid).catch(() => undefined);
+    else if (!this.deps.stopGuardProxy)
+      await this.stopGuardPid(name, undefined).catch(() => undefined);
+    if (entry.guardProxyPid === undefined && entry.guardProxyPort === undefined) return entry;
+    const next = { ...entry };
+    delete next.guardProxyPid;
+    delete next.guardProxyPort;
+    return next;
+  }
+
+  private async startGuardFor(
     checked: string,
     entry: ManagedProfile,
-    chrome: string,
-    options: LaunchOptions,
+  ): Promise<{ guarded: ManagedProfile; guard?: GuardProxyHandle | undefined }> {
+    if (entry.proxyPacUrl) return { guarded: entry };
+    const config: GuardProxyConfig = {
+      allowPrivateNetwork: entry.allowPrivateNetwork ?? true,
+      allowLoopback: entry.allowLoopback ?? true,
+      ...(entry.proxyServer ? { upstreamProxy: entry.proxyServer } : {}),
+    };
+    const startGuard =
+      this.deps.spawnGuardProxy ??
+      ((guardConfig: GuardProxyConfig) =>
+        spawnGuardProxyProcess({
+          dataDir: this.deps.dataDir,
+          name: checked,
+          config: guardConfig,
+        }));
+    const guard = await startGuard(config);
+    return {
+      guarded: { ...entry, guardProxyPid: guard.pid, guardProxyPort: guard.port },
+      guard,
+    };
+  }
+
+  private async persistChromeLaunch(
+    checked: string,
+    entry: ManagedProfile,
+    pid: number,
   ): Promise<ManagedProfile> {
-    const args = await this.chromeArgs(entry, options);
-    const child = (this.deps.spawnChrome ?? defaultSpawn)(chrome, args);
-    const pid = child.pid;
-    if (pid === undefined)
-      throw new Error(
-        `Chrome did not start for ${checked}. Retry: graft browsers launch ${checked}.`,
-      );
     const ownerToken = this.deps.ownerToken?.() ?? randomUUID();
     const pidStartedAt = this.deps.startedAtOfPid?.(pid);
     const launched: ManagedProfile = {
@@ -305,7 +346,6 @@ export class ProfileManager {
       ownerToken,
       ...(pidStartedAt !== undefined ? { pidStartedAt } : {}),
     };
-    child.unref();
     await assertManagedProfileDir(this.deps.dataDir, checked, launched.userDataDir);
     await mkdir(launched.userDataDir, { recursive: true });
     await writeFile(join(launched.userDataDir, PID_FILE), `${pid}\n`).catch(() => undefined);
@@ -316,6 +356,33 @@ export class ProfileManager {
     state.profiles[checked] = launched;
     await this.writeState(state);
     return launched;
+  }
+
+  /** Spawns Chrome for the entry, records pid + ownership markers, and persists state. */
+  private async spawnProfileChrome(
+    checked: string,
+    entry: ManagedProfile,
+    chrome: string,
+    options: LaunchOptions,
+  ): Promise<ManagedProfile> {
+    let guard: GuardProxyHandle | undefined;
+    try {
+      const started = await this.startGuardFor(checked, entry);
+      guard = started.guard;
+      const args = await this.chromeArgs(started.guarded, options);
+      const child = (this.deps.spawnChrome ?? defaultSpawn)(chrome, args);
+      const pid = child.pid;
+      if (pid === undefined)
+        throw new Error(
+          `Chrome did not start for ${checked}. Retry: graft browsers launch ${checked}.`,
+        );
+      await guard?.attachChrome?.(pid);
+      child.unref();
+      return await this.persistChromeLaunch(checked, started.guarded, pid);
+    } catch (error) {
+      if (guard) await this.stopGuardPid(checked, guard.pid).catch(() => undefined);
+      throw error;
+    }
   }
 
   /** Waits for the debugging endpoint, then binds the browser name when the extension answers. */
@@ -426,10 +493,13 @@ export class ProfileManager {
     const state = await this.readState();
     const entry = state.profiles[checked];
     if (!entry) return;
+    await this.stopGuardPid(checked, entry.guardProxyPid).catch(() => undefined);
     entry.pid = undefined;
     delete entry.launchedAt;
     delete entry.ownerToken;
     delete entry.pidStartedAt;
+    delete entry.guardProxyPid;
+    delete entry.guardProxyPort;
     state.profiles[checked] = entry;
     await this.writeState(state);
     await rm(join(entry.userDataDir, PID_FILE), { force: true }).catch(() => undefined);
@@ -486,6 +556,8 @@ export class ProfileManager {
     const dir = await assertManagedProfileDir(this.deps.dataDir, checked, entry.userDataDir);
     let result: StopResult = { name: checked, wasRunning: false, stopped: false };
     const pid = entry.pid ?? (await this.readPidFile(entry));
+    if (pid === undefined || !this.deps.isAlive(pid))
+      await this.cleanupGuard(checked, entry).catch(() => undefined);
     if (pid !== undefined && this.deps.isAlive(pid)) {
       result = await this.stopLocked(checked, STOP_GRACE_MS);
       if (!result.stopped)
@@ -520,6 +592,7 @@ export class ProfileManager {
     options: LaunchOptions,
   ): Promise<ProfileEntry> {
     const requested = requestedProxyRouting(options);
+    const requestedPolicy = requestedNetworkPolicy(options);
     const listed = (await this.readState()).profiles[checked];
     if (listed && !this.isOurs(listed))
       throw new Error(
@@ -531,6 +604,7 @@ export class ProfileManager {
       await assertManagedProfileDir(this.deps.dataDir, checked, listed.userDataDir);
       await this.verifyOwnership(listed, listed.pid);
       assertProxyRoutingMatches(checked, requested, persistedProxyRouting(listed));
+      assertNetworkPolicyMatches(checked, requestedPolicy, listed);
       if (await this.isReady(listed))
         return { ...(await this.assessLive(listed, checked)), reused: true };
       // Alive but unresponsive: stop only this managed pid, then relaunch below.
@@ -566,7 +640,13 @@ export class ProfileManager {
     const entries = Object.values(state.profiles).map((entry) => {
       if (entry.pid !== undefined && !this.deps.isAlive(entry.pid)) {
         const managed = entry.managed !== false && this.isOurs(entry);
-        entry = { ...entry, pid: undefined };
+        const guardPid = entry.guardProxyPid;
+        const cleared = { ...entry, pid: undefined };
+        delete cleared.guardProxyPid;
+        delete cleared.guardProxyPort;
+        entry = cleared;
+        if (guardPid !== undefined)
+          void this.stopGuardPid(entry.name, guardPid).catch(() => undefined);
         state.profiles[entry.name] = entry;
         changed = true;
         if (managed)
@@ -605,43 +685,8 @@ export class ProfileManager {
     );
   }
 
-  /** The page a launch opens: an http(s) URL or about:blank, never a local file. */
-  private startPage(options: LaunchOptions): string {
-    const url = options.startUrl?.trim();
-    if (!url || url === "about:blank") return "about:blank";
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new Error(`--url is not a URL: ${url}`);
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
-      throw new Error(`--url must be http(s): ${url}`);
-    return parsed.href;
-  }
-
   private async chromeArgs(entry: ManagedProfile, options: LaunchOptions): Promise<string[]> {
-    const args = [
-      `--user-data-dir=${entry.userDataDir}`,
-      `--remote-debugging-port=${entry.port}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-    ];
-    if (options.loadExtension !== false) {
-      const extension = await this.deps.extensionDir().catch(() => undefined);
-      if (extension)
-        args.push(`--load-extension=${extension}`, `--disable-extensions-except=${extension}`);
-    }
-    if (options.headless) args.push("--headless=new");
-    // Rule: --no-sandbox is added ONLY on Linux, ONLY headless, and ONLY in a server
-    // environment (root, CI, or GRAFT_CHROME_NO_SANDBOX set) where Chrome's sandbox
-    // cannot run. Never on macOS/Windows, never headed.
-    if (shouldUseNoSandbox(process.platform, Boolean(options.headless))) args.push("--no-sandbox");
-    const routing = requestedProxyRouting(options) ?? persistedProxyRouting(entry);
-    if (routing.proxyServer) args.push(`--proxy-server=${routing.proxyServer}`);
-    else if (routing.proxyPacUrl) args.push(`--proxy-pac-url=${routing.proxyPacUrl}`);
-    args.push(this.startPage(options));
-    return args;
+    return chromeArgsFor(this.deps, entry, options);
   }
 
   /** Waits (bounded) for the debugging endpoint; a Chrome that exits at once fails at once. */
@@ -711,30 +756,6 @@ export class ProfileManager {
   }
 }
 
-/**
- * Names a just-launched profile in the same browser-names.json the daemon reads for
- * --browser <name>, so a launched profile is usable by name without a second command.
- */
-export async function bindBrowserName(
-  dataDir: string,
-  clientInstanceId: string,
-  name: string,
-): Promise<void> {
-  const path = join(dataDir, NAMES_FILE);
-  let names: Record<string, string>;
-  try {
-    names = JSON.parse(await readFile(path, "utf8")) as Record<string, string>;
-  } catch {
-    names = {};
-  }
-  for (const [id, value] of Object.entries(names))
-    if (value === name && id !== clientInstanceId) delete names[id];
-  names[clientInstanceId] = name;
-  await mkdir(dataDir, { recursive: true });
-  await writeFile(path + ".tmp", JSON.stringify(names, null, 2));
-  await rename(path + ".tmp", path);
-}
-
 export { killChromePid, shouldUseNoSandbox } from "./profile-process.js";
 
 import { findChromeBinary } from "./chrome-discovery.js";
@@ -745,17 +766,3 @@ export {
   findChromeBinary,
   type ChromeLookupDeps,
 } from "./chrome-discovery.js";
-
-/** The built extension folder to load, when this checkout has one. */
-export async function defaultExtensionDir(): Promise<string | undefined> {
-  const configured = process.env.GRAFT_EXTENSION_DIR;
-  if (configured) return configured;
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-  const folder = join(root, "apps", "chrome-extension", "native-dist");
-  try {
-    await access(join(folder, "manifest.json"), constants.R_OK);
-    return folder;
-  } catch {
-    return undefined;
-  }
-}

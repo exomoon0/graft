@@ -139,6 +139,8 @@ test("graft sandbox refuses a symlinked managed root before creating anything", 
   await symlink(target, join(dataDir, "chrome-profiles"));
   const manager = new ProfileManager({
     dataDir,
+    spawnGuardProxy: async () => ({ pid: 6000, port: 45_000, attachChrome() {} }),
+    stopGuardProxy: async () => undefined,
     spawnChrome: () => ({ pid: 1, unref() {} }),
     isAlive: () => true,
     killPid: () => undefined,

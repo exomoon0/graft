@@ -18,6 +18,8 @@ function fakeChrome(overrides = {}) {
   const spawned = [];
   const fetchUrls = [];
   let nextPid = 4000;
+  let nextGuardPid = 6000;
+  let nextGuardPort = 45_000;
   let clock = 1_700_000_000_000;
   const state = {
     killKills: true, // SIGKILL removes the pid unless a test flips this off
@@ -31,6 +33,12 @@ function fakeChrome(overrides = {}) {
   };
   const deps = (dataDir) => ({
     dataDir,
+    spawnGuardProxy: async () => {
+      const pid = nextGuardPid++;
+      const port = nextGuardPort++;
+      return { pid, port, attachChrome() {} };
+    },
+    stopGuardProxy: async () => undefined,
     spawnChrome: (file, args) => {
       const pid = nextPid++;
       alive.add(pid);
