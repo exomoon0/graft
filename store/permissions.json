@@ -31,7 +31,8 @@
   "web_accessible_resources": [
     {
       "resources": ["adblock/noop.js", "adblock/noop.txt", "adblock/noop.gif"],
-      "matches": ["<all_urls>"]
+      "matches": ["<all_urls>"],
+      "use_dynamic_url": true
     }
   ]
 }

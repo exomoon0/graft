@@ -146,7 +146,7 @@ test("cosmetic rules hide elements by domain and respect cosmetic exceptions", (
     cosmeticCssForPage("https://news.example/story", parsed),
     /\.promo \{ display: none !important; \}/,
   );
-  assert.match(cosmeticScriptSource(parsed), /graft-adblock-cosmetic/);
+  assert.match(cosmeticScriptSource(parsed), /__ab_style/);
 });
 
 test("DNR rules translate exceptions, options and local redirects with correct priorities", () => {

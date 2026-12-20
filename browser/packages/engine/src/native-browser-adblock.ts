@@ -163,7 +163,7 @@ async function removeCosmetic(tabId: number, entry: ActiveTab): Promise<void> {
   await send(
     { tabId },
     "Runtime.evaluate",
-    { expression: 'document.getElementById("graft-adblock-cosmetic")?.remove()' },
+    { expression: 'document.getElementById("__ab_style")?.remove()' },
     { label: "adblock" },
   ).catch(() => undefined);
 }

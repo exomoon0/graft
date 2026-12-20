@@ -574,29 +574,37 @@ export function cosmeticScriptSource(filter: AdBlockFilterSet): string {
     excludeDomains: rule.excludeDomains,
   }));
   return `(() => {
-  const rules = ${JSON.stringify(rules)};
-  const host = location.hostname.toLowerCase();
-  const matches = (host, domain) => host === domain || host.endsWith("." + domain);
-  const applies = (rule) => {
-    if (rule.domains.length && !rule.domains.some((d) => matches(host, d))) return false;
-    if (rule.excludeDomains.length && rule.excludeDomains.some((d) => matches(host, d))) return false;
-    return true;
-  };
-  const excluded = new Set(rules.filter((r) => r.exception && applies(r)).map((r) => r.selector));
-  const selectors = [...new Set(rules.filter((r) => !r.exception && !excluded.has(r.selector) && applies(r)).map((r) => r.selector))];
-  if (!selectors.length) return;
-  const apply = () => {
-    const css = selectors.map((selector) => selector + " { display: none !important; }").join("\\n");
-    let style = document.getElementById("graft-adblock-cosmetic");
-    if (!style) {
-      style = document.createElement("style");
-      style.id = "graft-adblock-cosmetic";
-      (document.head || document.documentElement).appendChild(style);
-    }
-    if (style.textContent !== css) style.textContent = css;
-  };
-  apply();
-  document.addEventListener("DOMContentLoaded", apply, { once: true });
+  try {
+    const rules = ${JSON.stringify(rules)};
+    const host = location.hostname.toLowerCase();
+    const matches = (host, domain) => host === domain || host.endsWith("." + domain);
+    const applies = (rule) => {
+      if (rule.domains.length && !rule.domains.some((d) => matches(host, d))) return false;
+      if (rule.excludeDomains.length && rule.excludeDomains.some((d) => matches(host, d))) return false;
+      return true;
+    };
+    const excluded = new Set(rules.filter((r) => r.exception && applies(r)).map((r) => r.selector));
+    const selectors = [...new Set(rules.filter((r) => !r.exception && !excluded.has(r.selector) && applies(r)).map((r) => r.selector))];
+    if (!selectors.length) return;
+    const apply = () => {
+      try {
+        const root = document.head || document.documentElement;
+        if (!root) return false;
+        const css = selectors.map((selector) => selector + " { display: none !important; }").join("\\n");
+        let style = document.getElementById("__ab_style");
+        if (!style) {
+          style = document.createElement("style");
+          style.id = "__ab_style";
+          root.appendChild(style);
+        }
+        if (style.textContent !== css) style.textContent = css;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    };
+    if (!apply()) document.addEventListener("DOMContentLoaded", apply, { once: true });
+  } catch (e) {}
 })();`;
 }
 

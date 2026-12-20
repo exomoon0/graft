@@ -39,14 +39,14 @@ test("SDK connect and eval forward adBlock:false and omit it by default", async 
     else process.env.GRAFT_AD_BLOCK = previous;
   });
   const daemon = await startDaemon(t);
-  const plain = await connect({ daemonUrl: daemon.url });
+  const plain = await connect({ daemonUrl: daemon.url, token: "test-token" });
   try {
     await plain.eval("return 1");
     assert.equal("adBlock" in daemon.requests.at(-1), false);
   } finally {
     plain.close();
   }
-  const optedOut = await connect({ daemonUrl: daemon.url, adBlock: false });
+  const optedOut = await connect({ daemonUrl: daemon.url, token: "test-token", adBlock: false });
   try {
     await optedOut.eval("return 1");
     assert.equal(daemon.requests.at(-1).adBlock, false);
@@ -65,7 +65,7 @@ test("GRAFT_AD_BLOCK=0 opts every SDK run out unless an eval overrides it", asyn
     else process.env.GRAFT_AD_BLOCK = previous;
   });
   const daemon = await startDaemon(t);
-  const client = await connect({ daemonUrl: daemon.url });
+  const client = await connect({ daemonUrl: daemon.url, token: "test-token" });
   try {
     await client.eval("return 1");
     assert.equal(daemon.requests.at(-1).adBlock, false);
