@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { codeIn } from "../dist/native-browser-inbox-code.js";
 import { profileFieldFor, isCardSecretField } from "../dist/native-browser-profile.js";
 import { isCodeFieldText } from "../dist/native-browser-signin-page.js";
@@ -75,6 +76,27 @@ test("OTP field detection is word-boundary: substrings never read as a code fiel
   // A login field stays a login field even when its name carries a code token.
   assert.equal(isCodeFieldText("user code", "userCode"), false);
   assert.equal(isCodeFieldText("email verification", "email"), false);
+  // Dogfood: `*_otp` / `sudo_email_otp` names and XXXXXXXX-style placeholder masks are code fields.
+  assert.equal(isCodeFieldText("sudo_email_otp", "sudo_email_otp"), true);
+  assert.equal(isCodeFieldText("Enter sudo email otp", "sudo_email_otp"), true);
+  assert.equal(isCodeFieldText("email_otp", "email_otp"), true);
+  assert.equal(isCodeFieldText("Enter code", "otp_code"), true);
+  assert.equal(isCodeFieldText("XXXXXXXX", ""), true);
+  assert.equal(isCodeFieldText("Enter code XXXXXXXX", "verification"), true);
+  assert.equal(isCodeFieldText("X X X X X X X X", "input"), true);
+  assert.equal(isCodeFieldText("Email address", "email"), false);
+  const fixtures = JSON.parse(
+    readFileSync(new URL("./fixtures/otp-field-masks.json", import.meta.url), "utf8"),
+  );
+  for (const field of fixtures) {
+    const words = [field.label, field.placeholder].join(" ");
+    const nameId = `${field.name} ${field.id}`;
+    assert.equal(
+      isCodeFieldText(words, nameId),
+      field.expectedCodeField,
+      `fixture ${field.name} (${field.placeholder})`,
+    );
+  }
 });
 
 test("inbox code extraction ignores barcode/decode numbers", () => {

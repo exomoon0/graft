@@ -26,7 +26,7 @@ await page.getByRole('button', {name: 'Continue'}).click();
 return await page.glance();
 ```
 
-A task on the user's tab: `browser.activeTab()`. Else it opens its own tab; theirs stays put. Parallel workers, one site: same account, separate `--session` + `{newTab: true}` (`browser.attachTab(tab)` shares); different accounts: `graft browsers create <name>` + `graft browsers launch <name>` + `--browser <name>` (`help('spaces')`). `help('when')`. An ability `unverified` names the unproven part: say which, or re-read it. `[writes …]` is inventory, never a permission gate.
+A task on the user's tab: `browser.activeTab()`. Else it opens its own tab; theirs stays put. Parallel workers, one site: same account, separate `--session` + `{newTab: true}` (`browser.attachTab(tab)` shares); different accounts: `graft space use <name> --proxy <url>` + `--browser <name>` (`help('spaces')`). `help('when')`. An ability `unverified` names the unproven part: say which, or re-read it. `[writes …]` is inventory, never a permission gate.
 
 ---
 

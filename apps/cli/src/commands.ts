@@ -5,6 +5,8 @@ import { blockedCommands } from "./blocked.js";
 import { cooldownsCommand } from "./cooldowns-cmd.js";
 import { eventsCommand } from "./events-cmd.js";
 import { browsersCommands } from "./browsers.js";
+import { profileAliasCommand } from "./profile-cmd.js";
+import { spaceCommands } from "./space-cmd.js";
 import { browserCommands } from "./browser-commands.js";
 import { fetchCommand } from "./fetch-cmd.js";
 import { readCommand } from "./read-cmd.js";
@@ -191,6 +193,8 @@ to a new revision, the newly built graft runs the final check. A failed build st
 restart.`,
     run: () => updateGraft(host),
   });
+  const baseProfile = BROWSERKIT_COMMANDS.find((command) => command.name === "profile");
+  overrides.set("profile", profileAliasCommand(baseProfile, host));
   const abilities = BROWSERKIT_COMMANDS.find((command) => command.name === "abilities");
   if (abilities) overrides.set("abilities", abilitiesCommand(abilities));
   // Graft owns `record start|stop`; the original gif/video/trace commands stay available.
@@ -205,6 +209,7 @@ restart.`,
   const own = [
     ...graftOnlyCommands(host),
     ...browsersCommands(host),
+    ...spaceCommands(host),
     fetchCommand(host),
     readCommand(host),
     liveCommand(host),
@@ -273,6 +278,8 @@ export const CORE: ReadonlySet<string> = new Set([
   "sites",
   "settings",
   "commands",
+  "space",
+  "profile",
 ]);
 
 const SCOPED = new Set(["boosts", "map", "cookies"]);

@@ -150,6 +150,10 @@ graft compile example.com --lang py    # generate a typed Python client
 graft auth-proxy --allow 'example.com,*.example.com' --browser <profile>
 graft settings                         # view or update privacy, pacing, and agent settings
 graft cookies sync chrome --source-profile Default --domain example.com --to eval  # scoped local cookie copy
+graft space use shared --session space-shared --ttl 300  # default shared Space, exclusive lease
+graft space create work --proxy http://127.0.0.1:8080 --timezone Asia/Kolkata --locale en-IN  # isolated Space
+graft space list|health|doctor|stop|remove [name] [--json]  # spaces overview, checks and lifecycle
+graft profile list|create|launch|stop|remove <name>  # managed-profile alias (graft browsers stays)
 ```
 
 - **MCP tool surfaces:** Default serves strictly `browser_code` and `catalog_search`. Pass `--tools full` for granular tools, `--tools data` for read-only browser data/history, or `--site <domain>` for a single mapped site. Site scope does not make a tool read-only; configure mapped grants for that.
@@ -195,6 +199,7 @@ flowchart LR
 
 - **Browser** — a connected Chrome instance running Graft.
 - **Profile** — one named Chrome profile with its own cookies and logins.
+- **Space** — a named working lane: the shared Space uses your existing signed-in Chrome profile with an exclusive SQLite lease, while an isolated Space (`--proxy` or `--isolated`) binds a dedicated managed profile with its own proxy, timezone and locale.
 - **Session** — a named browser-code realm whose variables and files can span calls. Temporary tabs can close at the end of an execution.
 - **Execution** — one run of browser code, an operation, or a watcher check (`graft status`).
 - **Operation** — one mapped site call with typed inputs.

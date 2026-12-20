@@ -9,6 +9,18 @@ import { errorTextOf, receiptPartsOf, receiptStatusOf } from "./receipt-util.js"
 import { cellErrorMessage } from "./cell-run.js";
 import { resolveHostTarget, resolveRemoteProfile } from "./remotes.js";
 import { adBlockEnvValue, adBlockOptedOutByEnv } from "@browserkit/engine/adblock-filter";
+import {
+  createLocalSpace,
+  heartbeatLocalSpace,
+  listLocalSpaces,
+  localSpaceDoctor,
+  localSpaceHealth,
+  releaseLocalSpace,
+  removeLocalSpace,
+  seedLocalSpace,
+  stopLocalSpace,
+  useLocalSpace,
+} from "./sdk-space.js";
 
 export interface ConnectOptions {
   /** Default connected Chrome profile to use for eval and mapped calls (name from graft browsers). */
@@ -319,6 +331,89 @@ export class GraftClient {
       });
       throw error;
     }
+  }
+
+  /** Lists Spaces on this host's local data directory (local connections only). */
+  async spaces(): Promise<import("./space-manager.js").SpaceInfo[]> {
+    this.assertOpen();
+    return listLocalSpaces(this.hostLabel);
+  }
+
+  /** Creates a Space (shared by default; isolated automatically with proxy/isolated options). */
+  async createSpace(
+    name: string,
+    options: import("./space-manager.js").CreateSpaceOptions = {},
+  ): Promise<import("./space-manager.js").SpaceInfo> {
+    this.assertOpen();
+    return createLocalSpace(this.hostLabel, name, options);
+  }
+
+  /** Acquires/renews the exclusive lease and ensures an isolated Space's managed profile. */
+  async useSpace(
+    name?: string,
+    options: import("./space-manager.js").UseSpaceOptions = {},
+  ): Promise<import("./space-manager.js").UseSpaceResult> {
+    this.assertOpen();
+    return useLocalSpace(this.hostLabel, name, options);
+  }
+
+  /** Renews a live Space lease; rejects when the lease was released, expired or taken over. */
+  async heartbeatSpace(
+    name: string,
+    input: { token: string; owner?: string; ttlMs?: number },
+  ): Promise<import("./space-manager.js").SpaceLease> {
+    this.assertOpen();
+    return heartbeatLocalSpace(this.hostLabel, name, input);
+  }
+
+  /** Releases a Space lease (optionally only the matching token/owner). */
+  async releaseSpace(
+    name: string,
+    input: { token?: string; owner?: string } = {},
+  ): Promise<{ name: string; released: boolean }> {
+    this.assertOpen();
+    return releaseLocalSpace(this.hostLabel, name, input);
+  }
+
+  /** Stops a Space: releases its lease and stops an isolated Space's managed Chrome profile. */
+  async stopSpace(name?: string): Promise<import("./space-manager.js").StopSpaceResult> {
+    this.assertOpen();
+    return stopLocalSpace(this.hostLabel, name);
+  }
+
+  /** Removes a named Space and any isolated managed profile folder underneath it. */
+  async removeSpace(
+    name: string,
+    options: { force?: boolean } = {},
+  ): Promise<import("./space-manager.js").RemoveSpaceResult> {
+    this.assertOpen();
+    return removeLocalSpace(this.hostLabel, name, options);
+  }
+
+  /** Classifies every Space from live leases and optional caller-supplied observed facts. */
+  async spaceHealth(
+    options: { facts?: Record<string, import("./space-health.js").SpaceObservedFacts> } = {},
+  ): Promise<import("./space-health.js").SpaceHealthEntry[]> {
+    this.assertOpen();
+    return localSpaceHealth(this.hostLabel, options.facts ?? {});
+  }
+
+  /** Exit-IP/ASN/timezone/locale/leak report for a Space (or the current route). */
+  async spaceDoctor(
+    name?: string,
+    options: import("./space-doctor.js").InspectOptions = {},
+  ): Promise<import("./space-doctor.js").NetworkDoctorReport> {
+    this.assertOpen();
+    return localSpaceDoctor(this.hostLabel, name, options);
+  }
+
+  /** Host-only thin wrapper over scoped cookie sync for an isolated Space. */
+  async seedSpace(
+    name: string,
+    input: { browser?: string; sourceProfile: string; domains: readonly string[] },
+  ): Promise<CookieSyncReport> {
+    this.assertOpen();
+    return seedLocalSpace(this.hostLabel, name, input);
   }
 
   /** Closes the daemon connection. Calling it again is harmless. */
@@ -641,3 +736,4 @@ export async function syncChromeCookies(options: CookieSyncOptions): Promise<Coo
   const mod = await import("./cookie-sync.js");
   return mod.syncChromeCookies(options);
 }
+export * from "./sdk-space.js";

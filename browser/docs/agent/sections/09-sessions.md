@@ -7,7 +7,8 @@ be attached, but another active session's tab is not yours to take ambiently: yo
 your own tab on that site, while `browser.attachTab(tab)` shares that same tab explicitly (no
 copy; ownership stays with its opener). Same account in parallel: separate `--session` values.
 Different accounts on one site
-need a named profile per account (`--browser <name>`); see `help('spaces')`. Actions in one tab
+need a named profile per account (`--browser <name>`); `graft space use <name> --proxy <url>`
+isolates one automatically (shared by default uses your signed-in Chrome); see `help('spaces')`. Actions in one tab
 queue, reads run in parallel.
 
 - **Spaces:** `browser.openTab(url, {space: "window"})` keeps a session's tabs in one background

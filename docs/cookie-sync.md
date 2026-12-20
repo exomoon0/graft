@@ -36,6 +36,8 @@ graft cookies sync chrome --source-profile Default --domain example.com --to eva
 graft cookies sync chrome --source-profile "Profile 1" --domain app.example.com --domain api.example.com --to eval --json
 ```
 
+`graft space seed <space> --from-browser <browser> --source-profile <name> --domain <host> [--domain ...]` is a thin CLI-only wrapper over `sync` for an isolated Space's managed profile (`space-<space>`); it is host-only, never an MCP tool, and never prints values.
+
 The same host-only operations are available from the Node SDK: `discoverChromeBrowsers`,
 `listChromeProfiles`, `resolveChromeProfile`, `syncChromeCookies`, and the domain helpers
 `normalizeCookieDomain`, `cookieHostMatches`, and `expandCookieDomains`.

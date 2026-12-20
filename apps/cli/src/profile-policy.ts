@@ -1,5 +1,6 @@
 import { ProfileUsageError } from "./profile-proxy.js";
 import type { NetworkPolicy } from "./network-policy.js";
+import type { LaunchOptions, ManagedProfile } from "./profile-manager.js";
 
 // Per-profile transport network policy flags (--allow-private-network, --allow-loopback). The
 // resolved policy is stored on the profile's state entry so a later launch without the flags
@@ -97,5 +98,49 @@ export function assertNetworkPolicyMatches(
     throw new Error(
       `Profile ${name} is already running with different network policy; ` +
         `stop it first: graft browsers stop ${name}`,
+    );
+}
+
+export function normalizeTimezone(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  if (!/^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*$/.test(text) || text.length > 64)
+    throw new Error(`--timezone is not a valid IANA zone name: ${value}`);
+  return text;
+}
+
+export function normalizeLocale(value: string | undefined): string | undefined {
+  const text = value?.trim().replace(/_/g, "-");
+  if (!text) return undefined;
+  if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(text) || text.length > 32)
+    throw new Error(`--locale is not a valid locale tag: ${value}`);
+  return text;
+}
+
+/** Persists requested timezone/locale on the entry, keeping a stored value when omitted. */
+export function withLocation<T extends ManagedProfile>(entry: T, options: LaunchOptions): T {
+  const timezone = normalizeTimezone(options.timezone);
+  const locale = normalizeLocale(options.locale);
+  const next = { ...entry };
+  if (timezone !== undefined) next.timezone = timezone;
+  if (locale !== undefined) next.locale = locale;
+  return next;
+}
+
+/** Reuse guard for timezone/locale: a running profile must match any explicit request. */
+export function assertLocationMatches(
+  name: string,
+  options: LaunchOptions,
+  current: ManagedProfile,
+): void {
+  const timezone = normalizeTimezone(options.timezone);
+  const locale = normalizeLocale(options.locale);
+  if (timezone !== undefined && timezone !== current.timezone)
+    throw new Error(
+      `Profile ${name} is already running with a different timezone; stop it first: graft browsers stop ${name}`,
+    );
+  if (locale !== undefined && locale !== current.locale)
+    throw new Error(
+      `Profile ${name} is already running with a different locale; stop it first: graft browsers stop ${name}`,
     );
 }

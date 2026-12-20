@@ -4,8 +4,13 @@ import { createServer } from "node:net";
 // Process helpers for managed Chrome profiles: spawning, liveness, signal escalation, port
 // probing and the single Linux/headless --no-sandbox rule.
 
-export function defaultSpawn(file: string, args: string[]): ChildProcess {
-  return spawn(file, args, { detached: true, stdio: "ignore", windowsHide: true });
+export function defaultSpawn(file: string, args: string[], env?: NodeJS.ProcessEnv): ChildProcess {
+  return spawn(file, args, {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    ...(env ? { env: { ...process.env, ...env } } : {}),
+  });
 }
 
 export function defaultIsAlive(pid: number): boolean {
