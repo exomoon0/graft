@@ -22,6 +22,8 @@ const BOOLEAN = new Set([
   "json",
   "media",
   "memory",
+  "no-ad-block",
+  "ad-block",
   "no-build",
   "no-boosts",
   "no-color",

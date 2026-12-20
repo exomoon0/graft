@@ -1,4 +1,5 @@
 import { parseArgs } from "browserkit/dist/args.js";
+import { adBlockEnvValue, adBlockOptedOutByEnv } from "@browserkit/engine/adblock-filter";
 import { resolveArgsTarget } from "./remote-cli.js";
 import type { ResolvedRemoteTarget } from "./remotes.js";
 import { out, printError } from "browserkit/dist/output.js";
@@ -19,6 +20,7 @@ class LeanRunner {
   constructor(
     private readonly target?: ResolvedRemoteTarget,
     private readonly selector?: string,
+    private readonly adBlock?: boolean,
   ) {}
 
   async runCell(code: string, options: CellOptions = {}): Promise<BrowserCell> {
@@ -33,7 +35,13 @@ class LeanRunner {
       remote: Boolean(target),
       browsers: () => client.browsers(),
     });
-    const result = await runCellOn(client, code, { ...options, ...dispatch, tidyOnExit: true });
+    const adBlock = options.adBlock ?? this.adBlock;
+    const result = await runCellOn(client, code, {
+      ...options,
+      ...dispatch,
+      tidyOnExit: true,
+      ...(adBlock !== undefined ? { adBlock } : {}),
+    });
     if (result.error)
       throw Object.assign(new Error(cellErrorMessage(result)), { output: result.output });
     return result;
@@ -67,7 +75,14 @@ export async function runRepl(argv: string[]): Promise<number> {
   try {
     const args = replArgs(argv);
     const resolved = await resolveArgsTarget(args);
-    runner = new LeanRunner(resolved.target, resolved.browser);
+    const adBlock = args.flags["no-ad-block"]
+      ? false
+      : args.flags["ad-block"]
+        ? true
+        : adBlockOptedOutByEnv(adBlockEnvValue())
+          ? false
+          : undefined;
+    runner = new LeanRunner(resolved.target, resolved.browser, adBlock);
     return await repl(runner, { ...args, positional: args.positional.slice(1) });
   } catch (error) {
     if (process.argv.includes("--json")) {

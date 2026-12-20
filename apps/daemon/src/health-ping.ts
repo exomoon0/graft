@@ -16,6 +16,13 @@ export interface SiteHealthCounter {
   rateLimitCount: number;
   errorCount: number;
   medianLatencyMs: number;
+  blockedCount?: number;
+}
+
+export interface AdBlockTelemetry {
+  blocked: number;
+  sessions: { session: string; blocked: number }[];
+  sites: { site: string; blockedCount: number }[];
 }
 
 export interface HealthReport {
@@ -30,6 +37,7 @@ export interface HealthReport {
   ms: number;
   cdpFailures?: { label: string; count: number }[];
   siteHealth?: SiteHealthCounter[];
+  adBlock?: AdBlockTelemetry;
 }
 
 interface HostResult {
@@ -105,23 +113,44 @@ function healthRequest(requestId: string, nonce: string): Record<string, unknown
 
 function fromReply(message: HostResult, nonce: string, started: number): HealthReport {
   const result = message.result as
-    | { nonce?: unknown; protocolVersion?: unknown; cdpFailures?: unknown; siteHealth?: unknown }
+    | {
+        nonce?: unknown;
+        protocolVersion?: unknown;
+        cdpFailures?: unknown;
+        siteHealth?: unknown;
+        adBlock?: unknown;
+      }
     | undefined;
   const engineProtocol = versionOf(result?.protocolVersion);
   const engine = message.ok === true && result?.nonce === nonce && engineProtocol !== undefined;
   const cdpFailures = failuresOf(result?.cdpFailures);
   const siteHealth = siteHealthOf(result?.siteHealth);
-  return {
-    ok: engine,
-    daemon: true,
-    extension: true,
-    engine,
-    protocolVersion: SUPPORTED_PROTOCOL_VERSION,
-    ...(engine && engineProtocol ? { engineProtocol } : {}),
-    ...(cdpFailures ? { cdpFailures } : {}),
-    ...(siteHealth ? { siteHealth } : {}),
-    ms: elapsed(started),
-  };
+  const adBlock = adBlockOf(result?.adBlock);
+  return withOptional(
+    {
+      ok: engine,
+      daemon: true,
+      extension: true,
+      engine,
+      protocolVersion: SUPPORTED_PROTOCOL_VERSION,
+      ...(engine && engineProtocol ? { engineProtocol } : {}),
+      ...(cdpFailures ? { cdpFailures } : {}),
+      ms: elapsed(started),
+    },
+    { siteHealth, adBlock },
+  );
+}
+
+function withOptional(
+  report: HealthReport,
+  extra: {
+    siteHealth?: SiteHealthCounter[] | undefined;
+    adBlock?: AdBlockTelemetry | undefined;
+  },
+): HealthReport {
+  if (extra.siteHealth) report.siteHealth = extra.siteHealth;
+  if (extra.adBlock) report.adBlock = extra.adBlock;
+  return report;
 }
 
 function failuresOf(value: unknown): { label: string; count: number }[] | undefined {
@@ -153,6 +182,7 @@ function siteHealthOf(value: unknown): SiteHealthCounter[] | undefined {
       medianLatencyMs === undefined
     )
       return [];
+    const blockedCount = numberField(row.blockedCount);
     return [
       {
         site: row.site.slice(0, 200),
@@ -161,10 +191,37 @@ function siteHealthOf(value: unknown): SiteHealthCounter[] | undefined {
         rateLimitCount,
         errorCount,
         medianLatencyMs,
+        ...(blockedCount !== undefined ? { blockedCount } : {}),
       },
     ];
   });
   return rows.slice(0, 100);
+}
+
+function adBlockOf(value: unknown): AdBlockTelemetry | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const blocked = numberField(record.blocked);
+  if (blocked === undefined) return undefined;
+  const sessions = Array.isArray(record.sessions)
+    ? record.sessions.flatMap((item) => {
+        const row = item as Record<string, unknown>;
+        const count = numberField(row?.blocked);
+        return typeof row?.session === "string" && count !== undefined
+          ? [{ session: row.session.slice(0, 200), blocked: count }]
+          : [];
+      })
+    : [];
+  const sites = Array.isArray(record.sites)
+    ? record.sites.flatMap((item) => {
+        const row = item as Record<string, unknown>;
+        const count = numberField(row?.blockedCount);
+        return typeof row?.site === "string" && count !== undefined
+          ? [{ site: row.site.slice(0, 200), blockedCount: count }]
+          : [];
+      })
+    : [];
+  return { blocked, sessions: sessions.slice(0, 100), sites: sites.slice(0, 100) };
 }
 
 function numberField(value: unknown): number | undefined {

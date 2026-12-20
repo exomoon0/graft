@@ -6,6 +6,7 @@ import { configureCliHost } from "browserkit/dist/host.js";
 import { GraftClient } from "./client.js";
 import { cellErrorMessage, journalPath, offline, runCellOn, type BrowserCell } from "./cell-run.js";
 import type { ResolvedRemoteTarget } from "./remotes.js";
+import { adBlockEnvValue, adBlockOptedOutByEnv } from "@browserkit/engine/adblock-filter";
 import { ExecutionBrowser, type BrowserDispatch } from "./browser-selection.js";
 
 // What browserkit's commands need from Graft: the browser is the user's Chrome, reached through
@@ -26,6 +27,10 @@ export class DaemonHost {
   private pinnedBrowser: string | undefined;
   /** `--host <name|url>` or `--browser <profile>@<remote>`: which daemon this command talks to. */
   private target: ResolvedRemoteTarget | undefined;
+  /** `--no-ad-block` / GRAFT_AD_BLOCK=0: omit to use the extension's stored adBlock setting. */
+  private adBlockValue: boolean | undefined = adBlockOptedOutByEnv(adBlockEnvValue())
+    ? false
+    : undefined;
 
   /** Sends cells without their own `browser` to the named profile (a name from graft browsers). */
   pinBrowser(name: string | undefined): void {
@@ -38,6 +43,16 @@ export class DaemonHost {
 
   setTarget(target: ResolvedRemoteTarget | undefined): void {
     this.target = target;
+  }
+
+  /** Sets the per-run ad/tracker blocker override (false = --no-ad-block, undefined = setting). */
+  setAdBlock(value: boolean | undefined): void {
+    this.adBlockValue = value;
+  }
+
+  /** The active CLI ad-block override, if any. */
+  adBlock(): boolean | undefined {
+    return this.adBlockValue;
   }
 
   /** The selected remote's name (or endpoint), or undefined for the local daemon. */
@@ -70,7 +85,7 @@ export class DaemonHost {
   /** Runs browser code; throws with the cell's error so commands see what the page said. */
   async runInBrowser(
     code: string,
-    options: { session?: string; timeoutMs?: number; browser?: string } = {},
+    options: { session?: string; timeoutMs?: number; browser?: string; adBlock?: boolean } = {},
   ): Promise<unknown> {
     return (await this.runCell(code, options)).value;
   }
@@ -78,7 +93,7 @@ export class DaemonHost {
   /** The whole cell: its value and what it logged. A failed cell throws with its log attached. */
   async runCell(
     code: string,
-    options: { session?: string; timeoutMs?: number; browser?: string } = {},
+    options: { session?: string; timeoutMs?: number; browser?: string; adBlock?: boolean } = {},
   ): Promise<BrowserCell> {
     // A plain-HTTP read closes the crawler's tab when it is done; there is no tab and no reason
     // to reach the daemon for it. Only the crawler's own cleanup code looks like this.
@@ -86,7 +101,12 @@ export class DaemonHost {
     this.browserUsed = true;
     const client = await this.connect();
     const dispatch = await this.resolveExecutionBrowser(options.browser);
-    const result = await runCellOn(client, code, { ...options, ...dispatch });
+    const adBlock = options.adBlock ?? this.adBlockValue;
+    const result = await runCellOn(client, code, {
+      ...options,
+      ...dispatch,
+      ...(adBlock !== undefined ? { adBlock } : {}),
+    });
     if (result.error) throw Object.assign(await browserError(result), { output: result.output });
     return result;
   }

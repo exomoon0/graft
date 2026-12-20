@@ -11,7 +11,11 @@ import {
   RemoteContinuationSchema,
 } from "./continuation.js";
 import { ProtocolVersionSchema } from "./handshake.js";
-import { SiteHealthCounterSchema } from "./site-health.js";
+import {
+  AdBlockCellSummarySchema,
+  AdBlockTelemetrySchema,
+  SiteHealthCounterSchema,
+} from "./site-health.js";
 
 export const CoreDiscoverySchema = z
   .object({
@@ -210,6 +214,7 @@ export const CoreToolRequestSchema = z.discriminatedUnion("kind", [
       /** A name from `graft browsers`: the session's browser work runs only in that Chrome profile. */
       browser: z.string().min(1).max(40).optional(),
       browserId: z.string().min(1).max(40).optional(),
+      adBlock: z.boolean().optional(),
     })
     .strict(),
   /** The client cancelled its call (MCP notifications/cancelled): stop the work, not just the wait. */
@@ -236,6 +241,7 @@ export const CoreBrowserRunRequestSchema = z
     browser: z.string().min(1).max(40).optional(),
     /** Stable browser identity resolved before dispatch; a replacement is not authorized. */
     browserId: z.string().min(1).max(40).optional(),
+    adBlock: z.boolean().optional(),
   })
   .strict();
 export const CoreBrowserRunResultSchema = z
@@ -250,6 +256,7 @@ export const CoreBrowserRunResultSchema = z
     tabId: z.number().int().nonnegative().optional(),
     url: z.string().max(2048).optional(),
     actions_completed: z.boolean().optional(),
+    adBlock: AdBlockCellSummarySchema.optional(),
     observedPageRead: z.boolean().optional(),
     handoffCheckpoints: z.array(HandoffCheckpointSchema).max(64).optional(),
     /**
@@ -564,6 +571,7 @@ export const CoreHealthResultSchema = z
       .optional(),
     /** Raw observed per-site request counters from the engine (no policy, no alerts). */
     siteHealth: z.array(SiteHealthCounterSchema).max(100).optional(),
+    adBlock: AdBlockTelemetrySchema.optional(),
     wakeGuard: WakeGuardStatusSchema.optional(),
     rateLimiter: RateLimiterStatusSchema.optional(),
   })

@@ -241,7 +241,8 @@ function siteHealthRows(rows: readonly SiteHealthCounter[]): string {
     .map(
       (row) =>
         `${row.site}: success ${row.successCount}, 429 ${row.rateLimitCount}, ` +
-        `errors ${row.errorCount}, median ${row.medianLatencyMs}ms (samples ${row.samples})`,
+        `errors ${row.errorCount}, median ${row.medianLatencyMs}ms (samples ${row.samples})` +
+        (row.blockedCount ? `, ad-blocked ${row.blockedCount}` : ""),
     );
   if (rows.length > 10) shown.push(`+${rows.length - 10} more`);
   return shown.join("; ");

@@ -59,6 +59,8 @@ graft handoff 12                         # open a live viewer (replace 12 with t
 
 Temporary tabs can close when an execution finishes. Borrowed tabs stay open, and an explicitly kept tab can return to the user. Tabs in an active handoff or recording may remain open.
 
+Graft-driven tabs block common ads and trackers on by default with a lightweight local filter engine: standard network block and exception rules, cosmetic element hiding, and local no-op replacement resources. The rules ship with Graft and are cached locally on first enabled use; if the filter is unavailable, requests pass through rather than breaking a page. Blocked counts appear in per-site health counters (`graft status`, `graft doctor`) and in each browser cell receipt (`adBlock: {enabled, blocked}`). Opt out for a run with `--no-ad-block` (or opt back in with `--ad-block`), set `GRAFT_AD_BLOCK=0`, use `graft settings set adBlock=false`, or pass `connect({ adBlock: false })` in the SDK.
+
 ### 2. Site → API
 Capture a flow on a site you're authorized to use and inspect the actual operations Graft generates. Supported requests can replay without a model call, and mapped operations can be exported as OpenAPI or served through a focused MCP server. A flow without a reusable request may still need the UI. Sign-in, site changes, or stale request data can require interaction or a new capture. The host and operation names below are examples.
 

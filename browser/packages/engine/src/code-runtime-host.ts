@@ -77,6 +77,7 @@ import { setOwnerTitle } from "./native-browser-owner.js";
 import type { BrowserIdentity } from "./native-worker-identity.js";
 import { uploadPaths } from "./code-upload-paths.js";
 import { recorderOf } from "./native-browser-network.js";
+import * as adBlockApi from "./native-browser-adblock.js";
 import { stepWriteNote } from "./write-requests.js";
 import {
   LOOP_HANDOFF,
@@ -87,10 +88,8 @@ import {
   createWallClockCap,
   signatureOf,
 } from "./native-browser-loop-guard.js";
-
 const MAX_STEPS = 1000;
 const MAX_TRACE = 256;
-
 export interface Cell {
   run: BrowserCodeRun;
   socket: WebSocket;
@@ -120,7 +119,6 @@ export interface Cell {
   opsClock?: WallClockCap;
 }
 const cells = new Map<string, Cell>();
-
 /** Handles browser.code.* frames from Core. Returns false for anything else. */
 export function handleBrowserCodeMessage(
   identity: BrowserIdentity,
@@ -249,6 +247,7 @@ async function startCell(identity: BrowserIdentity, socket: WebSocket, run: Brow
     popupsAtStart: agentTabSummary(run.chatId).popups,
   };
   cell.startedAt = Date.now();
+  await adBlockApi.noteAdBlockRun(run.chatId, run.cellId, run.adBlock).catch(() => undefined);
   cells.set(run.cellId, cell);
   browserRun(run.chatId, true);
   // The caller's proof the connection carried the run; without it, it fails fast and reconnects.
@@ -352,6 +351,7 @@ function finalize(cell: Cell, result: CellOutcome): void {
     ...retrySafetyFields(cell.steps, Boolean(result.error)),
     ...cellResultFields(result, note + closedNote + writesOf(cell, used)),
     ...(result.reset ? { reset: true } : {}),
+    ...adBlockApi.finishAdBlockCell(cell.run.cellId, cell.guarded),
     steps: cell.steps.slice(-MAX_TRACE),
     ms: Math.max(0, Date.now() - (cell.startedAt ?? Date.now())),
     opened: [...cell.opened.values()],
@@ -415,6 +415,7 @@ function siteRulesFor(cell: Cell): Promise<SiteRules> {
 
 async function guardCellTab(cell: Cell, tabId: number): Promise<void> {
   await guardTab(tabId, await siteRulesFor(cell));
+  await adBlockApi.guardCellAdBlock(tabId, cell.run.chatId, cell.run.adBlock);
   cell.guarded.add(tabId);
 }
 

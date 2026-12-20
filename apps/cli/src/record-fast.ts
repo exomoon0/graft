@@ -3,12 +3,14 @@
 import { parseArgs } from "browserkit/dist/args.js";
 import { DaemonHost } from "./host.js";
 import { applyCliTarget } from "./remote-cli.js";
+import { applyAdBlockArgs } from "./adblock-options.js";
 import { recordCommand } from "./record-cmd.js";
 
 export async function runRecord(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const host = new DaemonHost();
   try {
+    applyAdBlockArgs(host, args);
     await applyCliTarget(host, args);
     return await recordCommand(undefined, host).run({
       ...args,

@@ -205,7 +205,7 @@ Prints tab id, title and URL, one tab per line; --json prints the browser's own 
       name: "repl",
       group: "Control",
       summary: "run a browser_code cell",
-      help: `Usage: graft repl "<code>" | @file.js | - [--session name] [--browser name] [--host remote] [--timeout s] [--quiet]
+      help: `Usage: graft repl "<code>" | @file.js | - [--session name] [--browser name] [--host remote] [--timeout s] [--quiet] [--no-ad-block]
 
 The last expression is returned. Variables and tabs persist per session. @file.js runs code from
 a file and - reads it from stdin, so long cells need no quoting. --timeout is in seconds (30,
@@ -214,7 +214,8 @@ a file and - reads it from stdin, so long cells need no quoting. --timeout is in
 routes to a named remote daemon; --browser <profile>@<remote> pins an authorized profile there.
 --quiet hides
 Graft's own tips and receipts while your console.log output still prints; errors stay on stderr
-and the exit code is kept.`,
+and the exit code is kept. --no-ad-block opts this run out of the default local ads/tracking
+blocker (or set GRAFT_AD_BLOCK=0).`,
       run: (args) => repl(host, args),
     },
     {

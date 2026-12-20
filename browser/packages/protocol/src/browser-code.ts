@@ -12,6 +12,8 @@ export const BrowserCodeRunSchema = z
     code: z.string().min(1).max(16000),
     targets: z.array(BrowserTargetKeySchema).max(64),
     timeoutMs: z.number().int().min(1000).max(600000),
+    /** Per-run ad/tracker blocker override; omitted uses the extension setting (on by default). */
+    adBlock: z.boolean().optional(),
     /** The chat, routine or session name for its tab group. */
     ownerTitle: z.string().min(1).max(120).optional(),
     /** Where this run's tabs go unless a step chooses: a background window or the user's window. */
@@ -114,6 +116,14 @@ export const BrowserCodeResultSchema = z
     /** Absolute paths of screenshots this cell saved. */
     screenshots: z.array(z.string().max(2000)).max(32).optional(),
     /** Tabs this run opened/closed, the ones still open, all tabs, and parked popups. */
+    /** Local ad/tracker blocker state and requests it stopped for this cell's session. */
+    adBlock: z
+      .object({
+        enabled: z.boolean(),
+        blocked: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
     tabStats: z
       .object({
         opened: z.number().int().nonnegative(),

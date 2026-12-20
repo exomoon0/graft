@@ -1,12 +1,14 @@
 import { ENGINE_PROTOCOL_VERSION } from "@browserkit/protocol";
 import { cdpFailures } from "./cdp/send.js";
 import { siteHealthSnapshot, type SiteHealthCounter } from "./site-health.js";
+import { adBlockTelemetrySnapshot, type AdBlockTelemetry } from "./native-browser-adblock.js";
 
 export interface EngineHealth {
   nonce: string;
   protocolVersion: { major: number; minor: number };
   cdpFailures: { label: string; count: number }[];
   siteHealth: SiteHealthCounter[];
+  adBlock: AdBlockTelemetry;
 }
 
 /**
@@ -25,6 +27,7 @@ export function healthTurn(message: Record<string, unknown>): Promise<EngineHeal
         },
         cdpFailures: cdpFailures(),
         siteHealth: siteHealthSnapshot(),
+        adBlock: adBlockTelemetrySnapshot(),
       });
     }, 0);
   });

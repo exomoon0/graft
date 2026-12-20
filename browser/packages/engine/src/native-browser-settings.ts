@@ -16,6 +16,9 @@ import { SWEEPER_KEY } from "./native-browser-sweeper.js";
 import { BACKGROUND_MODE_KEY } from "./native-browser-focus.js";
 import { PARK_IDLE_MINUTES_KEY } from "./native-browser-park.js";
 import { IMPLICIT_FEED_GUARD_KEY } from "./observe/implicit-feed.js";
+import { adBlockEnabled } from "./adblock-filter.js";
+import { AD_BLOCK_KEY } from "./engine-config.js";
+import { resyncActiveAdBlockTabs } from "./native-browser-adblock.js";
 
 // browser.settings(): read or change how agents look and run in this browser, when the user asks
 // ("always use split view", "close idle tabs after half an hour"). Presentation and run settings
@@ -140,6 +143,16 @@ registerSetting("backgroundMode", {
   values: [true, false],
   read: stored(BACKGROUND_MODE_KEY, true),
   write: store(BACKGROUND_MODE_KEY),
+});
+registerSetting("adBlock", {
+  about:
+    "Use the local ads and tracking blocker on agent tabs. On by default, using the cached standard filter rules; GRAFT_AD_BLOCK=0 or --no-ad-block turns it off for a run",
+  values: [true, false],
+  read: async () => adBlockEnabled(await stored(AD_BLOCK_KEY, true)()),
+  write: async (value) => {
+    await chrome.storage.local.set({ [AD_BLOCK_KEY]: value === true });
+    await resyncActiveAdBlockTabs();
+  },
 });
 registerSetting("implicitFeedGuard", {
   about:

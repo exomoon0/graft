@@ -37,6 +37,7 @@ interface Cell {
   actions?: BrowserCodeActionTrace[];
   observedPageRead?: boolean;
   handoffCheckpoints?: HandoffCheckpoint[];
+  adBlock?: { enabled: boolean; blocked: number };
 }
 
 export function handleBrowserRun(
@@ -63,6 +64,7 @@ export function handleBrowserRun(
             codeCell: {
               code,
               timeoutMs,
+              ...(request.data.adBlock !== undefined ? { adBlock: request.data.adBlock } : {}),
               ownerTitle: "Session · " + session,
               space: "window",
               onCall: cliCall(
@@ -243,10 +245,15 @@ function parseCell(output: string): Cell {
       ...(actions.length ? { actions } : {}),
       ...(observedPageReadOf(parsed) ? { observedPageRead: true } : {}),
       ...(handoffCheckpoints.length ? { handoffCheckpoints } : {}),
+      ...adBlockField(parsed),
     };
   } catch {
     return { error: "The browser returned an unreadable answer." };
   }
+}
+
+function adBlockField(parsed: Cell): { adBlock?: NonNullable<Cell["adBlock"]> } {
+  return parsed.adBlock ? { adBlock: parsed.adBlock } : {};
 }
 
 function reply(socket: WebSocket, requestId: string, cell: Cell): void {

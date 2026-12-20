@@ -82,6 +82,7 @@ function healthResult(
     ...(report.engineProtocol ? { engineProtocol: report.engineProtocol } : {}),
     ...(report.cdpFailures?.length ? { cdpFailures: report.cdpFailures } : {}),
     ...(report.siteHealth ? { siteHealth: report.siteHealth } : {}),
+    ...(report.adBlock ? { adBlock: report.adBlock } : {}),
     ...(extra?.() ?? {}),
   };
 }
