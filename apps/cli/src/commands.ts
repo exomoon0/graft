@@ -39,6 +39,7 @@ import { sitesCliCommand } from "./sites-cmd.js";
 import { permissionsCommand } from "./permissions-cmd.js";
 import { remoteCommands } from "./remote-cmd.js";
 import { cacheCommand } from "./cache-cmd.js";
+import { cookiesCliCommand } from "./cookies-cmd.js";
 import { queueCommand } from "./queue-cmd.js";
 import { pollCommand } from "./poll-cmd.js";
 import { bundleDiffCommand } from "./bundle-diff-cmd.js";
@@ -150,6 +151,8 @@ export function graftCommands(host: DaemonHost): Command[] {
     overrides.set(command.name, command);
   overrides.set("attention", attentionCommand(host));
   overrides.set("cooldowns", cooldownsCommand());
+  const baseCookies = BROWSERKIT_COMMANDS.find((item) => item.name === "cookies");
+  if (baseCookies) overrides.set("cookies", cookiesCliCommand(baseCookies, host));
   for (const command of mcpCommands(BROWSERKIT_COMMANDS.find((item) => item.name === "map")))
     overrides.set(command.name, command);
   // Graft's `sites` hides zero-operation and ephemeral loopback/LAN clutter (see sites-cmd).
