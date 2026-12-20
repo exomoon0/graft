@@ -83,6 +83,13 @@ easier puzzle, switching to an audio/accessibility challenge, or taking an alter
 Google sign-in) if the page offers one. Only if it still does not clear, call
 `await bu.handoff("Please finish the check", {wait: true})`, which returns once the page is clear.
 "Just a moment" / "Checking your browser" pages clear by themselves: wait, never click or reload.
+For structured local help, `captcha.inspect(bounds?)` reports stages
+(`checkbox`, `turnstile`, `managed-challenge`, `slider`, `image-grid`), bounds and a cropped
+`imagePath`; `captcha.solve({timeoutMs?, maxStages?})` locally handles simple checkbox,
+Turnstile and slider stages with human-shaped motion, clamps `maxStages` to 1..3, never repeats
+a rejected stage and returns `handoffRequired: true` when a person is needed. Never use a
+third-party solving service.
+
 Never read or copy raw cookies to move a session; use the page or siteMapper. To bring over a sign-in already active in another paired Chrome profile, call `await browser.handoff({kind: "auth", site, account})` and give the person its one link: the card's human click is the approval (or they choose manual sign-in). `help('gated')`.
 
 A code, password or PIN the user types into a `{kind: "auth"}` hand-off comes back as an opaque
