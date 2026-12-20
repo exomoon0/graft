@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Verify</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        font:
+          16px/1.4 system-ui,
+          sans-serif;
+      }
+      [data-stage-section] {
+        position: absolute;
+        box-sizing: border-box;
+      }
+      .g-recaptcha {
+        display: flex;
+        align-items: center;
+        width: 300px;
+        height: 70px;
+        border: 1px solid #888;
+        cursor: pointer;
+      }
+      .cf-turnstile {
+        display: flex;
+        align-items: center;
+        width: 300px;
+        height: 65px;
+        border: 1px solid #888;
+        cursor: pointer;
+      }
+      .captcha-slider {
+        position: relative;
+        width: 300px;
+        height: 44px;
+        border: 1px solid #888;
+      }
+      .slider-track {
+        position: absolute;
+        left: 0;
+        top: 18px;
+        width: 300px;
+        height: 8px;
+        background: #ddd;
+      }
+      .slider-handle {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 40px;
+        height: 44px;
+        background: #4f46e5;
+      }
+      #challenge-grid {
+        width: 180px;
+        height: 180px;
+        position: relative;
+        border: 1px solid #888;
+      }
+      #challenge-grid .tile {
+        position: absolute;
+        width: 58px;
+        height: 58px;
+        border: 1px solid #999;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section
+        data-stage-section="checkbox"
+        style="left: 20px; top: 20px; width: 320px; height: 90px"
+      >
+        <div
+          class="g-recaptcha"
+          role="checkbox"
+          aria-label="I am not a robot"
+          tabindex="0"
+          onclick="
+            document.querySelector('[name=g-recaptcha-response]').value = 'token';
+            this.closest('[data-stage-section]').remove();
+          "
+        ></div>
+        <input
+          type="checkbox"
+          id="remember"
+          aria-label="Remember me"
+          style="position: absolute; right: 0; top: 0"
+        />
+        <input type="hidden" name="g-recaptcha-response" />
+      </section>
+
+      <section
+        data-stage-section="turnstile"
+        style="left: 20px; top: 130px; width: 320px; height: 85px"
+      >
+        <div
+          class="cf-turnstile"
+          tabindex="0"
+          style="position: relative"
+          onclick="
+            document.querySelector('[name=cf-turnstile-response]').value = 'token';
+            this.closest('[data-stage-section]').remove();
+          "
+        ></div>
+        <input type="hidden" name="cf-turnstile-response" />
+      </section>
+
+      <section
+        data-stage-section="slider"
+        style="left: 20px; top: 240px; width: 320px; height: 64px"
+      >
+        <div class="captcha-slider" aria-label="Slide to verify">
+          <div class="slider-track"></div>
+          <div
+            class="slider-handle"
+            role="slider"
+            aria-label="Slide to verify"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          ></div>
+        </div>
+      </section>
+
+      <section
+        data-stage-section="image-grid"
+        style="left: 20px; top: 330px; width: 200px; height: 200px"
+      >
+        <p style="margin: 0; font-size: 12px">click the blue squares</p>
+        <div id="challenge-grid" class="captcha">
+          <div class="tile" style="left: 0; top: 0"></div>
+          <div class="tile" style="left: 60px; top: 0"></div>
+          <div class="tile" style="left: 120px; top: 0"></div>
+          <div class="tile" style="left: 0; top: 60px"></div>
+          <div class="tile" style="left: 60px; top: 60px"></div>
+          <div class="tile" style="left: 120px; top: 60px"></div>
+          <div class="tile" style="left: 0; top: 120px"></div>
+          <div class="tile" style="left: 60px; top: 120px"></div>
+          <div class="tile" style="left: 120px; top: 120px"></div>
+        </div>
+      </section>
+    </main>
+    <script>
+      (function () {
+        var hash = location.hash.slice(1);
+        var sections = Array.prototype.slice.call(
+          document.querySelectorAll("[data-stage-section]"),
+        );
+        if (hash) {
+          var wanted = hash === "reject" ? "checkbox" : hash;
+          sections.forEach(function (section) {
+            section.style.display =
+              section.getAttribute("data-stage-section") === wanted ? "" : "none";
+          });
+        }
+        if (hash === "reject") {
+          var box = document.querySelector('[data-stage-section="checkbox"] .g-recaptcha');
+          box.onclick = null;
+          box.addEventListener("click", function () {
+            window.__rejectedClicks = (window.__rejectedClicks || 0) + 1;
+          });
+        }
+      })();
+    </script>
+  </body>
+</html>

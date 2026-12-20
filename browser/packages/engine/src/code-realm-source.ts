@@ -27,6 +27,7 @@ import { browserHelpApi } from "./code-api-help.js";
 import { browserControlsApi } from "./code-api-controls.js";
 import { browserFormApi } from "./code-api-form.js";
 import { browserMediaChallengesApi } from "./code-api-media-challenges.js";
+import { browserCaptchaApi } from "./code-api-captcha.js";
 import { browserMediaApi } from "./code-media-api.js";
 import { browserClawsApi } from "./code-api-claws.js";
 import { browserRound3ClawsApi } from "./code-api-round3-claws.js";
@@ -95,6 +96,7 @@ export function realmRuntimeSource(evaluate: (source: string) => unknown): void 
       browserControlsApi,
       browserFormApi,
       browserMediaChallengesApi,
+      browserCaptchaApi,
       browserActApi,
       browserSleepApi,
       browserPickApi,

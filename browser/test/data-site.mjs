@@ -1,5 +1,11 @@
 // Test site routes for network capture, page requests, embedded data, Markdown and the tab pool.
+import { readFileSync } from "node:fs";
+
 const limitedOnce = new Set();
+const CAPTCHA_WIDGETS = readFileSync(
+  new URL("../packages/engine/test/fixtures/captcha-widgets.html", import.meta.url),
+  "utf8",
+);
 
 const ARTICLE = `<!doctype html><html lang="en"><head><title>Deals</title>
 <meta name="description" content="Today's deals">
@@ -198,6 +204,11 @@ export function dataRoutes(request, response) {
     response.end(
       `<title>WebMCP</title><p>tools</p><script>const tool={name:"echo",description:"Echo input",window:window}; navigator.modelContext={getTools:()=>[tool],executeTool:(item,input)=>JSON.parse(input)};</script>`,
     );
+    return true;
+  }
+  if (url.pathname === "/captcha-widgets") {
+    response.setHeader("content-type", "text/html");
+    response.end(CAPTCHA_WIDGETS);
     return true;
   }
   return false;
