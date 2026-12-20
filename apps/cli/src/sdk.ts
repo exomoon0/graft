@@ -500,3 +500,119 @@ export type {
   XrayRule,
   XrayStatus,
 } from "@graft/utilities";
+
+// Host-only local cookie sync SDK surface. These helpers read the local machine's Chrome
+// profiles and write a stopped Graft-managed profile; they are never MCP tools and never
+// return or log cookie values.
+export interface ChromeBrowserRoot {
+  id: string;
+  label: string;
+  userDataDir: string;
+}
+
+export interface CookieDiscoveryOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+}
+
+export interface ChromeProfileInfo {
+  browser: string;
+  userDataDir: string;
+  directory: string;
+  displayName: string;
+  profileDir: string;
+  cookieDb?: string;
+}
+
+export interface DiscoveredChromeBrowser {
+  id: string;
+  label: string;
+  userDataDir: string;
+  profiles: number;
+  cookieDatabases: number;
+}
+
+export interface CookieSyncOptions {
+  browser?: string;
+  sourceProfile: string;
+  domains: readonly string[];
+  to: string;
+  dataDir?: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  isAlive?: (pid: number) => boolean;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface CookieSyncDomainReport {
+  domain: string;
+  copied: number;
+  replaced: number;
+}
+
+export interface CookieSyncReport {
+  browser: string;
+  sourceProfile: string;
+  sourceProfileName: string;
+  targetProfile: string;
+  domains: CookieSyncDomainReport[];
+  matched: number;
+  copied: number;
+  replaced: number;
+}
+
+export async function chromeUserDataRoots(
+  platform?: NodeJS.Platform,
+  env?: NodeJS.ProcessEnv,
+  home?: string,
+): Promise<ChromeBrowserRoot[]> {
+  const mod = await import("./cookie-discovery.js");
+  return mod.chromeUserDataRoots(platform, env, home);
+}
+
+export async function discoverChromeBrowsers(
+  options: CookieDiscoveryOptions = {},
+): Promise<DiscoveredChromeBrowser[]> {
+  const mod = await import("./cookie-discovery.js");
+  return mod.discoverChromeBrowsers(options);
+}
+
+export async function listChromeProfiles(
+  browser: string,
+  options: CookieDiscoveryOptions = {},
+): Promise<ChromeProfileInfo[]> {
+  const mod = await import("./cookie-discovery.js");
+  return mod.listChromeProfiles(browser, options);
+}
+
+export async function resolveChromeProfile(
+  browser: string,
+  sourceProfile: string,
+  options: CookieDiscoveryOptions = {},
+): Promise<ChromeProfileInfo> {
+  const mod = await import("./cookie-discovery.js");
+  return mod.resolveChromeProfile(browser, sourceProfile, options);
+}
+
+export async function normalizeCookieDomain(input: string): Promise<string> {
+  const mod = await import("./cookie-domain.js");
+  return mod.normalizeCookieDomain(input);
+}
+
+export async function cookieHostMatches(hostKey: string, domain: string): Promise<boolean> {
+  const mod = await import("./cookie-domain.js");
+  return mod.cookieHostMatches(hostKey, domain);
+}
+
+export async function expandCookieDomains(inputs: readonly string[]): Promise<string[]> {
+  const mod = await import("./cookie-domain.js");
+  return mod.expandCookieDomains(inputs);
+}
+
+export async function syncChromeCookies(options: CookieSyncOptions): Promise<CookieSyncReport> {
+  const mod = await import("./cookie-sync.js");
+  return mod.syncChromeCookies(options);
+}

@@ -71,6 +71,9 @@ importers:
       "@graft/utilities":
         specifier: workspace:*
         version: link:../../packages/utilities
+      better-sqlite3:
+        specifier: 13.0.3
+        version: 13.0.3
       browserkit:
         specifier: workspace:*
         version: link:../../browser/apps/bridge
@@ -81,6 +84,9 @@ importers:
         specifier: 8.22.0
         version: 8.22.0
     devDependencies:
+      "@types/better-sqlite3":
+        specifier: 9.6.0
+        version: 9.6.0
       "@types/node":
         specifier: 26.6.3
         version: 26.6.3

@@ -16,12 +16,14 @@
     "@browserkit/tools": "workspace:*",
     "@graft/location": "workspace:*",
     "@graft/protocol": "workspace:*",
+    "better-sqlite3": "13.0.3",
     "browserkit": "workspace:*",
     "pdf-lib": "1.17.1",
     "ws": "8.22.0",
     "@graft/utilities": "workspace:*"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
     "@types/node": "26.6.3",
     "@types/ws": "8.18.1"
   }

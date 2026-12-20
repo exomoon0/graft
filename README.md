@@ -147,6 +147,7 @@ graft read https://example.com/story   # read a page as clean Markdown in a back
 graft compile example.com --lang py    # generate a typed Python client
 graft auth-proxy --allow 'example.com,*.example.com' --browser <profile>
 graft settings                         # view or update privacy, pacing, and agent settings
+graft cookies sync chrome --source-profile Default --domain example.com --to eval  # scoped local cookie copy
 ```
 
 - **MCP tool surfaces:** Default serves strictly `browser_code` and `catalog_search`. Pass `--tools full` for granular tools, `--tools data` for read-only browser data/history, or `--site <domain>` for a single mapped site. Site scope does not make a tool read-only; configure mapped grants for that.
