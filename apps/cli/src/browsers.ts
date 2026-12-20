@@ -69,6 +69,51 @@ export function proxyRoutingFromArgs(args: Args): ProxyRouting {
   return {};
 }
 
+function booleanFlagValue(flagName: string, raw: string | true): boolean {
+  if (raw === true) return true;
+  const text = raw.trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(text)) return true;
+  if (["false", "0", "no", "off"].includes(text)) return false;
+  throw new ProfileUsageError(
+    `--${flagName} must be true or false (got "${raw}"). ` +
+      `Use --${flagName} false or --no-${flagName} to fail closed.`,
+  );
+}
+
+function policyFlag(args: Args, flagName: string): boolean | undefined {
+  const raw = args.flags[flagName];
+  const negativeName = `no-${flagName}`;
+  const rawNegative = args.flags[negativeName];
+  if (raw !== undefined && rawNegative !== undefined)
+    throw new ProfileUsageError(
+      `--${flagName} and --${negativeName} cannot be used together; pass only one.`,
+    );
+  if (rawNegative !== undefined) {
+    if (rawNegative !== true)
+      throw new ProfileUsageError(`--${negativeName} does not take a value.`);
+    return false;
+  }
+  if (raw === undefined) return undefined;
+  return booleanFlagValue(flagName, raw);
+}
+
+/**
+ * Network-policy flags of a launch/ensure command: --allow-private-network <true|false> and
+ * --allow-loopback <true|false> (also --no-allow-private-network / --no-allow-loopback).
+ * Omitted flags reuse the stored profile policy; both default to true for local dev.
+ */
+export function networkPolicyFromArgs(args: Args): {
+  allowPrivateNetwork?: boolean;
+  allowLoopback?: boolean;
+} {
+  const allowPrivateNetwork = policyFlag(args, "allow-private-network");
+  const allowLoopback = policyFlag(args, "allow-loopback");
+  return {
+    ...(allowPrivateNetwork !== undefined ? { allowPrivateNetwork } : {}),
+    ...(allowLoopback !== undefined ? { allowLoopback } : {}),
+  };
+}
+
 async function managedList(args: Args): Promise<number> {
   const list = await manager().list();
   if (has(args, "json")) printJson({ profiles: list });
@@ -123,6 +168,7 @@ async function launchManaged(args: Args, name: string, profiles: ProfileManager)
     headless: has(args, "headless"),
     port,
     ...proxyRoutingFromArgs(args),
+    ...networkPolicyFromArgs(args),
   });
   out(has(args, "json") ? JSON.stringify(entry) : launchLine(name, entry));
   return entry.readiness === "process_started" ? 1 : 0;
@@ -160,6 +206,7 @@ async function ensureManaged(args: Args, name: string, profiles: ProfileManager)
     headless: has(args, "headless"),
     port,
     ...proxyRoutingFromArgs(args),
+    ...networkPolicyFromArgs(args),
   });
   out(has(args, "json") ? JSON.stringify(entry) : ensureLine(name, entry));
   return entry.readiness === "control_ready" ? 0 : 1;
@@ -235,8 +282,10 @@ export function browsersCommands(host: DaemonHost): Command[] {
       help: `Usage: graft browsers [--json]
        graft browsers list [--json]
        graft browsers create <name>
-       graft browsers launch|open <name> [--headless] [--port <n>] [--proxy-server <scheme://host:port> | --proxy-pac-url <url>] [--json]
-       graft browsers ensure <name> [--headless] [--port <n>] [--proxy-server <scheme://host:port> | --proxy-pac-url <url>] [--json]
+       graft browsers launch|open <name> [--headless] [--port <n>] [--proxy-server <scheme://host:port> | --proxy-pac-url <url>]
+         [--allow-private-network <true|false>] [--allow-loopback <true|false>] [--json]
+       graft browsers ensure <name> [--headless] [--port <n>] [--proxy-server <scheme://host:port> | --proxy-pac-url <url>]
+         [--allow-private-network <true|false>] [--allow-loopback <true|false>] [--json]
        graft browsers stop <name>
        graft browsers sandbox [url] [--headless] [--port <n>] [--ttl <seconds>]
        graft browsers sandbox stop <name>
@@ -261,6 +310,16 @@ the stored routing, and passing a flag for a stopped profile replaces it (the ot
 cleared). A running profile is reused only when the requested routing matches its stored
 routing; to change routing, stop the profile first. Profiles launched without either flag
 keep no proxy routing.
+Every fixed-route or direct launch also goes through a per-profile loopback network-policy guard
+proxy, which checks every HTTP request, WebSocket upgrade and CONNECT tunnel before opening a
+socket: cloud instance-metadata endpoints (169.254.169.254, 169.254.170.2,
+metadata.google.internal, metadata.goog and link-local metadata IPv6) are always blocked, and
+DNS answers into blocked ranges are refused and pinned. --allow-private-network and
+--allow-loopback default to true for local development; pass false (or
+--no-allow-private-network / --no-allow-loopback) to fail closed for private network or
+loopback destinations. The chosen policy is stored on the profile and reused when omitted; a
+running profile with a different policy must be stopped first. With --proxy-server configured,
+the guard chains through that upstream proxy; --proxy-pac-url keeps Chrome's PAC routing.
 Chrome is found per platform (macOS app bundles, Windows Program Files, Linux PATH and the
 Playwright cache; GRAFT_CHROME_BIN overrides). --no-sandbox is added only on Linux, only
 headless, and only in a server environment (root, CI, or GRAFT_CHROME_NO_SANDBOX).

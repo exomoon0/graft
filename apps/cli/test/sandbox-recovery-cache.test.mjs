@@ -157,8 +157,16 @@ test("ProfileManager: startUrl/loadExtension launch options and remove() deletes
   const alive = new Set();
   let pid = 5000;
   let clock = 1_700_000_000_000;
+  let nextGuardPid = 6000;
+  let nextGuardPort = 45_000;
   const manager = new ProfileManager({
     dataDir: dir,
+    spawnGuardProxy: async () => {
+      const guardPid = nextGuardPid++;
+      const guardPort = nextGuardPort++;
+      return { pid: guardPid, port: guardPort, attachChrome() {} };
+    },
+    stopGuardProxy: async () => undefined,
     spawnChrome: (file, spawnArgs) => {
       const spawnedPid = pid++;
       alive.add(spawnedPid);

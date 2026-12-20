@@ -12,6 +12,7 @@ Graft connects a CLI, MCP server and Node SDK to a Chrome profile you choose. In
 ## Identity and handoffs
 
 - Browser targets are separate Chrome profiles, not proof of a particular website account. Inspect connected profiles with `graft browsers`. Browser code can use supported browser-managed sign-in or pause for you in the same tab. Graft does not maintain a plaintext password store.
+- Locally launched managed profiles (`graft browsers launch` and `ensure`) route outbound HTTP, WebSocket and raw TCP traffic through a per-profile loopback network-policy guard proxy. Cloud instance-metadata endpoints (`169.254.169.254`, `169.254.170.2`, `metadata.google.internal`, `metadata.goog` and link-local metadata IPv6) are always blocked, and DNS answers into blocked ranges are refused and pinned. `--allow-private-network` and `--allow-loopback` default to true for local development and fail closed when set to false; a fixed `--proxy-server` chains through the guard.
 - Use `graft handoff` for a live viewer. Availability depends on the target, network, and permissions. An active human handoff pauses agent control of the affected tab. Treat viewer links as private and time-limited.
 - `graft approvals` shows requests that need an answer. Returning a tab does not prove that a sign-in or submission worked; an ambiguous result stays unverified.
 
