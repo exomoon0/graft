@@ -11,6 +11,8 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -28,18 +30,15 @@ env:
 jobs:
   # Decides whether a pull request touches anything but prose, and which lanes run. Pure docs PRs
   # (README, docs/, store/*.md) skip the Node and Chrome lanes; agent text under
-  # browser/docs/agent/ is code. Pull requests run Linux only; a push to main, a manual run, or a
-  # PR labelled `full-ci` runs every OS Graft ships to.
-  #
-  # A PR that touches only non-browser root code (`apps/daemon`, `apps/cli`, `packages`, `skills`,
-  # `scripts`) runs static + root unit and skips the real-Chrome lane. Anything under `browser/`,
-  # `apps/chrome-extension/`, or a workspace manifest runs the full browser suite, as does main,
-  # workflow_dispatch, and `full-ci`.
+  # browser/docs/agent/ is code. Normal pull requests run fast Linux checks only (`build`, `static`,
+  # `unit`). The full multi-OS suite and 13-shard real-Chrome `browser-e2e` lane run nightly
+  # (`schedule`), on `push` to `main`, on `workflow_dispatch`, or on a PR labelled `full-ci`.
   changes:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
       browser: ${{ steps.matrix.outputs.browser }}
+      run_e2e: ${{ steps.matrix.outputs.run_e2e }}
       unit: ${{ steps.matrix.outputs.unit }}
       e2e: ${{ steps.matrix.outputs.e2e }}
     steps:
@@ -74,7 +73,7 @@ jobs:
           done <<< "$files"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "browser_code=$browser_code" >> "$GITHUB_OUTPUT"
-      # Linux splits the 62 browser test files over 11 weighted shards (longest first, so every
+      # Linux splits the 56 browser test files over 11 weighted shards (longest first, so every
       # shard carries about 95 measured seconds) plus two sweep rows: one for the canary and the
       # root browser tests, one for the package e2e, conformance and stealth sweeps. Windows and
       # macOS use 3 + 1, which keeps macOS inside GitHub's 5-runner macOS concurrency cap
@@ -97,22 +96,25 @@ jobs:
                 end)'
           }
           browser=false
+          run_e2e=false
           if [ "$FULL" = "true" ] || [ "$BROWSER_CODE" = "true" ]; then browser=true; fi
+          if [ "$FULL" = "true" ]; then run_e2e=true; fi
           unit='[{"os":"ubuntu-latest","suite":"root","split":""}]'
-          e2e="$(lane ubuntu-latest linux64 chrome-linux64/chrome 11 two)"
+          e2e='[]'
           if [ "$browser" = "true" ]; then
             unit='[{"os":"ubuntu-latest","suite":"browser","split":"1/2"},{"os":"ubuntu-latest","suite":"browser","split":"2/2"},{"os":"ubuntu-latest","suite":"root","split":"1/2"},{"os":"ubuntu-latest","suite":"root","split":"2/2"}]'
           fi
           if [ "$FULL" = "true" ]; then
             unit="$(jq -c '. + [{"os":"windows-latest","suite":"browser","split":""},{"os":"windows-latest","suite":"root","split":""},{"os":"macos-26","suite":"all","split":""}]' <<< "$unit")"
-            e2e="$(jq -sc 'add' <<< "$e2e
+            e2e="$(jq -sc 'add' <<< "$(lane ubuntu-latest linux64 chrome-linux64/chrome 11 two)
           $(lane windows-latest win64 chrome-win64/chrome.exe 3 one)
           $(lane macos-26 mac-arm64 "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" 3 one)")"
           fi
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "run_e2e=$run_e2e" >> "$GITHUB_OUTPUT"
           echo "unit={\"include\":$unit}" >> "$GITHUB_OUTPUT"
           echo "e2e={\"include\":$e2e}" >> "$GITHUB_OUTPUT"
-          jq . <<< "{\"browser\":$browser,\"unit\":$unit,\"e2e\":$e2e}"
+          jq . <<< "{\"browser\":$browser,\"run_e2e\":$run_e2e,\"unit\":$unit,\"e2e\":$e2e}"
 
   # One TypeScript build for every Linux lane. Static checks, unit tests and the real-Chrome
   # shards all download this artifact instead of each running `pnpm build` (eight times before),
@@ -316,7 +318,7 @@ jobs:
   browser-e2e:
     name: browser-e2e (${{ matrix.os }}, ${{ matrix.sweep == '' && format('shard {0}', matrix.split) || format('sweep {0}', matrix.sweep) }})
     needs: [changes, build]
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.browser == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.run_e2e == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
