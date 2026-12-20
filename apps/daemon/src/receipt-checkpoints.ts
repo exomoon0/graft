@@ -4,6 +4,30 @@ function fields(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
 }
 
+function checkpointKind(action: Record<string, unknown>): HandoffCheckpoint["kind"] {
+  switch (action.kind) {
+    case "cliff-edge":
+      return action.order ? "stop-before-payment" : "stop-before-write";
+    case "auth":
+    case "captcha":
+      return action.kind;
+    default:
+      return "checkpoint";
+  }
+}
+
+function checkpointDecision(recorded: unknown): HandoffCheckpoint["decision"] {
+  switch (recorded) {
+    case "done":
+      return "handed-back";
+    case "cancelled":
+    case "choice-recorded":
+      return recorded;
+    default:
+      return "unknown";
+  }
+}
+
 /** Only project host-recorded handoffs, never cell return values or human-entered answers. */
 export function handoffCheckpointsOf(envelope: unknown): HandoffCheckpoint[] {
   const steps = fields(envelope)?.steps;
@@ -13,25 +37,10 @@ export function handoffCheckpointsOf(envelope: unknown): HandoffCheckpoint[] {
     const step = fields(item);
     const action = fields(step?.action);
     if (!step || action?.op !== "handoff") continue;
-    const kind =
-      action.kind === "cliff-edge"
-        ? action.order
-          ? "stop-before-payment"
-          : "stop-before-write"
-        : action.kind === "auth" || action.kind === "captcha"
-          ? action.kind
-          : "checkpoint";
-    const recorded = step.handoffDecision;
-    const decision =
-      recorded === "done"
-        ? "handed-back"
-        : recorded === "cancelled" || recorded === "choice-recorded"
-          ? recorded
-          : "unknown";
     const at = step.tStart;
     checkpoints.push({
-      kind,
-      decision,
+      kind: checkpointKind(action),
+      decision: checkpointDecision(step.handoffDecision),
       ...(typeof at === "number" && Number.isSafeInteger(at) && at >= 0 ? { at } : {}),
     });
   }

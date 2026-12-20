@@ -173,7 +173,7 @@ function html(value: Report): string {
   ].join("\n");
 }
 
-export async function traceExport(args: Args): Promise<number> {
+function parseExportArgs(args: Args) {
   const [, id] = args.positional;
   const { format = "md", out } = args.flags;
   if (
@@ -184,7 +184,11 @@ export async function traceExport(args: Args): Promise<number> {
     Object.keys(args.flags).some((flag) => flag !== "format" && flag !== "out")
   )
     throw new Error(USAGE);
+  return { id, format, out };
+}
 
+export async function traceExport(args: Args): Promise<number> {
+  const { id, format, out } = parseExportArgs(args);
   const timeline = await projectTimeline(
     id === "latest" ? { limit: 1, runsOnly: true } : { executionId: id },
   );
