@@ -1,3 +1,4 @@
+import type { HandoffCheckpoint } from "@graft/protocol";
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type GraftClient, dataDirectory } from "./client.js";
@@ -19,6 +20,8 @@ export interface BrowserCell {
   actions_completed?: boolean;
   /** Allowlisted per-action recorder metadata from the envelope steps. */
   actions?: unknown;
+  observedPageRead?: boolean;
+  handoffCheckpoints?: HandoffCheckpoint[];
 }
 
 export interface CellOptions {
@@ -98,6 +101,8 @@ function executionEventOf(
     session,
     ...(browser ? { browser } : {}),
     summary: error || "browser_code completed",
+    ...(result.observedPageRead === true ? { observedPageRead: true } : {}),
+    ...(result.handoffCheckpoints?.length ? { handoffCheckpoints: result.handoffCheckpoints } : {}),
     ...(typeof traceUrl === "string" && traceUrl ? { url: traceUrl } : {}),
   };
 }
@@ -122,7 +127,7 @@ async function record(
     actions: trace.actions,
   }).catch(() => undefined);
   const ts = new Date().toISOString();
-  void appendExecutionEvent(
+  await appendExecutionEvent(
     executionEventOf(session, result, durationMs, executionId, ts, trace.url, browser),
   ).catch(() => undefined);
   const line = JSON.stringify({

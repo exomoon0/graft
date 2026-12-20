@@ -1,6 +1,7 @@
 import { AccountDocumentSchema } from "./account-observation.js";
 import { WakeGuardStatusSchema, RateLimiterStatusSchema } from "./reliability.js";
 import { z } from "zod";
+import { HandoffCheckpointSchema } from "./human-request.js";
 import { RemoteSigninCapabilitiesSchema } from "@browserkit/protocol";
 import {
   CheckedActionReceiptSchema,
@@ -249,6 +250,8 @@ export const CoreBrowserRunResultSchema = z
     tabId: z.number().int().nonnegative().optional(),
     url: z.string().max(2048).optional(),
     actions_completed: z.boolean().optional(),
+    observedPageRead: z.boolean().optional(),
+    handoffCheckpoints: z.array(HandoffCheckpointSchema).max(64).optional(),
     /**
      * Allowlisted per-action recorder metadata from the envelope steps (op, tab, times,
      * box/point/scroll, origin+path url, safe label): the CLI's trace file keeps it so
