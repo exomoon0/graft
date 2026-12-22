@@ -95,8 +95,10 @@ test("X active-account observation handles legacy switcher, aria-label Account m
     return vm.runInNewContext(observationCode(), sandbox);
   };
 
-  const switcherSel = '[data-testid="SideNav_AccountSwitcher_Button"], button[aria-label="Account menu"]';
-  const profileSel = 'nav a[aria-label="Profile"][href^="/"], a[data-testid="AppTabBar_Profile_Link"][href^="/"]';
+  const switcherSel =
+    '[data-testid="SideNav_AccountSwitcher_Button"], button[aria-label="Account menu"]';
+  const profileSel =
+    'nav a[aria-label="Profile"][href^="/"], a[data-testid="AppTabBar_Profile_Link"][href^="/"]';
 
   // Updated X sidebar using aria-label="Account menu" without legacy data-testid
   assert.equal(
