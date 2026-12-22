@@ -32,10 +32,20 @@ export function observationCode(): string {
     const visible = (element) => element instanceof HTMLElement && element.getClientRects().length > 0;
     const hasLoginForm = [...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"],input[autocomplete="username"]')].some(visible);
     const x = location.hostname === "x.com" || location.hostname === "twitter.com";
-    // X's active-account button is distinct from the selectable sibling rows in the menu.
-    const button = x && document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
-    const handles = button && visible(button) ? [...new Set(button.innerText.split(/\\s+/).filter(s => /^@[a-z0-9_]{1,15}$/i.test(s)))] : [];
-    return {url, hasLoginForm, account: handles.length === 1 ? handles[0] : null};
+    let account = null;
+    if (x) {
+      // X's active-account button is distinct from the selectable sibling rows in the menu.
+      const buttons = [...document.querySelectorAll('[data-testid="SideNav_AccountSwitcher_Button"], button[aria-label="Account menu"]')].filter(visible);
+      const handles = [...new Set(buttons.flatMap((button) => (button.innerText || "").split(/\\s+/).filter((s) => /^@[a-z0-9_]{1,15}$/i.test(s))))];
+      if (handles.length === 1) {
+        account = handles[0];
+      } else if (handles.length === 0) {
+        const profileLink = [...document.querySelectorAll('nav a[aria-label="Profile"][href^="/"], a[data-testid="AppTabBar_Profile_Link"][href^="/"]')].find(visible);
+        const match = profileLink ? /^\\/([a-z0-9_]{1,15})\\/?$/i.exec(profileLink.getAttribute("href") || "") : null;
+        if (match) account = "@" + match[1];
+      }
+    }
+    return {url, hasLoginForm, account};
   })()`;
 }
 
