@@ -18,7 +18,8 @@ import {
 } from "../dist/carryover-grants.js";
 import { registerApprovalsUrl } from "../dist/approvals-url.js";
 import { writeDaemonCarryoverPolicy } from "../dist/carryover-policy.js";
-import { observeExactDocument } from "../dist/site-account-observer.js";
+import vm from "node:vm";
+import { observationCode, observeExactDocument } from "../dist/site-account-observer.js";
 import {
   NOW,
   REQUEST_ID,
@@ -64,6 +65,70 @@ test("login text cannot verify an account and a new navigation epoch invalidates
     return command(method);
   };
   assert.equal(await observeExactDocument(7, racing), undefined);
+});
+
+test("X active-account observation handles legacy switcher, aria-label Account menu, compact profile link, and fails closed on ambiguity", () => {
+  const runObservation = (elementsBySelector) => {
+    class FakeHTMLElement {
+      constructor({ innerText = "", attrs = {}, visible = true } = {}) {
+        this.innerText = innerText;
+        this.attrs = attrs;
+        this.visible = visible;
+      }
+      getClientRects() {
+        return this.visible ? [{}] : [];
+      }
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      }
+    }
+    const sandbox = {
+      HTMLElement: FakeHTMLElement,
+      location: { href: "https://x.com/home", hostname: "x.com" },
+      document: {
+        querySelectorAll(selector) {
+          const list = elementsBySelector[selector] ?? [];
+          return list.map((item) => new FakeHTMLElement(item));
+        },
+      },
+    };
+    return vm.runInNewContext(observationCode(), sandbox);
+  };
+
+  const switcherSel =
+    '[data-testid="SideNav_AccountSwitcher_Button"], button[aria-label="Account menu"]';
+  const profileSel =
+    'nav a[aria-label="Profile"][href^="/"], a[data-testid="AppTabBar_Profile_Link"][href^="/"]';
+
+  // Updated X sidebar using aria-label="Account menu" without legacy data-testid
+  assert.equal(
+    runObservation({ [switcherSel]: [{ innerText: "Display Name\n@alice_dev" }] }).account,
+    "@alice_dev",
+  );
+  // Compact sidebar where button hides handle text, falling back to visible Profile nav link
+  assert.equal(
+    runObservation({
+      [switcherSel]: [{ innerText: "" }],
+      [profileSel]: [{ attrs: { href: "/alice_dev" } }],
+    }).account,
+    "@alice_dev",
+  );
+  // Multiple distinct handles in switcher must fail closed
+  assert.equal(
+    runObservation({
+      [switcherSel]: [{ innerText: "@alice_dev\n@bob_dev" }],
+      [profileSel]: [{ attrs: { href: "/alice_dev" } }],
+    }).account,
+    null,
+  );
+  // Hidden elements must be ignored
+  assert.equal(
+    runObservation({
+      [switcherSel]: [{ innerText: "@alice_dev", visible: false }],
+      [profileSel]: [{ attrs: { href: "/alice_dev" }, visible: false }],
+    }).account,
+    null,
+  );
 });
 
 test("ask refuses caller approval flags before touching browser state", async (t) => {
