@@ -49,6 +49,7 @@ export class RoutineScheduler {
     {
       check?: { met: boolean; value?: unknown; error?: string };
       finish: (result: RunResult) => void;
+      cancel: (error: Error) => void;
     }
   >();
 
@@ -58,12 +59,16 @@ export class RoutineScheduler {
         this.waiters.delete(runId);
         reject(new Error("Timed out waiting for watcher run " + runId));
       }, CHECK_TIMEOUT_MS + 30_000);
-      timer.unref();
       this.waiters.set(runId, {
         finish: (result) => {
           clearTimeout(timer);
           this.waiters.delete(runId);
           resolve(result);
+        },
+        cancel: (error) => {
+          clearTimeout(timer);
+          this.waiters.delete(runId);
+          reject(error);
         },
       });
     });
@@ -190,6 +195,9 @@ export class RoutineScheduler {
     this.listeners.close();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    for (const waiter of [...this.waiters.values()]) {
+      waiter.cancel(new Error("Watcher scheduler closed before run finished."));
+    }
   }
 
   runNow(routineId: string): RoutineRunRecord {
@@ -216,9 +224,10 @@ export class RoutineScheduler {
     } finally {
       this.ticking = false;
       if (this.started) {
-        this.timer = setTimeout(() => void this.tick(), this.wakePending ? 0 : TICK_MS);
+        const immediate = this.wakePending;
         this.wakePending = false;
-        this.timer.unref();
+        this.timer = setTimeout(() => void this.tick(), immediate ? 0 : TICK_MS);
+        if (!immediate || this.waiters.size === 0) this.timer.unref();
       }
     }
   }
