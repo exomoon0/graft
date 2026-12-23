@@ -180,3 +180,16 @@ test("a watcher acquires and records its site origin through the shared limiter"
   );
   assert.deepEqual(calls[1], ["record", "https://www.reddit.com/r/x", 429]);
 });
+
+test("explicit negative flags override a truthy value without alerting", async () => {
+  for (const value of [
+    { fired: false, summary: "unknown" },
+    { met: false, fired: true },
+  ]) {
+    const result = await runWatcher({ value });
+    assert.deepEqual(result.alerts, []);
+    assert.deepEqual(result.fired, []);
+    assert.equal(result.updates.at(-1).state, "skipped");
+  }
+  assert.equal((await runWatcher({ value: { met: 0 } })).fired.length, 1);
+});

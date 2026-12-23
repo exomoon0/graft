@@ -36,3 +36,23 @@ test("host plumbing returns that engine answer on the executor socket", async ()
   assert.equal(sent.result.nonce, "nonce-2");
   assert.deepEqual(sent.result.protocolVersion, ENGINE_PROTOCOL_VERSION);
 });
+
+test("health checks real User Scripts access even when Chrome exposes the namespace", async (t) => {
+  const original = globalThis.chrome;
+  t.after(() => {
+    globalThis.chrome = original;
+  });
+  globalThis.chrome = {
+    permissions: { contains: async () => false },
+    userScripts: {
+      getScripts: async () => {
+        throw new Error("disabled");
+      },
+    },
+  };
+  const off = await healthTurn({});
+  assert.equal(off.siteAccess, false);
+  assert.equal(off.userScripts, false);
+  globalThis.chrome.userScripts.getScripts = async () => [];
+  assert.equal((await healthTurn({})).userScripts, true);
+});

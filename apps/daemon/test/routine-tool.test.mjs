@@ -289,3 +289,46 @@ test("authenticated watcher ownership is enforced at every lookup, including exa
     /No watcher/,
   );
 });
+
+test(
+  "manual wait wakes the scheduler and returns the recorded check for its run",
+  { timeout: 3000 },
+  async (t) => {
+    const { RoutineScheduler } = await import("../dist/routine-scheduler.js");
+    const { store, options } = await fixture(t);
+    const value = { fired: false, summary: "unknown" };
+    const scheduler = new RoutineScheduler(store, {
+      browserForChat: () => undefined,
+      execute: async () => JSON.stringify({ value }),
+      closeChatTabs: () => {},
+    });
+    const created = await runExternalRoutine(
+      options("cli", {
+        action: "create",
+        instruction: "Check lamp",
+        schedule: "every 15 minutes",
+        check: "const r = await browser.fetch(url); return r.body",
+      }),
+    );
+    assert.match(created.warning, /\.text/);
+    const routineId = created.routineId;
+    scheduler.onCheck = (routine, check) =>
+      store.watcherHistory.recordCheck(routine.routineId, check);
+    await scheduler.start();
+    try {
+      const result = await runExternalRoutine({
+        ...options("cli", { action: "run", routineId, wait: true }),
+        scheduler,
+      });
+      assert.equal(result.outcome, "unmet");
+      assert.deepEqual(result.value, value);
+      assert.equal(store.getRoutineRun(result.runId).state, "skipped");
+      const history = await runExternalRoutine(
+        options("cli", { action: "history", name: routineId }),
+      );
+      assert.equal(history.entries[0].outcome, "unmet");
+    } finally {
+      scheduler.close();
+    }
+  },
+);

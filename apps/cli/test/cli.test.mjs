@@ -22,11 +22,27 @@ test("the MCP server lists its tools without a running Graft", async () => {
       "browser_action",
       "send_feedback",
       "graft_requests",
+      "graft_status",
       "graft_timeline",
       "graft_remote_readiness",
       "graft_remote_carryover",
     ],
   );
+});
+
+test("MCP status identifies a missing endpoint without assuming script permission", async () => {
+  const [reply] = await mcp([
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "graft_status", arguments: {} },
+    },
+  ]);
+  assert.deepEqual(JSON.parse(reply.result.content[0].text), {
+    browserAccess: "endpoint_required",
+    userScripts: null,
+  });
 });
 
 test("the CLI says plainly when Graft is not running", async () => {
@@ -67,6 +83,7 @@ test("--json prints errors as JSON on stdout, not plain text on stderr", async (
     assert.equal(stderr, "");
     const parsed = JSON.parse(stdout.trim());
     assert.equal(parsed.ok, false);
+    assert.equal(parsed.browserAccess, "endpoint_required");
     assert.match(parsed.error.message, /Graft is not running/);
     assert.equal(typeof parsed.error.kind, "string");
   } finally {

@@ -90,6 +90,8 @@ function viewOf(message: unknown): HealthView | undefined {
     engine: parsed.data.engine,
     protocolVersion: parsed.data.protocolVersion,
   };
+  if (parsed.data.userScripts !== undefined) view.userScripts = parsed.data.userScripts;
+  if (parsed.data.siteAccess !== undefined) view.siteAccess = parsed.data.siteAccess;
   if (parsed.data.engineProtocol) view.engineProtocol = parsed.data.engineProtocol;
   if (parsed.data.extensionBuild !== undefined) view.extensionBuild = parsed.data.extensionBuild;
   if (parsed.data.installedExtensionBuild !== undefined)

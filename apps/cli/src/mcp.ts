@@ -1,3 +1,4 @@
+import { browserAccess } from "./browser-access.js";
 import { adBlockEnvValue, adBlockOptedOutByEnv } from "@browserkit/engine/adblock-filter";
 import {
   browserTapAllowed,
@@ -85,6 +86,7 @@ const tools = [
           enum: ["create", "list", "get", "pause", "resume", "delete", "run", "failing", "history"],
         },
         routineId: { type: "string", maxLength: 100 },
+        wait: { type: "boolean", description: "Return the requested run’s check result." },
         name: {
           type: "string",
           maxLength: 200,
@@ -130,6 +132,13 @@ const tools = [
   },
   SEND_FEEDBACK_TOOL,
   GRAFT_REQUESTS_TOOL,
+  {
+    name: "graft_status",
+    description:
+      "Check browser access and Allow User Scripts before running browser code or JS Boosts.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
   {
     name: "graft_timeline",
     description:
@@ -737,6 +746,12 @@ async function callTool(
   defaultSession?: string,
   signal?: AbortSignal,
 ): Promise<unknown> {
+  if (name === "graft_status") {
+    const health = await graft()
+      .then((client) => client.health())
+      .catch(() => undefined);
+    return { browserAccess: browserAccess(health), userScripts: health?.userScripts ?? null };
+  }
   if (name === "graft_timeline") return timelineCall(args);
   if (name === "graft_remote_readiness") return remoteReadinessCall(args);
   if (name === "graft_remote_carryover") return remoteCarryoverCall(args);

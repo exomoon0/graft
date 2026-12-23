@@ -135,7 +135,8 @@ function reason(
   report: AbilityTestReport,
 ): string {
   if (item?.error) return item.error;
-  if (item?.missing?.length) return `missing ${item.missing.join(", ")}`;
+  if (item?.missing?.length)
+    return `missing ${item.missing.join(", ")} or value differs. expect checks exact field containment. Use {count: 1} for equality. Operators such as gte are unsupported.`;
   if (report.constant) return "constant output: the result ignores its inputs";
   return "failed";
 }

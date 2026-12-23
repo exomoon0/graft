@@ -35,7 +35,45 @@ const SLOT_GRACE_MS = 2 * TICK_MS;
 /** A scheduled browser check gets as long as a slow travel site needs by hand (~40s), twice. */
 export const CHECK_TIMEOUT_MS = 120_000;
 
+interface RunResult {
+  state: RoutineRunState;
+  outcome: string;
+  value?: unknown;
+  error?: string;
+}
+
 export class RoutineScheduler {
+  private wakePending = false;
+  private readonly waiters = new Map<
+    string,
+    {
+      check?: { met: boolean; value?: unknown; error?: string };
+      finish: (result: RunResult) => void;
+      cancel: (error: Error) => void;
+    }
+  >();
+
+  waitForRun(runId: string): Promise<RunResult> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiters.delete(runId);
+        reject(new Error("Timed out waiting for watcher run " + runId));
+      }, CHECK_TIMEOUT_MS + 30_000);
+      this.waiters.set(runId, {
+        finish: (result) => {
+          clearTimeout(timer);
+          this.waiters.delete(runId);
+          resolve(result);
+        },
+        cancel: (error) => {
+          clearTimeout(timer);
+          this.waiters.delete(runId);
+          reject(error);
+        },
+      });
+    });
+  }
+
   private timer: NodeJS.Timeout | undefined;
   private started = false;
   private ticking = false;
@@ -138,6 +176,10 @@ export class RoutineScheduler {
 
   wake(): void {
     if (!this.started) return;
+    if (this.ticking) {
+      this.wakePending = true;
+      return;
+    }
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     void this.tick();
@@ -153,6 +195,9 @@ export class RoutineScheduler {
     this.listeners.close();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    for (const waiter of [...this.waiters.values()]) {
+      waiter.cancel(new Error("Watcher scheduler closed before run finished."));
+    }
   }
 
   runNow(routineId: string): RoutineRunRecord {
@@ -179,8 +224,10 @@ export class RoutineScheduler {
     } finally {
       this.ticking = false;
       if (this.started) {
-        this.timer = setTimeout(() => void this.tick(), TICK_MS);
-        this.timer.unref();
+        const immediate = this.wakePending;
+        this.wakePending = false;
+        this.timer = setTimeout(() => void this.tick(), immediate ? 0 : TICK_MS);
+        if (!immediate || this.waiters.size === 0) this.timer.unref();
       }
     }
   }
@@ -256,8 +303,14 @@ export class RoutineScheduler {
       this.update(run.runId, "unavailable", { lastError: "ROUTINE_NO_AGENT_RUNTIME" });
       return;
     }
-    const check = await this.watcherCheck(routine, run);
+    const check = await this.watcherCheck(routine, run).catch((error: unknown) => ({
+      met: false,
+      error: ("CHECK_FAILED: " + String(error)).slice(0, 500),
+      value: undefined,
+    }));
     this.onCheck?.(routine, check);
+    const waiter = this.waiters.get(run.runId);
+    if (waiter) waiter.check = check;
     if (!check.met) {
       this.recordUnmetCheck(run, check);
       return;
@@ -491,6 +544,16 @@ export class RoutineScheduler {
     } = {},
   ): void {
     this.store.updateRoutineRun(runId, { state, ...fields }, new Date(this.clock()).toISOString());
+    const waiter = this.waiters.get(runId);
+    if (!waiter) return;
+    const check = waiter.check;
+    const outcome = !check ? state : check.error ? "failed" : check.met ? "fired" : "unmet";
+    waiter.finish({
+      state,
+      outcome,
+      value: check?.value,
+      ...(fields.lastError && outcome !== "unmet" ? { error: fields.lastError } : {}),
+    });
   }
 }
 
@@ -517,7 +580,12 @@ function readCheckResult(raw: string): { met: boolean; value?: unknown; error?: 
   try {
     const result = JSON.parse(raw) as { value?: unknown; error?: string };
     if (result.error) return { met: false, error: `CHECK_FAILED: ${result.error}`.slice(0, 500) };
-    return { met: Boolean(result.value), value: result.value };
+    const value = result.value;
+    const negative =
+      value &&
+      typeof value === "object" &&
+      (("fired" in value && value.fired === false) || ("met" in value && value.met === false));
+    return { met: Boolean(value) && !negative, value };
   } catch {
     return { met: false, error: "CHECK_FAILED: unreadable result" };
   }

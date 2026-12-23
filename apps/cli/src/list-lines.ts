@@ -3,6 +3,7 @@ export function routineLine(value: unknown): string {
   const routine = value as {
     routineId?: string;
     title?: string;
+    warning?: string;
     enabled?: boolean;
     nextDueAt?: string | null;
     chatId?: string;
@@ -13,9 +14,9 @@ export function routineLine(value: unknown): string {
   };
   if (routine.deleted) return `Deleted ${routine.routineId}`;
   if (routine.runId && routine.queuedAt)
-    return `Queued ${routine.routineId}: run ${routine.runId} starts within ~10s (${routine.queuedAt})`;
+    return `Queued ${routine.routineId}: run ${routine.runId} (${routine.queuedAt})`;
   const state = routine.enabled === false ? "paused" : "active";
-  const parts: string[] = [];
+  const parts = [routine.warning].filter(Boolean);
   if (routine.nextDueAt) parts.push(`next ${routine.nextDueAt}`);
   if (routine.lastRun)
     parts.push(

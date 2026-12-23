@@ -19,7 +19,12 @@ test("a health reply counts only when the engine echoes this ping's nonce", asyn
       kind: "browser.host.result",
       requestId: body.requestId,
       ok: true,
-      result: { nonce: body.nonce, protocolVersion: ENGINE_PROTOCOL_VERSION },
+      result: {
+        nonce: body.nonce,
+        protocolVersion: ENGINE_PROTOCOL_VERSION,
+        siteAccess: true,
+        userScripts: false,
+      },
     });
     return true;
   });
@@ -27,6 +32,8 @@ test("a health reply counts only when the engine echoes this ping's nonce", asyn
   assert.equal(echoed.daemon, true);
   assert.equal(echoed.extension, true);
   assert.equal(echoed.engine, true);
+  assert.equal(echoed.siteAccess, true);
+  assert.equal(echoed.userScripts, false);
   assert.deepEqual(echoed.protocolVersion, SUPPORTED_PROTOCOL_VERSION);
   assert.deepEqual(echoed.engineProtocol, ENGINE_PROTOCOL_VERSION);
 

@@ -313,3 +313,18 @@ test("doctor fails on an extension/daemon build mismatch with the reload line", 
   ).find((check) => check.name === "extension");
   assert.equal(matching.status, "ok");
 });
+
+test("doctor distinguishes attachment and grants from optional JS Boost access", () => {
+  for (const [state, report] of [
+    ["endpoint_required", undefined],
+    ["available", { engine: false }],
+    ["grant_required", { siteAccess: false }],
+    ["attached", { userScripts: false }],
+  ]) {
+    const checks = doctorChecks(facts({ daemon: report && { ...facts().daemon, ...report } }));
+    const ext = checks.find((c) => c.name === "extension");
+    assert.equal(ext.browserAccess, state);
+    assert.match(formatDoctor(checks, false), new RegExp(state));
+    if (state === "attached") assert.match(ext.detail, /Allow User Scripts: disabled/);
+  }
+});
