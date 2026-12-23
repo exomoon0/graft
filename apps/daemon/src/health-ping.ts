@@ -29,6 +29,8 @@ export interface HealthReport {
   ok: boolean;
   daemon: true;
   extension: boolean;
+  userScripts?: boolean;
+  siteAccess?: boolean;
   engine: boolean;
   /** Running extension's reported build; null = answered but reports none; absent = unknown. */
   extensionBuild?: string | null;
@@ -115,6 +117,8 @@ function fromReply(message: HostResult, nonce: string, started: number): HealthR
   const result = message.result as
     | {
         nonce?: unknown;
+        userScripts?: unknown;
+        siteAccess?: unknown;
         protocolVersion?: unknown;
         cdpFailures?: unknown;
         siteHealth?: unknown;
@@ -129,6 +133,7 @@ function fromReply(message: HostResult, nonce: string, started: number): HealthR
   return withOptional(
     {
       ok: engine,
+      ...accessFields(engine ? result : undefined),
       daemon: true,
       extension: true,
       engine,
@@ -264,4 +269,14 @@ function decodeLine(line: string): { kind?: unknown } | undefined {
 
 function elapsed(started: number): number {
   return Math.max(0, Date.now() - started);
+}
+
+function accessFields(result?: {
+  userScripts?: unknown;
+  siteAccess?: unknown;
+}): Pick<HealthReport, "userScripts" | "siteAccess"> {
+  return {
+    ...(typeof result?.userScripts === "boolean" ? { userScripts: result.userScripts } : {}),
+    ...(typeof result?.siteAccess === "boolean" ? { siteAccess: result.siteAccess } : {}),
+  };
 }

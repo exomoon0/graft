@@ -386,6 +386,7 @@ test("Streamable HTTP: intent and send_feedback behave as on stdio", async (t) =
       "browser_action",
       "send_feedback",
       "graft_requests",
+      "graft_status",
       "graft_timeline",
       "graft_remote_readiness",
       "graft_remote_carryover",

@@ -132,6 +132,9 @@ importers:
       "@modelcontextprotocol/client":
         specifier: 2.2.0
         version: 2.2.0
+      acorn:
+        specifier: 8.18.0
+        version: 8.18.0
       better-sqlite3:
         specifier: 13.0.3
         version: 13.0.3

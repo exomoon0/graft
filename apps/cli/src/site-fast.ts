@@ -51,7 +51,7 @@ export async function runSiteFast(argv: string[]): Promise<number> {
       return await runTargetedCall(host, commandArgs);
     return await command.run(commandArgs);
   } catch (error) {
-    return await reportError(error);
+    return await reportError(error, argv[0] === "status");
   } finally {
     host.close();
     // Only call and find load the site and crawl bridges; importing them just to close them
@@ -73,15 +73,19 @@ async function runTargetedCall(
   return call(args, target.browserId);
 }
 
-async function reportError(error: unknown): Promise<number> {
+async function reportError(error: unknown, status: boolean): Promise<number> {
   const { errorKind } = await import("@browserkit/tools/site-to-api");
   // Errors come from browserkit's commands too; in Graft they must not name another product.
   const renamed =
     error instanceof Error ? new Error(error.message.replace(/\bbrowserkit\b/g, "graft")) : error;
+  const offline =
+    status &&
+    /Graft is not running|did not answer the connection|ECONNREFUSED/i.test(String(error));
   if (process.argv.includes("--json")) {
     out(
       JSON.stringify({
         ok: false,
+        ...(offline ? { browserAccess: "endpoint_required" } : {}),
         error: {
           message: renamed instanceof Error ? renamed.message : String(renamed),
           kind: errorKind(error),
@@ -89,6 +93,7 @@ async function reportError(error: unknown): Promise<number> {
       }),
     );
   } else {
+    if (offline) process.stderr.write("Browser access: endpoint_required\n");
     printError(renamed);
   }
   return exitCodeFor(error, errorKind(error));

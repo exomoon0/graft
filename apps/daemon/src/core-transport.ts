@@ -87,6 +87,7 @@ import {
 /** What the core transport needs from the runtime: browser control, the waiting runtime (the
  * approvals inbox and `graft attention`), the store (routine scopes) and the MCP bridge. */
 export interface CoreDeps {
+  routines?: ProductionRuntime["routines"];
   browserControl: BrowserControlService;
   waiting?: AttentionRuntime;
   store: ReturnType<typeof openChatStore>;

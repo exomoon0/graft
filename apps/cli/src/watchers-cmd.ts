@@ -25,7 +25,7 @@ const USAGE = `Usage: graft watchers list [--json]
        graft watchers create "<instruction>" --check "<browser code>" [--schedule "every 15 minutes"]
          [--title t] [--sites a.com,b.com] [--browser <profile>]
          [--webhook <url> [--webhook-secret <secret>] [--webhook-only]] [--effect read|write|irreversible]
-       graft watchers run <watcherId> [--json]
+       graft watchers run <watcherId> [--wait] [--json]
        graft watchers pause <watcherId> [--json]
        graft watchers resume <watcherId> [--json]
        graft watchers remove <watcherId> [--json]
@@ -37,8 +37,10 @@ export const WATCHERS_HELP = `${USAGE}
 
 list     every watcher you created: id, state, title, next run and last result
 create   save a watcher whose --check runs on schedule with no model; it needs an executable
-         --check (browser code returning truthy when the watcher should fire)
-run      start one run now (paused watchers must be resumed first)
+         --check (truthy fires unless fired or met is explicitly false)
+         browser.fetch returns { status, ok, url, headers, via, text, mapped }.
+         Read the response from .text instead of .body.
+run      start one run now (resume paused watchers first). --wait prints the outcome and value
 pause    stop scheduled runs until resumed
 resume   re-enable a paused watcher and schedule its next run
 remove   delete a watcher (its run history stays)
@@ -160,6 +162,7 @@ function payloadFor(action: string, args: Args): Record<string, unknown> {
   return {
     action: action === "remove" || action === "delete" ? "delete" : action,
     routineId,
+    ...(action === "run" && has(args, "wait") ? { wait: true } : {}),
   };
 }
 
@@ -168,7 +171,8 @@ async function runWatchers(host: DaemonHost, args: Args): Promise<number> {
   if (!ACTIONS.has(action)) throw new Error(WATCHERS_HELP);
   if (action === "events") return watcherEvents(args);
   const value = await callRoutine(host, payloadFor(action, args));
-  if (has(args, "json")) process.stdout.write(JSON.stringify(value, null, 2) + "\n");
+  if (has(args, "json") || (action === "run" && has(args, "wait")))
+    process.stdout.write(JSON.stringify(value, null, 2) + "\n");
   else if (action === "history") printHistory(value);
   else
     for (const item of Array.isArray(value) ? value : [value])

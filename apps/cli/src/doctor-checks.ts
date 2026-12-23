@@ -1,3 +1,4 @@
+import { browserAccess } from "./browser-access.js";
 import type { SiteHealthCounter } from "./site-health-lines.js";
 import {
   EXTENSION_BUILD_MISMATCH_MESSAGE,
@@ -54,6 +55,8 @@ export type CheckName =
   | "tells";
 
 export interface Check {
+  browserAccess?: ReturnType<typeof browserAccess>;
+  userScripts?: boolean;
   name: CheckName;
   status: "ok" | "fail" | "absent";
   detail: string;
@@ -68,6 +71,8 @@ export interface Check {
 export interface HealthView {
   ok: boolean;
   extension: boolean;
+  userScripts?: boolean;
+  siteAccess?: boolean;
   engine: boolean;
   protocolVersion: ProtocolVersion;
   engineProtocol?: ProtocolVersion;
@@ -114,7 +119,7 @@ export function doctorChecks(facts: DoctorFacts): Check[] {
   return [
     daemonCheck(facts.daemon, facts.startError),
     protocolCheck(facts.daemon),
-    extensionCheck(facts.daemon),
+    accessCheck(facts.daemon),
     flagsCheck(facts.chromeCommandLines, facts.platform ?? process.platform),
     facts.loginTask
       ? line("supervisor", "ok", `${SUPERVISOR_NAME} is running.`, TASK_FIX)
@@ -281,4 +286,23 @@ function sameVersion(version: ProtocolVersion, expected: ProtocolVersion): boole
 
 function versionText(version: ProtocolVersion): string {
   return `${version.major}.${version.minor}`;
+}
+
+function accessCheck(report?: HealthView): Check {
+  const check = extensionCheck(report);
+  const access = browserAccess(report);
+  const scripts = report?.userScripts;
+  const status =
+    scripts === undefined
+      ? "unknown"
+      : scripts
+        ? "enabled"
+        : "disabled (enable in chrome://extensions under Graft Details for JS Boosts)";
+  const grant = access === "grant_required" ? " Check Site access in Graft Details." : "";
+  return {
+    ...check,
+    browserAccess: access,
+    ...(scripts === undefined ? {} : { userScripts: scripts }),
+    detail: `${check.detail} Browser access: ${access}.${grant} Allow User Scripts: ${status}.`,
+  };
 }

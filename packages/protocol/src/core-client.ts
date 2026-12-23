@@ -552,6 +552,8 @@ export const CoreHealthResultSchema = z
      * null when it answered but reports none (it predates the build field and cannot reload
      * itself), absent when unknown (no extension answered, or none has reported yet).
      */
+    userScripts: z.boolean().optional(),
+    siteAccess: z.boolean().optional(),
     extensionBuild: z.string().max(8192).nullable().optional(),
     /** The build beside the daemon's installed extension, when one is present. */
     installedExtensionBuild: z.string().max(8192).optional(),

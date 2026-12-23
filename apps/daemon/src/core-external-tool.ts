@@ -133,6 +133,7 @@ async function callTool(
   if (tool === EXTERNAL_ROUTINE_TOOL.name) {
     const value = await runExternalRoutine({
       store: deps.store,
+      ...(deps.routines ? { scheduler: deps.routines } : {}),
       createChat: async (title, origin) =>
         createRoutineScopeChat(deps.store, directory, title, origin),
       getChat: (chatId) => deps.store.getChat(chatId),

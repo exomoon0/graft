@@ -75,6 +75,8 @@ function healthResult(
     daemon: report.daemon,
     extension: report.extension,
     engine: report.engine,
+    userScripts: report.userScripts,
+    siteAccess: report.siteAccess,
     ...(report.extensionBuild !== undefined ? { extensionBuild: report.extensionBuild } : {}),
     ...(installed ? { installedExtensionBuild: installed } : {}),
     protocolVersion: report.protocolVersion,

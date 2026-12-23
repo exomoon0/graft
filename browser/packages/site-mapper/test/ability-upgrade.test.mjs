@@ -127,7 +127,7 @@ test("a new way that fails its test is refused and the saved ways stay", async (
         }),
         { host },
       ),
-      /ABILITY_TEST_FAILED: search new script way failed its test \(missing title\)/,
+      /ABILITY_TEST_FAILED: search new script way failed its test \(missing title .*exact field containment/,
     );
     const kept = await readAbility("example.com", "search");
     assert.deepEqual(
@@ -504,4 +504,14 @@ test("a write receipt overrides the error text", () => {
   assert.equal(timedOut.write_status, "may_have_applied");
   assert.equal(timedOut.possible_commit, true);
   assert.equal(timedOut.retry, "never");
+});
+
+test("saveAbility explains literal expect fields for unsupported comparisons", async () => {
+  await withHome(async () => {
+    const host = { call: async () => ({ count: 2, extra: true }) };
+    const save = (count) =>
+      saveAbility(ability({ tests: [{ inputs: { q: "tea" }, expect: { count } }] }), { host });
+    await assert.rejects(save({ gte: 1 }), /exact field containment.*gte/);
+    await save(2);
+  });
 });

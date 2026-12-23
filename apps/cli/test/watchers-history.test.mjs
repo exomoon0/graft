@@ -42,6 +42,8 @@ test("watchers history is documented under watchers and automation", async () =>
     });
     assert.equal(result.code, 0, name);
     assert.match(result.stdout, /graft watchers history <name\|watcherId>/);
+    assert.match(result.stdout, /status, ok, url, headers, via, text, mapped/);
+    assert.match(result.stdout, /--wait/);
     assert.match(result.stdout, /--limit/);
     assert.match(result.stdout, /--since/);
     assert.match(result.stdout, /--until/);
@@ -200,4 +202,31 @@ test("watchers history keeps the selected-daemon execution declaration and full 
   assert.ok(tool.inputSchema.properties.since);
   assert.ok(tool.inputSchema.properties.until);
   assert.ok(tool.inputSchema.properties.limit);
+});
+
+test("watchers run --wait requests and prints the check result", async (t) => {
+  const data = await tempDir(t, "watch-wait-");
+  const daemon = await startFakeDaemon(data, {
+    results: {
+      "core.tool.call": (message) => ({
+        kind: "core.tool.result",
+        isError: false,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ...message.arguments, outcome: "unmet", value: { price: 84 } }),
+          },
+        ],
+      }),
+    },
+  });
+  t.after(() => daemon.close());
+  const result = await graft({ GRAFT_DATA_DIR: data }, ["watchers", "run", "r1", "--wait"]);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    action: "run",
+    routineId: "r1",
+    wait: true,
+    outcome: "unmet",
+    value: { price: 84 },
+  });
 });

@@ -1,3 +1,4 @@
+import { tokenizer } from "acorn";
 import { failingRoutines, lastRunOf, runRoutineNow } from "./routine-run-status.js";
 import { scrubSecrets } from "@graft/protocol";
 import { randomUUID } from "node:crypto";
@@ -99,6 +100,10 @@ export const EXTERNAL_ROUTINE_TOOL = {
         description:
           "Adds X-Graft-Signature: t=<unix>,v1=<hex HMAC-SHA256 of t.body> so the receiver can verify and reject an old delivery.",
       },
+      wait: {
+        type: "boolean",
+        description: "Wait for the requested run and return its check result.",
+      },
       webhookOnly: {
         type: "boolean",
         description: "Only deliver the webhook when the check passes (no attention alert).",
@@ -150,6 +155,7 @@ export function createRoutineScopeChat(
 }
 
 export interface ExternalRoutineOptions {
+  scheduler?: Pick<import("./routine-scheduler.js").RoutineScheduler, "wake" | "waitForRun">;
   store: Pick<
     GraftProductStore,
     | "createRoutine"
@@ -231,7 +237,20 @@ function forOwnedRoutine(
   if (action === "resume") return resume(options, routine);
   if (action === "delete") return remove(options, routine);
   if (!routine.enabled) throw new Error(`Routine ${routineId} is paused; resume it first.`);
-  return runRoutineNow(options.store, routine);
+  return manualRun(options, routine);
+}
+
+async function manualRun(
+  options: ExternalRoutineOptions,
+  routine: RoutineRecord,
+): Promise<unknown> {
+  const wait = options.args.wait === true;
+  if (wait && !options.scheduler) throw new Error("Watcher scheduler is unavailable.");
+  const queued = runRoutineNow(options.store, routine);
+  if (queued.state === "coalesced") return { ...queued, outcome: "coalesced" };
+  const result = wait ? options.scheduler?.waitForRun(queued.runId) : undefined;
+  options.scheduler?.wake();
+  return result ? scrubSecrets({ ...queued, ...(await result) }) : queued;
 }
 
 function withLastRun(options: ExternalRoutineOptions, routine: RoutineRecord): unknown {
@@ -285,7 +304,9 @@ async function create(
     createdAt: timestamp,
     updatedAt: timestamp,
   });
-  const warning = onceCheckWarning(saved);
+  const warning = [onceCheckWarning(saved), fetchBodyWarning(saved.check)]
+    .filter(Boolean)
+    .join(" ");
   return warning ? { ...project(saved), warning } : project(saved);
 }
 
@@ -450,11 +471,7 @@ const IDENT = /[A-Za-z_$][\w$]*/g;
  * assignment, so the check fails on every run and its watcher never fires.
  */
 export function undeclaredAssignments(code: string): string[] {
-  // Comments, strings and template text are not code.
-  const plain = code
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/(^|[^:\\])\/\/.*$/gm, "$1")
-    .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, '""');
+  const plain = checkSource(code);
   const declared = new Set<string>();
   const add = (text: string | undefined) => {
     for (const name of text?.match(IDENT) ?? []) declared.add(name);
@@ -542,4 +559,34 @@ function requiredString(value: unknown, name: string): string {
 
 function optionalString(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+// Keep executable template interpolations. Acorn distinguishes division from regex literals.
+function checkSource(code: string): string {
+  const parts: string[] = [];
+  try {
+    for (const token of tokenizer(code, { ecmaVersion: "latest" })) {
+      parts.push(
+        ["string", "regexp", "template"].includes(token.type.label)
+          ? '""'
+          : code.slice(token.start, token.end),
+      );
+    }
+  } catch {
+    // Leave syntax errors to the engine.
+    return "";
+  }
+  return parts.join(" ").replace(/\s*\.\s*/g, ".");
+}
+
+export function fetchBodyWarning(check: string | null): string | null {
+  if (!check) return null;
+  const source = checkSource(check);
+  const results = new Set(
+    Array.from(source.matchAll(/([\w$]+) = (?:await )?browser\.fetch \(/g), (m) => m[1]),
+  );
+  const body = [...source.matchAll(/([\w$]+) ?\??\.body\b/g)].some((m) => results.has(m[1]));
+  return body || /browser\.fetch \([^()]*\)(?: \))?\.body\b/.test(source)
+    ? "browser.fetch returns the response in .text. Reading .body gives undefined."
+    : null;
 }

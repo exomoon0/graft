@@ -1,3 +1,5 @@
+import { settleEpoch } from "./settle-epoch.js";
+import { NavigationEpoch } from "./navigation-epoch.js";
 import { noteDeviceEmulation, withFocusEmulation } from "./native-browser-session.js";
 export { viewportFingerprint } from "./native-browser-viewport-print.js";
 import {
@@ -36,7 +38,7 @@ interface Activity {
   /** Requests whose response is a stream (SSE and other long-lived connections). */
   streaming: Set<string>;
   last: number;
-  navigating?: number;
+  nav: NavigationEpoch;
 }
 export interface PageProbe {
   ready: string;
@@ -61,15 +63,22 @@ export interface PageSettle {
 }
 const activity = new Map<number, Activity>();
 export function trackBrowserActivity(tabId: number): void {
-  activity.set(tabId, { pending: new Map(), urls: new Map(), streaming: new Set(), last: 0 });
+  activity.set(tabId, {
+    nav: new NavigationEpoch(),
+    pending: new Map(),
+    urls: new Map(),
+    streaming: new Set(),
+    last: 0,
+  });
 }
 export function forgetBrowserActivity(tabId: number): void {
+  activity.get(tabId)?.nav.change(false);
   activity.delete(tabId);
 }
 onEngineInstall(() => {
   const nav = (tabId: number, on: boolean) => {
     const s = activity.get(tabId);
-    if (s) s.navigating = on ? Date.now() : 0;
+    s?.nav.change(on);
   };
   chrome.webNavigation?.onBeforeNavigate?.addListener((e) => e.frameId === 0 && nav(e.tabId, true));
   for (const ev of [
@@ -81,10 +90,15 @@ onEngineInstall(() => {
   chrome.debugger.onEvent.addListener((source, method, raw) => {
     const state = source.tabId !== undefined ? activity.get(source.tabId) : undefined;
     if (!state) return;
-    if (!source.sessionId && /^Page\.frame(?:RequestedNavigation|StartedLoading)$/.test(method))
-      state.navigating = Date.now();
-    else if (!source.sessionId && /^Page\.(?:frameStoppedLoading|loadEventFired)$/.test(method))
-      state.navigating = 0;
+    if (!source.sessionId && source.tabId !== undefined) {
+      const world = quietWorlds.get(source.tabId);
+      state.nav.event(method, raw, world?.frame, world?.context);
+      if (
+        method === "Runtime.executionContextDestroyed" &&
+        world?.context === (raw as { executionContextId?: number })?.executionContextId
+      )
+        forgetQuietWorld(source.tabId);
+    }
     const data = (raw ?? {}) as {
       requestId?: string;
       type?: string;
@@ -158,7 +172,7 @@ function networkState(tabId: number, since = 0) {
     pending: [...(net?.pending.values() ?? [])].filter((at) => Date.now() - at < 1500).length,
     quiet: Date.now() - (net?.last ?? 0) >= 80,
     active: (net?.last ?? 0) >= since,
-    navigating: Boolean(net?.navigating && Date.now() - net.navigating < 3000),
+    navigating: Boolean(net?.nav.navigating && Date.now() - net.nav.navigating < 3000),
   };
 }
 export async function settleBrowserPage(
@@ -168,63 +182,15 @@ export async function settleBrowserPage(
   minQuietMs = 80,
   scrollQuietMs = 150,
 ): Promise<PageSettle> {
-  const start = Date.now();
-  let limit = capMs,
-    pending = 0,
-    state: PageProbe | undefined;
-  const scrollRecord = () =>
-    state?.scrollIdle === undefined
-      ? {}
-      : {
-          scrollIdleMs: Math.round(state.scrollIdle),
-          scrollQuiet: state.scrollIdle >= scrollQuietMs,
-        };
-  while (Date.now() - start < limit) {
-    try {
-      state = await probe(debuggee);
-      const net = networkState(debuggee.tabId ?? -1, since);
-      const scrolling = state?.scrollIdle !== undefined && state.scrollIdle < scrollQuietMs;
-      if (state?.ready === "loading" || net.navigating || scrolling) limit = Math.max(capMs, 3000);
-      pending = net.pending;
-      if (isQuiet(state, net, since, minQuietMs, scrollQuietMs))
-        return {
-          why: "quiet",
-          ms: Date.now() - start,
-          pending,
-          network: net.active,
-          ...scrollRecord(),
-          probe: state,
-        };
-    } catch (error) {
-      if (!/context|navigat|frame/i.test(String(error)))
-        return { why: "error", ms: Date.now() - start, pending };
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  return {
-    why: "cap",
-    ms: Date.now() - start,
-    pending,
-    network: networkState(debuggee.tabId ?? -1, since).active,
-    ...scrollRecord(),
-    ...(state ? { probe: state } : {}),
-  };
-}
-function isQuiet(
-  state: PageProbe | undefined,
-  net: { pending: number; quiet: boolean; navigating?: boolean },
-  since: number,
-  minQuietMs: number,
-  scrollQuietMs = 150,
-): state is PageProbe {
-  return (
-    !!state &&
-    state.ready !== "loading" &&
-    !net.navigating &&
-    Math.min(state.idle, Date.now() - since) >= minQuietMs &&
-    (state.scrollIdle === undefined || state.scrollIdle >= scrollQuietMs) &&
-    !net.pending &&
-    net.quiet
+  const tabId = debuggee.tabId ?? -1;
+  return settleEpoch(
+    activity.get(tabId)?.nav ?? new NavigationEpoch(),
+    () => probe(debuggee),
+    () => networkState(tabId, since),
+    capMs,
+    since,
+    minQuietMs,
+    scrollQuietMs,
   );
 }
 export function pageOutcome(
@@ -266,9 +232,9 @@ function forgetQuietWorld(tabId: number): void {
 
 onEngineInstall(() => {
   chrome.debugger.onEvent.addListener((source, method, params) => {
-    if (method !== "Page.frameNavigated" || source.tabId === undefined) return;
+    if (source.sessionId || method !== "Page.frameNavigated" || source.tabId === undefined) return;
     if ((params as { frame?: { parentId?: string } }).frame?.parentId) return;
-    forgetQuietWorld(source.tabId);
+    quietWorlds.delete(source.tabId);
   });
   chrome.tabs.onRemoved.addListener((tabId) => quietWorlds.delete(tabId));
 });
@@ -283,6 +249,7 @@ async function mainFrame(
     { frameTree?: { frame?: { id?: string } } } | undefined;
   const frame = tree?.frameTree?.frame?.id;
   if (!frame) throw new Error("Execution context changed");
+  if (quietWorlds.get(tabId) !== state) throw new Error("Execution context changed");
   state.frame = frame;
   quietWorlds.set(tabId, state);
   return frame;
@@ -291,6 +258,7 @@ async function quietContext(debuggee: chrome.debugger.Debuggee): Promise<number 
   const tabId = debuggee.tabId;
   if (tabId === undefined) return undefined;
   const state = quietWorlds.get(tabId) ?? { pageWorld: false };
+  quietWorlds.set(tabId, state);
   if (state.pageWorld) return undefined;
   if (state.context !== undefined) return state.context;
   const frameId = await mainFrame(debuggee, tabId, state);
@@ -303,6 +271,7 @@ async function quietContext(debuggee: chrome.debugger.Debuggee): Promise<number 
       { frameId, worldName: QUIET_WORLD },
       { label: "quietWorld" },
     ).catch(() => undefined)) as { executionContextId?: number } | undefined;
+    if (quietWorlds.get(tabId) !== state) throw new Error("Execution context changed");
     const context = made?.executionContextId;
     if (context !== undefined) {
       state.context = context;
@@ -310,7 +279,7 @@ async function quietContext(debuggee: chrome.debugger.Debuggee): Promise<number 
       noteInjectedScript(tabId, "the settle probe (isolated world)", "isolated");
       return context;
     }
-    await new Promise((done) => setTimeout(done, 20));
+    if (!attempt) await new Promise((done) => setTimeout(done, 20));
   }
   state.pageWorld = true;
   quietWorlds.set(tabId, state);

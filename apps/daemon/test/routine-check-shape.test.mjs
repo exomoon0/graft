@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   onceCheckWarning,
+  fetchBodyWarning,
   undeclaredAssignments,
   withListenDirective,
 } from "../dist/routine-tool.js";
@@ -48,4 +49,20 @@ test("a check that assigns a name it never declares is caught before it fails ev
   assert.deepEqual(undeclaredAssignments("globalThis.seen = true; count = (count ?? 0) + 1"), [
     "count",
   ]);
+});
+
+test("literal markup, comments and regexes cannot assign variables", () => {
+  assert.deepEqual(
+    undeclaredAssignments(
+      'const re = /class="a-offscreen"[^>]*>/; const url = "https://test/?x=1"; ' +
+        "/* bad = 2 */ const html = `data=1`; // seen = 1\n actual = total / 2;",
+    ),
+    ["actual"],
+  );
+  assert.match(fetchBodyWarning("const r = await browser.fetch(url); return r.body"), /\.text/);
+  assert.match(fetchBodyWarning("return (await browser.fetch(url)).body"), /\.text/);
+  assert.equal(
+    fetchBodyWarning("const r = await browser.fetch(url); return document.body || r.text"),
+    null,
+  );
 });

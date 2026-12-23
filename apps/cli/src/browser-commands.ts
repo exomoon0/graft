@@ -1,3 +1,4 @@
+import { browserAccess } from "./browser-access.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { flag, has, type Args } from "browserkit/dist/args.js";
@@ -53,10 +54,6 @@ async function statusExecution(args: Args, executionId: string): Promise<number>
   return 0;
 }
 
-async function statusSiteHealth(client: Awaited<ReturnType<DaemonHost["connect"]>>) {
-  return siteHealthFromReply(await quick(client.health(350)));
-}
-
 function printStatusSiteHealth(rows: ReturnType<typeof siteHealthFromReply>): void {
   if (!rows?.length) return;
   out("Site health (raw observed counters):");
@@ -82,9 +79,11 @@ async function status(host: DaemonHost, args: Args): Promise<number> {
   const executionId = args.positional[0];
   if (executionId) return statusExecution(args, executionId);
   const client = await host.connect();
-  const healthPromise = statusSiteHealth(client);
+  const healthPromise = quick(client.health(350));
   const browsers = await waitForBrowser(() => client.settings(undefined));
-  const siteHealth = await healthPromise;
+  const health = await healthPromise;
+  const access = browserAccess(health, browsers.length > 0);
+  const siteHealth = siteHealthFromReply(health);
   const patches = host.hasRemoteTarget()
     ? await client
         .patches({ action: "url" })
@@ -98,9 +97,13 @@ async function status(host: DaemonHost, args: Args): Promise<number> {
     events: [],
   }));
   if (has(args, "json")) {
-    printJson(statusJson(browsers.length, patches, siteHealth, timeline.executions));
+    printJson({
+      ...statusJson(browsers.length, patches, siteHealth, timeline.executions),
+      browserAccess: access,
+    });
     return 0;
   }
+  out("Browser access: " + access);
   if (patches) out(`Patches: ${patches}`);
   out(
     browsers.length
