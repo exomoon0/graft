@@ -6,233 +6,147 @@
   </picture>
 </p>
 
-<p align="center">
-  <strong>Browser control that learns as it goes.</strong><br />
-  Give agents with CLI, MCP, or Node access control of your Chrome, with typed site operations, live patches, and model-free watcher checks.
-</p>
+# Graft
 
-<p align="center">
-  <a href="#install">Install</a> &nbsp;·&nbsp;
-  <a href="#what-it-does">What It Does</a> &nbsp;·&nbsp;
-  <a href="#connect-your-agent">Connect Your Agent</a> &nbsp;·&nbsp;
-  <a href="#sdk--cli">SDK &amp; CLI</a> &nbsp;·&nbsp;
-  <a href="#measured">Measured</a> &nbsp;·&nbsp;
-  <a href="#security">Security</a>
-</p>
+**Give your agent a signed-in Chrome tab. Turn the requests behind it into tools.**
 
----
+Suppose you check a supplier portal every morning. The first time, open the site in Chrome and look up an order. Graft records the requests the page makes. If the lookup is reusable, your next check can take an order ID and return the result directly, without a model navigating the page again.
 
-Graft drives the Chrome profile you connect, with its existing logins and extensions. Work runs in background tabs by default; browser prompts, site challenges, or explicit foreground actions can interrupt. Graft runs locally with no embedded model or model API key. The agent you connect may charge for its own model use.
+Use the same operation from a script, expose it over MCP, or schedule a watcher. When a task needs a person, your agent can hand back the tab.
+
+[Website](https://graft.exomoon.dev/) · [Connect an agent](#connect-an-agent) · [How mapping works](#turn-a-search-into-a-tool) · [Measurements](docs/evals.md) · [Security](#what-gets-access)
 
 ## Install
 
-Requires **Node.js 22.19+** (`node --version`). Install from source. The npm package is not listed as a public install option until the registry release is verified.
-
-| Method | Command |
-| --- | --- |
-| macOS / Linux | `curl -fsSL https://raw.githubusercontent.com/exomoon0/graft/main/install.sh \| sh` |
-| Windows (PowerShell) | `irm https://raw.githubusercontent.com/exomoon0/graft/main/install.ps1 \| iex` |
-| From a clone | `node scripts/setup.mjs` |
-
-The installers bootstrap dependencies, then set up the background service and native host. Follow any permission or PATH instructions in the output.
-
-1. Open `chrome://extensions` if setup doesn't open it for you. Turn on **Developer mode**.
-2. Click **Load unpacked** and select the extension folder. If setup couldn't copy the path, use the path it prints. If the extension is already loaded, reload it there.
-3. Run `graft doctor`, then try the read-only tabs example below. Setup exiting is not proof that Chrome is connected.
-
-- **Update a source installation:** `graft update`.
-- **Optional debugger banner suppression:** Chrome works with its normal settings. Fully quit Chrome before relaunching with `--silent-debugger-extension-api`. On Windows/Linux, add the flag to your Chrome shortcut. On macOS, keep the real Chrome app in your Dock and use `open -a "Google Chrome" --args --silent-debugger-extension-api` for a fresh launch or an explicitly configured LaunchAgent.
-- **App roots:** `~/.local/share/graft` (Linux), `~/Library/Application Support/Graft` (macOS), or `%LOCALAPPDATA%\Graft` (Windows). Daemon data defaults to the `data/` subdirectory. Linux XDG settings and `GRAFT_DATA_DIR` can override the defaults.
-
----
-
-## What It Does
-
-### 1. Real Browser Control
-
-Drive a connected Chrome profile with natural input events. Use `page.form()` to discover form fields and `page.fillForm()` to fill them; custom controls may take extra steps. A workflow can explicitly pause for sign-in, approval, or payment review. Graft does not intercept every payment automatically. The CLI handoff command opens a live viewer for an existing tab.
+Node.js 22.19+ and Chrome.
 
 ```sh
-graft repl 'return await browser.tabs()' # list tabs in your connected Chrome
-graft handoff 12                         # open a live viewer (replace 12 with the real tab ID)
+npm install -g @exomoon0/graft
+graft setup
 ```
 
-Temporary tabs can close when an execution finishes. Borrowed tabs stay open, and an explicitly kept tab can return to the user. Tabs in an active handoff or recording may remain open.
+Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the folder printed by setup. Reload the extension if it's already installed. Follow any PATH or permission prompts.
 
-Graft-driven tabs block common ads and trackers on by default with a lightweight local filter engine: standard network block and exception rules, cosmetic element hiding, and local no-op replacement resources. The rules ship with Graft and are cached locally on first enabled use; if the filter is unavailable, requests pass through rather than breaking a page. Blocked counts appear in per-site health counters (`graft status`, `graft doctor`) and in each browser cell receipt (`adBlock: {enabled, blocked}`). Opt out for a run with `--no-ad-block` (or opt back in with `--ad-block`), set `GRAFT_AD_BLOCK=0`, use `graft settings set adBlock=false`, or pass `connect({ adBlock: false })` in the SDK.
-
-### 2. Site → API
-Capture a flow on a site you're authorized to use and inspect the actual operations Graft generates. Supported requests can replay without a model call, and mapped operations can be exported as OpenAPI or served through a focused MCP server. A flow without a reusable request may still need the UI. Sign-in, site changes, or stale request data can require interaction or a new capture. The host and operation names below are examples.
+Verify the connection with a read-only call. This prints a count so you can check the connection without sharing your tab titles or URLs.
 
 ```sh
-graft map https://shop.example         # capture a flow once, compile its API
-graft ops shop.example                 # inspect mapped operations and typed inputs
+graft doctor
+graft repl 'return (await browser.tabs()).length'
+```
+
+<details>
+<summary>Install from source or update</summary>
+
+```sh
+git clone https://github.com/exomoon0/graft.git
+cd graft
+node scripts/setup.mjs
+```
+
+The [macOS and Linux installer](install.sh) and [Windows installer](install.ps1) can bootstrap dependencies. Use `graft update` for a source install. For npm, run `npm install -g @exomoon0/graft@latest` followed by `graft setup --again`.
+
+</details>
+
+## Connect an agent
+
+Choose the command for your client.
+
+| Client | Command |
+| --- | --- |
+| Claude Code | `claude mcp add graft -- graft mcp` |
+| Codex | `codex mcp add graft -- graft mcp` |
+| Gemini CLI | `gemini mcp add graft graft mcp` |
+
+The default MCP server exposes two tools, `browser_code` and `catalog_search`. Restart your client if needed, then try this with a non-sensitive page open.
+
+> Use Graft to read the page I have open. Give me the title and the first two headings. Don't click anything.
+
+[Cursor, VS Code and Claude Desktop setup](docs/agent-setup.md) · [Remote MCP](docs/web-mcp.md) · [Agent tool reference](docs/tools-for-agents.md)
+
+## Turn a search into a tool
+
+Choose a site you're authorized to use. The domain, operation and parameters below are examples. Replace them with the ones you capture.
+
+**1. Capture.** Run the following command, search for two different items in the opened tab, then press Enter in the terminal to finish recording.
+
+```sh
+graft map https://shop.example
+```
+
+**2. Inspect.** Find the read operation and check its inputs. Look for the parameter that changed between searches.
+
+```sh
+graft ops shop.example
+```
+
+**3. Replay.** Try a third query. Check that the returned results match the new query.
+
+```sh
 graft call shop.example search '{"q":"headphones"}'
-graft export shop.example              # export its mapped operations as OpenAPI
-graft mcp --site shop.example          # expose only this mapped site over MCP
-graft heal shop.example --repair       # detect drift and attempt repair
 ```
 
-### 3. Live Patches *(Powered by Site → API)*
-Use persistent local JavaScript to change supported pages or build a local Patch page that draws on authorized sources. Plain scripts need no model call; optional model use and third-party data may cost. Cross-site access still depends on permissions and browser rules. Price histories and ratings require actual data sources, and site changes may require updating the patch.
+**4. Share the interface.** Export the map as OpenAPI or start an MCP server limited to that site's mapped tools.
 
 ```sh
-graft patches list                     # inspect installed site patches and boosts
-graft patches enable <boost-id>        # enable the Boost in the connected browser
-graft patches open <slug>              # open a local cross-site Patch page
+graft export shop.example
+graft mcp --site shop.example
 ```
 
-### 4. Zero-Token Watchers
-Watch a supported page or mapped operation using a scheduled check. Checks that run as plain code can use **0 model tokens** while waiting. Graft logs observations in SQLite and can notify a subscribed MCP client or send a configured webhook. The consumer must be listening and decide what to do next; Graft does not start arbitrary agents or reserve items. Keep the daemon and any required browser online.
+Some interactions have no reusable request. Others need a signed-in tab, fresh headers or another capture after the site changes. Use `graft heal shop.example --repair` to attempt repair. Site scoping limits which tools appear. Configure grants separately to restrict writes.
 
-```sh
-graft watchers list                    # see armed watchers and status
-graft watchers history <name>          # inspect SQLite time-series history
-```
+## What else can you do?
 
-### 5. Remote Access & Built-in Recorder
-
-- **Remote access:** Pairing authorizes a peer; it does not automatically share browser sessions. A pairing secret is single-use, expires after 15 minutes, and is base64url-encoded, not encrypted. The peer connection is encrypted. Keep pairing secrets private and out of model prompts. Revoking a peer removes access through that pairing; it does not log websites out.
-- **Built-in recorder:** Start a recording, run a named session, then stop to save the MP4 and, when matching trace events are available, a timed `events.json` receipt. FFmpeg and ffprobe are required. Window capture needs a visible, unminimized window and may require OS permissions (and X11 tools on Linux). Use the recorder's tab-capture mode for separate clips per driven tab. Review recordings for sensitive pixels before sharing; capture can fail and a recording alone doesn't prove an external action succeeded.
-
-```sh
-graft record start --chat demo --out ./take
-graft repl 'return await browser.tabs()' --session demo
-graft record stop --chat demo --out ./take
-```
-
----
-
-## Connect Your Agent
-
-Connect a client with **CLI, MCP, or Node SDK** access after loading the Chrome extension. These are registration examples, not a client compatibility matrix. Make sure the client can find Graft on PATH, restart it if needed, then verify with a read-only call:
-
-| Client | Setup |
+| Task | Where to start |
 | --- | --- |
-| **Claude Code** | `claude mcp add graft -- graft mcp` |
-| **Codex** | `codex mcp add graft -- graft mcp` |
-| **Gemini CLI** | `gemini mcp add graft graft mcp` |
-| **Cursor** | Add `"graft": { "command": "graft", "args": ["mcp"] }` to `~/.cursor/mcp.json` |
-| **VS Code** | `code --add-mcp '{"name":"graft","command":"graft","args":["mcp"]}'` |
-| **Claude Desktop** | Add `"graft": { "command": "graft", "args": ["mcp"] }` to `claude_desktop_config.json` |
-| **Web / Remote MCP** | `graft mcp --http` (Streamable HTTP — see [docs/web-mcp.md](docs/web-mcp.md)) |
+| Watch a price or a status | Run a scheduled check as plain code. Inspect observations with `graft watchers history <name>`. Checks can notify subscribed MCP clients or configured webhooks. Keep the daemon and any required browser running. |
+| Change the page | Add a persistent JavaScript patch or build a local dashboard from authorized sources. Inspect installed patches with `graft patches list`. |
+| Separate accounts | Use `graft space use shared` for exclusive access to the shared Space, or `graft space create work --isolated` followed by `graft space use work` for a dedicated managed profile. |
+| Ask for human review | Have your workflow explicitly request a handoff before a sensitive step. To open a viewer for an existing tab, run `graft handoff <tab-id>`. |
+| Inspect a run | Use `graft status` for the execution timeline and [action receipts](docs/browser-action-receipts.md) for what was observed. |
 
-For Cursor and Claude Desktop, put the entry under `mcpServers`. A remote MCP client also needs an authenticated route to the server. See the [setup guide](https://github.com/exomoon0/graft/blob/main/docs/agent-setup.md).
+<details>
+<summary>Use the Node SDK</summary>
 
----
-
-## SDK & CLI
-
-The Node/TypeScript SDK connects directly to a running daemon without starting a CLI subprocess per call. The import below assumes the SDK is installed; it is not a public npm-install instruction. Browser calls need a connected Chrome profile. The mapped call uses a placeholder host, operation and input; replace them with ones from your own map.
+Install the package in your project with `npm install @exomoon0/graft`. The SDK connects directly to the running daemon.
 
 ```js
 import { connect } from "@exomoon0/graft";
 
 const graft = await connect();
 try {
-  const urls = await graft.eval("return (await browser.tabs()).map((tab) => tab.url)");
-  const items = await graft.call("shop.example", "searchProducts", { q: "headphones" });
-  console.log({ urls, items });
+  console.log(await graft.eval("return (await browser.tabs()).length"));
 } finally {
   graft.close();
 }
 ```
 
+</details>
+
 <details>
-<summary>More CLI commands, auth-proxy &amp; local developer utilities</summary>
+<summary>Record a session</summary>
+
+Install FFmpeg and ffprobe. Window capture requires a visible window and screen recording permissions. On Linux it also needs X11 tools.
 
 ```sh
-graft doctor                           # verify daemon, extension, and per-site counters
-graft status                           # unified execution timeline and latency stats
-graft abilities                        # list, run, and test saved abilities
-graft read https://example.com/story   # read a page as clean Markdown in a background tab
-graft compile example.com --lang py    # generate a typed Python client
-graft auth-proxy --allow 'example.com,*.example.com' --browser <profile>
-graft settings                         # view or update privacy, pacing, and agent settings
-graft cookies sync chrome --source-profile Default --domain example.com --to eval  # scoped local cookie copy
-graft space use shared --session space-shared --ttl 300  # default shared Space, exclusive lease
-graft space create work --proxy http://127.0.0.1:8080 --timezone Asia/Kolkata --locale en-IN  # isolated Space
-graft space list|health|doctor|stop|remove [name] [--json]  # spaces overview, checks and lifecycle
-graft profile list|create|launch|stop|remove <name>  # managed-profile alias (graft browsers stays)
+graft record start --chat demo --out ./take
+graft repl 'return (await browser.tabs()).length' --session demo
+graft record stop --chat demo --out ./take
 ```
 
-- **MCP tool surfaces:** Default serves strictly `browser_code` and `catalog_search`. Pass `--tools full` for granular tools, `--tools data` for read-only browser data/history, or `--site <domain>` for a single mapped site. Site scope does not make a tool read-only; configure mapped grants for that.
-- **Local developer utilities:** `graft cache`, `graft queue`, `graft poll`, `graft bundle-diff`, and `graft xray` ship locally with zero Chrome or daemon dependency ([docs/dev-utilities.md](docs/dev-utilities.md)).
-- **Full capability inventory:** [FEATURES.md](FEATURES.md).
+Review the MP4 for sensitive content. The timed log depends on matching trace events.
 
 </details>
 
----
+## What gets access?
 
-## Measured
+- **Your agent can read the pages you connect.** Use a separate profile for sensitive work. Chrome manages saved passwords. Visible page data can still reach your agent.
+- **Browser work runs in the background by default.** Browser prompts and site challenges can interrupt it. Temporary tabs may close when a run ends.
+- **You choose where to pause.** Put a handoff before consequential actions. Verify the result on the site before treating a write as complete.
+- **Local services default to loopback.** Remote listeners and tunnels change who can reach them. Keep handoff links and single-use pairing secrets private. Pairing encrypts the connection and does not transfer website logins by itself. [Pairing](docs/remote-pairing.md) · [Scoped sign-in transfer](docs/remote-signin-carryover.md)
+- **Graft has no embedded model.** Plain checks and supported replays can run without model calls. Your agent and outside data providers may charge separately.
 
-Local fixture results on `2c915946` and separate observations from the 14 Dec 2026 evaluation. See [docs/evals.md](docs/evals.md) for the methods, failures, and limits. These results are not guarantees about live sites.
+## Evidence and limits
 
-| Suite | Measured Result |
-| --- | --- |
-| **Real-Chrome fixture eval** (27 tasks) | **First run: 19/23 decided (83%)**, 4 harness errors; $1.74 model cost. After two retries: **19/25 decided (76%)**, 2 harness errors. |
-| **Bot detectors in real Chrome** (no model) | Dated observations: CreepJS pass and Sannysoft 20/20; Pixelscan reported human on a follow-up. The headless comparison used a different network. |
-| **Public APIs vs agent-driven UI** (5 tasks) | Public API calls in browser cells: **0.4–2.5 s, zero model tokens** vs UI **6.8–56.3 s**. 3/5 answers matched. This did not measure mapped operations. |
-| **Idle watchers** (5 watchers, 10 min) | **0 model tokens** · ~322 MB daemon RSS |
+[Evaluation notes](docs/evals.md) include failures, retries and test conditions. The published five-task timing comparison used public APIs. It doesn't measure the speed of replaying a captured site operation.
 
----
-
-## How It Works
-
-```mermaid
-flowchart LR
-  agents([Agents]) --> cli
-  agents --> sdk[Node SDK]
-  subgraph local [This Machine · 127.0.0.1]
-    cli[graft CLI & MCP] --> daemon[Daemon: control, site APIs, watchers]
-    daemon --- store[(Local SQLite & Patches)]
-    sdk --> daemon
-  end
-  subgraph chrome [Your Real Chrome]
-    ext[Extension + Engine] --- tabs[(Signed-in Tabs)]
-  end
-  daemon <-- native messaging grant --> ext
-```
-
-<details>
-<summary>Core concepts &amp; repository layout</summary>
-
-- **Browser** — a connected Chrome instance running Graft.
-- **Profile** — one named Chrome profile with its own cookies and logins.
-- **Space** — a named working lane: the shared Space uses your existing signed-in Chrome profile with an exclusive SQLite lease, while an isolated Space (`--proxy` or `--isolated`) binds a dedicated managed profile with its own proxy, timezone and locale.
-- **Session** — a named browser-code realm whose variables and files can span calls. Temporary tabs can close at the end of an execution.
-- **Execution** — one run of browser code, an operation, or a watcher check (`graft status`).
-- **Operation** — one mapped site call with typed inputs.
-- **Ability** — a saved, tested workflow on a site.
-- **Patch** — a lasting page upgrade (single-site Boost or local cross-site Patch page).
-- **Watcher** — a scheduled check that can run without a model and reports when its condition passes.
-- **Request** — an action paused for human input (sign-in, approval, or payment).
-- **Receipt** — a structured record of what ran and what was verified, including uncertainty.
-
-```text
-apps/
-  daemon            browser control, tools, watchers, approvals
-  cli               graft CLI and MCP server
-  native-host       connects Chrome to the local daemon
-  chrome-extension  executor worker and subtle Obsidian cursor
-packages/
-  protocol          typed messages and contracts
-  domain, store     routines, watchers, and local storage
-  utilities         standalone local dev utilities
-browser/            engine, site API mapper, crawl, boosts
-benchmarks/         kernel, chaos, stealth, and host benches
-```
-
-</details>
-
-## Security
-
-- **Local-first by default:** The daemon's local surfaces, approvals inbox, Patch pages, and handoff viewer default to loopback. Remote listeners, explicit binds, reverse proxies, and tunnels change reachability; a public-URL option describes an existing route rather than exposing one by itself.
-- **Private handoff links:** The initial link redeems a short-lived token once (10 minutes by default). The viewer may reconnect with its scoped cookie within the permitted grace period; handback and stop end access.
-- **Session boundaries:** Pairing is not continuous sync and does not establish a destination login. Any available sign-in handoff is scoped and requires approval by default. Unsupported sites, protected categories, ambiguous identities, inseparable accounts or additional site verification can leave a destination unsigned-in or unverified. Verify the destination; use ordinary manual sign-in when needed. Revoking a peer does not terminate a website session independently.
-- **Passwords and page data:** Chrome manages saved logins; Graft does not store plaintext passwords. Browser automation can still expose visible content to the connected agent, and recordings can contain sensitive information. Scope access and review what you share.
-- **Background by default:** Explicit foreground steps, browser prompts, and site challenges can still need your attention.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+[Feature inventory](FEATURES.md) · [Developer utilities](docs/dev-utilities.md) · [MIT license](LICENSE)
