@@ -92,11 +92,15 @@ export function schemaChanges(
   propertyChanges(before, after, path, out);
   if (before.items && after.items)
     schemaChanges(before.items as JsonSchema, after.items as JsonSchema, `${path}/*`, out);
+  mapValueChanges(before, after, path, out);
+  return out;
+}
+
+function mapValueChanges(before: JsonSchema, after: JsonSchema, path: string, out: string[]): void {
   const oldMap = before.additionalProperties;
   const newMap = after.additionalProperties;
-  if (oldMap && newMap && typeof oldMap === "object" && typeof newMap === "object")
-    schemaChanges(oldMap as JsonSchema, newMap as JsonSchema, `${path}/*`, out);
-  return out;
+  if (!oldMap || !newMap || typeof oldMap !== "object" || typeof newMap !== "object") return;
+  schemaChanges(oldMap as JsonSchema, newMap as JsonSchema, `${path}/*`, out);
 }
 
 function okSchema(operation: Operation): JsonSchema | undefined {
