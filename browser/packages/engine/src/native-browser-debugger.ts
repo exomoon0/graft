@@ -687,7 +687,8 @@ async function holdPressed(
     const untilJitter = next - Date.now();
     if (untilJitter >= left) break;
     await sleep(Math.max(0, untilJitter));
-    if (Date.now() - pressedAt >= ms) break;
+    // A busy event loop can wake this timer past the hold deadline. The jitter was due inside
+    // the hold, so send it before releasing rather than skipping it and leaving the press still.
     // About a pixel, so the pointer stays on the control. Release goes back to the press point.
     await send(
       debuggee,

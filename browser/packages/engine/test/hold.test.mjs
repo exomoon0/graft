@@ -278,6 +278,33 @@ test("press-and-hold", async (t) => {
     },
   );
 
+  await t.test(
+    "a jitter timer delayed past the hold deadline still moves before release",
+    async () => {
+      calls.length = 0;
+      const realSetTimeout = globalThis.setTimeout;
+      // Simulate a loaded event loop waking the first jitter timer after the hold deadline.
+      globalThis.setTimeout = (fn, delay = 0, ...args) =>
+        realSetTimeout(fn, delay >= 100 && delay <= 300 ? 600 : delay, ...args);
+      try {
+        await holdAt({ tabId: 3 }, 80, 90, 400);
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+      const events = mice();
+      const press = events.findIndex((event) => event.params.type === "mousePressed");
+      const release = events.findLastIndex((event) => event.params.type === "mouseReleased");
+      const between = events.slice(press + 1, release);
+      assert.ok(
+        between.some((event) => event.params.type === "mouseMoved"),
+        JSON.stringify(between),
+      );
+      assert.equal(events[release].params.x, events[press].params.x);
+      assert.equal(events[release].params.y, events[press].params.y);
+      assert.ok(events[release].at - events[press].at < 1500);
+    },
+  );
+
   await t.test("holdAt returns the same action receipt as a click", async () => {
     calls.length = 0;
     await synchronizeBrowserInventory(new FakeSocket(), IDENTITY);
