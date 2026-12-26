@@ -4,6 +4,7 @@
 // in behaviour; the host passes its cell-scoped calls (Core requests, hand-offs, started
 // hand-offs) in as hooks.
 import type { HandoffMeta } from "@browserkit/protocol";
+import type { HandoffOutcome } from "./native-browser-handoff.js";
 import { addNote } from "./code-runtime-cell.js";
 import type { Cell } from "./code-runtime-host.js";
 import { engineDebug } from "./native-debug-log.js";
@@ -23,7 +24,7 @@ import {
 /** A hand-off started ahead of its cell (see code-runtime-host.ts), as the vault reads it. */
 export interface StartedHandoff {
   token: object;
-  run: Promise<"done" | "cancelled" | { choice: string }>;
+  run: Promise<HandoffOutcome>;
   cellId: string;
   protect: { meta: HandoffMeta; field?: unknown };
 }

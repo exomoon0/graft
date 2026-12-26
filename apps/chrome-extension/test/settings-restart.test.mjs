@@ -17,6 +17,8 @@ const profileChanges = {
   webAuthenticationProxy: true,
   permissionMode: "read-only",
   backgroundMode: false,
+  handoffMode: "focus",
+  handoffNotifications: false,
   tabMode: "separate-window",
   overlaySweeper: true,
   implicitFeedGuard: true,

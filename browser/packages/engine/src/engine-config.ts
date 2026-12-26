@@ -4,6 +4,13 @@ import {
   backgroundModeFromStored,
   type FocusPolicy,
 } from "./native-browser-focus.js";
+import {
+  HANDOFF_MODE_KEY,
+  HANDOFF_NOTIFICATIONS_KEY,
+  handoffModeFromStored,
+  handoffNotificationsFromStored,
+  type HandoffMode,
+} from "./native-browser-handoff-mode.js";
 
 /** chrome.storage.local keys the engine and Graft's settings surface share. */
 export const PRIVATE_NETWORK_KEY = "private-network";
@@ -39,6 +46,14 @@ export interface EngineConfig {
    * forward. The engine setting `backgroundMode` writes the same storage key.
    */
   backgroundMode: () => Promise<boolean>;
+  /**
+   * How hand-offs present: notify (default; badge, popup, optional desktop notification, never
+   * focus), focus (explicit opt-in that fronts the hand-off tab) or quiet (unattended structured
+   * blocker, no interruption).
+   */
+  handoffMode: () => Promise<HandoffMode>;
+  /** Whether notify mode may show a privacy-safe desktop notification. */
+  handoffNotifications: () => Promise<boolean>;
   /**
    * Whether every tab a chat drives is recorded (native-browser-takes.ts). Off by default. Screen
    * recorders (Graft Recorder) switch it on for a run and collect the takes; keep it.
@@ -104,6 +119,24 @@ export const engineConfig: EngineConfig = {
         >
       )[BACKGROUND_MODE_KEY],
     ),
+  handoffMode: async () =>
+    handoffModeFromStored(
+      (
+        (await chrome.storage.local.get(HANDOFF_MODE_KEY).catch(() => ({}))) as Record<
+          string,
+          unknown
+        >
+      )[HANDOFF_MODE_KEY],
+    ),
+  handoffNotifications: async () =>
+    handoffNotificationsFromStored(
+      (
+        (await chrome.storage.local.get(HANDOFF_NOTIFICATIONS_KEY).catch(() => ({}))) as Record<
+          string,
+          unknown
+        >
+      )[HANDOFF_NOTIFICATIONS_KEY],
+    ),
   recordAgentTabs: () => Promise.resolve(false),
   hideAgentCursor: async () =>
     (
@@ -166,4 +199,9 @@ export async function currentFocusPolicy(extra: Partial<FocusPolicy> = {}): Prom
     agentInFront: await engineConfig.agentInFront().catch(() => false),
     ...extra,
   };
+}
+
+/** The hand-off presentation right now; a failed read stays notification-first. */
+export async function currentHandoffMode(): Promise<HandoffMode> {
+  return engineConfig.handoffMode().catch(() => "notify");
 }

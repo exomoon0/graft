@@ -14,6 +14,15 @@ import { AUTOFILL_KEY } from "./native-browser-autofill.js";
 import { WEBAUTHN_PROXY_KEY } from "./native-browser-webauthn-proxy.js";
 import { SWEEPER_KEY } from "./native-browser-sweeper.js";
 import { BACKGROUND_MODE_KEY } from "./native-browser-focus.js";
+import {
+  DEFAULT_HANDOFF_MODE,
+  DEFAULT_HANDOFF_NOTIFICATIONS,
+  HANDOFF_MODES,
+  HANDOFF_MODE_KEY,
+  HANDOFF_NOTIFICATIONS_KEY,
+  handoffModeFromStored,
+  handoffNotificationsFromStored,
+} from "./native-browser-handoff-mode.js";
 import { PARK_IDLE_MINUTES_KEY } from "./native-browser-park.js";
 import { IMPLICIT_FEED_GUARD_KEY } from "./observe/implicit-feed.js";
 import { adBlockEnabled } from "./adblock-filter.js";
@@ -139,10 +148,31 @@ registerSetting("webAuthenticationProxy", {
 });
 registerSetting("backgroundMode", {
   about:
-    "Run in the background without stealing focus: a normal run's paste, typing and page.bringToFront() keep their tab in the background instead of pulling Chrome to the front. On by default. Explicit foreground actions still come forward: a hand-off waiting on the user, a sign-in that needs a visible tab, and Work in front",
+    "Run in the background without stealing focus: a normal run's paste, typing, openTab and page.bringToFront() keep their tab in the background instead of pulling Chrome to the front. On by default. Only explicit focus opt-ins come forward: handoffMode=focus, a sign-in with bringToFront: true, and Work in front",
   values: [true, false],
   read: stored(BACKGROUND_MODE_KEY, true),
   write: store(BACKGROUND_MODE_KEY),
+});
+registerSetting("handoffMode", {
+  about:
+    "How a hand-off is presented: notify (default) keeps the tab in the background and shows the pending badge, popup list and optional privacy-safe desktop notification; focus is the explicit opt-in that brings the hand-off tab to the front; quiet is for unattended runs and returns a structured blocker without interrupting anyone",
+  values: [...HANDOFF_MODES],
+  read: async () => handoffModeFromStored(await stored(HANDOFF_MODE_KEY, DEFAULT_HANDOFF_MODE)()),
+  write: async (value) => {
+    if (!HANDOFF_MODES.includes(value as (typeof HANDOFF_MODES)[number]))
+      throw new Error(`INVALID_SETTING: handoffMode takes ${HANDOFF_MODES.join(" | ")}`);
+    await chrome.storage.local.set({ [HANDOFF_MODE_KEY]: value });
+  },
+});
+registerSetting("handoffNotifications", {
+  about:
+    "Show a privacy-safe desktop notification (safe origin and plain reason only) when a background hand-off needs the user in notify mode; the badge and popup list always work. On by default",
+  values: [true, false],
+  read: async () =>
+    handoffNotificationsFromStored(
+      await stored(HANDOFF_NOTIFICATIONS_KEY, DEFAULT_HANDOFF_NOTIFICATIONS)(),
+    ),
+  write: store(HANDOFF_NOTIFICATIONS_KEY),
 });
 registerSetting("adBlock", {
   about:

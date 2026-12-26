@@ -31,7 +31,7 @@ What Graft can do:
   repeat tasks are fast and reliable.
 - Boosts: small scripts you approve that add a feature or fix to a site you use. They come with
   Graft or you write them yourself, and they run only after you turn them on.
-- Cursor only: watch the cursor do the work; there is no toolbar popup or extra floating UI.
+- Cursor and hand-off only: watch the cursor do the work; the toolbar popup is just the compact list of hand-offs waiting on you, with no extra floating UI.
 - You stay in control: Graft has no account or model of its own — your agent brings both. Graft
   runs on your computer, has no server and no tracking, and asks before using extra permissions.
 

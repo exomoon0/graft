@@ -649,10 +649,12 @@ var bu = Object.freeze({
     // (graft attention, the side panel) until the user finishes it, and the cell goes on.
     if (options.start || options.wait === false) {
       var started = await __call({handoff: {...request, start: true}});
+      if (started && typeof started === 'object' && started.blocked === true) return started;
       return Object.freeze({waiting: true, requestId: started && started.requestId, url: started && started.url, wait: () => bu.handoff(message, {target}), cancel: () => __call({handoff: {target, cancel: true}})});
     }
     var outcome = await __call({handoff: request});
     __states.delete(__key(target));
+    if (outcome && typeof outcome === 'object' && outcome.blocked === true) return outcome;
     if (outcome === 'cancelled') throw Error('HANDOFF_CANCELLED: the user cancelled the hand-off');
     // An explicit choice returns the chosen label; a typed answer returns that text.
     if (outcome && typeof outcome === 'object' && typeof outcome.choice === 'string') return outcome.choice;

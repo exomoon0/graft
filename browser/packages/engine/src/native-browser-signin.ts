@@ -12,7 +12,13 @@ import { rememberSecrets } from "./native-browser-secrets.js";
 import { evictAutofillOverlayInTab } from "./native-browser-extension-overlay-runtime.js";
 import { finishSignIn, markVaultFill, prepareSignIn } from "./native-browser-password-lock.js";
 import { messagesSnapshot, waitForInboxCode } from "./native-browser-inbox-code.js";
-import { chromeFill, inFront, isChromeFillStop } from "./native-browser-signin-chrome.js";
+import { chromeFill, isChromeFillStop } from "./native-browser-signin-chrome.js";
+import { attachBlockedByFrame } from "./native-browser-attach-block.js";
+import {
+  diagnoseExtensionFrames,
+  recordExtensionFrameOutcome,
+} from "./native-browser-extension-frame-diagnosis.js";
+import { requestPasswordManagerHandoff } from "./native-browser-extension-frame-handoff.js";
 import { chooserShown, passAccountChooser } from "./native-browser-signin-chooser.js";
 import {
   checkStateInTab,
@@ -153,7 +159,7 @@ async function signInOnce(
   // Opt-in only: {bringToFront: true} shows the tab first and leaves it there for the
   // sign-in. Third-party password managers skip hidden tabs (visibilityState 'hidden'),
   // so without this the tab stays in the background and no manager offers autofill.
-  // Absent or false, nothing here activates the tab: the sign-in runs exactly as before.
+  // Absent or false, nothing here activates a tab or window: the sign-in runs where it is.
   let fronted = false;
   let previousVisibilityState: string | undefined;
   if (options.bringToFront === true) {
@@ -192,15 +198,33 @@ async function signInWithChrome(
   missed: SignInResult,
 ): Promise<SignInResult> {
   const base = { site: missed.site, provider: "chrome" };
-  const scripts = await prepareSignIn(tabId, attempt.url);
-  if (scripts)
-    return { ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") };
-  markVaultFill(tabId);
-  // Already fronted by the caller's {bringToFront: true}: fronting again would be a second
-  // activation of the same tab, so the fill just runs where the tab already is.
-  const result = attempt.fronted
-    ? await fill(tabId, attempt, base)
-    : await inFront(tabId, () => fill(tabId, attempt, base));
+  // Without {bringToFront: true} sign-in never activates its tab: the fill runs where the tab
+  // already is. Only the explicit opt-in (handled in signInOnce) fronts it first.
+  let result: SignInResult;
+  try {
+    const scripts = await prepareSignIn(tabId, attempt.url);
+    if (scripts)
+      return { ...base, signedIn: false, reason: "PAGE_SCRIPTS", detail: scripts.join(", ") };
+    markVaultFill(tabId);
+    result = await fill(tabId, attempt, base);
+  } catch (error) {
+    // An explicit sign-in blocked by a confirmed visible password-manager popup on a genuine
+    // login page asks the user through the notification-first hand-off. A bare debugger detach
+    // or an invisible extension frame is connection recovery, never authentication.
+    if (
+      /DEBUGGER_DETACHED|blocked by another extension|different extension/i.test(
+        String(error instanceof Error ? error.message : error),
+      ) &&
+      attachBlockedByFrame(error)
+    ) {
+      const diagnosis = await diagnoseExtensionFrames(tabId).catch(() => undefined);
+      if (diagnosis?.kind === "popup_confirmed" && diagnosis.inspection?.loginForm === true) {
+        recordExtensionFrameOutcome(tabId, diagnosis.kind);
+        void requestPasswordManagerHandoff(tabId).catch(() => "cancelled");
+      }
+    }
+    throw error;
+  }
   if (result.reason === "NO_SAVED_LOGIN")
     // No saved login for the site: answer as before.
     return {

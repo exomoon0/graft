@@ -369,7 +369,7 @@ await bu.handoff("Sign in, then click Done");
 await bu.state();
 ```
 
-The tab comes to the front with the message and **Done / Cancel** buttons. The call waits without a deadline. If the user cancels, it throws `HANDOFF_CANCELLED`.
+By default the hand-off is notification-first and never moves your tabs or focus: the tab keeps its **Done / Cancel** card, the Graft icon shows a pending count, the toolbar popup lists safe origin, agent/task and plain reason with **Open tab / Resume / Dismiss**, and an optional privacy-safe desktop notification fires when the tab is out of sight. Set `handoffMode=focus` (graft settings set handoffMode=focus) to opt in to bringing the hand-off tab to the front. `handoffMode=quiet` is for unattended runs: the call returns a structured `{blocked: true, reason: 'handoff_pending', requestId, category, origin, message}` blocker without interrupting anyone. The call waits without a deadline. If the user cancels, it throws `HANDOFF_CANCELLED`. A notification click only opens the exact verified tab; it never answers or approves a hand-off.
 
 ## Files and progress
 

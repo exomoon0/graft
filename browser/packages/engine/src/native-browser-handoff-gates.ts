@@ -44,7 +44,7 @@ const PAYMENT_WORDS =
 /** One human-only gate, or undefined when the page asks for nothing a person alone can do. */
 export function classifyHumanGate(signals: GateSignals): HumanGate | undefined {
   const text = `${signals.title ?? ""}\n${signals.text ?? ""}`;
-  if (signals.hasWebAuthn === true || signals.hasPasskeyButton === true || PASSKEY_WORDS.test(text))
+  if (signals.hasWebAuthn === true || signals.hasPasskeyButton === true)
     return {
       kind: "passkey",
       guidance: "Approve the sign-in with your passkey, Touch ID or security key in the tab.",
@@ -65,7 +65,7 @@ export function classifyHumanGate(signals: GateSignals): HumanGate | undefined {
       resume: "continue once the code is entered",
       autoResume: true,
     };
-  if (signals.hasPaymentReview === true || PAYMENT_WORDS.test(text))
+  if (signals.hasPaymentReview === true)
     return {
       kind: "payment-confirmation",
       guidance: "Confirm the payment or transfer in the tab.",
@@ -146,13 +146,26 @@ const GATE_WORDS: Record<HumanGateKind, RegExp> = {
  * Whether the gate is gone: a new URL always counts; otherwise the gate's own markup and wording
  * both have to be gone (a page that keeps a passkey button around has not moved on).
  */
+function urlWithoutHash(raw: string | undefined): string {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return raw.split("#")[0] ?? raw;
+  }
+}
+
 export function gateCleared(
   gate: HumanGate,
   before: GateSignals,
   after: GateSignals | undefined,
 ): boolean {
   if (!after) return false;
-  if (before.url && after.url && before.url !== after.url) return true;
+  // A fragment-only change is not a new page and must never clear a human gate.
+  if (before.url && after.url && urlWithoutHash(before.url) !== urlWithoutHash(after.url))
+    return true;
   const text = `${after.title ?? ""}\n${after.text ?? ""}`;
   const wording = GATE_WORDS[gate.kind].test(text);
   const markup = signalFor(gate.kind, after);

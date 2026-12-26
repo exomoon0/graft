@@ -66,11 +66,17 @@ import {
   releaseTabs,
   type SiteRules,
 } from "./native-browser-site-rules.js";
-import { answeredHandoff, handleHandoffAnswer, handOffToUser } from "./native-browser-handoff.js";
+import {
+  answeredHandoff,
+  handleHandoffAnswer,
+  handOffToUser,
+  type HandoffAnswerResult,
+  type HandoffOutcome,
+} from "./native-browser-handoff.js";
+import { currentHandoffMode, engineConfig } from "./engine-config.js";
 import { attentionRequestId } from "./attention-request-id.js";
 import { engineDebug } from "./native-debug-log.js";
 import { presentBrowserTask, presentsBrowserTask } from "./native-browser-layout.js";
-import { engineConfig } from "./engine-config.js";
 import { agentTabSummary, keepStepsTabs, unusedAgentTabs } from "./native-browser-tab-cleanup.js";
 import { closedTabsNote } from "./native-browser-tab-ownership.js";
 import { setOwnerTitle } from "./native-browser-owner.js";
@@ -79,15 +85,8 @@ import { uploadPaths } from "./code-upload-paths.js";
 import { recorderOf } from "./native-browser-network.js";
 import * as adBlockApi from "./native-browser-adblock.js";
 import { stepWriteNote } from "./write-requests.js";
-import {
-  LOOP_HANDOFF,
-  LOOP_NUDGE,
-  LoopGuard,
-  WallClockCap,
-  WALL_CLOCK_HANDOFF,
-  createWallClockCap,
-  signatureOf,
-} from "./native-browser-loop-guard.js";
+import { type LoopGuard, type WallClockCap } from "./native-browser-loop-guard.js";
+import { opsGuardAfterStep } from "./code-runtime-ops-guard.js";
 const MAX_STEPS = 1000;
 const MAX_TRACE = 256;
 export interface Cell {
@@ -464,7 +463,7 @@ async function serve(cell: Cell, request: unknown): Promise<unknown> {
     }
     Object.assign(entry, { disposition: "completed", result });
     if ("target" in step) hideTypedPassword(cell, step.target.tabId);
-    await opsGuardAfterStep(cell, step, result).catch(() => undefined);
+    await opsGuardAfterStep(cell, step, result, handoff).catch(() => undefined);
     const tabId = (resultTab =
       result.kind === "tab"
         ? result.tab.target.tabId
@@ -544,34 +543,6 @@ function endStartedHandoffs(cellId: string): void {
  * or an expired wall clock pauses into the hand-off (the same present-to-user path behind
  * `graft handoff --tunnel --qr`) and then resumes with fresh counters. Never fails the step.
  */
-async function opsGuardAfterStep(cell: Cell, step: BrowserStep, result: unknown): Promise<void> {
-  cell.opsGuard ??= new LoopGuard();
-  cell.opsClock ??= createWallClockCap();
-  const seen = result as { kind?: unknown; tab?: { url?: unknown; target?: { tabId?: unknown } } };
-  const verdict = cell.opsGuard.observe(
-    signatureOf({
-      action: step,
-      state: { kind: seen?.kind ?? null, url: seen?.tab?.url ?? null },
-    }),
-  );
-  if (verdict.verdict === "nudged") addNote(result, LOOP_NUDGE);
-  const tabId =
-    "target" in step && typeof step.target.tabId === "number"
-      ? step.target.tabId
-      : typeof seen?.tab?.target?.tabId === "number"
-        ? seen.tab.target.tabId
-        : undefined;
-  if (tabId === undefined) return;
-  const expired = cell.opsClock.check().expired;
-  if (verdict.verdict !== "stuck" && !expired) return;
-  await handoff(cell, {
-    target: { tabId },
-    message: verdict.verdict === "stuck" ? LOOP_HANDOFF : WALL_CLOCK_HANDOFF,
-  }).catch(() => undefined);
-  cell.opsGuard.reset();
-  cell.opsClock.reset();
-}
-
 async function handoff(cell: Cell, request: object): Promise<unknown> {
   const { message, start, cancel, spotlight, field } = request as {
     message?: unknown;
@@ -591,8 +562,10 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
     return waitForStarted(cell, target.tabId, pending.run, pending.protect);
   const protect = { meta, ...(field !== undefined ? { field } : {}) };
   void notePreviewActivity(cell.run.chatId, target.tabId);
-  // The user needs to see the tab: pair it beside its Chat in Split View, whatever the view setting.
-  void presentBrowserTask(cell.run.chatId, target.tabId, true);
+  const mode = await currentHandoffMode();
+  // Only the explicit focus opt-in pairs the tab beside its Chat in front; notification-first
+  // and quiet hand-offs never activate a tab or steal focus.
+  if (mode === "focus") void presentBrowserTask(cell.run.chatId, target.tabId, true);
   const text = String(message ?? "").slice(0, 500) || "Please take over, then click Done.";
   const entry: Record<string, unknown> = {
     index: cell.steps.length,
@@ -609,8 +582,16 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
   cell.steps.push(entry);
   const box = spotlight && Number.isFinite(spotlight.x) ? spotlight : undefined;
   if (start === true) {
-    const token = {};
     const startedAt = Date.now();
+    if (mode === "quiet") {
+      const outcome = await handOffToUser(target.tabId, text, () => true, box, meta, startedAt);
+      Object.assign(entry, {
+        disposition: outcome === "cancelled" ? "failed" : "completed",
+        handoffDecision: handoffDecisionOf(outcome),
+      });
+      return outcome;
+    }
+    const token = {};
     const run = handOffToUser(
       target.tabId,
       text,
@@ -627,7 +608,7 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
       (outcome) =>
         Object.assign(entry, {
           disposition: outcome === "cancelled" ? "failed" : "completed",
-          handoffDecision: typeof outcome === "object" ? "choice-recorded" : outcome,
+          handoffDecision: handoffDecisionOf(outcome),
         }),
       (error: unknown) =>
         Object.assign(entry, { disposition: "failed", code: describeCellError(error) }),
@@ -649,7 +630,7 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
     const outcome = await handOffToUser(target.tabId, text, () => !cell.done, box, meta);
     Object.assign(entry, {
       disposition: outcome === "cancelled" ? "failed" : "completed",
-      handoffDecision: typeof outcome === "object" ? "choice-recorded" : outcome,
+      handoffDecision: handoffDecisionOf(outcome),
     });
     return await answeredHandoff(target.tabId, outcome, protect);
   } catch (error) {
@@ -660,12 +641,18 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
   }
 }
 
+function handoffDecisionOf(outcome: HandoffOutcome): string {
+  if (typeof outcome !== "object") return outcome;
+  if ("blocked" in outcome) return "blocked";
+  return "choice-recorded";
+}
+
 async function waitForStarted(
   cell: Cell,
   tabId: number,
-  run: Promise<"done" | "cancelled" | { choice: string }>,
+  run: Promise<HandoffOutcome>,
   protect: { meta: HandoffMeta; field?: unknown },
-): Promise<"done" | "cancelled" | { choice: string } | { answer: string }> {
+): Promise<HandoffAnswerResult> {
   setWaiting(cell, true);
   try {
     const outcome = await run;

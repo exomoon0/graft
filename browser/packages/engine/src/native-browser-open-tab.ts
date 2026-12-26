@@ -1,5 +1,5 @@
 // Opening a tab: create it where the run wants it, record it, and wait for its first page.
-import { engineConfig } from "./engine-config.js";
+import { currentFocusPolicy, engineConfig } from "./engine-config.js";
 import { assertBrowserNetwork } from "./native-browser-dns.js";
 import { guardPrivateTab } from "./native-browser-private-rules.js";
 import type {
@@ -149,7 +149,15 @@ export async function createTab(
   chatId: string,
   space: "window" | "tabs",
 ): Promise<{ tab: chrome.tabs.Tab; followed: boolean }> {
-  if (step.window) return { tab: await createWindowTab(step.window), followed: false };
+  const policy = await currentFocusPolicy();
+  // Default background runs never bring a tab or window forward. Only Work in front or
+  // background mode turned off permits an open to activate; a background tab never does.
+  const focusAllowed = policy.agentInFront || !policy.backgroundMode;
+  if (step.window)
+    return {
+      tab: await createWindowTab(step.window, focusAllowed && !step.background),
+      followed: false,
+    };
   const follow = await resolveTabWindow(chromeTabWindows, {
     ...(step.windowOf !== undefined ? { windowOf: step.windowOf } : {}),
     ownTabs: mineTabIds(chatId),
@@ -161,8 +169,7 @@ export async function createTab(
     return { tab, followed: false };
   }
   // A background tab never takes the user's active tab, whatever the front setting says.
-  const front =
-    !step.background && (step.foreground || (await engineConfig.agentInFront().catch(() => false)));
+  const front = !step.background && focusAllowed && (step.foreground || policy.agentInFront);
   // A tab placed beside the user's tabs always goes into an existing normal window. Without an
   // explicit windowId Chrome may open a stray separate window on macOS; resolve the user's
   // window here instead of leaving it to Chrome.
@@ -193,18 +200,21 @@ async function createSpaceTab(chatId: string): Promise<chrome.tabs.Tab> {
   return chrome.tabs.create({ url: "about:blank", active: true, windowId: window.windowId });
 }
 
-async function createWindowTab(size: { width: number; height: number }): Promise<chrome.tabs.Tab> {
+async function createWindowTab(
+  size: { width: number; height: number },
+  focused: boolean,
+): Promise<chrome.tabs.Tab> {
   const window = await chrome.windows.create({
     url: "about:blank",
-    focused: true,
+    focused,
     type: "normal",
     width: size.width,
     height: size.height,
   });
   const tab = window?.tabs?.[0];
   if (!tab) throw new Error("TARGET_LOST");
-  // The caller asked for this window, and Chrome opened it focused: say why on the tab.
-  if (tab.id !== undefined) {
+  // Only an allowed foreground window opens focused and says why on its tab.
+  if (focused && tab.id !== undefined) {
     if (tab.active) expectAgentActivation(tab.id);
     await announceForeground(tab.id, "visible-window");
   }

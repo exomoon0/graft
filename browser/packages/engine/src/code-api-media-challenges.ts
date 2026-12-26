@@ -131,6 +131,8 @@ async function __handoffUntilClear(message, target, options) {
     if (!/DEBUGGER_DETACHED|blocked by another extension/.test(String(error && error.message))) throw error;
     handle = await bu.handoff(message, {target, start: true, kind: options.kind || 'captcha'});
   }
+  if (handle && typeof handle === 'object' && handle.blocked === true)
+    return {solved: false, by: 'blocked', blocker: handle, waitedMs: Date.now() - started};
   var outcome = null;
   var waiting = handle.wait().then(() => { outcome = outcome || 'done'; }, () => { outcome = outcome || 'cancelled'; });
   while (!outcome && Date.now() - started < limit) {

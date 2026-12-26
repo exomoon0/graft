@@ -30,6 +30,16 @@ export const DOMAIN_PACE_DEFAULT_MS = 250;
 export const DOMAIN_PACE_MAX_MS = 10_000;
 
 export const DEFAULT_BACKGROUND_MODE = true;
+/**
+ * How a hand-off is presented: `notify` keeps the tab in the background and shows the pending
+ * badge, popup list and optional desktop notification; `focus` is the explicit opt-in that
+ * brings the hand-off tab to the front; `quiet` is for unattended runs and returns a structured
+ * blocker instead of interrupting anyone.
+ */
+export const HANDOFF_MODES = ["notify", "focus", "quiet"] as const;
+export type HandoffModeSetting = (typeof HANDOFF_MODES)[number];
+export const DEFAULT_HANDOFF_MODE: HandoffModeSetting = "notify";
+export const DEFAULT_HANDOFF_NOTIFICATIONS = true;
 export const DEFAULT_AGENT_GLOW = true;
 export const DEFAULT_OVERLAY_SWEEPER = true;
 export const DEFAULT_IMPLICIT_FEED_GUARD = false;
@@ -154,6 +164,10 @@ const AgentSettingsFields = {
   tabMode: z.enum(["shared-group", "per-agent-group", "separate-window", "ungrouped"]),
   /** Background mode: normal runs keep their tabs in the background and never steal focus. */
   backgroundMode: z.boolean(),
+  /** How hand-offs are presented: notification-first (default), explicit focus, or quiet. */
+  handoffMode: z.enum(HANDOFF_MODES),
+  /** Privacy-safe desktop notification when a background hand-off needs the user. */
+  handoffNotifications: z.boolean(),
   /** Opt in to dismissing low-risk promos and tours after a blocked action. */
   overlaySweeper: z.boolean(),
   /** Opt-in guard for route-triggered implicit feed loads behind a settings route or dialog. */
@@ -195,6 +209,10 @@ export const AgentSettingsSchema = z
     permissionMode: AgentSettingsFields.permissionMode.default("guard"),
     tabMode: AgentSettingsFields.tabMode.default("shared-group"),
     backgroundMode: AgentSettingsFields.backgroundMode.default(true),
+    handoffMode: AgentSettingsFields.handoffMode.default(DEFAULT_HANDOFF_MODE),
+    handoffNotifications: AgentSettingsFields.handoffNotifications.default(
+      DEFAULT_HANDOFF_NOTIFICATIONS,
+    ),
     overlaySweeper: AgentSettingsFields.overlaySweeper.default(false),
     implicitFeedGuard: AgentSettingsFields.implicitFeedGuard.default(false),
     adBlock: AgentSettingsFields.adBlock.default(true),

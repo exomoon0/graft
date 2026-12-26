@@ -177,9 +177,10 @@ export async function pickAutofillSuggestion(
   if (attachBlocked) {
     const outcome = extensionFrameBlockOutcome(diagnosis.kind);
     recordExtensionFrameOutcome(tabId, outcome);
-    // No loopback endpoint could drive this tab (a stock everyday Chrome): pause cleanly with
-    // one honest hand-off card instead of pretending a suggestion was clicked.
-    await requestPasswordManagerHandoff(tabId);
+    // Only a confirmed visible password-manager popup on a genuine password form asks the user;
+    // an invisible frame is connection recovery, not authentication.
+    if (diagnosis.kind === "popup_confirmed" && diagnosis.inspection?.loginForm === true)
+      await requestPasswordManagerHandoff(tabId);
     return {
       clicked: false,
       click: "click_not_sent",
@@ -205,7 +206,7 @@ export async function pickAutofillSuggestion(
     };
   }
   if (!menu) {
-    if (diagnosis.kind === "popup_confirmed" || diagnosis.kind === "extension_frame_suspected") {
+    if (diagnosis.kind === "popup_confirmed" && diagnosis.inspection?.loginForm === true) {
       await requestPasswordManagerHandoff(tabId);
       const outcome = extensionFrameBlockOutcome(diagnosis.kind);
       recordExtensionFrameOutcome(tabId, outcome);

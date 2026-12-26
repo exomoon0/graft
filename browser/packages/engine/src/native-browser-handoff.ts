@@ -1,5 +1,5 @@
 import type { HandoffMeta } from "@browserkit/protocol";
-import { engineConfig } from "./engine-config.js";
+import { currentHandoffMode, engineConfig } from "./engine-config.js";
 import { engineDebug } from "./native-debug-log.js";
 import { switchToForeground } from "./native-browser-focus-notice.js";
 import { guardAgentTab } from "./native-browser-tab-cleanup.js";
@@ -16,6 +16,29 @@ import {
 import { refreshInventoryTab } from "./native-inventory-client.js";
 import { browserSessionOwner } from "./native-browser-session.js";
 import { handoffAnswerType, protectTypedAnswer } from "./handoff-protected.js";
+import { ownerTitle } from "./native-browser-owner.js";
+import {
+  classifyHandoffCategory,
+  cleanOneLine,
+  handoffReasonLabel,
+  safeOrigin,
+  type HandoffCategory,
+  type HandoffMode,
+} from "./native-browser-handoff-mode.js";
+import {
+  forgetPendingHandoff,
+  handoffNotificationId,
+  handoffRecordId,
+  listPendingHandoffRecords,
+  notifyPendingHandoff,
+  openPendingHandoff,
+  openPendingHandoffForNotification,
+  pendingHandoffRecord,
+  rememberPendingHandoff,
+  restorePendingHandoffs,
+  type PendingHandoffRecord,
+} from "./native-browser-handoff-inbox.js";
+import { hideSecrets } from "./native-browser-secrets.js";
 import {
   gateCleared,
   gateNotification,
@@ -44,8 +67,20 @@ export { handoffFor };
 const POLL_MS = 600;
 const MAX_WAIT_MS = 30 * 60_000;
 
-/** What a hand-off wait resolves to: done, cancelled, or one of the request's explicit choices. */
-export type HandoffOutcome = "done" | "cancelled" | { choice: string };
+/** What a hand-off wait resolves to: done, cancelled, a choice, or a quiet structured blocker. */
+export type HandoffOutcome = "done" | "cancelled" | { choice: string } | HandoffBlocked;
+export interface HandoffBlocked {
+  blocked: true;
+  reason: "handoff_pending";
+  mode: "quiet";
+  requestId: string;
+  tabId: number;
+  message: string;
+  category: HandoffCategory;
+  origin: string;
+  kind?: string;
+  actionLabel?: string;
+}
 export type HandoffAnswerResult = HandoffOutcome | { answer: string };
 
 function validChoice(tabId: number, value: unknown): string | undefined {
@@ -60,6 +95,53 @@ function validChoice(tabId: number, value: unknown): string | undefined {
 // Answers given from the chat's hand-off card or from the cursor's ask, keyed by tab; the next
 // poll picks them up.
 const answers = new Map<number, HandoffOutcome>();
+// Quiet (unattended) hand-offs return a structured blocker without a wait loop. Their pending
+// record stays durable until answered/dismissed, the tab closes, or its TTL expires.
+const quietHandoffs = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearQuietHandoff(tabId: number): void {
+  const timer = quietHandoffs.get(tabId);
+  if (timer !== undefined) clearTimeout(timer);
+  quietHandoffs.delete(tabId);
+}
+
+function finishQuietHandoff(tabId: number): void {
+  clearQuietHandoff(tabId);
+  if (!handoffFor(tabId)) return;
+  endHandoff(tabId);
+  answers.delete(tabId);
+  typed.delete(tabId);
+  guardAgentTab(tabId, false);
+  handoffActive(tabId, false);
+  publish(tabId);
+}
+
+function answerQuietFromUser(tabId: number, answer: "done" | "cancelled"): void {
+  finishQuietHandoff(tabId);
+  void forgetPendingHandoff(tabId).catch(() => undefined);
+}
+
+/** User action from the compact popup list: Resume (done) or Dismiss (cancelled). */
+async function resolvePendingFromUser(
+  id: unknown,
+  answer: "done" | "cancelled",
+): Promise<{ ok: boolean; code?: string }> {
+  if (typeof id !== "string" || !id) return { ok: false, code: "INVALID_ID" };
+  await listPendingHandoffRecords().catch(() => []);
+  const record = pendingHandoffRecord(id);
+  if (!record) return { ok: false, code: "NOT_PENDING" };
+  if (handoffFor(record.tabId)) {
+    handleHandoffAnswer({
+      kind: "browser.code.handoff-answer",
+      tabId: record.tabId,
+      answer,
+    });
+    if (quietHandoffs.has(record.tabId)) answerQuietFromUser(record.tabId, answer);
+  }
+  await forgetPendingHandoff(record.id).catch(() => undefined);
+  return { ok: true };
+}
+
 onEngineInstall(() => {
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (sender.id !== chrome.runtime.id || message?.kind !== "graft.handoff.answer") return;
@@ -68,6 +150,10 @@ onEngineInstall(() => {
     // the chat tab itself).
     const tabId = Number.isSafeInteger(message.tabId) ? message.tabId : sender.tab?.id;
     if (tabId === undefined) return;
+    if (quietHandoffs.has(tabId) && (message.answer === "done" || message.answer === "cancelled")) {
+      answerQuietFromUser(tabId, message.answer);
+      return;
+    }
     if (message.answer === "done" || message.answer === "cancelled")
       answers.set(tabId, message.answer);
     else if (message.answer && typeof message.answer.choice === "string") {
@@ -80,17 +166,77 @@ onEngineInstall(() => {
   });
   // The side panel's "Waiting on you" list: every hand-off pending in this browser.
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (sender.id !== chrome.runtime.id || message?.kind !== "graft.handoff.pending") return;
-    void waitingList().then(reply, () => reply([]));
-    return true;
+    if (sender.id !== chrome.runtime.id) return;
+    if (message?.kind === "graft.handoff.pending") {
+      void waitingList().then(reply, () => reply([]));
+      return true;
+    }
+    if (message?.kind === "graft.handoff.list") {
+      void listPendingHandoffRecords().then(
+        (rows) => reply(rows.map(popupRecord)),
+        () => reply([]),
+      );
+      return true;
+    }
+    if (message?.kind === "graft.handoff.open") {
+      void openPendingHandoff(String(message.id ?? "")).then(
+        (result) => reply(result),
+        () => reply({ ok: false, code: "FAILED" }),
+      );
+      return true;
+    }
+    if (message?.kind === "graft.handoff.resume") {
+      void resolvePendingFromUser(message.id, "done").then(
+        (result) => reply(result),
+        () => reply({ ok: false, code: "FAILED" }),
+      );
+      return true;
+    }
+    if (message?.kind === "graft.handoff.dismiss") {
+      void resolvePendingFromUser(message.id, "cancelled").then(
+        (result) => reply(result),
+        () => reply({ ok: false, code: "FAILED" }),
+      );
+      return true;
+    }
+    return;
   });
-  // A closed tab ends its hand-off as cancelled; the wait loop picks the answer up.
+  // A closed tab ends its hand-off as cancelled; the wait loop picks the answer up. Its durable
+  // popup record and badge also clear immediately, including after a worker restart.
   chrome.tabs.onRemoved.addListener((tabId) => {
+    clearQuietHandoff(tabId);
+    void forgetPendingHandoff(tabId).catch(() => undefined);
     if (!handoffFor(tabId)) return;
     answers.set(tabId, "cancelled");
     endHandoff(tabId);
+    publish(tabId);
   });
+  void restorePendingHandoffs().catch(() => undefined);
+  chrome.runtime.onStartup?.addListener?.(
+    () => void restorePendingHandoffs().catch(() => undefined),
+  );
+  chrome.runtime.onInstalled?.addListener?.(
+    () => void restorePendingHandoffs().catch(() => undefined),
+  );
 });
+
+/** What the popup renders: safe fields only, never full URLs or internal verification state. */
+function popupRecord(record: PendingHandoffRecord): Record<string, unknown> {
+  return {
+    id: record.id,
+    tabId: record.tabId,
+    startedAt: record.startedAt,
+    expiresAt: record.expiresAt,
+    origin: record.origin,
+    site: safeOrigin(record.origin).replace(/^https?:\/\//, ""),
+    agent: record.agent ?? record.chatId ?? "",
+    reason: record.reason,
+    message: cleanOneLine(hideSecrets(record.message), 300),
+    ...(record.kind ? { kind: record.kind } : {}),
+    ...(record.actionLabel ? { actionLabel: record.actionLabel } : {}),
+    ...(record.choices?.length ? { choices: record.choices } : {}),
+  };
+}
 
 /**
  * Core answers a hand-off for the user: `graft attention resolve <id>` or Done in another surface
@@ -103,6 +249,11 @@ export function handleHandoffAnswer(candidate: unknown): boolean {
   if (frame?.kind !== "browser.code.handoff-answer") return false;
   const tabId = Number(frame.tabId);
   if (!Number.isSafeInteger(tabId) || !handoffFor(tabId)) return true;
+  if (quietHandoffs.has(tabId)) {
+    if (frame.answer === "done" || frame.answer === "cancelled")
+      answerQuietFromUser(tabId, frame.answer);
+    return true;
+  }
   if (frame.answer === "done" || frame.answer === "cancelled") answers.set(tabId, frame.answer);
   else if (frame.answer && typeof frame.answer === "object") {
     const choice = validChoice(tabId, (frame.answer as { choice?: unknown }).choice);
@@ -124,19 +275,29 @@ export function handleHandoffFocus(candidate: unknown): boolean {
   if (!pending) return true;
   void chrome.tabs
     .get(tabId)
-    .then((tab) => switchToForeground(tabId, tab.windowId, "explicit", pending.message))
+    .then((tab) => {
+      const expected = safeOrigin(pending.expectedOrigin) || safeOrigin(pending.expectedUrl);
+      const live = safeOrigin(tab.url);
+      if (expected && live && live !== expected) return;
+      return switchToForeground(tabId, tab.windowId, "explicit", pending.message);
+    })
     .catch(() => undefined);
   return true;
 }
 
-/** The pending hand-offs with their page's site, oldest first. */
+/** The pending hand-offs with their page's safe origin, agent/task and plain reason, oldest first. */
 export async function waitingList(): Promise<
   {
     tabId: number;
+    requestId: string;
     message: string;
     startedAt: number;
     kind?: string;
     site: string;
+    origin: string;
+    agent?: string;
+    category: HandoffCategory;
+    reason: string;
     choices?: string[];
   }[]
 > {
@@ -149,13 +310,25 @@ export async function waitingList(): Promise<
     } catch {
       site = "";
     }
+    const category = classifyHandoffCategory({
+      kind: item.kind,
+      actionLabel: item.actionLabel,
+      order: item.order,
+      confirmation: item.confirmation,
+    });
+    const agent = item.chatId ? ownerTitle(item.chatId) : undefined;
     rows.push({
       tabId: item.tabId,
+      requestId: handoffRecordId(item.tabId, item.startedAt),
       message: item.message.slice(0, 300),
       startedAt: item.startedAt,
       ...(item.kind ? { kind: item.kind } : {}),
       ...(item.choices?.length ? { choices: item.choices } : {}),
       site,
+      origin: safeOrigin(tab?.url ?? item.expectedUrl ?? item.expectedOrigin),
+      ...(agent ? { agent } : {}),
+      category,
+      reason: handoffReasonLabel(category, { kind: item.kind, actionLabel: item.actionLabel }),
     });
   }
   return rows;
@@ -256,12 +429,13 @@ export async function handOffToUser(
 ): Promise<HandoffOutcome> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab) throw new Error("TARGET_LOST");
-  // One record per tab, cleared in the single finally below: continue, timeout, cancel and tab
-  // close all leave through it.
+  // One record per tab, cleared in the single finally below (quiet hand-offs keep their durable
+  // record until answered, dismissed, tab close or TTL).
   const owner = browserSessionOwner(tabId);
   const previousTotal = orderChangeForHandoff(tabId, meta.order);
   const expectedOrigin = originOfUrl(tab.url);
-  const status = beginHandoff(tabId, message, startedAt ?? Date.now(), {
+  const start = startedAt ?? Date.now();
+  const status = beginHandoff(tabId, message, start, {
     ...(meta.kind ? { kind: meta.kind } : {}),
     ...(owner ? { chatId: owner } : {}),
     ...(meta.order ? { order: meta.order } : {}),
@@ -273,9 +447,56 @@ export async function handOffToUser(
     ...(tab.url ? { expectedUrl: tab.url } : {}),
     ...(expectedOrigin ? { expectedOrigin } : {}),
   });
+  const category = classifyHandoffCategory({
+    kind: meta.kind,
+    actionLabel: meta.actionLabel,
+    order: meta.order,
+    confirmation: meta.confirmation,
+  });
+  const agent = owner ? ownerTitle(owner) : undefined;
+  const record = await rememberPendingHandoff({
+    id: handoffRecordId(tabId, status.startedAt),
+    tabId,
+    startedAt: status.startedAt,
+    expiresAt: status.startedAt + MAX_WAIT_MS,
+    message: cleanOneLine(message, 300) || "Graft needs you",
+    category,
+    reason: handoffReasonLabel(category, { kind: meta.kind, actionLabel: meta.actionLabel }),
+    ...(meta.kind ? { kind: meta.kind } : {}),
+    origin: safeOrigin(tab.url),
+    ...(expectedOrigin ? { expectedOrigin } : {}),
+    ...(tab.url ? { expectedUrl: tab.url } : {}),
+    ...(owner ? { chatId: owner } : {}),
+    ...(agent ? { agent } : {}),
+    ...(meta.actionLabel ? { actionLabel: meta.actionLabel } : {}),
+    ...(meta.choices?.length ? { choices: meta.choices } : {}),
+  });
+  answers.delete(tabId);
+  typed.delete(tabId);
   publish(tabId);
+  const mode = await currentHandoffMode();
+  if (mode === "quiet") {
+    clearQuietHandoff(tabId);
+    const timer = setTimeout(() => answerQuietFromUser(tabId, "cancelled"), MAX_WAIT_MS + 25);
+    (timer as { unref?: () => void }).unref?.();
+    quietHandoffs.set(tabId, timer);
+    guardAgentTab(tabId, true);
+    handoffActive(tabId, true);
+    return {
+      blocked: true,
+      reason: "handoff_pending",
+      mode: "quiet",
+      requestId: record.id,
+      tabId,
+      message: record.message,
+      category,
+      origin: record.origin,
+      ...(meta.kind ? { kind: meta.kind } : {}),
+      ...(meta.actionLabel ? { actionLabel: meta.actionLabel } : {}),
+    };
+  }
   try {
-    const outcome = await waitOnUser(
+    const result = await waitOnUser(
       tabId,
       tab,
       message,
@@ -283,13 +504,17 @@ export async function handOffToUser(
       status.startedAt,
       spotlight,
       meta,
+      mode,
+      record,
     );
-    if (outcome === "done" && meta.order) rememberApprovedOrder(tabId, meta.order);
-    else if (outcome === "cancelled" && meta.order) forgetApprovedOrder(tabId);
-    return outcome;
+    if (result.outcome === "done" && meta.order && !result.auto)
+      rememberApprovedOrder(tabId, meta.order);
+    else if (result.outcome === "cancelled" && meta.order) forgetApprovedOrder(tabId);
+    return result.outcome;
   } finally {
     endHandoff(tabId);
     publish(tabId);
+    void forgetPendingHandoff(record.id).catch(() => undefined);
   }
 }
 
@@ -306,14 +531,18 @@ async function waitOnUser(
   message: string,
   active: () => boolean,
   startedAt: number,
-  spotlight?: { x: number; y: number; width: number; height: number },
-  meta: HandoffMeta = {},
-): Promise<HandoffOutcome> {
+  spotlight: { x: number; y: number; width: number; height: number } | undefined,
+  meta: HandoffMeta,
+  mode: HandoffMode,
+  record: PendingHandoffRecord,
+): Promise<{ outcome: HandoffOutcome; auto: boolean }> {
   engineDebug("handoff", "start", { tab: tabId, window: tab.windowId });
-  // A hand-off is a genuine foreground switch: the person must see the tab. The banner says why.
-  await switchToForeground(tabId, tab.windowId, "handoff", message);
-  engineDebug("handoff", "focused", { tab: tabId });
-  const notification = "graft-handoff-" + tabId;
+  // Notification-first by default: the tab stays where it is. Only the explicit `focus` setting
+  // brings it to the front, with its banner saying why.
+  if (mode === "focus") {
+    await switchToForeground(tabId, tab.windowId, "handoff", message);
+    engineDebug("handoff", "focused", { tab: tabId });
+  }
   const seen = await userSees(tabId, tab.windowId);
   engineDebug("handoff", "visibility", { tab: tabId, seen });
   // A passkey, an SMS-only code, a captcha or a final payment confirmation gets a structured
@@ -337,25 +566,14 @@ async function waitOnUser(
     : undefined;
   if (gatePayload) publishBrowserEvent(tabId, "handoff", gatePayload.event);
   if (!seen)
-    void chrome.notifications
-      .create(notification, {
-        type: "basic",
-        iconUrl: chrome.runtime.getURL(engineConfig.notificationIcon),
-        title:
-          gatePayload?.title ??
-          (meta.kind === "cliff-edge" ? "Your go-ahead is needed" : "The agent needs you"),
-        message: gatePayload?.message ?? message,
-        ...(gatePayload?.contextMessage ? { contextMessage: gatePayload.contextMessage } : {}),
-        ...(gatePayload ? { priority: gatePayload.priority, buttons: gatePayload.buttons } : {}),
-        requireInteraction: true,
-      })
-      .catch(() => undefined);
+    void notifyPendingHandoff(record, {
+      mode,
+      desktopEnabled: await engineConfig.handoffNotifications().catch(() => true),
+    }).catch(() => undefined);
   const gate = detected?.gate;
   const firstSignals = detected?.signals;
   let lastGateProbe = Date.now();
   const deadline = Date.now() + MAX_WAIT_MS;
-  answers.delete(tabId);
-  typed.delete(tabId);
   guardAgentTab(tabId, true);
   handoffActive(tabId, true);
   // The cursor's pill needs the page; the card, the chat and the notification do not, so a tab
@@ -380,24 +598,32 @@ async function waitOnUser(
       { ...(spotlight ? { box: spotlight } : {}), message },
     );
   engineDebug("handoff", "shown", { tab: tabId });
+  // Cliff-edge approvals, orders and explicit commitments never auto-resume: only the person's
+  // own Done/Resume approves them, never a URL change or disappearing gate wording.
+  const autoResumeAllowed =
+    gate?.autoResume === true &&
+    meta.kind !== "cliff-edge" &&
+    !meta.order &&
+    !meta.actionLabel &&
+    !meta.confirmation;
   try {
     while (active() && Date.now() < deadline) {
       const answered = answers.get(tabId);
-      if (answered) return answered;
-      if (!handoffFor(tabId)) return "cancelled";
+      if (answered) return { outcome: answered, auto: false };
+      if (!handoffFor(tabId)) return { outcome: "cancelled", auto: false };
       if (!(await chrome.tabs.get(tabId).catch(() => undefined))) throw new Error("TARGET_LOST");
       // A human-only gate resumes by itself the moment its markup and wording are gone (or the
       // page moved on), so the user does not have to press Done after clearing it.
-      if (gate?.autoResume && firstSignals && Date.now() - lastGateProbe >= 1_800) {
+      if (autoResumeAllowed && firstSignals && Date.now() - lastGateProbe >= 1_800) {
         lastGateProbe = Date.now();
         const after = await gateInTab(tabId)
           .then((detectedNow) => detectedNow?.signals)
           .catch(() => undefined);
-        if (gateCleared(gate, firstSignals, after)) return "done";
+        if (gateCleared(gate, firstSignals, after)) return { outcome: "done", auto: true };
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
-    return "cancelled";
+    return { outcome: "cancelled", auto: false };
   } finally {
     chrome.webNavigation.onCommitted.removeListener(follow);
     engineDebug("handoff", "end", { tab: tabId, ms: Date.now() - startedAt });
@@ -406,27 +632,21 @@ async function waitOnUser(
     void hideHandoffAsk(tabId);
     showAgentNeeds(tabId, null);
     answers.delete(tabId);
-    void chrome.notifications.clear(notification).catch(() => undefined);
+    void chrome.notifications.clear(handoffNotificationId(record)).catch(() => undefined);
   }
 }
 
 onEngineInstall(() => {
-  const focusHandoff = (id: string): void => {
+  // A notification click (or its Open tab button) only opens the exact verified tab on the user's
+  // explicit click. It never answers, resumes or approves the hand-off.
+  const openFromNotification = (id: string): void => {
     if (!id.startsWith("graft-handoff-")) return;
-    const tabId = Number(id.slice("graft-handoff-".length));
-    void chrome.tabs.get(tabId).then(
-      (tab) =>
-        Promise.all([
-          chrome.tabs.update(tabId, { active: true }),
-          chrome.windows.update(tab.windowId, { focused: true }),
-        ]),
-      () => undefined,
-    );
+    void openPendingHandoffForNotification(id).catch(() => undefined);
   };
-  chrome.notifications.onClicked.addListener(focusHandoff);
-  // The "Focus tab" button: Chrome sends button clicks to their own listener, not onClicked.
+  chrome.notifications.onClicked.addListener(openFromNotification);
+  // The "Open tab" button: Chrome sends button clicks to their own listener, not onClicked.
   if (chrome.notifications.onButtonClicked)
-    chrome.notifications.onButtonClicked.addListener((id) => focusHandoff(id));
+    chrome.notifications.onButtonClicked.addListener((id) => openFromNotification(id));
 });
 
 function siteOfUrl(url: string | undefined): string | undefined {
