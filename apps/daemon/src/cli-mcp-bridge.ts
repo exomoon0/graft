@@ -177,7 +177,6 @@ export class CliCommandQueue {
           ),
         );
       }, this.waitMs);
-      entry.timer.unref?.();
       signal.addEventListener("abort", entry.onAbort, { once: true });
       this.waiting.push(entry);
     });

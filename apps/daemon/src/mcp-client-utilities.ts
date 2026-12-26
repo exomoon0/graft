@@ -33,7 +33,6 @@ export function requestDeadline(
     },
     Math.max(1, timeoutMs),
   );
-  timeout.unref?.();
   const onAbort = (): void =>
     controller.abort(signal?.reason ?? new Error("MCP_REQUEST_CANCELLED"));
   if (signal?.aborted) controller.abort(signal.reason ?? new Error("MCP_REQUEST_CANCELLED"));
