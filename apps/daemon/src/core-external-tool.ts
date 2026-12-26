@@ -64,12 +64,8 @@ export function handleToolRequest(
     if (socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify({ kind: "core.tool.result", requestId, ...body }));
   };
-  if (request.data.kind === "core.tool.list") {
-    send({ tools: [...externalToolDefinitions(), EXTERNAL_ROUTINE_TOOL] });
-    return true;
-  }
-  if (request.data.kind === "core.tool.cancel") {
-    runningTools.get(requestId)?.abort();
+  if (request.data.kind !== "core.tool.call") {
+    handleControlRequest(request.data, send);
     return true;
   }
   const {
@@ -81,6 +77,7 @@ export function handleToolRequest(
     arguments: input,
     adBlock,
   } = request.data;
+  if (refuseDuplicateTool(send, requestId)) return true;
   const selector = browser ?? browserId;
   const principal = remoteDevice ? "mcp:remote:device" : watcherPrincipal;
   const callerSession =
@@ -89,8 +86,10 @@ export function handleToolRequest(
   const controller = new AbortController();
   const done = trackTool(socket, requestId, controller);
   (selector ? pinSession(scopedSession, selector, browserId) : Promise.resolve())
-    .then(() =>
-      callTool(
+    .then(() => {
+      if (controller.signal.aborted)
+        throw new Error("MCP_REQUEST_CANCELLED: the tool call was cancelled before it started.");
+      return callTool(
         deps,
         directory,
         tool,
@@ -106,8 +105,8 @@ export function handleToolRequest(
               : undefined),
         ),
         adBlock,
-      ),
-    )
+      );
+    })
     .finally(done)
     .then(
       (result) => send(result),
@@ -117,6 +116,35 @@ export function handleToolRequest(
           isError: true,
         }),
     );
+  return true;
+}
+
+function handleControlRequest(
+  data: { kind: "core.tool.list" | "core.tool.cancel"; requestId: string },
+  send: (body: Record<string, unknown>) => void,
+): void {
+  if (data.kind === "core.tool.list") {
+    send({ tools: [...externalToolDefinitions(), EXTERNAL_ROUTINE_TOOL] });
+    return;
+  }
+  runningTools.get(data.requestId)?.abort();
+}
+
+function refuseDuplicateTool(
+  send: (body: Record<string, unknown>) => void,
+  requestId: string,
+): boolean {
+  if (!runningTools.has(requestId)) return false;
+  // A reused in-flight id must never start a second copy of a tool call (duplicate writes).
+  send({
+    content: [
+      {
+        type: "text",
+        text: "MCP_DUPLICATE_REQUEST: this request id is already running; the second call was not started.",
+      },
+    ],
+    isError: true,
+  });
   return true;
 }
 

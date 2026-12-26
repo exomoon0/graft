@@ -35,6 +35,7 @@ import {
 } from "./site-browser.js";
 import { cellWorkspaceCall } from "./workspace-call.js";
 import {
+  CORE_BROWSER_TIMEOUT_MAX,
   browserCodeActionsOf,
   browserCodeTraceFields,
   type BrowserCodeActionTrace,
@@ -88,8 +89,17 @@ function withSession(schema: unknown): Record<string, unknown> {
 const TABS_CODE =
   "(async () => ({ identity: await browser.identity.connection(), tabs: (await browser.tabs()).map((tab) => ({ tabId: tab.target?.tabId, title: tab.title, url: tab.url, target: tab.target })) }))()";
 
-const CELL_TIMEOUT_MS = 60_000;
+/** MCP browser_code deadline: bounded default, hard ceiling shared with Core's schema. */
+export const MCP_BROWSER_CELL_TIMEOUT_MS = 60_000;
+export const MCP_BROWSER_CELL_MIN_MS = 1_000;
+export const MCP_BROWSER_CELL_MAX_MS = CORE_BROWSER_TIMEOUT_MAX;
 type Content = { type: string; [key: string]: unknown };
+
+/** Validate the optional MCP timeoutMs argument, falling back to the bounded default. */
+export function boundedMcpCellTimeout(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return MCP_BROWSER_CELL_TIMEOUT_MS;
+  return Math.min(Math.max(Math.trunc(value), MCP_BROWSER_CELL_MIN_MS), MCP_BROWSER_CELL_MAX_MS);
+}
 
 export function externalToolDefinitions(): ExternalToolDefinition[] {
   return [
@@ -104,6 +114,12 @@ export function externalToolDefinitions(): ExternalToolDefinition[] {
         properties: {
           code: { type: "string", minLength: 1, maxLength: 16000 },
           session: SESSION,
+          timeoutMs: {
+            type: "integer",
+            minimum: 1000,
+            maximum: 600000,
+            description: "Cell deadline in ms (default 60000, max 600000).",
+          },
         },
         required: ["code"],
         additionalProperties: false,
@@ -191,6 +207,12 @@ export async function callExternalTool(
   const full = args.__uxFull === true;
   const clean = { ...args };
   delete clean.__uxFull;
+  if (signal?.aborted)
+    return asResult(
+      errorResult(
+        new Error("MCP_REQUEST_CANCELLED: the tool call was cancelled before it started."),
+      ),
+    );
   const execute = (): Promise<ExternalToolResult> =>
     dispatch(deps, name, session, clean, signal, adBlock);
   return full ? fullOutput(execute) : execute();
@@ -334,42 +356,58 @@ async function browserCode(
   signal?: AbortSignal,
   adBlock?: boolean,
 ): Promise<ExternalToolResult> {
-  const timeoutMs =
-    typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
-      ? Math.min(Math.max(args.timeoutMs, 1_000), 600_000)
-      : CELL_TIMEOUT_MS;
+  const timeoutMs = boundedMcpCellTimeout(args.timeoutMs);
   const skills = join(deps.dataDirectory, "site-skills");
   const savedReads = join(deps.dataDirectory, "saved-reads");
+  // Tie host calls (mcp.*) to this cell: when its deadline expires or the caller cancels, any
+  // still-running MCP request is aborted instead of continuing a possible write in the background.
+  const cell = new AbortController();
+  const forwardAbort = (): void =>
+    cell.abort(signal?.reason ?? new Error("MCP_REQUEST_CANCELLED: the browser cell ended."));
+  if (signal?.aborted) forwardAbort();
+  else signal?.addEventListener("abort", forwardAbort, { once: true });
   const host = createGraftHostHandler({
     source: "external",
     ...(deps.watcherOwner ? { watcherOwner: deps.watcherOwner } : {}),
     siteMapper: (request) => siteMapperRequest(chatId, request),
     extra: (request) =>
-      mcpRequest(request, deps.mcpBridge, signal) ??
       skillRequest(request, skills) ??
       savedReadRequest(request, savedReads) ??
       cellWorkspaceCall(request, workspace),
   });
   const run: BrowserToolRunner = (id, toolCallId, input, runSignal) =>
     deps.browser.execute(id, toolCallId, input, runSignal);
-  const output = await run(
-    chatId,
-    `external-${randomUUID()}`,
-    {
-      codeCell: {
-        code,
-        timeoutMs,
-        ...(adBlock !== undefined ? { adBlock } : {}),
-        ownerTitle: "Session · " + chatId.slice(0, 8),
-        onCall: (request) =>
-          host(request, { source: "external", scope: chatId }) ??
-          Promise.resolve({ error: "UNSUPPORTED" }),
-        onProgress: () => undefined,
+  let output: string;
+  try {
+    output = await run(
+      chatId,
+      `external-${randomUUID()}`,
+      {
+        codeCell: {
+          code,
+          timeoutMs,
+          ...(adBlock !== undefined ? { adBlock } : {}),
+          ownerTitle: "Session · " + chatId.slice(0, 8),
+          onCall: (request, callSignal) => {
+            const signalForCall = callSignal
+              ? AbortSignal.any([cell.signal, callSignal])
+              : cell.signal;
+            return (
+              mcpRequest(request, deps.mcpBridge, signalForCall) ??
+              host(request, { source: "external", scope: chatId }) ??
+              Promise.resolve({ error: "UNSUPPORTED" })
+            );
+          },
+          onProgress: () => undefined,
+        },
       },
-    },
-    signal,
-  );
-  return cellResult(output);
+      signal,
+    );
+  } finally {
+    cell.abort(new Error("MCP_REQUEST_CANCELLED: the browser cell ended."));
+    signal?.removeEventListener("abort", forwardAbort);
+  }
+  return cellResult(output, timeoutMs);
 }
 
 function mcpRequest(
@@ -394,7 +432,7 @@ function savedReadRequest(request: unknown, savedReads: string): Promise<unknown
   }));
 }
 
-function cellResult(output: string): ExternalToolResult {
+function cellResult(output: string, timeoutMs = MCP_BROWSER_CELL_TIMEOUT_MS): ExternalToolResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(output) as unknown;
@@ -404,6 +442,7 @@ function cellResult(output: string): ExternalToolResult {
   const images = new Map<string, { data: string; mimeType: string }>();
   stripScreenshots(parsed, images);
   const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  addTimeoutHint(record, timeoutMs);
   const trace = browserCodeTraceFields(parsed);
   const actions = browserCodeActionsOf(parsed);
   return {
@@ -418,6 +457,11 @@ function cellResult(output: string): ExternalToolResult {
     ...(trace.actionsCompleted !== undefined ? { actions_completed: trace.actionsCompleted } : {}),
     ...(actions.length ? { actions } : {}),
   };
+}
+
+function addTimeoutHint(record: Record<string, unknown>, timeoutMs: number): void {
+  if (typeof record.error === "string" && record.error.startsWith("TIMEOUT"))
+    record.error = `${record.error}; this MCP call used timeoutMs=${timeoutMs} (max ${MCP_BROWSER_CELL_MAX_MS}); pass a larger timeoutMs to allow more time.`;
 }
 
 function stripScreenshots(

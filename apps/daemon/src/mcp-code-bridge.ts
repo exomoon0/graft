@@ -22,6 +22,7 @@ export interface McpBridge {
   ): Promise<unknown>;
 }
 import type { McpClientManager } from "./mcp-client-manager.js";
+import { mcpCallTimeoutError, requestDeadline } from "./mcp-client-utilities.js";
 import {
   allToolsList,
   indexServers,
@@ -34,6 +35,14 @@ import {
 
 /** One MCP call inside a cell never waits longer than this, even if the run budget is longer. */
 export const MCP_CALL_TIMEOUT_MS = 30_000;
+/** Discovery inside a cell is bounded too, so a hung server cannot stall a whole listing. */
+export const MCP_DISCOVERY_TIMEOUT_MS = 45_000;
+const MCP_DISCOVERY_TIMEOUT_CODE = "MCP_DISCOVERY_TIMEOUT";
+
+export interface McpCodeBridgeOptions {
+  callTimeoutMs?: number;
+  discoveryTimeoutMs?: number;
+}
 
 type CallResult = {
   isError?: unknown;
@@ -52,8 +61,16 @@ export class McpCodeBridge implements McpBridge {
   private servers: IndexedServer[] | undefined;
   /** slug.tool and serverId.tool -> the manager's (serverId, toolName). */
   private targets = new Map<string, { server: string; tool: string }>();
+  private readonly callTimeoutMs: number;
+  private readonly discoveryTimeoutMs: number;
 
-  constructor(private readonly manager: Pick<McpClientManager, "listMcpTools" | "callMcpTool">) {}
+  constructor(
+    private readonly manager: Pick<McpClientManager, "listMcpTools" | "callMcpTool">,
+    options: McpCodeBridgeOptions = {},
+  ) {
+    this.callTimeoutMs = options.callTimeoutMs ?? MCP_CALL_TIMEOUT_MS;
+    this.discoveryTimeoutMs = options.discoveryTimeoutMs ?? MCP_DISCOVERY_TIMEOUT_MS;
+  }
 
   async list(signal?: AbortSignal): Promise<unknown> {
     return listing(await this.refresh(signal));
@@ -89,20 +106,42 @@ export class McpCodeBridge implements McpBridge {
       target = this.targets.get(name);
     }
     if (!target) throw new Error(this.unknownTool(name));
-    const result = (await this.manager.callMcpTool(
-      target.server,
-      target.tool,
-      args,
-      withTimeout(signal),
-    )) as CallResult;
+    const deadline = requestDeadline(signal, this.callTimeoutMs);
+    let result: CallResult;
+    try {
+      result = (await this.manager.callMcpTool(
+        target.server,
+        target.tool,
+        args,
+        deadline.signal,
+      )) as CallResult;
+    } catch (error) {
+      if (!signal?.aborted && deadline.timedOut()) throw mcpCallTimeoutError(this.callTimeoutMs);
+      throw error;
+    } finally {
+      deadline.dispose();
+    }
     if (result?.isError === true) throw toolError(result);
     return toolValue(result);
   }
 
   private async refresh(signal?: AbortSignal): Promise<IndexedServer[]> {
-    const reply = (await this.manager.listMcpTools(undefined, signal)) as {
-      servers?: ListedMcpServer[];
-    };
+    const deadline = requestDeadline(signal, this.discoveryTimeoutMs);
+    let reply: { servers?: ListedMcpServer[] };
+    try {
+      reply = (await this.manager.listMcpTools(undefined, deadline.signal)) as {
+        servers?: ListedMcpServer[];
+      };
+    } catch (error) {
+      if (!signal?.aborted && deadline.timedOut())
+        throw new Error(
+          `${MCP_DISCOVERY_TIMEOUT_CODE}: MCP tool discovery did not finish within ${this.discoveryTimeoutMs} ms.`,
+          { cause: error },
+        );
+      throw error;
+    } finally {
+      deadline.dispose();
+    }
     const servers = indexServers(reply.servers ?? []);
     this.targets = new Map();
     for (const entry of servers)
@@ -170,12 +209,6 @@ export async function serveMcpCall(
   // Egress canary: a cookie or token never leaves for an outside MCP server.
   assertNoSealedSecrets(args, `mcp.call ${server}.${tool}`);
   return mcp.call(server, tool, args, signal);
-}
-
-/** A cancelled call is never retried; the timeout only bounds how long one reply may take. */
-function withTimeout(signal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(MCP_CALL_TIMEOUT_MS);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 /** A failed call's error keeps its write outcome, so a cell never retries a write blind. */

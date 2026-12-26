@@ -1,3 +1,4 @@
+/* global AbortSignal */
 // The outside-tool surface: browser_identity and browser_handoff are advertised and callable
 // without a shell, browser_tabs carries identity with empty tabs, and a bad handoff request is
 // refused before any browser code runs.
@@ -77,4 +78,103 @@ test("browser_identity and browser_handoff are external tools and route through 
   assert.equal(badKind.isError, true);
   assert.match(badKind.content[0].text, /kind must be auth/);
   assert.equal(calls.length, before + 2, "invalid handoffs never run browser code");
+});
+
+test("browser_code advertises a bounded timeoutMs and clamps the cell deadline", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "graft-external-timeout-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const browser = {
+    execute: async (_chatId, _toolCallId, input) => {
+      calls.push(input);
+      return JSON.stringify({ value: 1, steps: [], opened: [] });
+    },
+  };
+  const deps = { browser, dataDirectory: dir };
+  const definition = externalToolDefinitions().find((tool) => tool.name === "browser_code");
+  const timeout = definition.inputSchema.properties.timeoutMs;
+  assert.equal(timeout.type, "integer");
+  assert.equal(timeout.minimum, 1000);
+  assert.equal(timeout.maximum, 600000);
+  assert.match(timeout.description, /60000/);
+
+  await callExternalTool(deps, "browser_code", "s", { code: "1" });
+  assert.equal(calls.at(-1).codeCell.timeoutMs, 60_000);
+  await callExternalTool(deps, "browser_code", "s", { code: "1", timeoutMs: 600_000 });
+  assert.equal(calls.at(-1).codeCell.timeoutMs, 600_000);
+  await callExternalTool(deps, "browser_code", "s", { code: "1", timeoutMs: 50 });
+  assert.equal(calls.at(-1).codeCell.timeoutMs, 1_000);
+  await callExternalTool(deps, "browser_code", "s", { code: "1", timeoutMs: 999_999 });
+  assert.equal(calls.at(-1).codeCell.timeoutMs, 600_000);
+});
+
+test("a browser_code timeout names the MCP timeoutMs used and how to raise it", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "graft-external-hint-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const browser = {
+    execute: async () =>
+      JSON.stringify({
+        error: "TIMEOUT: browser code exceeded its deadline (last stage: evaluating)",
+        steps: [],
+        opened: [],
+      }),
+  };
+  const result = await callExternalTool({ browser, dataDirectory: dir }, "browser_code", "s", {
+    code: "1",
+    timeoutMs: 120_000,
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /timeoutMs=120000/);
+  assert.match(result.content[0].text, /pass a larger timeoutMs/);
+});
+
+test("a cell finishing aborts its in-flight MCP host call and a cancelled call never starts", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "graft-external-mcp-abort-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let hostSignal;
+  const bridge = {
+    list(signal) {
+      hostSignal = signal;
+      return new Promise(() => {});
+    },
+    call() {
+      throw new Error("not called");
+    },
+  };
+  const browser = {
+    execute: async (_chatId, _toolCallId, input) => {
+      const pending = input.codeCell.onCall({ mcp: { list: true } });
+      void pending.catch(() => undefined);
+      return JSON.stringify({ value: 1, steps: [], opened: [] });
+    },
+  };
+  const result = await callExternalTool(
+    { browser, dataDirectory: dir, mcpBridge: bridge },
+    "browser_code",
+    "s",
+    { code: "await mcp.list()" },
+  );
+  assert.equal(result.isError, false);
+  assert.ok(hostSignal instanceof AbortSignal);
+  assert.equal(hostSignal.aborted, true, "the cell end cancels the in-flight MCP call");
+
+  let ran = false;
+  const cancelled = await callExternalTool(
+    {
+      browser: {
+        execute: async () => {
+          ran = true;
+          return "{}";
+        },
+      },
+      dataDirectory: dir,
+    },
+    "browser_code",
+    "s",
+    { code: "1" },
+    AbortSignal.abort(),
+  );
+  assert.equal(ran, false);
+  assert.equal(cancelled.isError, true);
+  assert.match(cancelled.content[0].text, /MCP_REQUEST_CANCELLED/);
 });

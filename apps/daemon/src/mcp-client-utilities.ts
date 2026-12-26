@@ -1,12 +1,80 @@
 import { createHash } from "node:crypto";
 import { fromJsonSchema, type Tool } from "@modelcontextprotocol/client";
 import type { McpCapability } from "@graft/domain";
+import { writeOutcomeLine, type WriteOutcome } from "@graft/protocol";
 
-const REQUEST_TIMEOUT_MS = 30_000;
+export const MCP_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_SERVER_TOOLS = 128;
 const MAX_TOOL_SCHEMA_BYTES = 64_000;
 const MAX_TOOL_DEFINITION_BYTES = 16_000;
 const MAX_OUTPUT_BYTES = 32_000;
+
+/** A bounded deadline that also records whether it expired instead of being cancelled. */
+export interface RequestDeadline {
+  signal: AbortSignal;
+  timedOut: () => boolean;
+  dispose: () => void;
+}
+
+/**
+ * One abort signal for an external cancel plus a hard timeout. The timer is cleared by dispose,
+ * so a completed call never leaves a stray deadline behind.
+ */
+export function requestDeadline(
+  signal: AbortSignal | undefined,
+  timeoutMs = MCP_REQUEST_TIMEOUT_MS,
+): RequestDeadline {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(
+    () => {
+      timedOut = true;
+      controller.abort(new Error("MCP_REQUEST_TIMEOUT"));
+    },
+    Math.max(1, timeoutMs),
+  );
+  timeout.unref?.();
+  const onAbort = (): void =>
+    controller.abort(signal?.reason ?? new Error("MCP_REQUEST_CANCELLED"));
+  if (signal?.aborted) controller.abort(signal.reason ?? new Error("MCP_REQUEST_CANCELLED"));
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    dispose: () => {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+/** Compatibility helper for callers that only need the combined signal. */
+export function requestSignal(
+  signal?: AbortSignal,
+  timeoutMs = MCP_REQUEST_TIMEOUT_MS,
+): AbortSignal {
+  return requestDeadline(signal, timeoutMs).signal;
+}
+
+const callTimeoutOutcome: WriteOutcome = {
+  writeStatus: "may_have_applied",
+  retryRule: "re_read_first",
+  message:
+    "The MCP server did not answer before the deadline, so a write may have applied. Re-read state before retrying.",
+};
+
+/** A timeout error whose message carries the write contract so callers never retry blind. */
+export function mcpCallTimeoutError(
+  timeoutMs: number,
+): Error & { code: string; writeOutcome: WriteOutcome } {
+  const outcome = callTimeoutOutcome;
+  return Object.assign(
+    new Error(
+      `MCP_CALL_TIMEOUT: the configured server did not complete the tool call within ${timeoutMs} ms.\n${writeOutcomeLine(outcome)}`,
+    ),
+    { code: "MCP_CALL_TIMEOUT", writeOutcome: outcome },
+  );
+}
 
 export function boundedTools(tools: Tool[]): Tool[] {
   const selected: Tool[] = [];
@@ -34,11 +102,6 @@ export function capabilitySignature(capability: McpCapability): string {
 
 export function hash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
-export function requestSignal(signal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

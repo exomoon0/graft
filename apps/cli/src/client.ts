@@ -292,15 +292,21 @@ export class GraftClient {
         signal?.removeEventListener("abort", onAbort);
         this.waiting.delete(requestId);
       };
+      const cancelInDaemon = () => {
+        if (this.waiting.has(requestId) && this.socket.readyState === 1)
+          this.socket.send(JSON.stringify({ kind: "core.tool.cancel", requestId }));
+      };
       const timer = setTimeout(() => {
+        // A local timeout must not leave the daemon still driving Chrome, or a later retry could
+        // duplicate a write the first call already performed. Cancel it like an explicit cancel.
+        cancelInDaemon();
         finish();
         reject(noReply(what));
       }, timeoutMs);
       // A 2026-07-28 notifications/cancelled stops the call in Graft too, so the session's next
       // cell is not queued behind it. The call is not retried.
       const onAbort = () => {
-        if (this.waiting.has(requestId))
-          this.socket.send(JSON.stringify({ kind: "core.tool.cancel", requestId }));
+        cancelInDaemon();
         finish();
         reject(new Error("MCP_REQUEST_CANCELLED: the tool call was cancelled."));
       };

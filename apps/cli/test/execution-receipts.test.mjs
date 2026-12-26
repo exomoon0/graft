@@ -99,3 +99,42 @@ test("MCP browser_action result carries an explicit checked-receipt verdict", as
     await fx.daemon.close();
   }
 });
+
+test("MCP browser_action forwards its timeoutMs to the daemon browser_code call", async (t) => {
+  const fx = await setup(t, {
+    kind: "core.tool.result",
+    content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
+    isError: false,
+  });
+  const sent = [];
+  const server = await startMcpServer({ surface: "code" }, (message) => sent.push(message));
+  try {
+    await server.receive(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "browser_action",
+          arguments: { action: "wait", text: "1000", timeoutMs: 123_000 },
+        },
+      },
+      (message) => sent.push(message),
+    );
+    for (
+      let i = 0;
+      i < 100 && !fx.daemon.messages.some((message) => message.kind === "core.tool.call");
+      i++
+    )
+      await new Promise((done) => setTimeout(done, 10));
+    const call = fx.daemon.messages.find(
+      (message) => message.kind === "core.tool.call" && message.tool === "browser_code",
+    );
+    assert.ok(call, "browser_action reached core.tool.call");
+    assert.equal(call.arguments.timeoutMs, 123_000);
+    assert.match(call.arguments.code, /waitForTimeout/);
+  } finally {
+    await server.close();
+    await fx.daemon.close();
+  }
+});

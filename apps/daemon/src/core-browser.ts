@@ -54,6 +54,11 @@ export function handleBrowserRun(
   const { browserId, browser: selector } = request.data;
   const named = selector ?? browserId;
   const controller = new AbortController();
+  // Host MCP calls end with the cell (result, timeout or socket close) even though the cell's own
+  // execute signal only follows the daemon/client connection.
+  const hostAbort = new AbortController();
+  const forwardHostAbort = (): void => hostAbort.abort(controller.signal.reason);
+  controller.signal.addEventListener("abort", forwardHostAbort, { once: true });
   const runCell = (chatId: string, code: string, timeoutMs: number): Promise<Cell> =>
     (named ? pin(browser, directory, chatId, named, browserId) : Promise.resolve())
       .then(() =>
@@ -79,6 +84,7 @@ export function handleBrowserRun(
                         : {}),
                     }
                   : undefined,
+                hostAbort.signal,
               ),
               onProgress: () => undefined,
             },
@@ -107,7 +113,13 @@ export function handleBrowserRun(
       }
     })
     .catch(() => undefined)
-    .finally(done);
+    .finally(() => {
+      // The cell is over (finished, timed out or abandoned): cancel any host MCP call still in
+      // flight so it cannot complete a write after the caller was told the cell ended.
+      hostAbort.abort(new Error("MCP_REQUEST_CANCELLED: the browser cell ended."));
+      controller.signal.removeEventListener("abort", forwardHostAbort);
+      done();
+    });
   return true;
 }
 
@@ -206,22 +218,34 @@ export function cliCall(
   workspace: string,
   mcpBridge?: McpBridge,
   owner?: RoutineOwnerScope,
-): (call: unknown) => Promise<unknown> {
+  signal?: AbortSignal,
+): (call: unknown, callSignal?: AbortSignal) => Promise<unknown> {
   const host = createGraftHostHandler({
     source: "external",
     ...(owner ? { watcherOwner: owner } : {}),
     siteMapper: (request) => siteMapperRequest(chatId, request),
-    extra: (request) => mcpCall(request, mcpBridge) ?? cellWorkspaceCall(request, workspace),
+    extra: (request) => cellWorkspaceCall(request, workspace),
   });
-  return (call) =>
-    host(call, { source: "external", scope: chatId }) ?? Promise.resolve({ error: "UNSUPPORTED" });
+  return (call, callSignal) => {
+    const scoped =
+      callSignal && signal ? AbortSignal.any([signal, callSignal]) : (callSignal ?? signal);
+    return (
+      mcpCall(call, mcpBridge, scoped) ??
+      host(call, { source: "external", scope: chatId }) ??
+      Promise.resolve({ error: "UNSUPPORTED" })
+    );
+  };
 }
 
 /** mcp.* calls from a CLI cell, answered by the daemon's MCP bridge when one is connected. */
-function mcpCall(request: unknown, bridge: McpBridge | undefined): Promise<unknown> | undefined {
+function mcpCall(
+  request: unknown,
+  bridge: McpBridge | undefined,
+  signal?: AbortSignal,
+): Promise<unknown> | undefined {
   const value = (request as { mcp?: Record<string, unknown> } | null)?.mcp;
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  return serveMcpCall(value, bridge, undefined);
+  return serveMcpCall(value, bridge, signal);
 }
 
 function parseCell(output: string): Cell {

@@ -6,6 +6,8 @@ export const MAX_ARGUMENTS = 64;
 export const MAX_ARGUMENT_LENGTH = 1_000;
 export const RUN_TIMEOUT_MS = 30_000;
 export const HELP_TIMEOUT_MS = 10_000;
+/** If a killed process's close event never arrives, settle the tool call anyway. */
+export const HARD_KILL_WAIT_MS = 2_500;
 
 export interface CliProcessResult {
   exitCode: number | null;
@@ -45,6 +47,17 @@ export async function runRegisteredCli(input: {
   timeoutMs: number;
   signal: AbortSignal;
 }): Promise<CliProcessResult> {
+  if (input.signal.aborted) {
+    // Cancelled before start: never spawn a command whose writes could still land.
+    return {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      cancelled: true,
+      stdout: "",
+      stderr: "",
+    };
+  }
   const child = spawn(input.executable, input.args, {
     cwd: input.workingDirectory,
     shell: false,
@@ -59,10 +72,15 @@ export async function runRegisteredCli(input: {
   let timedOut = false;
   let cancelled = false;
   let terminating = false;
+  let hardTimer: NodeJS.Timeout | undefined;
+  let finishProcess: ((exitCode: number | null, signal: NodeJS.Signals | null) => void) | undefined;
   const terminate = (): void => {
     if (terminating) return;
     terminating = true;
     void terminateProcessTree(child);
+    // A process tree that ignores termination must not hold the MCP request past its deadline.
+    hardTimer = setTimeout(() => finishProcess?.(null, "SIGKILL"), HARD_KILL_WAIT_MS);
+    hardTimer.unref?.();
   };
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -73,13 +91,13 @@ export async function runRegisteredCli(input: {
     terminate();
   };
   input.signal.addEventListener("abort", abort, { once: true });
-  if (input.signal.aborted) abort();
   return await new Promise<CliProcessResult>((resolveResult) => {
     let settled = false;
     const finish = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      if (hardTimer) clearTimeout(hardTimer);
       input.signal.removeEventListener("abort", abort);
       resolveResult({
         exitCode,
@@ -90,8 +108,10 @@ export async function runRegisteredCli(input: {
         stderr: stderr.read(),
       });
     };
+    finishProcess = finish;
     child.once("error", () => finish(null, null));
     child.once("close", (code, signal) => finish(code, signal));
+    if (input.signal.aborted) abort();
   });
 }
 

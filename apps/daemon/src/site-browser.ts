@@ -20,7 +20,7 @@ export type BrowserCodeCell = {
   code: string;
   timeoutMs: number;
   ownerTitle?: string;
-  onCall: (request: unknown) => Promise<unknown>;
+  onCall: (request: unknown, signal?: AbortSignal) => Promise<unknown>;
   onProgress: (steps: Record<string, unknown>[]) => void;
 };
 

@@ -24,7 +24,7 @@ export interface BrowserCodeCellInput {
   /** Per-run ad/tracker blocker override (false opts out; omitted uses the stored setting). */
   adBlock?: boolean;
   /** Human-verification assistance is only for cells the user started. */
-  onCall: (request: unknown) => Promise<unknown>;
+  onCall: (request: unknown, signal?: AbortSignal) => Promise<unknown>;
   onProgress: (steps: Record<string, unknown>[]) => void;
 }
 interface Pending {
@@ -38,6 +38,8 @@ interface Pending {
   closeTimer?: ReturnType<typeof setTimeout>;
   /** The last hop the extension reported; a deadline names it. */
   stage: BrowserCodeStage;
+  /** Aborts still-running host calls (e.g. mcp.*) when this cell finishes, times out or cancels. */
+  hostAbort: AbortController;
   /** Tabs progress showed this cell opening; a cell that fails still hands them to its chat. */
   opened: Map<number, BrowserTargetKey>;
   /** The last progress the browser reported; a deadline names its steps instead of going dark. */
@@ -185,7 +187,13 @@ export class BrowserCodeCells {
     signal?: AbortSignal,
   ): Promise<BrowserCodeResult> {
     const cellId = randomUUID();
+    if (signal?.aborted) {
+      return Promise.reject(
+        new Error(cancelledMessage(undefined) + actionsSummarySuffix(undefined)),
+      );
+    }
     return new Promise((resolve, reject) => {
+      const hostAbort = new AbortController();
       const cancel = (reset: boolean) => {
         if (socket.readyState === WebSocket.OPEN)
           socket.send(JSON.stringify({ kind: "browser.code.cancel", cellId, reset }));
@@ -218,6 +226,9 @@ export class BrowserCodeCells {
         if (cell?.closeTimer) clearTimeout(cell.closeTimer);
         signal?.removeEventListener("abort", abort);
         if (cell) cell.socket.off("close", close);
+        // The cell's deadline/cancel/result ends any host request still in flight (for example an
+        // MCP call it started); leaving it running would risk an unobserved write.
+        endHostCalls(hostAbort);
         if (result) {
           for (const target of result.opened) this.adopt(chatId, target);
           resolve(result);
@@ -244,6 +255,7 @@ export class BrowserCodeCells {
         waiting: clock.waiting,
         chatId,
         stage: "sent",
+        hostAbort,
         opened: new Map(),
         lastSteps: [],
         ...(bounded.warn ? { timeoutWarn: bounded.warn } : {}),
@@ -387,17 +399,27 @@ export class BrowserCodeCells {
     const cell = this.cells.get(call.cellId);
     if (!cell || cell.socket !== socket) return;
     const { cellId, callId } = call;
-    void cell.input.onCall(call.request).then(
-      (value) => reply(socket, { kind: "browser.code.reply", cellId, callId, value }),
-      (error: unknown) =>
-        reply(socket, {
-          kind: "browser.code.reply",
-          cellId,
-          callId,
-          error: (error instanceof Error ? error.message : String(error)).slice(0, 20000),
-        }),
+    void cell.input.onCall(call.request, cell.hostAbort.signal).then(
+      (value) => {
+        if (this.cells.get(cellId) === cell && cell.socket === socket)
+          reply(socket, { kind: "browser.code.reply", cellId, callId, value });
+      },
+      (error: unknown) => {
+        if (this.cells.get(cellId) === cell && cell.socket === socket)
+          reply(socket, {
+            kind: "browser.code.reply",
+            cellId,
+            callId,
+            error: (error instanceof Error ? error.message : String(error)).slice(0, 20000),
+          });
+      },
     );
   }
+}
+
+function endHostCalls(hostAbort: AbortController): void {
+  if (!hostAbort.signal.aborted)
+    hostAbort.abort(new Error("MCP_REQUEST_CANCELLED: the browser cell ended."));
 }
 
 /** Tabs a cell's progress shows it opening, kept so a cell that fails still hands them over. */
