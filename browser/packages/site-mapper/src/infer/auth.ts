@@ -1,5 +1,7 @@
 import type { Dependency, Operation, SecurityScheme } from "../types.js";
 import { isPlaceholderName } from "../sealed.js";
+import { SECRET_QUERY_PARAM } from "../request-words.js";
+import { isSessionSecretHeader } from "../session-headers.js";
 import type { Member } from "./operations.js";
 
 // Infers how the site authenticates: session cookies, bearer tokens (and where they come
@@ -22,12 +24,20 @@ function schemeName(base: string, origin: string, multiOrigin: boolean): string 
   return base + "_" + new URL(origin).hostname.replace(/[^a-z0-9]+/gi, "_");
 }
 
-function constantSource(values: string[]): SecurityScheme["source"] | undefined {
+function constantSource(
+  values: string[],
+  name?: string,
+  inLocation?: "header" | "query",
+): SecurityScheme["source"] | undefined {
   if (new Set(values).size !== 1) return undefined;
   const value = values[0] as string;
   // A placeholder is not a replayable credential: never save "<redacted>" or a sealed handle
   // into the model as a constant; the live page supplies the real value at call time.
   if (!value || isPlaceholderName(value)) return undefined;
+  // A session secret or credential-named parameter is never stored as a constant: the caller
+  // supplies it or the live page carries it. Storing it would leak and replay a stale token.
+  if (name && inLocation === "header" && isSessionSecretHeader(name)) return undefined;
+  if (name && inLocation === "query" && SECRET_QUERY_PARAM.test(name)) return undefined;
   return { kind: "constant", value };
 }
 
@@ -171,9 +181,46 @@ function authorization(
   const source =
     toSchemeSource(dependencySource(operation, "header:authorization")) ??
     provenanceSource(members, "authorization", producer) ??
-    constantSource(values);
+    constantSource(values, "authorization", "header");
   if (source) scheme.source = source;
   add(scheme, operation);
+}
+
+function apiKeyValues(
+  param: Operation["params"][number],
+  members: Member[],
+  header: boolean,
+): string[] {
+  return members
+    .map((m) =>
+      header
+        ? m.exchange.requestHeaders[param.name]
+        : new URL(m.exchange.url).searchParams.get(param.name),
+    )
+    .filter((v): v is string => !!v);
+}
+
+function apiKeyScheme(
+  operation: Operation,
+  param: Operation["params"][number],
+  members: Member[],
+  name: (base: string) => string,
+  header: boolean,
+): SecurityScheme {
+  const values = apiKeyValues(param, members, header);
+  const scheme: SecurityScheme = {
+    name: name(param.name.replace(/[^a-z0-9]+/gi, "_")),
+    type: "apiKey",
+    in: header ? "header" : "query",
+    key: param.name,
+    origins: [],
+  };
+  const source =
+    toSchemeSource(dependencySource(operation, `${param.in}:${param.name}`)) ??
+    (header ? provenanceSource(members, param.name, producer) : undefined) ??
+    constantSource(values, param.name, header ? "header" : "query");
+  if (source) scheme.source = source;
+  return scheme;
 }
 
 function apiKeys(
@@ -187,26 +234,7 @@ function apiKeys(
       param.in === "header" && API_KEY_HEADER.test(param.name) && !CSRF.test(param.name);
     const query = param.in === "query" && API_KEY_QUERY.test(param.name);
     if (!header && !query) continue;
-    const values = members
-      .map((m) =>
-        header
-          ? m.exchange.requestHeaders[param.name]
-          : new URL(m.exchange.url).searchParams.get(param.name),
-      )
-      .filter((v): v is string => !!v);
-    const scheme: SecurityScheme = {
-      name: name(param.name.replace(/[^a-z0-9]+/gi, "_")),
-      type: "apiKey",
-      in: param.in === "header" ? "header" : "query",
-      key: param.name,
-      origins: [],
-    };
-    const source =
-      toSchemeSource(dependencySource(operation, `${param.in}:${param.name}`)) ??
-      (header ? provenanceSource(members, param.name, producer) : undefined) ??
-      constantSource(values);
-    if (source) scheme.source = source;
-    add(scheme, operation);
+    add(apiKeyScheme(operation, param, members, name, header), operation);
   }
 }
 

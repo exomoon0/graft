@@ -47,7 +47,7 @@ const call = (overrides = {}) => ({
 const tick = () => new Promise((done) => setTimeout(done, 0));
 
 async function untilSignal(get) {
-  for (let i = 0; i < 100 && !get(); i++) await tick();
+  for (let i = 0; i < 200 && !get(); i++) await tick();
 }
 
 test("closing the client mid-tool aborts the work and sends nothing", async (t) => {
@@ -82,8 +82,7 @@ test("a finished tool leaves nothing to abort when the client later closes", asy
     return JSON.stringify({ value: 1 });
   });
   handleToolRequest(ws, call(), d, directory, async () => {});
-  await tick();
-  await tick();
+  await untilSignal(() => ws.sent.length > 0);
   assert.equal(ws.sent[0].kind, "core.tool.result");
   ws.emit("close");
   assert.equal(signal.aborted, false);
@@ -114,4 +113,59 @@ test("core.tool.cancel still stops a running tool", async (t) => {
     true,
   );
   assert.equal(signal.aborted, true);
+});
+
+test("a duplicate in-flight request id is refused and runs the tool only once", async (t) => {
+  const ws = socket();
+  let executions = 0;
+  let release;
+  const { deps: d, directory } = await deps(
+    t,
+    () =>
+      new Promise((resolve) => {
+        executions += 1;
+        release = () => resolve(JSON.stringify({ value: 1 }));
+      }),
+  );
+  const request = call();
+  handleToolRequest(ws, request, d, directory, async () => {});
+  await untilSignal(() => executions === 1);
+  handleToolRequest(ws, request, d, directory, async () => {});
+  await untilSignal(() => ws.sent.length === 1);
+  assert.equal(ws.sent[0].isError, true);
+  assert.match(ws.sent[0].content[0].text, /MCP_DUPLICATE_REQUEST/);
+  assert.equal(executions, 1, "the duplicate never started a second tool call");
+  release();
+  await untilSignal(() => ws.sent.length === 2);
+  assert.equal(ws.sent[1].content[0].text.includes('"value":1'), true);
+});
+
+test("a cancel arriving while the browser pin is pending never starts the tool", async (t) => {
+  const ws = socket();
+  let executeCalls = 0;
+  let finishPin;
+  const { deps: d, directory } = await deps(t, async () => {
+    executeCalls += 1;
+    return JSON.stringify({ value: 1 });
+  });
+  const request = call({ browserId: "browser-1" });
+  handleToolRequest(
+    ws,
+    request,
+    d,
+    directory,
+    () => new Promise((resolve) => (finishPin = resolve)),
+  );
+  await untilSignal(() => typeof finishPin === "function");
+  handleToolRequest(
+    ws,
+    { kind: "core.tool.cancel", requestId: request.requestId },
+    d,
+    directory,
+    async () => {},
+  );
+  finishPin();
+  await untilSignal(() => ws.sent.length === 1);
+  assert.equal(executeCalls, 0);
+  assert.match(ws.sent[0].content[0].text, /MCP_REQUEST_CANCELLED/);
 });

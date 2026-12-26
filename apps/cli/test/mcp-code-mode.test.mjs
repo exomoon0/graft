@@ -206,3 +206,14 @@ test("client tokens: hashed at rest in a 0600 file, verified, revoked", async (t
   assert.equal(await revokeToken("agent-one", dir), true);
   assert.equal(await verifyToken(token, dir), undefined);
 });
+
+test("browser_code advertises optional timeoutMs on both code and legacy surfaces", () => {
+  for (const tools of [CODE_SURFACE_TOOLS, LEGACY_SURFACE_TOOLS]) {
+    const browserCode = tools.find((tool) => tool.name === "browser_code");
+    const timeout = browserCode.inputSchema.properties.timeoutMs;
+    assert.equal(timeout.type, "integer");
+    assert.equal(timeout.minimum, 1000);
+    assert.equal(timeout.maximum, 600000);
+    assert.match(timeout.description, /60000/);
+  }
+});

@@ -201,14 +201,41 @@ function valueAt(row: unknown, path: string): unknown {
   return value;
 }
 
+const CHECK_OPS = new Set<AbilityCheck["op"]>(["eq", "lt", "lte", "gt", "gte", "contains"]);
+
+/**
+ * A row proves a filter only when the checked field is present and satisfies the comparison.
+ * A missing or non-numeric value cannot prove the site applied the input, so it counts as
+ * broken rather than passing silently.
+ */
 function holds(value: unknown, wanted: unknown, op: AbilityCheck["op"]): boolean {
-  if (value === undefined || value === null) return true;
+  if (value === undefined || value === null) return false;
   if (op === "contains") return String(value).toLowerCase().includes(String(wanted).toLowerCase());
   if (op === "eq") return String(value).toLowerCase() === String(wanted).toLowerCase();
-  const left = Number(String(value).replace(/[^0-9.-]/g, ""));
+  const text = String(value)
+    .trim()
+    .replace(/[^0-9.+-]/g, "");
+  if (!text || !/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(text)) return false;
+  const left = Number(text);
   const right = Number(wanted);
-  if (!Number.isFinite(left) || !Number.isFinite(right)) return true;
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
   return { lt: left < right, lte: left <= right, gt: left > right, gte: left >= right }[op];
+}
+
+function invalidCheck(check: unknown, index: number, ability: Ability): string | undefined {
+  if (!check || typeof check !== "object" || Array.isArray(check))
+    return `ABILITY_CHECK_INVALID: ${ability.name} check ${index + 1} is not an object`;
+  const value = check as Partial<AbilityCheck>;
+  if (typeof value.input !== "string" || !value.input)
+    return `ABILITY_CHECK_INVALID: ${ability.name} check ${index + 1} names no input`;
+  if (typeof value.field !== "string" || !value.field)
+    return `ABILITY_CHECK_INVALID: ${ability.name} check ${index + 1} names no field`;
+  if (!CHECK_OPS.has(value.op as AbilityCheck["op"]))
+    return (
+      `ABILITY_CHECK_INVALID: ${ability.name} check ${index + 1} uses unsupported op ` +
+      `${JSON.stringify(value.op)}; supported: ${[...CHECK_OPS].join(", ")}`
+    );
+  return undefined;
 }
 
 /**
@@ -220,9 +247,12 @@ export function assertInputsApplied(
   inputs: Record<string, unknown>,
   result: unknown,
 ): void {
-  const checks = (ability.options.checks ?? []) as AbilityCheck[];
+  const checks = (ability.options.checks ?? []) as unknown[];
   const rows = rowsOf(result) ?? (result && typeof result === "object" ? [result] : []);
-  for (const check of checks) {
+  for (const [index, raw] of checks.entries()) {
+    const problem = invalidCheck(raw, index, ability);
+    if (problem) throw new Error(problem);
+    const check = raw as AbilityCheck;
     const wanted = inputs[check.input];
     if (wanted === undefined || wanted === null || wanted === "") continue;
     const broken = rows.filter((row) => !holds(valueAt(row, check.field), wanted, check.op));

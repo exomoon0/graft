@@ -63,3 +63,11 @@ test("evicting under another browser run leaves the tab in place", () => {
   assert.equal(registry.evict(target(incarnation1, otherRunId)), false);
   assert.ok(registry.findTarget(target(incarnation1)));
 });
+
+test("drop clears a disconnected client's cached tabs so stale targets are not routed", () => {
+  const registry = registryWith(incarnation1);
+  assert.equal(registry.drop(clientInstanceId), true);
+  assert.equal(registry.get(clientInstanceId), undefined);
+  assert.equal(registry.findTarget(target(incarnation1)), undefined);
+  assert.equal(registry.drop(clientInstanceId), false);
+});

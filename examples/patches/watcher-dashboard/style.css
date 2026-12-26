@@ -15,9 +15,6 @@
   --success-text: #166534;
   --paused-bg: #eceff3;
   --paused-text: #475569;
-  --error-bg: #fdecec;
-  --error-text: #991b1b;
-  --error-border: #f3b8b8;
   --empty-border: #c3ccd8;
   --shadow: 0 1px 2px rgb(23 32 43 / 0.06), 0 4px 14px rgb(23 32 43 / 0.05);
   --radius: 12px;
@@ -39,9 +36,6 @@
     --success-text: #86efac;
     --paused-bg: #26313f;
     --paused-text: #b6c4d6;
-    --error-bg: #3d1a1a;
-    --error-text: #fca5a5;
-    --error-border: #7f2d2d;
     --empty-border: #3c4a5d;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 4px 14px rgb(0 0 0 / 0.25);
   }
@@ -120,11 +114,15 @@ body {
 }
 
 .status-line {
+  min-height: 1.5em;
   margin: 0;
   font-weight: 600;
 }
 
 .updated-line {
+  min-height: 1.5em;
+  padding-bottom: 1rem;
+  font-variant-numeric: tabular-nums;
   margin: 0;
   color: var(--text-muted);
   font-size: 0.9rem;
@@ -166,13 +164,9 @@ main:focus {
 }
 
 section h2 {
+  overflow-wrap: anywhere;
   margin: 0 0 0.3rem;
   font-size: 1.3rem;
-}
-
-.section-note {
-  margin: 0 0 1rem;
-  color: var(--text-muted);
 }
 
 .card-grid {
@@ -263,16 +257,6 @@ section h2 {
   padding: 1.25rem;
   background: var(--surface);
   margin: 0;
-}
-
-.error-banner {
-  margin: 0;
-  background: var(--error-bg);
-  color: var(--error-text);
-  border: 1px solid var(--error-border);
-  border-radius: var(--radius);
-  padding: 0.85rem 1.1rem;
-  font-weight: 600;
 }
 
 .site-footer {

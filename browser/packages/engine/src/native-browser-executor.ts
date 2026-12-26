@@ -48,7 +48,12 @@ import {
 } from "./native-browser-events.js";
 import { executeDownload } from "./native-browser-downloads.js";
 import { claimAgentTab, groupAgentTab, noteAgentStep } from "./native-browser-groups.js";
-import { markAgentTabGrouped, mineTabIds, trackAgentTab } from "./native-browser-tab-cleanup.js";
+import {
+  ensureAgentTabsRestored,
+  markAgentTabGrouped,
+  mineTabIds,
+  trackAgentTab,
+} from "./native-browser-tab-cleanup.js";
 import { ownerTitle } from "./native-browser-owner.js";
 import { enableQuietTab } from "./native-browser-quiet.js";
 import { openTab } from "./native-browser-open-tab.js";
@@ -563,17 +568,16 @@ async function executeStep(
 ): Promise<BrowserExecutorResult> {
   const step = request.step;
   assertRequestActive(request);
+  await ensureAgentTabsRestored();
   if (step.op === "listTabs") return listTabs(request);
   if (step.op === "openTab") return openTab(identity, request);
   if (step.op === "attachTab") return attachTab(step.target, request.chatId);
-  // Another chat's tab gets a short wait: fail with TAB_BUSY, never hold this cell to deadline.
+  // Another chat's tab: short wait, fail TAB_BUSY, never hold this cell to deadline.
   const holder = browserSessionHolder(step.target.tabId);
-  // A write into another active session's tab is a take-over: refuse it (reads keep parallel).
-  if (isWriteStep(step)) assertNotForeignTab(step.target.tabId, request.chatId);
+  if (isWriteStep(step)) await assertNotForeignTab(step.target.tabId, request.chatId);
   const budgetMs = holder && holder !== request.chatId ? 5000 : undefined;
   if (controlOf(step.target.tabId) === "user" && step.op !== "control" && step.op !== "session")
     throw new Error(controlError(step.target.tabId));
-  // The user clicked or typed here: wait until they are done, then carry on with this step.
   if (step.op !== "control" && step.op !== "session") await waitForQuietUser(step.target.tabId);
   if (controlOf(step.target.tabId) === "user" && step.op !== "control" && step.op !== "session")
     throw new Error(controlError(step.target.tabId));
@@ -590,7 +594,6 @@ async function executeStep(
     }
   }).catch(() => undefined);
   touchSpace(request.chatId);
-  // One step per tab at a time, under the lock for what the step shares.
   return scheduleStep(
     step,
     step.target.tabId,
@@ -614,7 +617,7 @@ async function executeStep(
     budgetMs,
   );
 }
-/** Every step that can change the page returns once it has settled, never mid-reaction. */
+/** A step returns once the page has settled. */
 async function afterSettle<T>(debuggee: chrome.debugger.Debuggee, run: () => Promise<T>) {
   await primeBrowserSettle(debuggee);
   const since = Date.now();

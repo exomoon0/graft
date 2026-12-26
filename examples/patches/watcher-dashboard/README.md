@@ -1,7 +1,7 @@
 # Watcher Dashboard — example Patch
 
 A complete, polished local Patches page: live Graft watchers on top, one mapped
-site read below, with loading, empty and error states, accessible landmarks and a
+site read below, with loading, empty and fallback states, accessible landmarks and a
 Refresh button. It is the reference shape for the `patches-design` skill
 (`skills/patches-design/SKILL.md`); copy the folder and adapt it.
 
@@ -15,9 +15,11 @@ Refresh button. It is the reference shape for the `patches-design` skill
 
 The page fetches only two same-origin endpoints, so refreshes cost zero model
 tokens: `GET /patches/api/watchers?lastN=10` and one
-`POST /patches/api/site-call`. If no watchers exist yet, or the example operation
-is not mapped on this machine, the page shows its empty/error states instead of a
-blank panel — that is the behaviour to keep.
+`POST /patches/api/site-call`. Each section shows its own read time.
+Only valid empty lists show empty copy. A failed watcher read keeps the previous
+snapshot with its original timestamp. Site reads lack a verified account key,
+so the dashboard clears them on failure and shows “No reading yet”. Refresh
+retries both sources without exposing diagnostic messages.
 
 ## Make it yours
 

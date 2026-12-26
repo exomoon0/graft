@@ -58,6 +58,52 @@ test("with two browsers connected, a chat claimed for one browser runs only ther
   }
 });
 
+test("a pinned chat cannot attach or drive a tab in another connected browser", async () => {
+  const harness = await createHarness([main, evalBrowser]);
+  try {
+    harness.service.pinChat(pinned, main);
+    const sent = [];
+    for (const [id, client] of harness.clients)
+      client.on("message", (data) => sent.push([id, JSON.parse(data.toString())]));
+    const target = {
+      clientInstanceId: evalBrowser,
+      browserRunId: "3ee7ba6e-5aad-4692-9e4e-fb4cff0964f8",
+      tabId: 19,
+      tabIncarnation: "a1759117-6a6e-407e-b43d-e6100d9ffbd3",
+    };
+    const observed = JSON.parse(
+      await harness.service.execute(pinned, "cross-observe", {
+        steps: [{ op: "observe", target, kind: "semantic" }],
+      }),
+    );
+    assert.equal(observed.steps[0].code, "BROWSER_OFFLINE");
+    assert.match(observed.steps[0].detail, /only in its own browser/);
+    const attached = JSON.parse(
+      await harness.service.execute(pinned, "cross-attach", {
+        steps: [{ op: "attachTab", target }],
+      }),
+    );
+    assert.equal(attached.steps[0].code, "BROWSER_OFFLINE");
+    assert.equal(
+      sent.filter(([, message]) => message.kind === "browser.operation").length,
+      0,
+      "nothing was sent to the wrong browser",
+    );
+    const listed = JSON.parse(
+      await harness.service.execute(pinned, "list-pinned", {
+        steps: [{ op: "listTabs" }],
+      }),
+    );
+    assert.equal(listed.steps[0].disposition, "completed");
+    assert.ok(
+      listed.steps[0].result.tabs.every((tab) => tab.target.clientInstanceId === main),
+      "pinned listTabs only sees its pinned browser",
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
 test("browsers are listed with their names and sites, and found by name or id prefix", async () => {
   const harness = await createHarness([main, evalBrowser]);
   try {
@@ -109,6 +155,7 @@ async function createHarness(ids) {
   return {
     service,
     clients,
+    inventory,
     close: async () => {
       for (const client of clients.values()) client.close();
       for (const socket of sockets) socket.close();

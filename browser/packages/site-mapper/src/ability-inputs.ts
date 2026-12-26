@@ -34,8 +34,16 @@ export function checkAbilityInputs(
   return out;
 }
 
+const KNOWN_TYPES = new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
+
 function checkField(name: string, value: unknown, field: FieldSchema): unknown {
   const types = typesOf(field);
+  const unsupported = types.filter((type) => !KNOWN_TYPES.has(type));
+  if (unsupported.length)
+    throw new Error(
+      `ABILITY_INPUT_SCHEMA: ${name} uses unsupported input schema type ` +
+        `${unsupported.map((type) => JSON.stringify(type)).join(", ")}; supported: ${[...KNOWN_TYPES].join(", ")}`,
+    );
   const coerced = coerce(value, types);
   if (types.length && !types.some((type) => isType(coerced, type)))
     throw new Error(`ABILITY_INPUT: ${name} must be ${types.join(" or ")}, got ${describe(value)}`);

@@ -3,6 +3,7 @@ import { parseJson } from "../infer/schema.js";
 import { declaredInputs, plainInputName } from "./bad-request.js";
 import { isSessionSecretHeader } from "../session-headers.js";
 import { isTelemetryHeader } from "../infer/operations.js";
+import { SECRET_QUERY_PARAM } from "../request-words.js";
 import { isSealedValue, undoubled } from "../sealed.js";
 import type { Dependency, Operation, Param } from "../types.js";
 
@@ -311,13 +312,11 @@ function firstPage(param: Param, operation: Operation | undefined): Resolved | u
   return paging.style === "page" ? { value: "1" } : {};
 }
 
-/** What to send when nobody passed a value and nothing produces one. */
-function fallbackValue(param: Param, operation?: Operation): Resolved {
-  // Values that belong to the user's session (CSRF tokens, auth headers) are never replayed from a
-  // recording: the transport reads them from the live tab, its cookies or the site's own calls.
-  if (param.in === "header" && isSessionSecretHeader(param.name)) return {};
-  if (param.in === "header") return headerFallback(param);
+function queryOrBodyFallback(param: Param, operation?: Operation): Resolved {
   if (param.constant !== undefined) return { value: param.constant };
+  // A credential-named query value is never replayed from an older model either.
+  if (param.in === "query" && SECRET_QUERY_PARAM.test(param.name))
+    return { missing: Boolean(param.required) };
   // An optional input the caller left out is sent as the site sent it.
   if (param.default !== undefined) return { value: param.default };
   const example = readExampleValue(param, operation);
@@ -331,6 +330,14 @@ function fallbackValue(param: Param, operation?: Operation): Resolved {
   return { missing: Boolean(param.required) };
 }
 
+/** What to send when nobody passed a value and nothing produces one. */
+function fallbackValue(param: Param, operation?: Operation): Resolved {
+  // Values that belong to the user's session (CSRF tokens, auth headers) are never replayed from a
+  // recording: the transport reads them from the live tab, its cookies or the site's own calls.
+  if (param.in !== "header") return queryOrBodyFallback(param, operation);
+  return isSessionSecretHeader(param.name) ? {} : headerFallback(param);
+}
+
 /**
  * A read learned before defaults were kept still has the captured example. Replay it when the
  * caller passes nothing, so a required search word does not make every read fail; never a
@@ -339,7 +346,8 @@ function fallbackValue(param: Param, operation?: Operation): Resolved {
 function readExampleValue(param: Param, operation?: Operation): string | undefined {
   if (operation?.role !== "read" || param.in !== "query" || !param.examples?.length)
     return undefined;
-  if (SEMANTIC_PAGING_PARAM.test(param.name)) return undefined;
+  if (SEMANTIC_PAGING_PARAM.test(param.name) || SECRET_QUERY_PARAM.test(param.name))
+    return undefined;
   const example = String(param.examples[0]);
   return isSealedValue(example) ? undefined : example;
 }

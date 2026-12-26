@@ -3,12 +3,14 @@ import type { CapabilityDefinition, McpCapability } from "@graft/domain";
 import type { CapabilityRegistry } from "./capability-registry.js";
 import { McpTransportAdapter, type McpTransport } from "./mcp-transport-adapter.js";
 import {
+  MCP_REQUEST_TIMEOUT_MS,
   boundValue,
   boundedString,
   boundedTools,
   capabilitySignature,
   hash,
-  requestSignal,
+  mcpCallTimeoutError,
+  requestDeadline,
   validateArguments,
 } from "./mcp-client-utilities.js";
 
@@ -23,6 +25,10 @@ export interface McpClientManagerOptions {
   /** Clock for the discovery cache (tests). */
   now?: () => number;
   discoveryTtlMs?: number;
+  /** Per-request deadline for discovery and tool calls (tests). */
+  requestTimeoutMs?: number;
+  /** Handshake deadline when opening a new client (tests). */
+  connectionTimeoutMs?: number;
 }
 
 interface ManagedClient {
@@ -50,10 +56,14 @@ interface DiscoveredTools {
 export class McpClientManager {
   private readonly clients = new Map<string, ManagedClient>();
   private readonly discovered = new Map<string, DiscoveredTools>();
+  /** One handshake per capability at a time: concurrent callers never spawn duplicate clients. */
+  private readonly opening = new Map<string, Promise<ManagedClient>>();
   private readonly transportAdapter = new McpTransportAdapter();
 
   private readonly now: () => number;
   private readonly ttlMs: number;
+  private readonly requestTimeoutMs: number;
+  private readonly connectionTimeoutMs: number;
 
   constructor(
     private readonly registry: Pick<CapabilityRegistry, "snapshot">,
@@ -61,6 +71,8 @@ export class McpClientManager {
   ) {
     this.now = options.now ?? Date.now;
     this.ttlMs = options.discoveryTtlMs ?? DISCOVERY_TTL_MS;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? MCP_REQUEST_TIMEOUT_MS;
+    this.connectionTimeoutMs = options.connectionTimeoutMs ?? CONNECTION_TIMEOUT_MS;
   }
 
   async listMcpTools(serverId?: string, signal?: AbortSignal): Promise<unknown> {
@@ -150,17 +162,24 @@ export class McpClientManager {
     await this.invalidate(capability.id);
     const managed = await this.ensureClient(capability, signal);
     let result: Awaited<ReturnType<Client["listTools"]>>;
+    const deadline = requestDeadline(signal, this.requestTimeoutMs);
     try {
       result = await managed.client.listTools(undefined, {
         cacheMode: "refresh",
-        signal: requestSignal(signal),
+        signal: deadline.signal,
       });
     } catch {
       await this.invalidate(capability.id);
       if (signal?.aborted) throw new Error("MCP_REQUEST_CANCELLED: verification was cancelled.");
+      if (deadline.timedOut())
+        throw new Error(
+          `MCP_CONNECTION_FAILED: the configured server did not answer tool discovery within ${this.requestTimeoutMs} ms.`,
+        );
       throw new Error(
         "MCP_CONNECTION_FAILED: the configured server did not complete tool discovery.",
       );
+    } finally {
+      deadline.dispose();
     }
     return `MCP handshake succeeded; SDK ${MCP_SDK_VERSION}; protocol ${managed.protocolVersion ?? "unknown"}; ${result.tools.length} tools.`;
   }
@@ -205,10 +224,23 @@ export class McpClientManager {
   ): Promise<DiscoveredTools> {
     const cached = this.discovered.get(capabilityId);
     if (cached && this.fresh(cached, managed.signature)) return cached;
-    const result = await managed.client.listTools(undefined, {
-      cacheMode: "refresh",
-      signal: requestSignal(signal),
-    });
+    const deadline = requestDeadline(signal, this.requestTimeoutMs);
+    let result: Awaited<ReturnType<Client["listTools"]>>;
+    try {
+      result = await managed.client.listTools(undefined, {
+        cacheMode: "refresh",
+        signal: deadline.signal,
+      });
+    } catch (error) {
+      if (deadline.timedOut() && !signal?.aborted)
+        throw new Error(
+          `MCP_CONNECTION_FAILED: the configured server did not answer tools/list within ${this.requestTimeoutMs} ms.`,
+          { cause: error },
+        );
+      throw error;
+    } finally {
+      deadline.dispose();
+    }
     const tools = boundedTools(result.tools);
     const entry: DiscoveredTools = {
       signature: managed.signature,
@@ -236,8 +268,44 @@ export class McpClientManager {
     const signature = capabilitySignature(capability);
     const reusable = await this.reusableClient(capability.id, signature);
     if (reusable) return reusable;
+    if (signal?.aborted) throw new Error("MCP_REQUEST_CANCELLED: the request was cancelled.");
+    const pending = this.opening.get(capability.id);
+    if (pending) {
+      return awaitWithAbort(
+        pending,
+        signal,
+        "MCP_REQUEST_CANCELLED: connection setup was cancelled.",
+      );
+    }
     await this.makeClientRoom();
-    return this.openClient(capability, signature, signal);
+    if (signal?.aborted) throw new Error("MCP_REQUEST_CANCELLED: the request was cancelled.");
+    const raced = this.clients.get(capability.id);
+    if (raced?.signature === signature) {
+      raced.lastUsedAt = Date.now();
+      return raced;
+    }
+    const racedOpening = this.opening.get(capability.id);
+    if (racedOpening) {
+      return awaitWithAbort(
+        racedOpening,
+        signal,
+        "MCP_REQUEST_CANCELLED: connection setup was cancelled.",
+      );
+    }
+    const start = this.startOpening(capability, signature);
+    return awaitWithAbort(start, signal, "MCP_REQUEST_CANCELLED: connection setup was cancelled.");
+  }
+
+  private startOpening(capability: McpCapability, signature: string): Promise<ManagedClient> {
+    const existing = this.opening.get(capability.id);
+    if (existing) return existing;
+    const opening = this.openClient(capability, signature).finally(() => {
+      if (this.opening.get(capability.id) === opening) this.opening.delete(capability.id);
+    });
+    this.opening.set(capability.id, opening);
+    // A caller may abort while the shared handshake continues; keep its eventual failure handled.
+    void opening.catch(() => undefined);
+    return opening;
   }
 
   private async reusableClient(
@@ -262,11 +330,7 @@ export class McpClientManager {
     }
   }
 
-  private async openClient(
-    capability: McpCapability,
-    signature: string,
-    signal?: AbortSignal,
-  ): Promise<ManagedClient> {
+  private async openClient(capability: McpCapability, signature: string): Promise<ManagedClient> {
     const opened: { managed?: ManagedClient } = {};
     const client = new Client(
       { name: "graft-mcp-client", version: "1.0.0" },
@@ -284,16 +348,12 @@ export class McpClientManager {
     );
     const transport = this.transportAdapter.create(capability);
     try {
-      await client.connect(transport, { timeout: CONNECTION_TIMEOUT_MS });
+      await client.connect(transport, { timeout: this.connectionTimeoutMs });
     } catch {
       await client.close().catch(() => {});
       throw new Error(
-        "MCP_CONNECTION_FAILED: the configured server did not complete its handshake.",
+        `MCP_CONNECTION_FAILED: the configured server did not complete its handshake within ${this.connectionTimeoutMs} ms.`,
       );
-    }
-    if (signal?.aborted) {
-      await client.close().catch(() => {});
-      throw new Error("MCP_REQUEST_CANCELLED: connection setup was cancelled.");
     }
     const managed: ManagedClient = {
       signature,
@@ -348,15 +408,22 @@ export class McpClientManager {
     signal?: AbortSignal,
   ): Promise<Tool[]> {
     let refreshed: Awaited<ReturnType<Client["listTools"]>>;
+    const deadline = requestDeadline(signal, this.requestTimeoutMs);
     try {
       refreshed = await managed.client.listTools(undefined, {
         cacheMode: "refresh",
-        signal: requestSignal(signal),
+        signal: deadline.signal,
       });
     } catch {
       await this.invalidate(serverId);
       if (signal?.aborted) throw new Error("MCP_REQUEST_CANCELLED: tool discovery was cancelled.");
+      if (deadline.timedOut())
+        throw new Error(
+          `MCP_CONNECTION_FAILED: the configured server did not answer tools/list within ${this.requestTimeoutMs} ms.`,
+        );
       throw new Error("MCP_CONNECTION_FAILED: the configured server stopped responding.");
+    } finally {
+      deadline.dispose();
     }
     const tools = boundedTools(refreshed.tools);
     if (advertised.schemaHash !== hash(tools)) {
@@ -379,15 +446,24 @@ export class McpClientManager {
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<CallToolResult> {
+    const deadline = requestDeadline(signal, this.requestTimeoutMs);
     try {
       return await managed.client.callTool(
         { name: toolName, arguments: args },
-        { signal: requestSignal(signal), toolDefinition: tool },
+        { signal: deadline.signal, toolDefinition: tool },
       );
     } catch {
       if (signal?.aborted) throw new Error("MCP_REQUEST_CANCELLED: the tool call was cancelled.");
+      if (deadline.timedOut()) {
+        // A timed-out write may still have reached the site; drop the pinned client and hand the
+        // caller the re-read contract instead of a generic failure that invites a blind retry.
+        await this.invalidate(serverId);
+        throw mcpCallTimeoutError(this.requestTimeoutMs);
+      }
       await this.invalidate(serverId);
       throw new Error("MCP_CALL_FAILED: the configured server did not complete the tool call.");
+    } finally {
+      deadline.dispose();
     }
   }
 
@@ -397,6 +473,29 @@ export class McpClientManager {
     );
     for (const [id] of stale) await this.invalidate(id);
   }
+}
+
+function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  message: string,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new Error(message));
+  return new Promise<T>((resolve, reject) => {
+    const abort = (): void => reject(new Error(message));
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
 }
 
 async function closeManaged(managed: ManagedClient): Promise<void> {

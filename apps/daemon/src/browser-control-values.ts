@@ -11,10 +11,14 @@ export function listBrowserTabs(
   step: Extract<BrowserStep, { op: "listTabs" }>,
   executors: Map<string, WebSocket>,
   inventories?: BrowserInventoryRegistry,
+  allowedClientIds?: ReadonlySet<string>,
 ): { result?: BrowserExecutorResult; code?: string } {
-  if (![...executors.values()].some((socket) => socket.readyState === WebSocket.OPEN))
+  const clientIds = [...executors.keys()].filter(
+    (clientId) => !allowedClientIds || allowedClientIds.has(clientId),
+  );
+  if (!clientIds.some((clientId) => executors.get(clientId)?.readyState === WebSocket.OPEN))
     return { code: "BROWSER_OFFLINE" };
-  const tabs = [...executors.keys()].flatMap((clientId) => inventories?.get(clientId)?.tabs ?? []);
+  const tabs = clientIds.flatMap((clientId) => inventories?.get(clientId)?.tabs ?? []);
   const visible = tabs.filter(
     (tab) =>
       drivableTab(tab) &&

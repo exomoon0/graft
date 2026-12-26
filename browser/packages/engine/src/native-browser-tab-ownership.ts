@@ -22,6 +22,88 @@ export interface ClosedTabNote {
 /** A tab's ownership and, for an owned tab, the chat that opened it: only that chat owns it. */
 const ownership = new Map<number, { kind: TabOwnership; chatId?: string }>();
 const closed = new Map<string, ClosedTabNote[]>();
+/** Explicit shares: chats that took this tab on purpose (attachTab, an ability replay binding
+ * its caller's tab). Sharing never moves ownership — the opener still owns the tab and its
+ * tidy-up — it only lets the named chat drive the same tab. Ambient paths never add a share. */
+const sharedWith = new Map<number, Set<string>>();
+
+const STORAGE_KEY = "graft-tab-ownership-state";
+let restored: Promise<void> | undefined;
+let loaded = false;
+let writes: Promise<unknown> = Promise.resolve();
+
+type StorageArea = {
+  get(key: string): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+};
+function storage(): StorageArea | undefined {
+  return (globalThis as { chrome?: { storage?: { session?: StorageArea } } }).chrome?.storage
+    ?.session;
+}
+
+/**
+ * Loads ownership and explicit shares kept before a service worker restart. Merging never
+ * overwrites an entry created since; a missing/corrupt record leaves an empty map.
+ */
+export function restoreTabOwnershipState(): Promise<void> {
+  if (loaded) return Promise.resolve();
+  restored ??= (async () => {
+    const saved = await storage()
+      ?.get(STORAGE_KEY)
+      .catch(() => undefined);
+    const raw = saved?.[STORAGE_KEY] as
+      | {
+          entries?: Record<string, { kind?: unknown; chatId?: unknown }>;
+          shares?: Record<string, unknown>;
+        }
+      | undefined;
+    for (const [tabId, value] of Object.entries(raw?.entries ?? {})) {
+      const id = Number(tabId);
+      if (!Number.isSafeInteger(id) || id < 0 || ownership.has(id) || !value) continue;
+      if (value.kind !== "owned" && value.kind !== "borrowed") continue;
+      ownership.set(id, {
+        kind: value.kind,
+        ...(typeof value.chatId === "string" && value.chatId ? { chatId: value.chatId } : {}),
+      });
+    }
+    for (const [tabId, value] of Object.entries(raw?.shares ?? {})) {
+      const id = Number(tabId);
+      if (!Number.isSafeInteger(id) || id < 0 || !Array.isArray(value)) continue;
+      const chats = sharedWith.get(id) ?? new Set<string>();
+      for (const chat of value) if (typeof chat === "string" && chat) chats.add(chat);
+      if (chats.size) sharedWith.set(id, chats);
+    }
+    loaded = true;
+  })().finally(() => {
+    loaded = true;
+  });
+  return restored;
+}
+
+function save(): void {
+  const area = storage();
+  if (!area) return;
+  writes = writes
+    .catch(() => undefined)
+    .then(() => restoreTabOwnershipState())
+    .then(() =>
+      area
+        .set({
+          [STORAGE_KEY]: {
+            entries: Object.fromEntries(
+              [...ownership].map(([tabId, value]) => [
+                tabId,
+                { kind: value.kind, ...(value.chatId ? { chatId: value.chatId } : {}) },
+              ]),
+            ),
+            shares: Object.fromEntries(
+              [...sharedWith].map(([tabId, chats]) => [tabId, [...chats]]),
+            ),
+          },
+        })
+        .catch(() => undefined),
+    );
+}
 
 /** How many close notes one chat keeps, for its next cell's note. */
 const MAX_NOTES_PER_CHAT = 20;
@@ -30,6 +112,7 @@ const CHATLESS = "";
 
 export function setTabOwnership(tabId: number, ownershipKind: TabOwnership, chatId?: string): void {
   ownership.set(tabId, { kind: ownershipKind, ...(chatId ? { chatId } : {}) });
+  save();
 }
 
 /**
@@ -59,8 +142,9 @@ export function isOwnedTab(tabId: number, chatId?: string): boolean {
 }
 
 export function forgetTabOwnership(tabId: number): void {
-  ownership.delete(tabId);
-  sharedWith.delete(tabId);
+  const had = ownership.delete(tabId);
+  const hadShares = sharedWith.delete(tabId);
+  if (had || hadShares) save();
 }
 
 /**
@@ -68,24 +152,59 @@ export function forgetTabOwnership(tabId: number): void {
  * its caller's tab). Sharing never moves ownership — the opener still owns the tab and its
  * tidy-up — it only lets the named chat drive the same tab. Ambient paths never add a share.
  */
-const sharedWith = new Map<number, Set<string>>();
-
 export function shareTabWith(tabId: number, chatId: string): void {
   let chats = sharedWith.get(tabId);
   if (!chats) sharedWith.set(tabId, (chats = new Set()));
-  chats.add(chatId);
+  if (!chats.has(chatId)) {
+    chats.add(chatId);
+    save();
+  }
 }
 
 export function tabSharedWith(tabId: number, chatId: string): boolean {
   return sharedWith.get(tabId)?.has(chatId) ?? false;
 }
 
+/** Every chat a tab is explicitly shared with (used to protect shared work from tidy-up). */
+export function tabSharedChats(tabId: number): string[] {
+  return [...(sharedWith.get(tabId) ?? [])];
+}
+
 /** A finished session's explicit shares end with it; other chats' shares stay. */
 export function forgetChatShares(chatId: string): void {
+  let changed = false;
   for (const [tabId, chats] of sharedWith) {
-    chats.delete(chatId);
+    if (!chats.delete(chatId)) continue;
+    changed = true;
     if (!chats.size) sharedWith.delete(tabId);
   }
+  if (changed) save();
+}
+
+/** A tab id Chrome replaced (discard/prerender) keeps its ownership and explicit shares. */
+export function moveTabOwnership(fromTabId: number, toTabId: number): void {
+  if (fromTabId === toTabId) return;
+  const entry = ownership.get(fromTabId);
+  if (entry) {
+    ownership.delete(fromTabId);
+    ownership.set(toTabId, entry);
+  }
+  const chats = sharedWith.get(fromTabId);
+  if (chats) {
+    sharedWith.delete(fromTabId);
+    const existing = sharedWith.get(toTabId);
+    sharedWith.set(toTabId, existing ? new Set([...existing, ...chats]) : new Set(chats));
+  }
+  if (entry || chats) save();
+}
+
+/** Transfers an owned tab from one chat to another (stale claim reclaim or idle hand-off). */
+export function transferTabOwnership(tabId: number, fromChatId: string, toChatId: string): boolean {
+  const entry = ownership.get(tabId);
+  if (entry?.kind !== "owned" || entry.chatId !== fromChatId) return false;
+  ownership.set(tabId, { kind: "owned", chatId: toChatId });
+  save();
+  return true;
 }
 
 /** How many tabs carry an ownership entry (a closed tab must not keep one). */
@@ -146,4 +265,5 @@ export function resetTabOwnership(): void {
   ownership.clear();
   closed.clear();
   sharedWith.clear();
+  loaded = true;
 }

@@ -1,13 +1,14 @@
 // The packaged patches-design skill and its example Patch: front matter and install
 // instructions, the loopback api shapes and security rules the skill must teach, and
 // the example's own surface (relative fetches only, textContent rendering, no writes).
-// Pure file checks - the serving behaviour lives in the daemon example test.
+// File and refresh checks - the serving behaviour lives in the daemon example test.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
+  refresh,
   formatValue,
   latestEntries,
   rowsFromData,
@@ -26,6 +27,8 @@ test("the patches-design skill is packaged where agents and setup look for skill
   assert.match(skill, /~\/\.agents\/skills/);
   assert.match(skill, /~\/\.claude\/skills/);
   assert.match(skill, /examples\/patches\/watcher-dashboard/);
+  assert.match(skill, /examples\/patches\/shopping-comparison/);
+  assert.match(skill, /variant-id parameters/);
   const gitignore = read(join(root, ".gitignore"));
   assert.match(gitignore, /^!\/skills\/patches-design\/SKILL\.md$/m);
   assert.match(gitignore, /^!\/examples\/patches\/watcher-dashboard\/README\.md$/m);
@@ -79,7 +82,9 @@ test("the skill states the read-only security rules and design states", () => {
   // Loading, empty and error states plus accessible polish are part of the design brief.
   assert.match(skill, /loading/);
   assert.match(skill, /empty/);
-  assert.match(skill, /error/);
+  assert.match(skill, /Never show error messages/);
+  assert.match(skill, /reject late results/);
+  assert.match(skill, /computed font/);
   assert.match(skill, /aria-live/);
   assert.match(skill, /prefers-reduced-motion/);
   assert.match(skill, /focus-visible|:focus-visible/);
@@ -97,7 +102,9 @@ test("the example patch is a complete self-contained page with accessible struct
   assert.match(html, /<header/);
   assert.match(html, /<main id="main"/);
   assert.match(html, /role="status" aria-live="polite"/);
-  assert.match(html, /role="alert"/);
+  assert.doesNotMatch(html, /role="alert"/);
+  assert.match(html, /watchers-freshness/);
+  assert.match(html, /items-freshness/);
   assert.match(html, /id="refresh"/);
   assert.match(html, /id="watchers-empty"/);
   assert.match(html, /id="items-empty"/);
@@ -117,8 +124,8 @@ test("example helpers flatten rows and format values as plain text, never markup
   assert.deepEqual(rowsFromData({ rows: [1] }), [1]);
   assert.deepEqual(rowsFromData({ items: [2] }), [2]);
   assert.deepEqual(rowsFromData({ results: [3] }), [3]);
-  assert.deepEqual(rowsFromData({ other: [4] }), []);
-  assert.deepEqual(rowsFromData(null), []);
+  assert.throws(() => rowsFromData({ other: [4] }), TypeError);
+  assert.throws(() => rowsFromData(null), TypeError);
   // A hostile string stays a string: the page puts it in textContent, so it can
   // never become an element. formatValue must not decorate or execute it.
   assert.equal(formatValue(evil), evil);
@@ -148,8 +155,58 @@ test("the example fetches only the two relative api endpoints and never writes",
   assert.match(js, /SITE_PARAMS|params:/);
   // Empty and error states are rendered from the answers, not assumed.
   assert.match(js, /No watchers|watchers-empty/);
-  assert.match(js, /problems\.push|error\.textContent/);
+  assert.doesNotMatch(js, /error\.textContent|reason\.message/);
   const readme = read(join(exampleDir, "README.md"));
   assert.match(readme, /graft patches open watcher-dashboard/);
   assert.match(readme, /zero model\s+tokens/);
+});
+
+test("refresh isolates failed reads, preserves local freshness and recovers", async (t) => {
+  const nodes = new Map();
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+  });
+  const get = (id) => {
+    if (!nodes.has(id)) {
+      nodes.set(id, {
+        hidden: true,
+        replaceChildren() {},
+        setAttribute(name, value) {
+          this[name] = value;
+        },
+        removeAttribute(name) {
+          if (name === "datetime") delete this.dateTime;
+        },
+      });
+    }
+    return nodes.get(id);
+  };
+  globalThis.document = { getElementById: get };
+  let watchers = globalThis.Response.json({ watchers: [] });
+  let items = globalThis.Response.json({ error: "private diagnostic" }, { status: 502 });
+  globalThis.fetch = async (url) => (url.includes("watchers") ? watchers : items);
+  await refresh();
+  const stamp = get("watchers-freshness").dateTime;
+  assert.ok(stamp);
+  assert.equal(get("watchers-empty").hidden, false);
+  assert.equal(get("items-empty").hidden, true);
+  assert.equal(get("items-freshness").textContent, "No reading yet");
+  watchers = new globalThis.Response("invalid");
+  items = globalThis.Response.json({ data: [] });
+  await refresh();
+  assert.equal(get("watchers-freshness").dateTime, stamp);
+  assert.equal(get("items-empty").hidden, false);
+  assert.ok(get("items-freshness").dateTime);
+  watchers = globalThis.Response.json({ watchers: [] });
+  items = globalThis.Response.json({ data: { unknown: [] } });
+  await refresh();
+  assert.equal(get("items-empty").hidden, true);
+  assert.equal(get("items-freshness").dateTime, undefined);
+  assert.equal(get("items-list")["aria-busy"], "false");
+  assert.equal(get("refresh").disabled, false);
+  assert.doesNotMatch(JSON.stringify([...nodes]), /private diagnostic/);
 });

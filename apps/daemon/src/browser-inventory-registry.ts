@@ -90,6 +90,11 @@ export class BrowserInventoryRegistry {
     return tabs.delete(target.tabId);
   }
 
+  /** Drops a disconnected browser's cached inventory so its stale tabs cannot be routed to. */
+  drop(clientInstanceId: string): boolean {
+    return this.clients.delete(clientInstanceId);
+  }
+
   /** The one browser currently showing `tabId`, or undefined when none — or several — do. */
   findClientForTab(tabId: number): string | undefined {
     let found: string | undefined;

@@ -99,11 +99,15 @@ export function inferSchema(values: unknown[]): JsonSchema {
 
 const ID_KEY = /^(\d+|[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,}|[A-Za-z0-9_-]{20,})$/i;
 
-/** Objects whose keys are ids (`{"1042": {...}, "1043": {...}}`) are maps, not fixed records. */
+const CODE_KEY = /^[A-Z0-9]{1,8}$/;
+
+/** Objects whose keys are ids (`{"1042": {...}, "1043": {...}}`) or code-like dictionary keys
+ * (`{"USD": "1.2", "EUR": "0.9", ...}`) are maps, not fixed records. */
 function isMap(acc: Accumulator): boolean {
   const keys = [...acc.props.keys()];
   if (keys.length < 4) return false;
-  return keys.filter((key) => ID_KEY.test(key)).length / keys.length >= 0.8;
+  if (keys.filter((key) => ID_KEY.test(key)).length / keys.length >= 0.8) return true;
+  return keys.length >= 12 && keys.filter((key) => CODE_KEY.test(key)).length / keys.length >= 0.8;
 }
 
 export function toSchema(acc: Accumulator): JsonSchema {

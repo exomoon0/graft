@@ -194,14 +194,20 @@ export function isDnsFailure(error: unknown): boolean {
   return /ENOTFOUND|EAI_AGAIN|ENOENT/i.test(text);
 }
 
-/** The operation's data, with the response's notes when it had to take another transport. */
+/**
+ * The operation's data, with the response's notes when it had to take another transport.
+ * An object keeps its shape and gains `notes`; a list or plain value is wrapped as
+ * `{data, notes}` so a fallback is never silent just because the answer is not an object.
+ */
 export function withNotes(response: RuntimeResponse): unknown {
   const value = response.json ?? response.text;
-  if (!response.notes?.length || !value || typeof value !== "object" || Array.isArray(value))
-    return value;
-  const existing = (value as { notes?: unknown }).notes;
-  return {
-    ...value,
-    notes: [...(Array.isArray(existing) ? existing : []), ...response.notes],
-  };
+  if (!response.notes?.length) return value;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const existing = (value as { notes?: unknown }).notes;
+    return {
+      ...value,
+      notes: [...(Array.isArray(existing) ? existing : []), ...response.notes],
+    };
+  }
+  return { data: value, notes: [...response.notes] };
 }

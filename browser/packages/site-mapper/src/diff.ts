@@ -35,6 +35,37 @@ function schemaType(schema: JsonSchema): string {
   return schema.anyOf ? '"anyOf"' : '"any"';
 }
 
+function typeMembers(schema: JsonSchema): Set<string> | undefined {
+  if (typeof schema.type === "string") return new Set([schema.type]);
+  if (Array.isArray(schema.type)) {
+    const members = schema.type.filter((item): item is string => typeof item === "string");
+    return members.length ? new Set(members) : undefined;
+  }
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length) {
+    const members = new Set<string>();
+    for (const item of schema.anyOf) {
+      const child = item as JsonSchema;
+      if (typeof child.type === "string") members.add(child.type);
+      else if (Array.isArray(child.type))
+        for (const value of child.type)
+          if (typeof value === "string") members.add(value);
+          else return undefined;
+    }
+    return members;
+  }
+  return undefined;
+}
+
+/** A live value that is one member of a recorded union (string|null, integer|number) is not drift. */
+function compatibleTypes(before: JsonSchema, after: JsonSchema): boolean {
+  const recorded = typeMembers(before);
+  const live = typeMembers(after);
+  if (!recorded || !live) return false;
+  for (const type of live)
+    if (!recorded.has(type) && !(type === "integer" && recorded.has("number"))) return false;
+  return true;
+}
+
 function propertyChanges(before: JsonSchema, after: JsonSchema, path: string, out: string[]): void {
   const oldProps = (before.properties ?? {}) as Record<string, JsonSchema>;
   const newProps = (after.properties ?? {}) as Record<string, JsonSchema>;
@@ -54,14 +85,22 @@ export function schemaChanges(
   out: string[] = [],
 ): string[] {
   if (!before || !after || out.length > 40) return out;
-  if (schemaType(before) !== schemaType(after)) {
+  if (schemaType(before) !== schemaType(after) && !compatibleTypes(before, after)) {
     out.push(`${path || "/"} changed type ${schemaType(before)} → ${schemaType(after)}`);
     return out;
   }
   propertyChanges(before, after, path, out);
   if (before.items && after.items)
     schemaChanges(before.items as JsonSchema, after.items as JsonSchema, `${path}/*`, out);
+  mapValueChanges(before, after, path, out);
   return out;
+}
+
+function mapValueChanges(before: JsonSchema, after: JsonSchema, path: string, out: string[]): void {
+  const oldMap = before.additionalProperties;
+  const newMap = after.additionalProperties;
+  if (!oldMap || !newMap || typeof oldMap !== "object" || typeof newMap !== "object") return;
+  schemaChanges(oldMap as JsonSchema, newMap as JsonSchema, `${path}/*`, out);
 }
 
 function okSchema(operation: Operation): JsonSchema | undefined {
@@ -114,6 +153,12 @@ export function resolveAll(
       ]),
     );
   if (schema.items) out.items = resolveAll(model, schema.items as JsonSchema, depth + 1);
+  if (schema.additionalProperties && typeof schema.additionalProperties === "object")
+    out.additionalProperties = resolveAll(
+      model,
+      schema.additionalProperties as JsonSchema,
+      depth + 1,
+    );
   return out;
 }
 

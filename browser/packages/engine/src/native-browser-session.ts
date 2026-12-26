@@ -44,6 +44,7 @@ import {
   touchAgentTab,
 } from "./native-browser-tab-cleanup.js";
 import { forgetChatShares } from "./native-browser-tab-ownership.js";
+import { TabDrivers } from "./native-browser-tab-drivers.js";
 import type { BrowserExecutorRequest } from "@browserkit/protocol";
 import { onEngineInstall } from "./native-engine-install.js";
 import {
@@ -59,6 +60,7 @@ interface Attachment {
 }
 const attachments = new Map<number, Attachment>();
 const owners = new Map<number, string>();
+const drivers = new TabDrivers();
 const cancelled = new Map<number, string | undefined>();
 const closing = new Map<number, Promise<void>>();
 /** Tabs that must stay attached while idle, e.g. while their network traffic is being recorded. */
@@ -107,9 +109,11 @@ export function endBrowserRun(chatId: string): void {
   runs.delete(chatId);
   void releaseAdoptedTabs(chatId).catch(() => undefined);
   for (const [tabId, entry] of attachments) {
-    if (entry.chatId !== chatId) continue;
+    if (entry.chatId !== chatId && !drivers.has(tabId, chatId)) continue;
     if (entry.timer !== undefined) clearTimeout(entry.timer);
-    entry.timer = globalThis.setTimeout(() => idleDetach(tabId), RUN_END_DETACH_MS);
+    entry.timer = undefined;
+    if (!drivers.hasActive(tabId, runs))
+      entry.timer = globalThis.setTimeout(() => idleDetach(tabId), RUN_END_DETACH_MS);
   }
 }
 
@@ -156,12 +160,7 @@ export function waitingChats(): Set<string> {
   return new Set(waitingChatsSet);
 }
 
-/**
- * Drops a stale holder's claim on one tab (its chat has no cell in flight and the tab sat
- * untouched past the caller's TTL): the debugger detaches and ownership clears, so another
- * session can drive or close the tab instead of finding it locked forever. True when a
- * claim was actually held.
- */
+/** Drops a stale holder's claim on one tab; true when a claim was actually held. */
 export function releaseStaleOwner(tabId: number): boolean {
   const id = followReplacement(tabId);
   const hadOwner = owners.has(id) || owners.has(tabId);
@@ -171,15 +170,18 @@ export function releaseStaleOwner(tabId: number): boolean {
   if (id !== tabId) void detach(tabId);
   owners.delete(id);
   owners.delete(tabId);
+  drivers.delete(id);
+  drivers.delete(tabId);
   persistBrowserOwners(owners);
   return true;
 }
 
 function armIdle(tabId: number, entry: Attachment): void {
   if (entry.timer !== undefined) clearTimeout(entry.timer);
-  entry.timer = runs.has(entry.chatId)
-    ? undefined
-    : globalThis.setTimeout(() => idleDetach(tabId), IDLE_DETACH_MS);
+  entry.timer =
+    drivers.hasActive(tabId, runs) || runs.has(entry.chatId)
+      ? undefined
+      : globalThis.setTimeout(() => idleDetach(tabId), IDLE_DETACH_MS);
 }
 
 function idleDetach(tabId: number): void {
@@ -227,21 +229,22 @@ export function browserSessionOwner(tabId: number): string | undefined {
   return owners.get(followReplacement(tabId));
 }
 
-/**
- * The chat actively driving a tab: its debugger is attached for that chat's steps. An owner that
- * has gone idle (or was only borrowed once) is not a holder, so a user can hand a tab to another
- * chat after a pause. Two chats driving one tab at once is never legitimate: the second must fail
- * fast rather than queue behind CDP calls on a tab the first chat owns.
- */
+/** The chat actively driving a tab (its debugger is attached for that chat's steps). */
 export function browserSessionHolder(tabId: number): string | undefined {
   return attachments.get(followReplacement(tabId))?.chatId;
 }
 
 export function bindBrowserSession(tabId: number, chatId: string): void {
-  const changed = owners.get(tabId) !== chatId;
-  owners.set(tabId, chatId);
+  drivers.add(tabId, chatId);
+  const existing = owners.get(tabId);
+  // Explicit shares and borrowed user tabs keep the opener's claim: a borrower's release or run
+  // end must never detach or disown the tab for its opener.
+  if (existing !== undefined && existing !== chatId) return;
+  if (existing !== chatId) {
+    owners.set(tabId, chatId);
+    for (const listener of boundListeners) listener(tabId);
+  }
   persistBrowserOwners(owners);
-  if (changed) for (const listener of boundListeners) listener(tabId);
 }
 
 /** Attaches for a caller that sends its own debugger commands (CDP clients); errors stay its own. */
@@ -259,7 +262,6 @@ export async function ensureBrowserAttachment(tabId: number, chatId: string): Pr
 const NOT_READY =
   /different extension|Cannot access a chrome-extension|Cannot access a chrome: ?URL/i;
 
-// A tab that is still on a new-tab or extension page cannot be debugged yet; wait briefly and retry.
 export async function withBrowserDebugger<T>(
   tabId: number,
   action: (debuggee: chrome.debugger.Debuggee) => Promise<T>,
@@ -375,14 +377,14 @@ async function runWithBrowserDebugger<T>(
   }
 }
 
-/** Stop control of one tab: clear ownership, cursor, glow, badge/title and detach the debugger.
- * The tab itself stays open for the user. True when this extension was driving it. */
+/** Clear ownership/cursor/badge and detach one tab; the tab stays open. */
 export async function releaseBrowserTab(tabId: number): Promise<boolean> {
   const id = followReplacement(tabId);
   const hadOwner = owners.has(id);
   const hadAttachment = attachments.has(id);
   if (!hadOwner && !hadAttachment) return false;
   owners.delete(id);
+  drivers.delete(id);
   cancelled.delete(id);
   persistBrowserOwners(owners);
   if (hadAttachment) await detach(id);
@@ -401,8 +403,18 @@ export async function releaseBrowserSessions(
   if (reset || !chatId)
     for (const [tabId, owner] of cancelled)
       if (!chatId || owner === chatId) cancelled.delete(tabId);
+  if (chatId) drivers.removeChat(chatId);
+  else drivers.clear();
   const tabs = [...owners].filter(([, owner]) => !chatId || owner === chatId);
   for (const [tabId] of tabs) {
+    const remaining = drivers.remaining(tabId);
+    if (chatId && remaining.length) {
+      // Another chat still shares this tab: hand the session claim over instead of detaching it.
+      owners.set(tabId, remaining[0] as string);
+      const entry = attachments.get(tabId);
+      if (entry) armIdle(tabId, entry);
+      continue;
+    }
     // Remove the cursor before detaching; a hung script must not block release.
     void removeAgentCursor(tabId, true);
     owners.delete(tabId);
@@ -416,6 +428,7 @@ function forget(tabId: number): void {
   const entry = attachments.get(tabId);
   if (entry?.timer !== undefined) clearTimeout(entry.timer);
   attachments.delete(tabId);
+  drivers.delete(tabId);
   forgetDomains(tabId);
   forgetTrees(tabId);
   networkOn.delete(tabId);
@@ -496,11 +509,7 @@ async function attach(tabId: number, repairs = 0): Promise<void> {
     await Promise.resolve(listener(tabId)).catch(() => undefined);
 }
 
-/**
- * Page.enable gets 25 s, not the attach class's 10 s: a new background tab's renderer can
- * cold-start slowly, and cutting the enable at 10 s marked a working tab unresponsive. The
- * wake-and-retry below stays bounded (two 25 s windows at most) and still fails clean.
- */
+/** Page.enable gets 25 s: a background tab's renderer can cold-start slowly. */
 export const PAGE_ENABLE_TIMEOUT_MS = 25_000;
 
 /** Page.enable, waking a tab Chrome froze when it does not answer in time. */
@@ -522,12 +531,7 @@ async function enablePage(tabId: number): Promise<void> {
   await send({ tabId }, "Page.enable", undefined, enable);
 }
 
-/**
- * Whether a tab is the active (selected) tab of its window. Persistent focus emulation is
- * gated on this: a background tab left thinking it is focused is a stealth tell, and only an
- * action-scoped bracket (withFocusEmulation) may emulate focus on a background tab, for the
- * duration of that action alone. Unknown tabs fail open to the bracketed behavior.
- */
+/** Whether a tab is the active tab of its window (focus emulation is action-scoped otherwise). */
 export async function tabActiveForFocus(tabId: number): Promise<boolean> {
   const tab = await chrome.tabs.get?.(tabId).catch(() => undefined);
   return tab?.active ?? true;
@@ -607,8 +611,7 @@ export function wantNetwork(tabId: number): void {
   networkWanted.add(tabId);
 }
 
-/** Network at the first action (a click, a navigation), not at the first read and not at attach.
- * The tab is recorded only after Network.enable resolves. A failure stays unmarked and retries. */
+/** Enable Network at the first action; a failure stays unmarked and retries. */
 export async function ensureNetwork(tabId: number): Promise<void> {
   if (networkOn.has(tabId)) return;
   const flight = networkFlight.get(tabId);

@@ -151,3 +151,49 @@ test("a failed MCP call keeps its write outcome on the error", async () => {
   assert.match(error.message, /writeStatus=may_have_applied retryRule=re_read_first/);
   assert.equal(toolError({ content: [{ type: "text", text: "plain" }] }).message, "plain");
 });
+
+test("a hung MCP call hits the bounded call deadline with a re-read write contract", async () => {
+  const state = { calls: [] };
+  const manager = {
+    async listMcpTools() {
+      return {
+        servers: [{ serverId: "cap_wiki", displayName: "Wiki", tools: [{ name: "write" }] }],
+      };
+    },
+    callMcpTool(serverId, toolName, args, signal) {
+      state.calls.push({ serverId, toolName, args });
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    },
+  };
+  const bridge = new McpCodeBridge(manager, { callTimeoutMs: 40 });
+  await assert.rejects(
+    () => bridge.call("cap_wiki", "write", { value: "once" }),
+    (error) => {
+      assert.match(error.message, /MCP_CALL_TIMEOUT/);
+      assert.match(error.message, /writeStatus=may_have_applied retryRule=re_read_first/);
+      assert.equal(error.writeOutcome.retryRule, "re_read_first");
+      return true;
+    },
+  );
+  assert.equal(state.calls.length, 1, "the timed-out call was not retried");
+});
+
+test("a hung MCP listing is bounded by the discovery deadline", async () => {
+  let lists = 0;
+  const manager = {
+    listMcpTools(_serverId, signal) {
+      lists += 1;
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    },
+    callMcpTool() {
+      throw new Error("not called");
+    },
+  };
+  const bridge = new McpCodeBridge(manager, { discoveryTimeoutMs: 40 });
+  await assert.rejects(() => bridge.list(), /MCP_DISCOVERY_TIMEOUT/);
+  assert.equal(lists, 1);
+});

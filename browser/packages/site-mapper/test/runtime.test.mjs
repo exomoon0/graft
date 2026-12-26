@@ -11,7 +11,12 @@ import {
   useBrowser,
   watch,
 } from "../dist/index.js";
-import { expectsStructuredResponse, isOk, softErrorReason } from "../dist/runtime/outcome.js";
+import {
+  expectsStructuredResponse,
+  isOk,
+  softErrorReason,
+  withNotes,
+} from "../dist/runtime/outcome.js";
 import { finishRead, SoftError } from "../dist/runtime/errors.js";
 import { startFixtureSite } from "./fixture-site.mjs";
 import { browseShop, NodeRecorder, tempHome } from "./helpers.mjs";
@@ -730,4 +735,18 @@ test("mapped transports honor the recorded body type even outside /api", async (
     op.responses = { 200: { mime: "text/html" } };
     assert.equal(await (await create()).call(op.id, { limit: 1 }), html);
   }
+});
+
+test("fallback notes are kept transparently for list and plain answers", () => {
+  const list = { json: [{ id: 1 }], notes: ["retried in the browser"] };
+  assert.deepEqual(withNotes(list), {
+    data: [{ id: 1 }],
+    notes: ["retried in the browser"],
+  });
+  const text = { text: "plain", notes: ["went through the page"] };
+  assert.deepEqual(withNotes(text), {
+    data: "plain",
+    notes: ["went through the page"],
+  });
+  assert.deepEqual(withNotes({ json: [{ id: 1 }] }), [{ id: 1 }]);
 });

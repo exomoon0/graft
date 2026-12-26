@@ -22,6 +22,12 @@ export const BROWSER_CODE_TOOL = {
     properties: {
       code: { type: "string", minLength: 1 },
       session: { type: "string", description: "REPL to use; default per client." },
+      timeoutMs: {
+        type: "integer",
+        minimum: 1000,
+        maximum: 600000,
+        description: "Cell deadline in ms (default 60000, max 600000).",
+      },
     },
     required: ["code"],
     additionalProperties: false,
@@ -42,6 +48,12 @@ export const LEGACY_SURFACE_TOOLS = [
       properties: {
         code: { type: "string", minLength: 1 },
         session: { type: "string", description: "REPL to use; default per client." },
+        timeoutMs: {
+          type: "integer",
+          minimum: 1000,
+          maximum: 600000,
+          description: "Cell deadline in ms (default 60000, max 600000).",
+        },
       },
       required: ["code"],
       additionalProperties: false,

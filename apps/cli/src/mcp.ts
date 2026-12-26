@@ -281,6 +281,7 @@ async function callBrowserAction(
       ...(chosen ? { session: chosen } : {}),
       code: browserActionCode(rest as never),
       ...(browser ? { browser } : {}),
+      ...(typeof rest.timeoutMs === "number" ? { timeoutMs: rest.timeoutMs } : {}),
     },
     defaultSession,
     signal,

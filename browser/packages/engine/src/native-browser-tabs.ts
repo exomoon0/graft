@@ -9,12 +9,13 @@ import {
   currentInventoryTabs,
   refreshInventoryTab,
 } from "./native-inventory-client.js";
-import { browserSessionHolder } from "./native-browser-session.js";
+import { browserSessionHolder, chatRunActive } from "./native-browser-session.js";
 import {
   ensureAgentTabsRestored,
   borrowAgentTab,
   mineTabIds,
   reclaimForeignTab,
+  transferForeignTab,
 } from "./native-browser-tab-cleanup.js";
 import {
   drivablePage,
@@ -53,7 +54,11 @@ export async function listTabs(request: BrowserExecutorRequest): Promise<Browser
       // not: default-tab picks must not hand it over or start a cross-chat CDP wait.
       heldByOther: (() => {
         const holder = browserSessionHolder(tab.target.tabId);
-        return holder !== undefined && holder !== request.chatId;
+        return (
+          holder !== undefined &&
+          holder !== request.chatId &&
+          !tabSharedWith(tab.target.tabId, request.chatId)
+        );
       })(),
       ...tabStatus(tab.target.tabId),
       ...(labelOf(request.chatId, tab.target.tabId)
@@ -115,21 +120,26 @@ async function refreshActiveTabs(): Promise<void> {
  * that took the tab explicitly (attachTab, an ability replay's caller tab) is exempt: it was
  * named on purpose, and its writes queue per tab like the owner's.
  */
-export function assertNotForeignTab(tabId: number, chatId: string): void {
+export async function assertNotForeignTab(tabId: number, chatId: string): Promise<void> {
+  await ensureAgentTabsRestored();
+  const owner = tabOwnerChat(tabId);
+  if (!owner || owner === chatId || tabSharedWith(tabId, chatId)) return;
   const holder = browserSessionHolder(tabId);
-  if (
-    holder &&
-    holder !== chatId &&
-    tabOwnerChat(tabId) === holder &&
-    !tabSharedWith(tabId, chatId)
-  ) {
+  const active = chatRunActive(owner) || holder === owner;
+  if (active) {
     // An orphaned claim (the owning session died between calls: no cell in flight, tab long
-    // untouched) is released, not honoured — the tab is reclaimable like a finished session's.
-    if (reclaimForeignTab(tabId, holder)) return;
+    // untouched) is handed over, not honoured — the tab is reclaimable like a finished session's.
+    if (reclaimForeignTab(tabId, owner, chatId)) return;
     throw new Error(
       "CLAIM_CONFLICT: that tab belongs to another active session; open your own instead: browser.openTab(url, {newTab: true}). For a different account: graft browsers launch <name>, then --browser <name>.",
     );
   }
+  // The owner has no cell in flight and its debugger is detached: after a pause another chat may
+  // take the tab over, with ownership and tracking moved so the tab is really its own.
+  if (transferForeignTab(tabId, owner, chatId)) return;
+  throw new Error(
+    "CLAIM_CONFLICT: that tab belongs to another active session; open your own instead: browser.openTab(url, {newTab: true}). For a different account: graft browsers launch <name>, then --browser <name>.",
+  );
 }
 
 // Attach is the explicit opt-in sharing primitive: it gives this chat that same tab (no

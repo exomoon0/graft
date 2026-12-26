@@ -324,3 +324,18 @@ test("after mapping, one runnable graft call line with the observed params", asy
   assert.equal(line, `graft call shop.test searchProducts '{"q":"lamp'\\''s","limit":5}'`);
   assert.equal(firstCallLine("shop.test", [op("buy", "action", "high")]), undefined);
 });
+
+test("a capture with no eligible read says why nothing was learned", async (t) => {
+  await tempHome(t);
+  const failed = entry({
+    method: "GET",
+    path: "/api/items",
+    status: 403,
+    response: { error: "forbidden" },
+    at: 2,
+  });
+  const result = await learnLive("videos.example", har(failed));
+  assert.deepEqual(result.learned, []);
+  assert.match(result.note ?? "", /no eligible API reads/);
+  assert.match(result.note ?? "", /HTTP 403/);
+});

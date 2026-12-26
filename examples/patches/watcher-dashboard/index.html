@@ -14,28 +14,20 @@
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header">
       <div class="header-text">
-        <p class="eyebrow">Local Patch example</p>
+        <p class="eyebrow">Local dashboard</p>
         <h1>Watcher Dashboard</h1>
-        <p class="lede">
-          Live watchers and one mapped site read, refreshed by this page itself against the
-          daemon&rsquo;s loopback api &mdash; zero model tokens per refresh.
-        </p>
+        <p class="lede">Your latest watcher readings and site data in one place.</p>
       </div>
       <div class="header-actions">
         <p class="status-line" role="status" aria-live="polite" id="status">Loading&hellip;</p>
-        <p class="updated-line">Last updated <time id="updated" datetime="">not yet</time></p>
         <button type="button" id="refresh" class="refresh-button">Refresh</button>
       </div>
     </header>
 
     <main id="main" tabindex="-1">
-      <p class="error-banner" role="alert" id="error" hidden></p>
-
       <section aria-labelledby="watchers-heading">
         <h2 id="watchers-heading">Watchers</h2>
-        <p class="section-note">
-          Every routine Graft is watching, with its latest recorded values.
-        </p>
+        <p class="updated-line"><time id="watchers-freshness" role="status"></time></p>
         <div class="card-grid" id="watchers-list" aria-busy="true"></div>
         <p class="empty-state" id="watchers-empty" hidden>
           No watchers yet. Create a watcher routine (&ldquo;tell me when&hellip;&rdquo;) and it will
@@ -45,14 +37,9 @@
 
       <section aria-labelledby="items-heading">
         <h2 id="items-heading"><span id="items-source">Site items</span></h2>
-        <p class="section-note" id="items-note">
-          One mapped read-only operation, fetched from this page on each refresh.
-        </p>
+        <p class="updated-line"><time id="items-freshness" role="status"></time></p>
         <div class="card-grid" id="items-list" aria-busy="true"></div>
-        <p class="empty-state" id="items-empty" hidden>
-          No items returned. The mapped read answered, but with no rows to show &mdash; try Refresh,
-          or check the operation&rsquo;s params in <code>app.js</code>.
-        </p>
+        <p class="empty-state" id="items-empty" hidden>No items returned.</p>
       </section>
     </main>
 

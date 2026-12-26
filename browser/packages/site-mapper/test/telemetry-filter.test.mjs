@@ -245,6 +245,49 @@ test("human create endpoints and multi-segment paths are never random-hash beaco
   );
 });
 
+test("failed responses, error payloads and bot walls are not observed as eligible reads", () => {
+  for (const status of [400, 401, 403, 404, 429, 500, 503]) {
+    const result = filterExchanges([
+      exchange({
+        method: "GET",
+        url: "https://shop.test/api/items",
+        status,
+        responseBody: JSON.stringify({ items: [{ id: 1 }] }),
+      }),
+    ]);
+    assert.equal(result.kept.length, 0, `HTTP ${status} is not a successful observation`);
+    assert.match(result.noise[0]?.reason ?? "", new RegExp(`HTTP ${status}`));
+  }
+  const errorPayload = filterExchanges([
+    exchange({
+      method: "GET",
+      url: "https://shop.test/api/items",
+      responseBody: JSON.stringify({ ok: false, error: "rate limited" }),
+    }),
+  ]);
+  assert.equal(errorPayload.kept.length, 0);
+  assert.match(errorPayload.noise[0]?.reason ?? "", /error payload/);
+  const wall = filterExchanges([
+    exchange({
+      method: "GET",
+      url: "https://shop.test/api/items",
+      responseBody: "<html><title>Just a moment...</title><body>challenge-platform</body></html>",
+      mime: "text/html",
+    }),
+  ]);
+  assert.equal(wall.kept.length, 0);
+  assert.match(wall.noise[0]?.reason ?? "", /bot wall page/);
+  assert.equal(
+    kept({
+      method: "GET",
+      url: "https://shop.test/api/items",
+      responseBody: JSON.stringify({ items: [{ id: 1 }] }),
+    }),
+    1,
+    "a normal data answer is still kept",
+  );
+});
+
 test("beacons that reach grouping by another route never become operations", () => {
   const beacon = exchange({
     url: "https://shop.test/api/collect",

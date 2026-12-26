@@ -6,6 +6,7 @@ import test from "node:test";
 import { readAbility, runAbility, saveAbility } from "../dist/abilities.js";
 import { wayId } from "../dist/ability-stats.js";
 import { siteCapabilities } from "../dist/site-capabilities.js";
+import { breakingChanges, schemaChanges } from "../dist/diff.js";
 
 async function withHome(run) {
   const root = await mkdtemp(join(tmpdir(), "ability-shape-"));
@@ -275,4 +276,26 @@ test("a rate-limit body is not drift and is not healed", async () => {
     assert.equal(stored.stats.ways[wayId(stored.ways[0])].unverified, undefined);
     await noHeal(root);
   });
+});
+
+test("a recorded nullable field accepting a concrete value is not shape drift", () => {
+  const recorded = {
+    type: "object",
+    properties: { id: { type: ["string", "null"] }, count: { type: "number" } },
+    required: ["id"],
+  };
+  const liveString = {
+    type: "object",
+    properties: { id: { type: "string" }, count: { type: "integer" } },
+    required: ["id"],
+  };
+  const narrowing = schemaChanges(recorded, liveString);
+  assert.deepEqual(narrowing, []);
+  assert.equal(breakingChanges(narrowing), false);
+  const widened = schemaChanges(
+    { type: "object", properties: { id: { type: "string" } } },
+    { type: "object", properties: { id: { type: ["string", "null"] } } },
+  );
+  assert.match(widened.join("\n"), /changed type/);
+  assert.equal(breakingChanges(widened), true);
 });

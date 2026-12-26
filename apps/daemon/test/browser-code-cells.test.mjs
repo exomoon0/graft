@@ -1,3 +1,4 @@
+/* global AbortController, AbortSignal */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -277,4 +278,62 @@ test("a cancelled cell that answers within 1 s keeps its realm", async () => {
   );
   await new Promise((resolve) => setTimeout(resolve, 1_100));
   assert.equal(messages.filter((m) => m.kind === "browser.code.cancel" && m.reset).length, 0);
+});
+
+test("a cell deadline aborts an in-flight host call and sends no late reply", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const messages = [];
+    const cells = new BrowserCodeCells(() => undefined);
+    const connection = socket(messages);
+    let hostSignal;
+    const run = cells.run(connection, randomUUID(), randomUUID(), "call-1", [], {
+      code: "await mcp.slow()",
+      timeoutMs: 1000,
+      onCall: (_request, signal) => {
+        hostSignal = signal;
+        return new Promise(() => {});
+      },
+      onProgress: () => undefined,
+    });
+    const cellId = messages[0].cellId;
+    cells.handle(
+      { kind: "browser.code.call", cellId, callId: "call-1", request: { mcp: { call: true } } },
+      connection,
+    );
+    assert.ok(hostSignal instanceof AbortSignal);
+    assert.equal(hostSignal.aborted, false);
+    cells.handle(
+      { kind: "browser.code.progress", cellId, steps: [], stage: "evaluating" },
+      connection,
+    );
+    mock.timers.tick(6001);
+    mock.timers.tick(3000);
+    await assert.rejects(run, /TIMEOUT/);
+    assert.equal(hostSignal.aborted, true, "the cell end cancels the host MCP call");
+    assert.ok(!messages.some((message) => message.kind === "browser.code.reply"));
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a pre-aborted cell signal sends no browser.code.run", async () => {
+  const messages = [];
+  const cells = new BrowserCodeCells(() => undefined);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () =>
+      cells.run(
+        socket(messages),
+        randomUUID(),
+        randomUUID(),
+        "call-1",
+        [],
+        { code: "1", timeoutMs: 1000, onCall: async () => ({}), onProgress: () => undefined },
+        controller.signal,
+      ),
+    /RUN_RESET: browser workflow cancelled/,
+  );
+  assert.equal(messages.length, 0, "a cancelled-before-start cell never reaches the browser");
 });

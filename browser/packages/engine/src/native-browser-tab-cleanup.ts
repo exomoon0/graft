@@ -1,5 +1,4 @@
-// Close temporary agent tabs after a run; borrowed tabs are returned, and explicitly kept tabs
-// become normal user tabs. Active handoffs and recordings keep their tab while in progress.
+// Close temporary agent tabs after a run; borrowed tabs return, kept tabs become user tabs.
 import {
   collapseAgentGroups,
   agentGroupsReady,
@@ -19,17 +18,16 @@ import { setClosingTab } from "./evidence/dialogs.js";
 import {
   forgetTabOwnership,
   isOwnedTab,
+  restoreTabOwnershipState,
   tabOwnerChat,
+  tabSharedChats,
   noteChatClosedTab,
   setTabOwnership,
   type ClosedTabReason,
 } from "./native-browser-tab-ownership.js";
-import {
-  chatRunActive,
-  reconnectBrowserSession,
-  releaseStaleOwner,
-} from "./native-browser-session.js";
+import { chatRunActive, reconnectBrowserSession } from "./native-browser-session.js";
 import { parkIdleMinutes, parkTabWith, type ParkResult } from "./native-browser-park.js";
+import { reclaimForeignTab, replaceAgentTab, useClaimState } from "./native-browser-tab-claims.js";
 
 type Tracked = {
   touched: number;
@@ -48,8 +46,7 @@ export const DEFAULT_IDLE_MINUTES = 15;
 const MAX_CHAT_TABS = 6;
 // A tab used this recently is still part of the work (parallel reads, a page it will return to).
 const BUSY_MS = 30_000;
-// How long a group change leaves a recently used tab alone before it can be untracked. A parallel
-// chat's grouping must not steal the owning chat's tab while that chat is still driving it.
+// A parallel chat's grouping must not strip the owning chat's tab while it is still driving it.
 const GROUP_UNTRACK_MS = 5 * 60_000;
 
 const tracked = new Map<number, Tracked>();
@@ -89,14 +86,11 @@ export function touchAgentTab(tabId: number): void {
   const entry = tracked.get(tabId);
   if (!entry) return;
   entry.touched = Date.now();
+  if (entry.popup) entry.used = true;
   save();
 }
 
-/**
- * A cell that timed out or was reset still opened tabs: keep them with its chat, so only the
- * normal end-of-run tidy closes them. Re-tracking also covers a reset that dropped the realm
- * before the open step's own bookkeeping ran. Borrowed tabs are never passed here.
- */
+/** A timed-out/reset cell still opened tabs: keep them for its chat until the normal tidy. */
 export function keepAgentTabs(
   chatId: string,
   targets: readonly { tabId: number; url?: string }[],
@@ -115,6 +109,7 @@ export function keepAgentTabs(
         ...(url ? { url } : {}),
       });
     }
+    setTabOwnership(tabId, "owned", chatId);
     changed = true;
   }
   if (changed) save();
@@ -136,9 +131,7 @@ export function keepStepsTabs(chatId: string, steps: readonly Record<string, unk
   keepAgentTabs(chatId, targets);
 }
 
-// Activations Graft causes itself (pairing a tab with the chat in Split View, working in front)
-// fire the same Chrome event as the user's own clicks. They must not count as the user looking:
-// a tab only Graft showed is still the agent's, grouped while kept and closed at the run's end.
+// Graft's own activations must not count as the user looking at a tab.
 const SELF_ACTIVATION_MS = 2_000;
 const selfActivated = new Map<number, number>();
 /** A tab Core opens in front activates before its id is known; suppress that first activation. */
@@ -185,10 +178,10 @@ export function forgetAgentTab(tabId: number): string | undefined {
     save();
   }
   grouped.delete(tabId);
+  forgetTabOwnership(tabId);
   return entry?.chatId;
 }
 
-/** page.keep() transfers both the tab and the right to close it back to the user. */
 export async function keepAgentTabForUser(tabId: number): Promise<void> {
   await restore();
   keptForUser.add(tabId);
@@ -199,18 +192,15 @@ export async function keepAgentTabForUser(tabId: number): Promise<void> {
   await disableQuietTab(tabId);
 }
 
-/** Marks a tab as placed in an agent group, so a later move out of it can hand the tab to the user. */
 export function markAgentTabGrouped(tabId: number): void {
   grouped.add(tabId);
 }
 
-/** Keep a tab open while a hand-off, recording or other user-visible work owns it. */
 export function guardAgentTab(tabId: number, guard: boolean): void {
   if (guard) guarded.add(tabId);
   else guarded.delete(tabId);
 }
 
-/** True while the agent is closing this tab (its beforeunload is then accepted). */
 export function isClosing(tabId: number): boolean {
   return closing.has(tabId);
 }
@@ -219,50 +209,25 @@ export function isAgentTab(tabId: number): boolean {
   return tracked.has(tabId);
 }
 
-/** How long an owner with no cell in flight keeps its claim before another session may reclaim it. */
-export const OWNER_STALE_MS = 5 * 60_000;
-
-/**
- * Whether another session may take over this tab: its owner chat has no cell in flight and
- * nobody touched the tab within the stale window. A stopped worker's pooled tabs are exactly
- * this; a live chat's tab never is.
- */
-export function foreignTabReclaimable(tabId: number, owner: string): boolean {
-  if (chatRunActive(owner)) return false;
-  const entry = tracked.get(tabId) ?? tracked.get(followReplacement(tabId));
-  return entry !== undefined && Date.now() - entry.touched > OWNER_STALE_MS;
-}
-
-/** Releases a reclaimable foreign tab's stale claim; true when the claim was dropped. */
-export function reclaimForeignTab(tabId: number, owner: string): boolean {
-  if (!foreignTabReclaimable(tabId, owner)) return false;
-  return releaseStaleOwner(tabId);
-}
-
-/** A tab the agent did not open: it may read and drive it, but closeTab only lets it go. */
 export function borrowAgentTab(tabId: number): void {
   if (!tracked.has(tabId)) setTabOwnership(tabId, "borrowed");
 }
 
-/** A tab the agent opened. A user's tab, and a popup the page opened, are not. */
 export function agentOpenedTab(tabId: number): boolean {
   const entry = tracked.get(tabId);
   return entry !== undefined && entry.popup !== true;
 }
 
-/** A list request must wait for session-storage state before it marks each tab's owner. */
 export function ensureAgentTabsRestored(): Promise<void> {
   return restore();
 }
 
-/** Opened popups nobody touched, live only. */
 export function unusedAgentTabs(chatId: string): { tabId: number; url: string }[] {
   return chatTabs(chatId)
     .filter(([, entry]) => entry.popup && !entry.used)
     .map(([tabId, entry]) => ({ tabId, url: entry.url ?? "" }));
 }
 
-/** Tabs this chat or session opened, for browser.tabs().mine. */
 export function mineTabIds(chatId: string): number[] {
   return chatTabs(chatId).map(([tabId]) => tabId);
 }
@@ -290,12 +255,17 @@ export async function closeChatTab(
     forgetAgentTab(tabId);
     throw new Error(`TARGET_LOST: tab ${tabId} is already closed`);
   }
-  const owner = tabOwnerChat(tabId) ?? tracked.get(tabId)?.chatId;
+  const liveId = live[0]?.id ?? followReplacement(tabId);
+  const owner =
+    tabOwnerChat(tabId) ??
+    tabOwnerChat(liveId) ??
+    tracked.get(tabId)?.chatId ??
+    tracked.get(liveId)?.chatId;
   if (!options.anyChat && owner !== undefined && owner !== chatId) {
     // Another chat's tab: this chat only borrowed it. Leave it, and its owner's hold, untouched —
     // unless the owner is gone (no cell in flight, tab untouched past the stale window), in
-    // which case the orphaned claim is released and the tab closes like any owned tab.
-    if (!reclaimForeignTab(tabId, owner))
+    // which case the orphaned claim is handed over and the tab closes like any owned tab.
+    if (!reclaimForeignTab(tabId, owner, chatId))
       return {
         closed: 0,
         detached: true,
@@ -328,6 +298,8 @@ export async function closeChatTab(
     closedId = id;
     closedUrl = tab.url ?? closedUrl;
   }
+  // A replaced id must not leave its old tracking/ownership entry behind after the close.
+  forgetAgentTab(tabId);
   noteChatClosedTab(chatId, closedId, "closed by browser.closeTab", closedUrl);
   const count = stats.get(chatId) ?? { opened: 0, closed: 0, popups: 0 };
   count.closed += 1;
@@ -337,11 +309,9 @@ export async function closeChatTab(
 }
 
 /**
- * The first remove runs with the debugger still attached, so a beforeunload the close raises
- * reaches the dialog handler (which accepts it for a closing tab). Chrome often ignores
- * tabs.remove while a debugger is attached, and a collapsed tab group can swallow the close, so a
- * tab still open after that detaches and leaves the group, then is removed again (twice at most).
- * The close counts only after the tab is gone.
+ * The first remove runs with the debugger attached so a beforeunload reaches the dialog handler.
+ * Chrome often ignores tabs.remove while attached or the tab is in a collapsed group, so retry
+ * after detaching/ungrouping. The close counts only after the tab is gone.
  */
 async function removeVerified(
   tabId: number,
@@ -423,11 +393,7 @@ async function idleMinutes(): Promise<number> {
 }
 const IDLE_KEY = "browserkit-idle-tab-minutes";
 
-/**
- * browser.parkTab: discards one owned, idle background tab (its renderer and CPU go, the tab and
- * its URL stay). The next interaction revives it in the background. A borrowed tab, the active
- * tab or a pinned/audible/protected one is refused with a reason instead of guessed.
- */
+/** browser.parkTab: detach and discard one owned idle background tab; refuse others. */
 export async function parkChatTab(
   chatId: string,
   tabId: number,
@@ -435,7 +401,11 @@ export async function parkChatTab(
 ): Promise<ParkResult> {
   await restore();
   const id = followReplacement(tabId);
-  const owner = tabOwnerChat(tabId) ?? tracked.get(tabId)?.chatId;
+  const owner =
+    tabOwnerChat(tabId) ??
+    tabOwnerChat(id) ??
+    tracked.get(tabId)?.chatId ??
+    tracked.get(id)?.chatId;
   const owned =
     isOwnedTab(tabId, chatId) ||
     isOwnedTab(id, chatId) ||
@@ -448,10 +418,7 @@ export async function parkChatTab(
   });
 }
 
-/**
- * Idle auto-park (browser.settings parkIdleMinutes, 0 disables it): parks owned background tabs
- * untouched for that many minutes, skipping popups, tabs in an active run, and guarded tabs.
- */
+/** Idle auto-park: park owned background tabs untouched for parkIdleMinutes. */
 export async function parkIdleAgentTabs(
   options: { minutes?: number; now?: number; detach?: (id: number) => Promise<void> } = {},
 ): Promise<number[]> {
@@ -487,7 +454,9 @@ export async function cleanupAgentTabs(options: { minutes?: number } = {}): Prom
   await restore();
   const idle = (options.minutes ?? DEFAULT_IDLE_MINUTES) * 60_000;
   const now = Date.now();
-  const stale = [...tracked].filter(([, entry]) => now - entry.touched >= idle);
+  const stale = [...tracked].filter(
+    ([, entry]) => now - entry.touched >= idle && !(entry.chatId && chatRunActive(entry.chatId)),
+  );
   const windows = spaceWindowIds();
   const tabs = await Promise.all(
     stale.map(([tabId]) => chrome.tabs.get(tabId).catch(() => undefined)),
@@ -568,7 +537,8 @@ export async function resetChatTabs(
 export async function reapChatPopups(chatId: string, since = 0): Promise<number[]> {
   await restore();
   const popups = [...tracked].filter(
-    ([, entry]) => entry.chatId === chatId && entry.popup === true && entry.touched >= since,
+    ([, entry]) =>
+      entry.chatId === chatId && entry.popup === true && !entry.used && entry.touched >= since,
   );
   return closeTabs(popups, {
     keepSeen: false,
@@ -621,42 +591,46 @@ async function closeTabs(
   const closed: number[] = [];
   const reason = options.reason ?? "closed at the end of the run";
   for (const [tabId, entry] of entries) {
-    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    const liveId = followReplacement(tabId);
+    const tab = await chrome.tabs.get(liveId).catch(() => undefined);
+    const entryKey =
+      tracked.get(tabId) === entry ? tabId : tracked.get(liveId) === entry ? liveId : undefined;
     if (
       !tab ||
       tab.pinned ||
       (options.finish && agentGroupsReady() && tab.groupId >= 0 && !isAgentGroupId(tab.groupId))
     ) {
-      if (tab && options.finish) await releaseAgentGroupTab(tabId).catch(() => undefined);
+      if (tab && options.finish) await releaseAgentGroupTab(liveId).catch(() => undefined);
       tracked.delete(tabId);
+      if (liveId !== tabId) tracked.delete(liveId);
       forgetTabOwnership(tabId);
+      if (liveId !== tabId) forgetTabOwnership(liveId);
       continue;
     }
+    if (entryKey === undefined) continue;
     if (!closable(tab, entry, focused, options)) continue;
     // Re-check ownership after Chrome answered: an explicit keep may have won the race.
-    if (tracked.get(tabId) !== entry) continue;
-    if (options.finish) await unsplitForClose(tab, tabId).catch(() => undefined);
-    if (tracked.get(tabId) !== entry) continue;
-    closing.add(tabId);
+    if (tracked.get(entryKey) !== entry) continue;
+    if (options.finish) await unsplitForClose(tab, liveId).catch(() => undefined);
+    if (tracked.get(entryKey) !== entry) continue;
+    closing.add(liveId);
     const removed = options.finish
-      ? await removeVerified(tabId, () => tracked.get(tabId) === entry)
-      : await chrome.tabs.remove(tabId).then(
+      ? await removeVerified(liveId, () => tracked.get(entryKey) === entry)
+      : await chrome.tabs.remove(liveId).then(
           () => true,
           () => false,
         );
-    closing.delete(tabId);
+    closing.delete(liveId);
     if (!removed) continue;
     forgetAgentTab(tabId);
-    forgetTabOwnership(tabId);
-    if (removed) {
-      closed.push(tabId);
-      noteChatClosedTab(entry.chatId, tabId, reason, tab.url ?? entry.url);
-      const chatId = entry.chatId;
-      if (chatId) {
-        const count = stats.get(chatId) ?? { opened: 0, closed: 0, popups: 0 };
-        count.closed += 1;
-        stats.set(chatId, count);
-      }
+    if (liveId !== tabId) forgetAgentTab(liveId);
+    closed.push(liveId);
+    noteChatClosedTab(entry.chatId, liveId, reason, tab.url ?? entry.url);
+    const chatId = entry.chatId;
+    if (chatId) {
+      const count = stats.get(chatId) ?? { opened: 0, closed: 0, popups: 0 };
+      count.closed += 1;
+      stats.set(chatId, count);
     }
   }
   save();
@@ -672,6 +646,9 @@ function closable(
   const id = tab.id ?? -1;
   if (closing.has(id) || guarded.has(id) || tabRecording(id) || controlOf(id) === "user")
     return false;
+  // A tab another chat explicitly shares is still that chat's work: the owner's tidy-up must
+  // not close it out from under the borrower while the share is live.
+  if (tabSharedChats(id).some((chat) => chat !== entry.chatId)) return false;
   if (!options.finish && tab.audible) return false;
   if (
     !options.finish &&
@@ -685,7 +662,10 @@ function closable(
 }
 
 function restore(): Promise<void> {
-  restored ??= chrome.storage.local.get(STORAGE_KEY).then((stored) => {
+  restored ??= Promise.all([
+    chrome.storage.local.get(STORAGE_KEY),
+    restoreTabOwnershipState(),
+  ]).then(([stored]) => {
     const raw = stored[STORAGE_KEY];
     const saved = (raw && typeof raw === "object" && "tabs" in raw ? raw.tabs : raw) as
       Record<string, Tracked> | undefined;
@@ -695,6 +675,11 @@ function restore(): Promise<void> {
     if (raw && typeof raw === "object" && "stats" in raw)
       for (const [chatId, entry] of Object.entries(raw.stats as Record<string, Stats>))
         if (!stats.has(chatId)) stats.set(chatId, entry);
+    // Ownership is persisted separately now, but a tracker entry from an older worker still
+    // restores its claim so a restart never turns an owned tab into a borrower's tab.
+    for (const [tabId, entry] of tracked)
+      if (entry.chatId && tabOwnerChat(Number(tabId)) === undefined)
+        setTabOwnership(Number(tabId), "owned", entry.chatId);
   });
   return restored;
 }
@@ -717,9 +702,48 @@ export async function reapIdleAgentTabs(): Promise<void> {
   await parkIdleAgentTabs().catch(() => []);
 }
 
+useClaimState({
+  lookup: (tabId) => tracked.get(tabId) ?? tracked.get(followReplacement(tabId)),
+  adopt: (tabId, owner) => {
+    const liveId = followReplacement(tabId);
+    const entry = tracked.get(tabId) ?? tracked.get(liveId);
+    if (!entry) return;
+    if (liveId !== tabId && tracked.has(tabId)) (tracked.delete(tabId), tracked.set(liveId, entry));
+    entry.chatId = owner;
+    entry.touched = Date.now();
+    save();
+  },
+  drop: (tabId) => {
+    if (tracked.delete(tabId) || tracked.delete(followReplacement(tabId))) save();
+  },
+  replace: (from, to) => {
+    const entry = tracked.get(from);
+    if (entry) {
+      tracked.delete(from);
+      if (!tracked.has(to)) tracked.set(to, entry);
+      save();
+    }
+    for (const set of [guarded, keptForUser, grouped, closing]) if (set.delete(from)) set.add(to);
+    const selfAt = selfActivated.get(from);
+    if (selfAt !== undefined) (selfActivated.delete(from), selfActivated.set(to, selfAt));
+  },
+});
+
+export {
+  OWNER_STALE_MS,
+  foreignTabReclaimable,
+  reclaimForeignTab,
+  transferForeignTab,
+} from "./native-browser-tab-claims.js";
+export { replaceAgentTab };
+
 onEngineInstall(() => {
   setFetchTabOwner(isAgentTab);
   setClosingTab(isClosing);
+  void restore();
+  chrome.tabs.onReplaced?.addListener((addedTabId, removedTabId) =>
+    replaceAgentTab(removedTabId, addedTabId),
+  );
   chrome.runtime.onStartup.addListener(() => {
     tracked.clear();
     stats.clear();

@@ -226,3 +226,49 @@ test("a read's varying search word is replayable, a write keeps its required inp
   assert.equal(remove.role, "action");
   assert.equal(remove.params.find((p) => p.name === "item")?.default, undefined);
 });
+
+test("a secret query parameter is never stored as a constant, default or example", async () => {
+  const exchanges = ["lamp", "desk"].map((q) =>
+    exchange(`${O}/api/search?q=${q}&api_key=live-secret-123`, {
+      json: { items: [{ title: q }] },
+    }),
+  );
+  const { model } = await buildSiteModel(exchanges, { site: "wiki.example" });
+  const search = op(model, "/api/search");
+  const key = search.params.find((param) => param.name === "api_key");
+  assert.equal(key.constant, undefined);
+  assert.equal(key.default, undefined);
+  assert.equal(key.examples, undefined);
+  assert.equal(
+    JSON.stringify(model).includes("live-secret-123"),
+    false,
+    "the value is never stored anywhere in the model",
+  );
+  const scheme = model.security.find((item) => item.key === "api_key");
+  assert.equal(scheme?.source, undefined, "no credential value is stored with the scheme");
+  const sampleUrl = decodeURIComponent(search.samples[0].url);
+  assert.equal(sampleUrl.includes("live-secret-123"), false);
+  assert.equal(sampleUrl.includes("<redacted>"), true);
+  const { missing } = buildRequest(search, { q: "chair" });
+  assert.deepEqual(missing, ["query:api_key"]);
+
+  const legacy = {
+    ...search,
+    params: search.params.map((param) =>
+      param.name === "api_key"
+        ? { ...param, required: false, default: "stale-secret", examples: ["old-secret"] }
+        : param,
+    ),
+  };
+  const { request } = buildRequest(legacy, { q: "chair" });
+  assert.equal(new URL(request.url).searchParams.get("api_key"), null);
+});
+
+test("a redacted placeholder never becomes an input example", async () => {
+  const single = exchange(`${O}/api/items?filter=<redacted>`, {
+    json: { items: [{ id: 1 }] },
+  });
+  const { model } = await buildSiteModel([single], { site: "wiki.example" });
+  const filter = op(model, "/api/items").params.find((param) => param.name === "filter");
+  assert.deepEqual(filter.examples, []);
+});

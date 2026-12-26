@@ -1,0 +1,41 @@
+/* Scoped to the comparison card and the sponsored slots it hides; the boost engine removes
+   this stylesheet when the boost is switched off or removed. */
+[id^="sims-sponsoredProducts"],
+[id^="sponsoredProducts"],
+[data-component-type="sp-sponsored-result"] {
+  display: none !important;
+}
+
+#graft-shopping-comparison-v1 {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid #d5d9d9;
+  border-left: 4px solid #2874f0;
+  border-radius: 10px;
+  background: #f7faff;
+  color: #0f1111;
+  font:
+    14px/1.45 Arial,
+    sans-serif;
+}
+
+#graft-shopping-comparison-v1 strong {
+  color: #1d4ed8;
+  font-size: 15px;
+}
+
+#graft-shopping-comparison-v1 p {
+  font-weight: 700;
+  font-size: 16px;
+  margin: 8px 0;
+}
+
+#graft-shopping-comparison-v1 small,
+#graft-shopping-comparison-v1 a {
+  display: block;
+  margin-top: 5px;
+}
+
+#graft-shopping-comparison-v1 a {
+  color: #1765c1;
+}
