@@ -98,14 +98,26 @@ export async function setTabLocks(tabId: number, wanted: TabLocks): Promise<void
   const origins = wanted.allowedOrigins ? normalOrigins(wanted.allowedOrigins) : undefined;
   if (wanted.allowedOrigins && !origins?.length)
     throw new Error("INVALID_INPUT: allowedOrigins needs at least one http(s) origin");
-  if (!wanted.readOnly && !origins) return;
+  const existing = locks.get(tabId);
   const rules = origins ? originRules(tabId, origins) : [];
-  if (rules.length) await chrome.declarativeNetRequest.updateSessionRules({ addRules: rules });
-  locks.set(tabId, {
-    ...(wanted.readOnly ? { readOnly: true } : {}),
-    ...(origins ? { allowedOrigins: origins } : {}),
-    ruleIds: rules.map((rule) => rule.id),
-  });
+  const removeRuleIds = existing?.ruleIds ?? [];
+  if (rules.length || removeRuleIds.length) {
+    const change = {
+      ...(removeRuleIds.length ? { removeRuleIds } : {}),
+      ...(rules.length ? { addRules: rules } : {}),
+    };
+    // Installing a new restriction must fail the open if Chrome refuses it; removing old
+    // rules after the tab is already narrowing is best-effort.
+    if (rules.length) await chrome.declarativeNetRequest.updateSessionRules(change);
+    else await chrome.declarativeNetRequest.updateSessionRules(change).catch(() => undefined);
+  }
+  if (wanted.readOnly || origins)
+    locks.set(tabId, {
+      ...(wanted.readOnly ? { readOnly: true } : {}),
+      ...(origins ? { allowedOrigins: origins } : {}),
+      ruleIds: rules.map((rule) => rule.id),
+    });
+  else locks.delete(tabId);
   await save();
 }
 
@@ -137,6 +149,36 @@ async function release(tabId: number): Promise<void> {
   await save();
 }
 
+/**
+ * Chrome swapped a tab id (Memory Saver discard, prerender): the read-only/origin locks and the
+ * DNR session rules follow the live tab id instead of silently dropping off it.
+ */
+export async function replaceTabLocks(removedTabId: number, addedTabId: number): Promise<void> {
+  if (removedTabId === addedTabId) return;
+  await restore();
+  const record = locks.get(removedTabId);
+  if (!record) return;
+  locks.delete(removedTabId);
+  const rules = record.allowedOrigins ? originRules(addedTabId, record.allowedOrigins) : [];
+  const removeRuleIds = record.ruleIds ?? [];
+  if (rules.length || removeRuleIds.length) {
+    const change = {
+      ...(removeRuleIds.length ? { removeRuleIds } : {}),
+      ...(rules.length ? { addRules: rules } : {}),
+    };
+    // Installing a new restriction must fail the open if Chrome refuses it; removing old
+    // rules after the tab is already narrowing is best-effort.
+    if (rules.length) await chrome.declarativeNetRequest.updateSessionRules(change);
+    else await chrome.declarativeNetRequest.updateSessionRules(change).catch(() => undefined);
+  }
+  locks.set(addedTabId, {
+    ...(record.readOnly ? { readOnly: true } : {}),
+    ...(record.allowedOrigins ? { allowedOrigins: record.allowedOrigins } : {}),
+    ruleIds: rules.map((rule) => rule.id),
+  });
+  await save();
+}
+
 function restore(): Promise<void> {
   restored ??= (async () => {
     const stored = (await chrome.storage?.session?.get(STORAGE_KEY).catch(() => ({}))) as
@@ -159,4 +201,7 @@ async function save(): Promise<void> {
 
 onEngineInstall(() => {
   chrome.tabs.onRemoved.addListener((tabId) => void release(tabId));
+  chrome.tabs.onReplaced?.addListener(
+    (addedTabId, removedTabId) => void replaceTabLocks(removedTabId, addedTabId),
+  );
 });

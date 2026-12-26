@@ -327,6 +327,104 @@ test("twenty concurrent sessions each open their own tab on one domain", async (
   }
 });
 
+test("session tidy release clears ownership and pacing without a realm reset", async () => {
+  const harness = await createHarness();
+  try {
+    await respondToOpenTab(harness, chatA, "https://example.test/synthetic", target1);
+    await harness.service.execute(chatA, "close", { release: true, tidy: true });
+    const release = JSON.parse((await nextMessage(harness.pair1.client)).toString());
+    assert.equal(release.kind, "browser.release");
+    // The next worker may use the finished session's tab instead of being refused for 5 minutes.
+    const borrowed = await observeResponding(harness, chatB, target1);
+    assert.equal(borrowed.steps[0].disposition, "completed");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("attaching a chat's own opened tab never weakens its ownership for other chats", async () => {
+  const harness = await createHarness();
+  try {
+    await respondToOpenTab(harness, chatA, "https://example.test/synthetic", target1);
+    const attached = JSON.parse(
+      await harness.service.execute(chatA, "attach-own", {
+        steps: [{ op: "attachTab", target: target1 }],
+      }),
+    );
+    assert.equal(attached.steps[0].disposition, "completed");
+    const stolen = JSON.parse(
+      await harness.service.execute(chatB, "observe-other", {
+        steps: [{ op: "observe", target: target1, kind: "semantic" }],
+      }),
+    );
+    assert.equal(stolen.steps[0].code, "CLAIM_CONFLICT");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("two chats sharing a tab take turns writing instead of colliding on CLAIM_CONFLICT", async () => {
+  const harness = await createHarness();
+  const seen = [];
+  let firstRepliedAt = 0;
+  try {
+    await respondToOpenTab(harness, chatA, "https://example.test/synthetic", target1);
+    const attached = JSON.parse(
+      await harness.service.execute(chatB, "attach", {
+        steps: [{ op: "attachTab", target: target1 }],
+      }),
+    );
+    assert.equal(attached.steps[0].disposition, "completed");
+    harness.pair1.client.on("message", (raw) => {
+      const request = JSON.parse(raw.toString());
+      if (request.kind !== "browser.operation" || request.step.op !== "click") return;
+      seen.push({
+        chatId: request.chatId,
+        at: Date.now(),
+        claimGeneration: request.claimGeneration,
+      });
+      const reply = () => {
+        harness.pair1.client.send(
+          JSON.stringify({
+            kind: "browser.operation.result",
+            requestId: request.requestId,
+            operationId: request.operationId,
+            ok: true,
+            result: {
+              kind: "action",
+              target: target1,
+              documentEpoch: 4,
+              url: "https://example.test/synthetic",
+              outcome: "changed",
+              effect: "confirmed",
+              evidence: "clicked",
+            },
+          }),
+        );
+      };
+      const first = seen.length === 1;
+      if (first) setTimeout(() => ((firstRepliedAt = Date.now()), reply()), 30);
+      else reply();
+    });
+    const click = {
+      op: "click",
+      target: target1,
+      element: { kind: "locator", role: "button", name: "Go" },
+    };
+    const [a, b] = await Promise.all([
+      harness.service.execute(chatA, "write-a", { steps: [click] }),
+      harness.service.execute(chatB, "write-b", { steps: [click] }),
+    ]);
+    assert.equal(JSON.parse(a).steps[0].disposition, "completed");
+    assert.equal(JSON.parse(b).steps[0].disposition, "completed");
+    assert.equal(seen.length, 2);
+    assert.ok(seen[0].claimGeneration < seen[1].claimGeneration);
+    assert.ok(seen[1].at >= firstRepliedAt, "the second write waited for the first");
+  } finally {
+    await harness.close();
+  }
+});
+
 test("domain pacing spaces different sessions, never the same one, and is clamped", () => {
   let now = 1_000;
   const pacer = new DomainPacer(250, () => now);

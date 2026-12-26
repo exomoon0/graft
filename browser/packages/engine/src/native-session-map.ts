@@ -17,6 +17,10 @@ export class SessionMap<V> extends Map<number, V> {
   /** Settles once the entries kept before a restart are back. */
   readonly ready: Promise<void>;
   private loading = true;
+  /** A clear() while loading must win over entries read from the old worker. */
+  private cleared = false;
+  /** Serialise storage writes so a slower older write never overwrites a newer state. */
+  private writes: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly key: string,
@@ -29,9 +33,15 @@ export class SessionMap<V> extends Map<number, V> {
         ?.get(key)
         .catch(() => undefined);
       const entries = saved?.[key];
-      if (entries && typeof entries === "object")
-        for (const [tabId, value] of Object.entries(entries))
-          if (!super.has(Number(tabId))) super.set(Number(tabId), decode(value));
+      if (!this.cleared && entries && typeof entries === "object")
+        for (const [tabId, value] of Object.entries(entries)) {
+          if (super.has(Number(tabId))) continue;
+          try {
+            super.set(Number(tabId), decode(value));
+          } catch {
+            // A malformed stored record must not make the whole map fail to resume.
+          }
+        }
       this.loading = false;
     })();
   }
@@ -48,6 +58,13 @@ export class SessionMap<V> extends Map<number, V> {
     return had;
   }
 
+  override clear(): void {
+    const had = this.size > 0;
+    super.clear();
+    this.cleared = true;
+    if (had || this.loading) this.save();
+  }
+
   private save(): void {
     // The constructor's load runs before the subclass fields exist; nothing to save then.
     if (this.key === undefined) return;
@@ -55,7 +72,9 @@ export class SessionMap<V> extends Map<number, V> {
       area()
         ?.set({ [this.key]: Object.fromEntries([...this].map(([id, v]) => [id, this.encode(v)])) })
         .catch(() => undefined);
-    if (this.loading) void this.ready.then(write);
-    else void write();
+    this.writes = this.writes
+      .catch(() => undefined)
+      .then(() => (this.loading ? this.ready : undefined))
+      .then(write);
   }
 }

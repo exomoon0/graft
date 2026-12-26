@@ -21,6 +21,14 @@ import {
   type BrowserCodeCellInput,
 } from "./browser-code-cells.js";
 import { DomainPacer, hostOfUrl } from "./domain-pacing.js";
+import { WriteTurnQueue } from "./browser-write-turn.js";
+import {
+  liveAssociationTargets,
+  recordAssociation,
+  type AcquisitionSource,
+  type Association,
+  type Ownership,
+} from "./browser-control-associations.js";
 import type { SiteScriptService } from "./site-script-service.js";
 import { BrowserCdpLink, HANDOFF_PAUSED_DETAIL } from "./browser-cdp-link.js";
 import type { TabHandoffHub } from "./tab-handoff.js";
@@ -54,20 +62,13 @@ import {
   type HandoffAnswer,
 } from "./browser-control-values.js";
 type TargetedStep = Exclude<BrowserStep, { op: "listTabs" | "openTab" | "attachTab" }>;
-type Ownership = "borrowed" | "agent-created";
-type AcquisitionSource = "user-context" | "user-picker" | "agent-open";
-interface Association {
-  target: BrowserTargetKey;
-  ownership: Ownership;
-  source: AcquisitionSource;
-}
 export class BrowserControlService {
   private inventories: BrowserInventoryRegistry | undefined;
   private readonly executors = new Map<string, WebSocket>();
   private lastDrop: number | undefined;
   private readonly pending = new Map<string, BrowserPending>();
   private readonly associations = new Map<string, Map<string, Association>>();
-  private readonly claims = new Map<string, string>();
+  private readonly writeTurns = new WriteTurnQueue();
   /** graft run --browser: chat id → the one browser (clientInstanceId) the chat may use. */
   private readonly pins = new Map<string, string>();
   private claimGeneration = 0;
@@ -101,7 +102,6 @@ export class BrowserControlService {
   useSiteScripts(scripts: SiteScriptService): void {
     this.scripts = scripts;
   }
-  /** How a chat names its tab group; routines and sessions prefix themselves. */
   useOwnerTitles(lookup: (chatId: string) => string | undefined): void {
     this.ownerTitles = lookup;
   }
@@ -201,13 +201,10 @@ export class BrowserControlService {
     const connected = [...this.executors.keys()];
     return connected.length === 1 ? connected[0] : undefined;
   }
-  /**
-   * The browser this chat's own browser code would run in right now: its pin, else the browser its attached tabs are in. A worker chat started by this one (site_mapper, crawl) copies it, so it never meets AMBIGUOUS_BROWSER where its parent did not.
-   */
+  /** The browser this chat's code runs in now: its pin, else its tabs' browser. */
   codeBrowserOf(chatId: string): string | undefined {
     return this.pickCodeClient(chatId).clientInstanceId;
   }
-  /** Browser ids a chat may use, of those given: only its pinned one when it has one. */
   private allowedFor(chatId: string, ids: string[]): string[] {
     const pin = this.pins.get(chatId);
     return pin ? ids.filter((id) => id === pin) : ids;
@@ -264,6 +261,7 @@ export class BrowserControlService {
         this.lastDrop = Date.now();
         this.cdpLink.browserDisconnected(clientInstanceId);
         this.executors.delete(clientInstanceId);
+        this.inventories?.drop(clientInstanceId);
         this.actionClients.delete(clientInstanceId);
         this.runtimeClients.delete(clientInstanceId);
         this.scriptClients.delete(clientInstanceId);
@@ -407,10 +405,12 @@ export class BrowserControlService {
     return title ? { ...input, ownerTitle: title } : input;
   }
   tidyChat(chatId: string): void {
+    this.forgetChatOwnership(chatId, true);
     this.cdpLink.releaseTabs({ chatId, reset: false, tidy: true });
   }
-  /** A routine check ended: close every tab it opened, even if its cell's cleanup never ran. */
+  /** A routine check ended: close every tab it opened. */
   closeChatTabs(chatId: string): void {
+    this.forgetChatOwnership(chatId, true);
     this.cdpLink.releaseTabs({ chatId, reset: false, closeAll: true });
   }
   tidyOnStartup(clientInstanceId: string, socket: WebSocket): void {
@@ -546,14 +546,16 @@ export class BrowserControlService {
     this.opening.get(message.data.chatId)?.(message.data.tabId);
     return true;
   }
+  /** A chat ended its run or session: its claims and pacing must not block the next worker. */
+  private forgetChatOwnership(chatId: string, associations: boolean): void {
+    this.lastActive.delete(chatId);
+    this.pacer.forget(chatId);
+    if (associations) this.associations.delete(chatId);
+  }
   private release(chatId: string, reset = false, tidy = false): void {
     for (const pending of this.pending.values())
       if (pending.chatId === chatId) pending.finish(undefined, "RUN_RESET");
-    if (reset) {
-      this.associations.delete(chatId);
-      this.lastActive.delete(chatId);
-      this.pacer.forget(chatId);
-    }
+    this.forgetChatOwnership(chatId, reset || tidy);
     this.cdpLink.releaseTabs({ chatId, reset, ...(tidy ? { tidy } : {}) });
   }
   private async executeStep(
@@ -564,9 +566,21 @@ export class BrowserControlService {
     timeoutMs: number,
   ): Promise<{ result?: BrowserExecutorResult; code?: string; detail?: string }> {
     if (!this.inventories) return { code: "DAEMON_OFFLINE" };
+    const pin = this.pins.get(chatId);
+    if (pin && step.op !== "listTabs") {
+      const clientId = step.op === "openTab" ? step.clientInstanceId : step.target.clientInstanceId;
+      if (clientId !== pin)
+        return { code: "BROWSER_OFFLINE", detail: "This chat runs only in its own browser." };
+    }
     const restricted = restrictedStepFailure(step, this.inventories);
     if (restricted) return restricted;
-    if (step.op === "listTabs") return listBrowserTabs(step, this.executors, this.inventories);
+    if (step.op === "listTabs")
+      return listBrowserTabs(
+        step,
+        this.executors,
+        this.inventories,
+        pin ? new Set([pin]) : undefined,
+      );
     if (step.op === "openTab")
       return this.executeOpenTab(chatId, toolCallId, operationId, step, timeoutMs);
     if (step.op === "attachTab") return this.executeAttachTab(chatId, step);
@@ -702,29 +716,31 @@ export class BrowserControlService {
     timeoutMs: number,
     documentEpoch: number,
   ): Promise<{ result?: BrowserExecutorResult; code?: string; detail?: string }> {
-    const key = targetIdentity(step.target);
-    if (this.claims.has(key)) return { code: "CLAIM_CONFLICT" };
-    const claimId = randomUUID();
-    const claimGeneration = (this.claimGeneration = Math.max(
-      this.claimGeneration + 1,
-      Date.now() * 1000,
-    ));
-    this.claims.set(key, claimId);
-    try {
-      return await this.dispatch(
-        socket,
-        chatId,
-        toolCallId,
-        operationId,
-        step,
-        timeoutMs,
-        claimId,
-        claimGeneration,
-        documentEpoch,
-      );
-    } finally {
-      if (this.claims.get(key) === claimId) this.claims.delete(key);
-    }
+    const result = await this.writeTurns.run(
+      targetIdentity(step.target),
+      timeoutMs,
+      async (remainingMs) => {
+        const claimId = randomUUID();
+        const claimGeneration = (this.claimGeneration = Math.max(
+          this.claimGeneration + 1,
+          Date.now() * 1000,
+        ));
+        return this.dispatch(
+          socket,
+          chatId,
+          toolCallId,
+          operationId,
+          step,
+          Math.min(timeoutMs, remainingMs),
+          claimId,
+          claimGeneration,
+          documentEpoch,
+        );
+      },
+    );
+    return result === "busy"
+      ? { code: "TAB_BUSY", detail: "an earlier write to this tab is still running" }
+      : result;
   }
   private async dispatch(
     socket: WebSocket,
@@ -770,29 +786,14 @@ export class BrowserControlService {
     ownership: Ownership,
     source: AcquisitionSource,
   ): void {
-    let byTarget = this.associations.get(chatId);
-    if (!byTarget) this.associations.set(chatId, (byTarget = new Map()));
-    byTarget.set(targetIdentity(target), { target, ownership, source });
+    recordAssociation(this.associations, chatId, target, ownership, source);
   }
-  /**
-   * The chat's tabs that still exist, newest last, at most the protocol's 64. Closed tabs are
-   * forgotten here: a long session must never fill the list with tabs that are gone.
-   */
   private liveTargets(chatId: string): BrowserTargetKey[] {
-    const byTarget = this.associations.get(chatId);
-    if (!byTarget) return [];
-    const inventories = this.inventories;
-    // A tab is gone only when its browser's tab list is known and no longer has it.
-    if (inventories)
-      for (const [key, { target }] of byTarget)
-        if (inventories.get(target.clientInstanceId) && !inventories.findTarget(target))
-          byTarget.delete(key);
-    return [...byTarget.values()].map((a) => a.target).slice(-64);
+    return liveAssociationTargets(this.associations, chatId, this.inventories);
   }
   private getAssociation(chatId: string, target: BrowserTargetKey): Association | undefined {
     const association = this.associations.get(chatId)?.get(targetIdentity(target));
     return association && sameTarget(association.target, target) ? association : undefined;
   }
 }
-
 export { browserWaitMs, NO_BROWSER_WAIT_MS, RECONNECT_GRACE_MS } from "./browser-control-values.js";

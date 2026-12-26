@@ -29,6 +29,17 @@ test("a SessionMap comes back after the service worker restarts", async () => {
   assert.ok(second.get(7).has("secret-the-agent-typed"));
 });
 
+test("clear() persists so a restart does not resurrect cleared tabs", async () => {
+  const first = new SessionMap("cleared", ...asSet);
+  await first.ready;
+  first.set(5, new Set(["typed"]));
+  first.clear();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = new SessionMap("cleared", ...asSet);
+  await second.ready;
+  assert.equal(second.size, 0);
+});
+
 test("without session storage it is a plain map", async () => {
   const saved = globalThis.chrome;
   globalThis.chrome = undefined;

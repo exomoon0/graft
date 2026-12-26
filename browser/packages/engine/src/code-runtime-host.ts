@@ -460,7 +460,7 @@ async function serve(cell: Cell, request: unknown): Promise<unknown> {
       await guardCellTab(cell, result.tab.target.tabId);
       const key = targetIdentity(result.tab.target);
       cell.allowed.set(key, result.tab.target);
-      cell.opened.set(key, result.tab.target);
+      if (step.op === "openTab") cell.opened.set(key, result.tab.target);
     }
     Object.assign(entry, { disposition: "completed", result });
     if ("target" in step) hideTypedPassword(cell, step.target.tabId);

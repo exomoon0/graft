@@ -17,6 +17,7 @@ import { claimAgentTab, groupAgentTab } from "./native-browser-groups.js";
 import { discardOnFailure } from "./native-browser-open-discard.js";
 import {
   agentOpenedTab,
+  expectAgentActivation,
   forgetAgentTab,
   markAgentTabGrouped,
   trackAgentTab,
@@ -154,8 +155,11 @@ export async function createTab(
     ownTabs: mineTabIds(chatId),
   });
   const spaceWindowId = space === "window" ? knownSpaceWindow(chatId) : undefined;
-  if (space === "window" && (follow === undefined || follow === spaceWindowId))
-    return { tab: await createSpaceTab(chatId), followed: false };
+  if (space === "window" && (follow === undefined || follow === spaceWindowId)) {
+    const tab = await createSpaceTab(chatId);
+    if (tab.id !== undefined && tab.active) expectAgentActivation(tab.id);
+    return { tab, followed: false };
+  }
   // A background tab never takes the user's active tab, whatever the front setting says.
   const front =
     !step.background && (step.foreground || (await engineConfig.agentInFront().catch(() => false)));
@@ -168,7 +172,9 @@ export async function createTab(
     active: space === "tabs" && front,
     ...(windowId !== undefined ? { windowId } : {}),
   });
-  // An explicitly fronted tab is a real foreground switch: never silent.
+  // An explicitly fronted tab is a real foreground switch: never silent. That activation is
+  // Graft's own, not the user looking at the tab, so the cleanup tracker must not mark it seen.
+  if (tab.id !== undefined && tab.active) expectAgentActivation(tab.id);
   if (space === "tabs" && front && tab.id !== undefined)
     await announceForeground(tab.id, "visible-window");
   return { tab, followed: step.windowOf !== undefined || space === "window" };
@@ -198,7 +204,10 @@ async function createWindowTab(size: { width: number; height: number }): Promise
   const tab = window?.tabs?.[0];
   if (!tab) throw new Error("TARGET_LOST");
   // The caller asked for this window, and Chrome opened it focused: say why on the tab.
-  if (tab.id !== undefined) await announceForeground(tab.id, "visible-window");
+  if (tab.id !== undefined) {
+    if (tab.active) expectAgentActivation(tab.id);
+    await announceForeground(tab.id, "visible-window");
+  }
   return tab;
 }
 
