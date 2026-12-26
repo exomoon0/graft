@@ -24,7 +24,7 @@ export function rowsFromData(data) {
       if (Array.isArray(data[key])) return data[key];
     }
   }
-  return [];
+  throw new TypeError("Expected a list");
 }
 
 /** A safe display string for any api value. Rendering uses textContent, never HTML. */
@@ -61,25 +61,28 @@ function element(tag, className, text) {
   return node;
 }
 
-function errorMessage(body, fallback) {
-  return isRecord(body) && typeof body.error === "string" && body.error ? body.error : fallback;
-}
-
 async function fetchWatchers() {
-  const response = await fetch("/patches/api/watchers?lastN=10");
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(errorMessage(body, "Watchers request failed."));
-  return Array.isArray(body.watchers) ? body.watchers : [];
+  const response = await fetch("/patches/api/watchers?lastN=10", {
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error();
+  const body = await response.json();
+  if (body.error || !Array.isArray(body.watchers) || !body.watchers.every(isRecord)) {
+    throw new TypeError();
+  }
+  return body.watchers;
 }
 
 async function fetchItems() {
   const response = await fetch("/patches/api/site-call", {
+    signal: AbortSignal.timeout(15000),
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ site: SITE, operation: OPERATION, params: SITE_PARAMS }),
   });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(errorMessage(body, "Site read failed."));
+  if (!response.ok) throw new Error();
+  const body = await response.json();
+  if (body.error || body.data?.error) throw new Error();
   return rowsFromData(body.data);
 }
 
@@ -119,7 +122,7 @@ function renderWatchers(watchers) {
     const badge = element(
       "span",
       watcher.enabled ? "badge badge-on" : "badge badge-paused",
-      watcher.enabled ? "On" : "Paused",
+      typeof watcher.enabled !== "boolean" ? "—" : watcher.enabled ? "On" : "Paused",
     );
     const headingRow = element("div", "card-heading");
     headingRow.append(heading, badge);
@@ -173,47 +176,45 @@ function renderItems(rows) {
   });
 }
 
-let refreshing = false;
-
-async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
-  const status = document.getElementById("status");
-  const error = document.getElementById("error");
-  const button = document.getElementById("refresh");
-  const updated = document.getElementById("updated");
-  error.hidden = true;
-  error.textContent = "";
-  status.textContent = "Refreshing…";
-  button.disabled = true;
-  document.getElementById("watchers-list").setAttribute("aria-busy", "true");
-  document.getElementById("items-list").setAttribute("aria-busy", "true");
+async function refreshSection(id, read, render) {
+  const list = document.getElementById(`${id}-list`);
+  const stamp = document.getElementById(`${id}-freshness`);
+  list.setAttribute("aria-busy", "true");
   try {
-    const [watchersResult, itemsResult] = await Promise.allSettled([fetchWatchers(), fetchItems()]);
-    const problems = [];
-    if (watchersResult.status === "fulfilled") renderWatchers(watchersResult.value);
-    else problems.push(watchersResult.reason?.message ?? "Watchers request failed.");
-    if (itemsResult.status === "fulfilled") renderItems(itemsResult.value);
-    else problems.push(itemsResult.reason?.message ?? "Site read failed.");
-    const source = document.getElementById("items-source");
-    if (source) source.textContent = `Site items · ${SITE} / ${OPERATION}`;
-    if (problems.length) {
-      error.textContent = `Could not refresh everything: ${problems.join(" ")}`;
-      error.hidden = false;
-      status.textContent = "Refresh incomplete — showing the last good data above.";
-    } else {
-      if (watchersResult.status === "fulfilled" || itemsResult.status === "fulfilled") {
-        const now = new Date();
-        updated.dateTime = now.toISOString();
-        updated.textContent = now.toLocaleString();
-      }
-      status.textContent = "Up to date.";
+    const rows = await read();
+    render(rows);
+    const now = new Date();
+    stamp.dateTime = now.toISOString();
+    stamp.textContent = `As of ${now.toLocaleString()}`;
+  } catch {
+    // Only local watchers have a stable identity across refreshes.
+    // The mapped site's signed-in account may have changed.
+    if (id !== "watchers" || !stamp.dateTime) {
+      list.replaceChildren();
+      document.getElementById(`${id}-empty`).hidden = true;
+      stamp.removeAttribute("datetime");
+      stamp.textContent = "No reading yet";
     }
   } finally {
+    list.setAttribute("aria-busy", "false");
+  }
+}
+
+export async function refresh() {
+  const button = document.getElementById("refresh");
+  if (button.disabled) return;
+  button.disabled = true;
+  const status = document.getElementById("status");
+  status.textContent = "Refreshing…";
+  document.getElementById("items-source").textContent = `Site items · ${SITE}`;
+  try {
+    await Promise.all([
+      refreshSection("watchers", fetchWatchers, renderWatchers),
+      refreshSection("items", fetchItems, renderItems),
+    ]);
+  } finally {
+    status.textContent = "";
     button.disabled = false;
-    document.getElementById("watchers-list").setAttribute("aria-busy", "false");
-    document.getElementById("items-list").setAttribute("aria-busy", "false");
-    refreshing = false;
   }
 }
 

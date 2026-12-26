@@ -1,20 +1,17 @@
 ---
 name: patches-design
-description: Design and build polished local Patches pages for Graft - small read-only HTML/CSS/JS dashboards and feeds under patches/<slug>/, served loopback-only at /patches/<slug>/, that refresh mapped site reads and watcher history themselves at zero model tokens. Use when the user asks for a local dashboard, a merged feed, a watchers/status page, or a lasting page that composes reads from one or more sites instead of a one-off answer in chat.
+description: Design Graft patches that feel native to an existing website or stand alone as polished local dashboards. Use for inline comparisons, table columns, site customizations, merged feeds and watcher pages, including loading, missing data and safe fallback states.
 ---
 
 # Patches design
 
-Build a small, lasting local page: plain HTML/CSS/JS files the daemon serves on its own
-loopback origin. The page refreshes its own data at zero model tokens by calling the
-daemon's patches api from the page; the daemon never writes through the mount and never
-executes a Patch page.
+Choose the surface first. Apply the visual and data rules below to both.
 
 Install in a checkout of this repo with `graft skill install skills/patches-design`.
 `graft install` (and therefore `scripts/setup.mjs`) also installs this skill beside the
 Graft skill in `~/.agents/skills` and `~/.claude/skills` when it is present in the
 checkout. Reference implementation: `examples/patches/watcher-dashboard/` in the repo -
-copy that folder's shape, then adapt it. See also `help('patches')`.
+adapt it for standalone pages only. See also `help('patches')`.
 
 ## What a Patch is (and is not)
 
@@ -22,7 +19,7 @@ copy that folder's shape, then adapt it. See also `help('patches')`.
 
 - **A single-site Boost** (`browser.boosts`, `help('boosts')`) restyles or extends one
   site in the user's Chrome. That is the right tool for "hide this on that site".
-- **A local Patch page** (this skill) is a standalone page under
+- **A local Patch page** is a standalone page under
   `<dataDir>/patches/<slug>/`, served at `GET /patches/<slug>/...` on the daemon's
   loopback origin, for a dashboard, a merged feed, or a cross-site tool composed
   from each site's read APIs.
@@ -30,7 +27,53 @@ copy that folder's shape, then adapt it. See also `help('patches')`.
 Use a local Patch page when the result should outlive one chat answer and be re-opened
 or refreshed later. If the user only needs the numbers once, answer in chat instead.
 
-## Where files go and how they are served
+## Make an inline patch look first-party
+
+1. Inspect the real page before drawing anything. Find the closest native sibling
+   with the same job. Sample its computed font, weight, line height, baseline,
+   gutters, radius, rule, icon size, link, focus and theme colours. Follow the
+   host's currency, date and number formatting. Reuse inherited values and live
+   CSS variables so theme and density changes follow the page.
+2. Put one useful fact beside the decision. For a price, align a comparison line
+   with the native price and tuck the source behind a descriptive link. For a
+   table, use a sortable-looking header only if sorting works. Put evidence in
+   an accessible disclosure in the row. Keep original actions unobstructed.
+   Skip floating panels, extra logos, nested cards and competing accent colours.
+3. Scope styles to one mount. Never restyle unrelated nodes. Mount once per
+   anchor, dispose listeners and observers on removal, and rebind on navigation
+   or host re-render. Use only capabilities documented by `help('boosts')`.
+   Never expose the daemon, secrets or privileged tools to page scripts.
+4. Check a second item, a quick variant switch, reordering, reload and removal.
+   Verify keyboard focus, 320px width, 200% zoom, dark mode and reduced motion.
+   Compare screenshots against the unmodified page. Check alignment and legibility
+   at normal size and confirm native controls still work.
+
+## Design every data state on both surfaces
+
+- **Loading**. Reserve the final footprint. For slow reads use a quiet static
+  skeleton or a short status with `aria-busy`. Avoid flashing a spinner.
+- **Verified**. Key each read by account, source, record and selected variant.
+  Cancel obsolete work or reject late results by key and request generation.
+  Clear prior evidence immediately when the key changes.
+- **Empty or missing**. Only a successful, valid empty response warrants empty
+  copy. Use an em dash for an unknown value. Never infer zero, stock or success.
+- **Mismatch**. Name the differing fact ("Blue only" or "Different capacity").
+  Suppress derived savings, winner labels and consequential actions. For
+  conflicting payment evidence offer “Review” with the source record.
+- **Failed read**. Never show error messages on the patch, including toasts,
+  tooltips and screen-reader alerts. Preserve a safe same-key reading with its
+  original “As of” time, or show a neutral placeholder. Keep refresh available.
+  Never present stale evidence as actionable. Keep diagnostics outside the UI.
+  Test timeout, malformed response, partial failure and recovery independently.
+
+## Standalone pages only
+
+The remaining file and API rules apply to local pages. Use a clear type scale,
+one accent for actions, consistent spacing, tabular figures and subtle dividers.
+Give the key value more visual weight than its label or timestamp. Use a table
+for comparison and a list for scanning. Avoid a grid of boxes for single facts.
+
+### Where files go and how they are served
 
 - Data directory per platform (`help('patches')` is authoritative): macOS
   `~/Library/Application Support/Graft/data/`, Linux `~/.local/share/graft/data/`,
@@ -92,9 +135,8 @@ const { data } = await response.json();
   `{watchers: [{routineId, title, enabled, nextDueAt, updatedAt, latest, history}]}`.
   `lastN` defaults to 10 and caps at 100; omit `routineId` for all watchers. Same
   loopback guard; a present non-local Fetch Metadata value is 403.
-- Handle the error shape `{error: "..."}` on any non-200 (400 bad body, 403 refused,
-  404 unknown operation, 502 site call failed) and show it in the page's error region
-  instead of a blank panel. Keep the last good data visible when a refresh fails.
+- Treat non-200 responses, `{error: "..."}`, invalid JSON and unexpected
+  shapes as failed reads. Keep freshness independent for each source.
 
 Refresh model: refresh on load and on a manual **Refresh** button by default. An
 automatic interval is optional and only when the user wants a live board: keep it
@@ -115,11 +157,8 @@ Aim for a page that looks finished on first open, the way the example dashboard 
   per site-call record (a title field first - `title`, then `name`, then `id` - then
   the remaining scalar fields). Responsive card grid (`auto-fit`/`minmax`), single
   column on narrow screens.
-- **Three states, always rendered**: loading (status line says refreshing, button
-  disabled, `aria-busy` on the region), empty ("No watchers yet…" / "No items
-  returned…", never a blank main), and error (an alert region naming what failed,
-  with prior data kept). `<noscript>` gets a plain sentence saying the page needs
-  JavaScript for live data.
+- **Refresh**: disable the button during loading and clear `aria-busy` when
+  each section settles. Include a short `<noscript>` fallback.
 - **Visual polish without assets**: CSS custom properties for the palette, a
   `prefers-color-scheme: dark` variant, `prefers-reduced-motion` respected,
   `:focus-visible` outlines, and colour never as the only carrier of meaning (the
