@@ -55,6 +55,7 @@ coverage/
 !/skills/storescore/SKILL.md
 !/skills/patches-design/SKILL.md
 !/examples/patches/watcher-dashboard/README.md
+!/examples/patches/shopping-comparison/README.md
 !/benchmarks/README.md
 !/templates/video/*.md
 # Graft-only lines for the generated browser guidance.
