@@ -145,6 +145,23 @@ Review the MP4 for sensitive content. The timed log depends on matching trace ev
 - **Local services default to loopback.** Remote listeners and tunnels change who can reach them. Keep handoff links and single-use pairing secrets private. Pairing encrypts the connection and does not transfer website logins by itself. [Pairing](docs/remote-pairing.md) · [Scoped sign-in transfer](docs/remote-signin-carryover.md)
 - **Graft has no embedded model.** Plain checks and supported replays can run without model calls. Your agent and outside data providers may charge separately.
 
+<details>
+<summary>Core concepts</summary>
+
+- **Browser** — a connected Chrome instance running Graft.
+- **Profile** — one named Chrome profile with its own cookies and logins.
+- **Space** — a named working lane: the shared Space uses your existing signed-in Chrome profile with an exclusive lease, while an isolated Space (`--proxy` or `--isolated`) binds a dedicated managed profile with its own proxy, timezone and locale.
+- **Session** — a named browser-code realm whose variables and files can span calls. Temporary tabs can close at the end of an execution.
+- **Execution** — one run of browser code, an operation, or a watcher check (`graft status`).
+- **Operation** — one mapped site call with typed inputs.
+- **Ability** — a saved, tested workflow on a site.
+- **Patch** — a lasting page upgrade (single-site Boost or local cross-site Patch page).
+- **Watcher** — a scheduled check that runs without a model and reports when its condition passes.
+- **Request** — an action paused for human input (sign-in, approval, or payment).
+- **Receipt** — a structured record of what ran and what was verified, including uncertainty.
+
+</details>
+
 ## Evidence and limits
 
 [Evaluation notes](docs/evals.md) include failures, retries and test conditions. The published five-task timing comparison used public APIs. It doesn't measure the speed of replaying a captured site operation.
