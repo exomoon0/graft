@@ -49,18 +49,15 @@ export async function honestAttachBlock(
 ): Promise<Error> {
   const outcome =
     kind === "popup_confirmed" || kind === "extension_frame_suspected" ? kind : undefined;
-  if (outcome) {
-    recordExtensionFrameOutcome(tabId, outcome);
-    // Pause cleanly with one honest hand-off card (deduped per tab): the step fails with what
-    // the inspection actually saw, and the person signs in with their manager, then returns
-    // control. Never awaited here, so the failing step still reports at once.
-    void requestPasswordManagerHandoff(tabId).catch(() => "cancelled");
-  }
+  if (outcome) recordExtensionFrameOutcome(tabId, outcome);
   const autofillOn = await engineConfig
     .allowPasswordManagerAutofill()
     .then((value) => value === true)
     .catch(() => false);
   const cause = error instanceof BrowserActionError ? error.detail : String(error);
+  // A blocked attach/detach is connection recovery, not proof the user must sign in. No
+  // automatic auth hand-off is created here; notification-first hand-offs come only from an
+  // explicit sign-in flow that confirmed a genuine password wall and a visible popup.
   return new BrowserActionError(
     "DEBUGGER_DETACHED",
     `Tab ${tabId} is blocked by another extension (${attachBlockHint("extension-frame", autofillOn, outcome)}); it stays yours and the next step retries. Cause: ${cause.slice(0, 300)}`,

@@ -27,10 +27,7 @@ import {
   recordExtensionFrameOutcome,
 } from "./native-browser-extension-frame-diagnosis.js";
 import { leaveLoopback, useLoopback } from "./native-browser-loopback.js";
-import {
-  honestAttachBlock,
-  requestPasswordManagerHandoff,
-} from "./native-browser-extension-frame-handoff.js";
+import { honestAttachBlock } from "./native-browser-extension-frame-handoff.js";
 import { engineDebug } from "./native-debug-log.js";
 import { forgetDomains } from "./cdp/domains.js";
 import { forgetTrees } from "./native-browser-tree-baselines.js";
@@ -289,7 +286,8 @@ export async function withBrowserDebugger<T>(
         });
         // A login page's manager frame (visible popup or suspected) is the user's own menu and
         // is never evicted: a managed profile's loopback fallback drives the tab, and without
-        // one the step fails honestly with one hand-off card so the sign-in goes to the user.
+        // one the step fails honestly. A debugger detach/frame block alone is connection
+        // recovery, not authentication: no automatic auth hand-off is raised here.
         if (
           diagnosis?.kind === "popup_confirmed" ||
           diagnosis?.kind === "extension_frame_suspected" ||
@@ -302,11 +300,9 @@ export async function withBrowserDebugger<T>(
           if (
             diagnosis?.kind === "popup_confirmed" ||
             diagnosis?.kind === "extension_frame_suspected"
-          ) {
+          )
             recordExtensionFrameOutcome(tabId, diagnosis.kind);
-            void requestPasswordManagerHandoff(tabId).catch(() => "cancelled");
-          }
-          throw error;
+          throw await honestAttachBlock(tabId, error, diagnosis?.kind);
         }
         if (evicted >= 2) throw protectedUiError();
         evicted += 1;

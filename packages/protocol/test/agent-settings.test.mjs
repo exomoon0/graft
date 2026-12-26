@@ -26,6 +26,8 @@ const defaults = {
   permissionMode: "guard",
   tabMode: "shared-group",
   backgroundMode: true,
+  handoffMode: "notify",
+  handoffNotifications: true,
   overlaySweeper: false,
   implicitFeedGuard: false,
   adBlock: true,
@@ -94,6 +96,8 @@ test("all extension settings round-trip through the request and reply schemas", 
     permissionMode: "read-only",
     tabMode: "ungrouped",
     backgroundMode: false,
+    handoffMode: "focus",
+    handoffNotifications: false,
     overlaySweeper: false,
     implicitFeedGuard: true,
     adBlock: false,
@@ -172,6 +176,8 @@ test("invalid setting values are rejected by the schemas", () => {
   assert.equal(update({ privateNetworkPorts: [70_000] }), false);
   assert.equal(update({ privateNetworkPorts: [1.5] }), false);
   assert.equal(update({ backgroundMode: "yes" }), false);
+  assert.equal(update({ handoffMode: "always" }), false);
+  assert.equal(update({ handoffNotifications: "yes" }), false);
   assert.equal(daemon({ carryoverPolicy: "always" }), false);
   assert.equal(daemon({ domainPaceMs: -1 }), false);
   assert.equal(daemon({ domainPaceMs: 10_001 }), false);

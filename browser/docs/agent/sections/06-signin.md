@@ -40,10 +40,14 @@ is signed into; no password) or `phone-only` (reason `PHONE_ONLY`: hand off with
 unlocked, so they never offer autofill there. For a sign-in that depends on one, pass
 `await bu.signIn({ bringToFront: true })`: it shows the tab first and leaves it there,
 returning `previousVisibilityState` when read. `page.bringToFront({ bringToFront: true })`
-is the same opt-in alone. It is the one sanctioned focus-steal, for sign-in,
-password-manager autofill and hand-offs only: without it, a plain `page.bringToFront()` is
-held back in background mode, sign-in never activates its tab on the normal path, and
-reads, opens, detections, watchers and follows never front a tab. Even visible, a manager
+is the same opt-in alone. It is the one sanctioned sign-in focus-steal: without it, a plain
+`page.bringToFront()` is held back in background mode, sign-in never activates its tab or
+window on the normal path, and reads, opens, detections, watchers and follows never front a
+tab. Hand-offs are notification-first by default (`handoffMode=notify`): the Graft icon shows
+the pending count, the popup lists safe origin, agent/task and plain reason with Open tab /
+Resume / Dismiss, and an optional privacy-safe desktop notification fires when the tab is out
+of sight. Only `handoffMode=focus` opts in to fronting a hand-off tab; `handoffMode=quiet`
+returns a structured blocker for unattended runs without interrupting anyone. Even visible, a manager
 menu can block Graft's attach; then Graft cannot click it: use Chrome's saved logins, or
 click the suggestion yourself.
 `GOOGLE_SIGN_IN_NEEDED` means this profile is not signed into Google: hand off. A one-touch check

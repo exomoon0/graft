@@ -15,8 +15,10 @@ export interface ForeignFrameBox {
 }
 
 export interface ExtensionFrameInspection {
-  /** A visible login/password form is on the page (not a signed-in dashboard). */
+  /** A visible password field is on the page (not merely an email box or signed-in dashboard). */
   loginForm: boolean;
+  /** A visible email/username field exists without a password field: optional login, not auth. */
+  optionalLogin?: boolean;
   /** Every foreign chrome-extension:// frame in the top document, shadow roots included. */
   frames: ForeignFrameBox[];
 }
@@ -131,7 +133,9 @@ export function inspectExtensionFramesInPage(ownId: string): ExtensionFrameInspe
       });
     }
   }
-  return { loginForm: password || username, frames };
+  // Only a password field marks a genuine sign-in form; an email/username box alone (newsletter,
+  // comment, optional login) must not escalate to an auth hand-off or evict differently.
+  return { loginForm: password, ...(username && !password ? { optionalLogin: true } : {}), frames };
 }
 
 /** Inspects the tab's top document without needing a debugger attachment. */
@@ -150,6 +154,7 @@ export async function inspectExtensionFrames(
   if (!value || typeof value !== "object") return undefined;
   return {
     loginForm: value.loginForm === true,
+    ...(value.optionalLogin === true ? { optionalLogin: true } : {}),
     frames: Array.isArray(value.frames) ? value.frames : [],
   };
 }

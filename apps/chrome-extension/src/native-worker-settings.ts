@@ -22,6 +22,13 @@ import {
   backgroundModeFromStored,
 } from "@browserkit/engine/native-browser-focus";
 import {
+  DEFAULT_HANDOFF_NOTIFICATIONS,
+  HANDOFF_MODE_KEY,
+  HANDOFF_NOTIFICATIONS_KEY,
+  handoffModeFromStored,
+  handoffNotificationsFromStored,
+} from "@browserkit/engine/native-browser-handoff-mode";
+import {
   AD_BLOCK_KEY,
   configureEngine,
   PRIVATE_NETWORK_KEY,
@@ -91,6 +98,8 @@ const STORAGE_FIELDS: ReadonlyArray<readonly [ExtensionSettingField, string]> = 
   ["webAuthenticationProxy", WEBAUTHN_PROXY_KEY],
   ["permissionMode", PERMISSION_MODE_KEY],
   ["backgroundMode", BACKGROUND_MODE_KEY],
+  ["handoffMode", HANDOFF_MODE_KEY],
+  ["handoffNotifications", HANDOFF_NOTIFICATIONS_KEY],
   ["overlaySweeper", SWEEPER_KEY],
   ["implicitFeedGuard", IMPLICIT_FEED_GUARD_KEY],
   ["adBlock", AD_BLOCK_KEY],
@@ -111,6 +120,8 @@ export function installProfileSettings(): void {
   configureEngine({
     agentInFront: () => readAgentFlag(AGENT_IN_FRONT_KEY),
     backgroundMode: readBackgroundMode,
+    handoffMode: readHandoffMode,
+    handoffNotifications: readHandoffNotifications,
     hideAgentCursor: () => readAgentFlag(HIDE_AGENT_CURSOR_KEY),
     recordAgentTabs: () => readAgentFlag(RECORD_AGENT_TABS_KEY),
     pageWritesLocked: async () => (await readPermissionMode()) === "read-only",
@@ -133,6 +144,17 @@ async function readBackgroundMode(): Promise<boolean> {
   return backgroundModeFromStored(await storedValue(BACKGROUND_MODE_KEY));
 }
 
+async function readHandoffMode(): Promise<AgentSettings["handoffMode"]> {
+  return handoffModeFromStored(await storedValue(HANDOFF_MODE_KEY));
+}
+
+async function readHandoffNotifications(): Promise<boolean> {
+  const value = await storedValue(HANDOFF_NOTIFICATIONS_KEY);
+  return value === undefined
+    ? DEFAULT_HANDOFF_NOTIFICATIONS
+    : handoffNotificationsFromStored(value);
+}
+
 async function readAppliedSettings(): Promise<AgentSettings> {
   return {
     permissionMode: await readPermissionMode(),
@@ -145,6 +167,8 @@ async function readAppliedSettings(): Promise<AgentSettings> {
     // Always resolved, never absent: an untouched profile reports the default shared-group.
     tabMode: await tabMode().catch(() => "shared-group" as const),
     backgroundMode: await readBackgroundMode(),
+    handoffMode: await readHandoffMode(),
+    handoffNotifications: await readHandoffNotifications(),
     overlaySweeper: await readBoolean(SWEEPER_KEY, false),
     implicitFeedGuard: await readBoolean(IMPLICIT_FEED_GUARD_KEY, false),
     adBlock: await readBoolean(AD_BLOCK_KEY, true),
