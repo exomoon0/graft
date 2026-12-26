@@ -10,8 +10,10 @@ Choose the surface first. Apply the visual and data rules below to both.
 Install in a checkout of this repo with `graft skill install skills/patches-design`.
 `graft install` (and therefore `scripts/setup.mjs`) also installs this skill beside the
 Graft skill in `~/.agents/skills` and `~/.claude/skills` when it is present in the
-checkout. Reference implementation: `examples/patches/watcher-dashboard/` in the repo -
-adapt it for standalone pages only. See also `help('patches')`.
+checkout. Standalone reference: `examples/patches/watcher-dashboard/` in the repo - adapt it for
+standalone pages only. Inline Boost reference: `examples/patches/shopping-comparison/` -
+variant-guarded comparison with scoped CSS, stale-response guards and cleanup. See also
+`help('patches')`.
 
 ## What a Patch is (and is not)
 
@@ -54,7 +56,9 @@ or refreshed later. If the user only needs the numbers once, answer in chat inst
   skeleton or a short status with `aria-busy`. Avoid flashing a spinner.
 - **Verified**. Key each read by account, source, record and selected variant.
   Cancel obsolete work or reject late results by key and request generation.
-  Clear prior evidence immediately when the key changes.
+  Clear prior evidence immediately when the key changes. Key offers by the selected
+  variant's normalised value (colour, size), never by model alone, and keep
+  variant-id parameters (such as `pid`) on offer links so each variant is fetched.
 - **Empty or missing**. Only a successful, valid empty response warrants empty
   copy. Use an em dash for an unknown value. Never infer zero, stock or success.
 - **Mismatch**. Name the differing fact ("Blue only" or "Different capacity").
@@ -118,10 +122,10 @@ another origin, never arbitrary URLs:
 ```js
 // POST /patches/api/site-call - one mapped read-only operation, zero model tokens.
 // Body {site, operation, params}; answer {data, provenance:{site, operation, effect, latencyMs}}.
-const response = await fetch('/patches/api/site-call', {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ site: 'example.com', operation: 'list-items', params: {} }),
+const response = await fetch("/patches/api/site-call", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ site: "example.com", operation: "list-items", params: {} }),
 });
 const { data } = await response.json();
 ```

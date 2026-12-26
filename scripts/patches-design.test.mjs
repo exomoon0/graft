@@ -27,6 +27,8 @@ test("the patches-design skill is packaged where agents and setup look for skill
   assert.match(skill, /~\/\.agents\/skills/);
   assert.match(skill, /~\/\.claude\/skills/);
   assert.match(skill, /examples\/patches\/watcher-dashboard/);
+  assert.match(skill, /examples\/patches\/shopping-comparison/);
+  assert.match(skill, /variant-id parameters/);
   const gitignore = read(join(root, ".gitignore"));
   assert.match(gitignore, /^!\/skills\/patches-design\/SKILL\.md$/m);
   assert.match(gitignore, /^!\/examples\/patches\/watcher-dashboard\/README\.md$/m);
