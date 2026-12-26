@@ -42,6 +42,8 @@ export interface LiveLearnResult {
   learned: LearnedOperation[];
   /** The page showed a bot check instead of the site: nothing could be learned. */
   blocked?: string;
+  /** Why nothing was learned when a capture held no eligible API read (diagnostic only). */
+  note?: string;
 }
 
 interface LiveState {
@@ -51,6 +53,21 @@ interface LiveState {
   approved: string[];
   /** Routine writes and their learned reverse, for Undo in Activity. */
   reverse: Record<string, string>;
+}
+
+function emptyCaptureNote(
+  noise: readonly { reason: string; count: number }[],
+  har: unknown,
+): string {
+  const entries = (har as { log?: { entries?: unknown[] } } | undefined)?.log?.entries?.length ?? 0;
+  const top = [...noise]
+    .sort((left, right) => right.count - left.count)
+    .slice(0, 3)
+    .map((item) => `${item.reason} (${item.count})`);
+  return (
+    `no eligible API reads in this capture (${entries} recorded request(s))` +
+    (top.length ? `; filtered: ${top.join(", ")}` : "")
+  );
 }
 
 const CONSEQUENTIAL =
@@ -136,11 +153,12 @@ export async function learnLive(
     await writeBlocked(name, blocked);
     return { site: name, learned: [], blocked };
   }
-  const kept = filterExchanges(parseCapture(JSON.stringify(har), "live"), {
+  const filtered = filterExchanges(parseCapture(JSON.stringify(har), "live"), {
     origins: [name],
     noise: await learnedNoise(),
-  }).kept;
-  if (!kept.length) return { site: name, learned: [] };
+  });
+  const kept = filtered.kept;
+  if (!kept.length) return { site: name, learned: [], note: emptyCaptureNote(filtered.noise, har) };
   const before = await loadModel(name);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const flow = `live-${stamp}`;

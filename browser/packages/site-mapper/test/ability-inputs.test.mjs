@@ -233,3 +233,22 @@ test("a page script gets its inputs flat, over the way's own defaults", async ()
     assert.deepEqual(given, { size: "S", qty: 3 });
   });
 });
+
+test("an unsupported input schema type is named before any way runs", async () => {
+  await withHome(async () => {
+    const custom = ability();
+    custom.inputs.properties.when = { type: "date-time" };
+    await saveAbility(custom, { check: false });
+    let called = 0;
+    await assert.rejects(
+      runAbility(
+        "example.com",
+        "search",
+        { q: "tea", when: "tomorrow" },
+        { host: { call: async () => ((called += 1), {}) } },
+      ),
+      /ABILITY_INPUT_SCHEMA: when uses unsupported input schema type "date-time"/,
+    );
+    assert.equal(called, 0);
+  });
+});

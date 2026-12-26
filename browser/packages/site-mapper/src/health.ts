@@ -15,6 +15,7 @@ import {
   type SiteClient,
 } from "./runtime/site-mapper.js";
 import type { Operation } from "./types.js";
+import { SECRET_QUERY_PARAM } from "./request-words.js";
 import { rebuild, saveRecording } from "./workflow.js";
 
 // Self-repair: probes replay recorded requests and compare the answers to the stored schemas.
@@ -47,17 +48,91 @@ export interface HealthReport {
   results: HealthResult[];
 }
 
-/** The parameters of an operation's last recorded call, so a probe asks exactly that again. */
-export function sampleParams(operation: Operation): Params {
-  const sample = operation.samples[operation.samples.length - 1];
+function pointerKey(key: string): string {
+  return key.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+function sampleBody(
+  operation: Operation,
+  raw: string | undefined,
+): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  const mime = operation.requestBody?.mime ?? "";
+  if (operation.requestBody?.form || /x-www-form-urlencoded/i.test(mime))
+    return Object.fromEntries(new URLSearchParams(raw));
+  if (/multipart\/form-data/i.test(mime)) return undefined;
+  try {
+    const value = JSON.parse(raw) as unknown;
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pathSampleParams(operation: Operation): Params {
   const params: Params = {};
-  const sets: Params = {};
   for (const param of operation.params) {
     if (param.in === "path" && param.examples?.[0] !== undefined)
       params[param.name] = param.examples[param.examples.length - 1];
   }
+  return params;
+}
+
+function querySampleParams(sample: Operation["samples"][number] | undefined): Params {
+  const sets: Params = {};
   if (sample)
-    for (const [key, value] of new URL(sample.url).searchParams) sets[`query:${key}`] = value;
+    for (const [key, value] of new URL(sample.url).searchParams)
+      if (!SECRET_QUERY_PARAM.test(key)) sets[`query:${key}`] = value;
+  return sets;
+}
+
+function graphqlVariablesOf(
+  operation: Operation,
+  sample: Operation["samples"][number] | undefined,
+  body: Record<string, unknown> | undefined,
+): unknown {
+  if (body && body.variables && typeof body.variables === "object") return body.variables;
+  if (!sample || operation.method !== "GET") return undefined;
+  const raw = new URL(sample.url).searchParams.get("variables");
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function addSampleBody(
+  operation: Operation,
+  sample: Operation["samples"][number],
+  params: Params,
+  sets: Params,
+): void {
+  const body = sampleBody(operation, sample.requestBody);
+  if (operation.kind === "graphql") {
+    const variables = graphqlVariablesOf(operation, sample, body);
+    if (variables !== undefined) params.variables = variables;
+    return;
+  }
+  if (operation.kind === "jsonrpc") {
+    if (body && body.params && typeof body.params === "object" && !Array.isArray(body.params))
+      params.params = body.params;
+    return;
+  }
+  if (body) {
+    for (const [key, value] of Object.entries(body)) sets[`body:/${pointerKey(key)}`] = value;
+  }
+}
+
+/** The parameters of an operation's last recorded call, so a probe asks exactly that again. */
+export function sampleParams(operation: Operation): Params {
+  const sample = operation.samples[operation.samples.length - 1];
+  const params = pathSampleParams(operation);
+  const sets = querySampleParams(sample);
+  if (sample) addSampleBody(operation, sample, params, sets);
   return { ...params, [SET]: sets };
 }
 

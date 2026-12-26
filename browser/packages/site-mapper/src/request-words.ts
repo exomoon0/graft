@@ -42,3 +42,10 @@ export function isNoiseHost(host: string): boolean {
   if (OTEL_HOST.test(lower)) return true;
   return NOISE_HOSTS.some((name) => lower === name || lower.endsWith(`.${name}`));
 }
+
+/**
+ * Query parameter names that carry a session or credential value: never stored as a learned
+ * constant or default, and never replayed from a recording.
+ */
+export const SECRET_QUERY_PARAM =
+  /token|secret|password|csrf|xsrf|session|api[-_]?key|auth|signature/i;

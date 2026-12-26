@@ -152,10 +152,35 @@ export function contractWarnings(ability: Ability): string[] {
   return warnings;
 }
 
-function contains(value: unknown, wanted: unknown): boolean {
-  return JSON.stringify(value ?? "")
-    .toLowerCase()
-    .includes(String(wanted).toLowerCase());
+/** Exact field containment: `expect` fields must appear with equal values in the result. */
+function matchesValue(actual: unknown, wanted: unknown): boolean {
+  if (Array.isArray(wanted)) {
+    if (!Array.isArray(actual)) return false;
+    return wanted.every((item) => actual.some((entry) => matchesValue(entry, item)));
+  }
+  if (wanted && typeof wanted === "object") {
+    if (!actual || typeof actual !== "object" || Array.isArray(actual)) return false;
+    const record = actual as Record<string, unknown>;
+    return Object.entries(wanted as Record<string, unknown>).every(
+      ([key, value]) => Object.hasOwn(record, key) && matchesValue(record[key], value),
+    );
+  }
+  return Object.is(actual, wanted) || actual === wanted;
+}
+
+function containsField(value: unknown, key: string, wanted: unknown): boolean {
+  if (Array.isArray(value)) return value.some((item) => containsField(item, key, wanted));
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (Object.hasOwn(record, key) && matchesValue(record[key], wanted)) return true;
+  return Object.values(record).some((child) => containsField(child, key, wanted));
+}
+
+/** Fields from `expect` that the result does not contain with the expected value. */
+export function missingExpectations(result: unknown, expect: Record<string, unknown>): string[] {
+  return Object.entries(expect)
+    .filter(([field, wanted]) => !containsField(result, field, wanted))
+    .map(([field]) => field);
 }
 
 /** Runs the stored cases; a read whose different inputs give one identical answer is constant. */
@@ -178,9 +203,7 @@ export async function testAbilityCases(
   for (const test of ability.tests ?? []) {
     try {
       const value = await run(test.inputs);
-      const missing = Object.entries(test.expect ?? {})
-        .filter(([, wanted]) => !contains(value, wanted))
-        .map(([field]) => field);
+      const missing = missingExpectations(value, test.expect ?? {});
       answers.set(inputKey(test.inputs), JSON.stringify(value));
       cases.push({
         inputs: test.inputs,

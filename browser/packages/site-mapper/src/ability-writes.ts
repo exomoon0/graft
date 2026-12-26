@@ -5,9 +5,10 @@
 // can read the site back afterwards to confirm the change.
 
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { abilityDirectory, type Ability } from "./abilities.js";
+import { missingExpectations } from "./ability-contract.js";
 
 export type WriteStatus = "not_attempted" | "not_applied" | "may_have_applied" | "applied";
 /**
@@ -152,7 +153,9 @@ function keyTtl(ability: Ability): number {
 const IMPLICIT = "ability-inputs:";
 
 export function implicitWriteKey(key: string): boolean {
-  return key.startsWith(IMPLICIT);
+  // Older saved abilities used an `inputs:` key for options.write. It was never an explicit
+  // caller key, so keep treating it as implicit to avoid replaying a stored result.
+  return key.startsWith(IMPLICIT) || key.startsWith("inputs:");
 }
 
 function canonicalInputs(value: unknown): unknown {
@@ -171,7 +174,6 @@ export function writeKey(ability: Ability, inputs: Record<string, unknown>, key?
     if (implicitWriteKey(key)) throw new Error("ABILITY_WRITE_KEY_RESERVED");
     return key;
   }
-  if (ability.options.write) return "inputs:" + JSON.stringify(inputs);
   return (
     IMPLICIT +
     createHash("sha256")
@@ -300,10 +302,35 @@ function withWriteLock<T>(site: string, work: () => Promise<T>): Promise<T> {
   return run;
 }
 
+const LOCK_STALE_MS = 5_000;
+
+/**
+ * A lock directory left by a crashed process would otherwise wedge every write on the site.
+ * Rename a stale lock out of the way before removing it, so two waiters cannot delete a fresh
+ * lock created by one of them in between.
+ */
+async function clearStaleLock(lock: string): Promise<boolean> {
+  try {
+    const info = await stat(lock);
+    if (Date.now() - info.mtimeMs <= LOCK_STALE_MS) return false;
+    const stale = `${lock}.stale-${process.pid}-${Date.now()}`;
+    try {
+      await rename(lock, stale);
+    } catch {
+      return true;
+    }
+    await rm(stale, { recursive: true, force: true }).catch(() => undefined);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function withFileLock<T>(site: string, work: () => Promise<T>): Promise<T> {
   const lock = join(abilityDirectory(site), ".write-keys.lock");
   const deadline = Date.now() + 10_000;
   while (!(await takeLock(lock))) {
+    if (await clearStaleLock(lock)) continue;
     if (Date.now() > deadline) throw new Error("WRITE_KEY_LOCK: could not record the write key");
     await wait(5);
   }
@@ -575,13 +602,6 @@ function outcome(
   return { code, write_status, possible_commit, retry };
 }
 
-function contains(haystack: unknown, needle: unknown): boolean {
-  if (needle === undefined || needle === null) return true;
-  return JSON.stringify(haystack ?? "")
-    .toLowerCase()
-    .includes(String(needle).toLowerCase());
-}
-
 /** Reads the site back after a write and says whether the expected values are there. */
 export async function readBack(
   rule: ReadBack,
@@ -595,9 +615,7 @@ export async function readBack(
       fill(rule.inputs ?? {}, inputs) as Record<string, unknown>,
     );
     const expect = fill(rule.expect ?? {}, inputs) as Record<string, unknown>;
-    const missing = Object.entries(expect)
-      .filter(([, wanted]) => !contains(value, wanted))
-      .map(([field]) => field);
+    const missing = missingExpectations(value, expect);
     return { ok: !missing.length, missing, value };
   } catch (error) {
     return { ok: false, missing: [error instanceof Error ? error.message : String(error)] };

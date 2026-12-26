@@ -1,5 +1,5 @@
 import { markPersistedHash } from "./persisted-hash.js";
-import { readSegment } from "../request-words.js";
+import { SECRET_QUERY_PARAM, readSegment } from "../request-words.js";
 import { documentShape } from "./html.js";
 import { isTelemetry, type Classified } from "../filter.js";
 import { withoutHandles } from "../op-hygiene.js";
@@ -229,12 +229,13 @@ function collectParams(
         schema: { type: "string" },
         derived: "session",
       };
+    const secretQuery = location === "query" && SECRET_QUERY_PARAM.test(name);
     const param: Param = {
       name,
       in: location,
       required: presence === total,
       schema: stringSchema(list, name),
-      examples: inputExamples(list),
+      ...(secretQuery ? {} : { examples: inputExamples(list) }),
     };
     if (location === "query") queryFallback(param, list, total, presence, role);
     else headerFallbackParam(param, list);
@@ -255,11 +256,11 @@ function queryFallback(
   presence: number,
   role: Operation["role"],
 ): void {
-  if (SEMANTIC_PAGING.test(param.name)) return;
+  if (SEMANTIC_PAGING.test(param.name) || SECRET_QUERY_PARAM.test(param.name)) return;
   if (fallbackFromRecording(param, list, total, presence, role)) return;
   if (role !== "read" || param.constant !== undefined || param.default !== undefined) return;
   const value = list[0];
-  if (value === undefined || isSealedValue(value) || READ_SECRET_PARAM.test(param.name)) return;
+  if (value === undefined || isSealedValue(value)) return;
   param.default = value;
   param.required = false;
 }
@@ -289,9 +290,6 @@ function headerFallbackParam(param: Param, list: string[]): void {
     param.constant = list[0] as string;
   param.required = false;
 }
-
-/** Query inputs that carry a session secret: never replayed as a learned default. */
-const READ_SECRET_PARAM = /token|secret|password|csrf|xsrf|session|api[-_]?key|auth|signature/i;
 
 /** A recorded value a site actually sent in the clear; a handle or redaction marker is not. */
 function replayableValue(value: string | undefined): string | undefined {
@@ -546,20 +544,36 @@ const SECRET_VARIABLE = /token|secret|password|csrf|xsrf|session|api_?key|author
 
 const PASSWORD_KEY =
   /^(password|passwd|pwd|pass|otp|pin|cvv|cvc|card_?number|new_?password|current_?password)$/i;
+const SAMPLE_SECRET_KEY =
+  /token|secret|password|passwd|pwd|csrf|xsrf|session|api[-_]?key|authorization|signature|^key$/i;
 
-/** Samples double as request templates; passwords and card numbers are never kept in them. */
+/** Samples double as request templates; passwords, tokens and card numbers are never kept. */
 function withoutPasswords(body: string): string {
+  const scrub = (key: string) => PASSWORD_KEY.test(key) || SAMPLE_SECRET_KEY.test(key);
   try {
     const value = JSON.parse(body) as unknown;
     if (!value || typeof value !== "object" || Array.isArray(value)) return body;
     const copy = { ...(value as Record<string, unknown>) };
-    for (const key of Object.keys(copy)) if (PASSWORD_KEY.test(key)) copy[key] = "";
+    for (const key of Object.keys(copy)) if (scrub(key)) copy[key] = "";
     return JSON.stringify(copy);
   } catch {
     if (!body.includes("=")) return body;
     const params = new URLSearchParams(body);
-    for (const key of [...params.keys()]) if (PASSWORD_KEY.test(key)) params.set(key, "");
+    for (const key of [...params.keys()]) if (scrub(key)) params.set(key, "");
     return params.toString();
+  }
+}
+
+function sampleUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    for (const [name, value] of [...url.searchParams]) {
+      if (SECRET_QUERY_PARAM.test(name))
+        url.searchParams.set(name, isSealedValue(value) ? value : "<redacted>");
+    }
+    return scrubPlaceholders(url.href);
+  } catch {
+    return scrubPlaceholders(raw);
   }
 }
 
@@ -591,7 +605,7 @@ export function buildOperation(group: Group): Operation {
       ),
     ].slice(0, 5),
     samples: group.members.slice(0, 5).map(({ exchange }) => ({
-      url: scrubPlaceholders(exchange.url),
+      url: sampleUrl(exchange.url),
       method: exchange.method,
       status: exchange.status,
       requestHeaders: Object.fromEntries(

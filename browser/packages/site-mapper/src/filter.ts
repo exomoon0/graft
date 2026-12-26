@@ -1,6 +1,9 @@
 import type { Category, Exchange, NoiseReport, Overrides } from "./types.js";
 import { compileTester, regexBudget } from "./bounded-regex.js";
-import { isNoiseHost } from "./request-words.js";
+import { isNoiseHost, readSegment } from "./request-words.js";
+import { detectChallenge } from "./challenge.js";
+import { responseJson } from "./infer/bodies.js";
+import { softErrorReason } from "./runtime/outcome.js";
 
 // Keeps the requests that make up a site's API and drops everything else, saying why.
 
@@ -363,6 +366,56 @@ function optionReason(
   return matchesAny(matchers.noise, url) ? "learned noise" : undefined;
 }
 
+/**
+ * Whether a response is usable evidence for learning an API. A failed request, a bot wall or
+ * an error payload wrapped in 200 teaches an error shape, not what the site's API answers.
+ */
+function looksLikeRead(exchange: Exchange, url: URL): boolean {
+  if (exchange.method === "GET" || exchange.method === "HEAD") return true;
+  if (isSearchRequest(exchange, url)) return true;
+  const last = decodeURIComponent(url.pathname.split("/").filter(Boolean).at(-1) ?? "");
+  if (readSegment(last)) return true;
+  const body = exchange.requestBody ?? "";
+  return /"query"\s*:/.test(body) && !/"mutation"\s*:/.test(body);
+}
+
+function observedUrl(exchange: Exchange, url?: URL): URL | undefined {
+  if (url) return url;
+  try {
+    return new URL(exchange.url);
+  } catch {
+    return undefined;
+  }
+}
+
+function unusableBody(exchange: Exchange, status: number, text: string): string | undefined {
+  const wall = detectChallenge({ status, headers: exchange.responseHeaders, text });
+  if (wall) return `bot wall page (${wall.vendor})`;
+  const json = responseJson(exchange);
+  const soft = softErrorReason({
+    status,
+    headers: exchange.responseHeaders,
+    ...(json !== undefined ? { json } : { text }),
+  });
+  return soft ? `error payload: ${soft}` : undefined;
+}
+
+/**
+ * A failed or walled answer is not an eligible read, so it must not teach a read operation or
+ * pollute its response schema. Writes stay captured so the page can still prove them later.
+ */
+export function responseObservation(exchange: Exchange, url?: URL): string | undefined {
+  const target = observedUrl(exchange, url);
+  const readLike = !target || looksLikeRead(exchange, target);
+  if (exchange.status >= 400)
+    return readLike ? `HTTP ${exchange.status} error response` : undefined;
+  if (!readLike) return undefined;
+  if (exchange.status < 200 || (exchange.status >= 300 && exchange.status !== 101))
+    return undefined;
+  const text = exchange.responseBody;
+  return text ? unusableBody(exchange, exchange.status, text) : undefined;
+}
+
 /** Why an exchange is not part of the API, or undefined to keep it. */
 function dropReason(
   exchange: Exchange,
@@ -372,6 +425,8 @@ function dropReason(
 ): string | undefined {
   const reason = transportReason(exchange) ?? optionReason(url, options, matchers, exchange);
   if (reason) return reason;
+  const observation = responseObservation(exchange, url);
+  if (observation) return observation;
   if (analyticsHost(url)) return "analytics or ads";
   if (BOT_DEFENSE.some((pattern) => pattern.test(url.href))) return "bot defense";
   return staticReason(exchange, url);

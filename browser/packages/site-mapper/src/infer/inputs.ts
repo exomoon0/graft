@@ -1,5 +1,5 @@
 import type { JsonSchema, Param } from "../types.js";
-import { SEALED_HANDLE } from "../sealed.js";
+import { isSealedValue } from "../sealed.js";
 import { looksGenerated } from "./volatile.js";
 
 // One rule for query and body fields alike. A value recorded the same every time is hidden only
@@ -39,8 +39,8 @@ export function inputSchema(
 }
 
 export function inputExamples(values: readonly string[]): string[] {
-  // A sealed handle is a value no caller can send: it never becomes an example.
-  return [...new Set(values)].filter((value) => !SEALED_HANDLE.test(value)).slice(0, MAX_EXAMPLES);
+  // A sealed handle or redaction marker is a value no caller can send: it never becomes an example.
+  return [...new Set(values)].filter((value) => !isSealedValue(value)).slice(0, MAX_EXAMPLES);
 }
 
 /** A recorded constant: hidden plumbing (`constant`) or the caller's optional input (`default`). */
