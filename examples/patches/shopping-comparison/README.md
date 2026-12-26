@@ -12,12 +12,15 @@ because the example changed.
 
 ## What it enforces
 
-- **Exact variant matching.** The selected colour is read from the selected swatch (or fallback
-  colour text/title) and normalised (`Mid Night Blue` = `Midnight Blue`, `Midnight Black` =
-  `Black`, `Grey` = `Gray`). A Flipkart offer is usable only when its model and normalised
-  colour both match. On a mismatch the card names the differing fact, for example
-  `No matching Flipkart variant. Selected Black; Flipkart offers Mid Night Blue.`, and shows
-  no price, comparison, winner label or offer link.
+- **Exact variant matching.** The selected colour is read from the selected swatch (including
+  Amazon's current `li.inline-twister-swatch` / `data-initiallyselected` markup, the twister's
+  `Colour: WH-1000XM5, Black` labels, or a title fallback) and normalised (`Mid Night Blue` =
+  `Midnight Blue`, `Midnight Black` = `Black`, `Grey` = `Gray`). A Flipkart offer is usable only
+  when its model and normalised colour both match. On a mismatch the card names the differing
+  fact, for example `No matching Flipkart variant. Selected Black; Flipkart offers Mid Night
+Blue.`, and shows no price, comparison, winner label or offer link. Flipkart product links
+  keep their `pid` query parameter so two offers that share a path still fetch their own
+  variant.
 - **Fail closed on missing variant data.** If either side has no usable colour, the card shows
   a neutral variant-unverified state and hides the price rather than assuming a model match is
   enough.
@@ -51,7 +54,8 @@ confirm exactly one card remains.
 ## Tests
 
 `browser/packages/boosts/test/shopping-comparison.test.mjs` exercises the real
-`comparison.js` in a linkedom page with fake `GM.xmlHttpRequest` responses: the Black XM5 vs
-Flipkart Mid Night Blue mismatch, matching Mid Night Blue and Graphite pages, missing offer
-colour, delayed stale responses, duplicate-card reuse and `GM.onStop` cleanup. It touches no
-network or browser.
+`comparison.js` in linkedom pages with fake `GM.xmlHttpRequest` responses: the Black XM5 vs
+Flipkart Mid Night Blue mismatch, matching Mid Night Blue and Graphite pages, realistic
+twister markup and `pid`-keyed offers, product/variant switches, missing offer colour, delayed
+stale responses, duplicate-card reuse, remount and `GM.onStop` cleanup. It touches no network
+or browser. Adapt `MODELS` for other products before saving a private copy.

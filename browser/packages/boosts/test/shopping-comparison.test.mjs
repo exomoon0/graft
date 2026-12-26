@@ -124,6 +124,59 @@ function amazonPage({ title, colour, price = "23,499", asin = "B09XS7JWHH", swat
   </body></html>`;
 }
 
+function amazonTwisterPage({
+  title,
+  colour = null,
+  modelLabel = "WH-1000XM5",
+  price = "23,499",
+  asin = "B09XS7JWHH",
+}) {
+  const swatchLabel = colour ? `${modelLabel}, ${colour}` : "";
+  const variation = colour
+    ? `<div id="inline-twister-row-color_name">
+        <div id="inline-twister-dim-title-color_name">Colour: ${swatchLabel}</div>
+        <span id="inline-twister-expanded-dimension-text-color_name">${swatchLabel}</span>
+        <ul id="inline-twister-expanded-dimension-ul">
+          <li class="dimension-value-list-item-square-image inline-twister-swatch a-declarative" data-asin="${asin}" data-initiallyselected="true">
+            <span class="a-button a-button-selected a-button-toggle image-swatch-button-with-slots"><img alt="${swatchLabel}"></span>
+          </li>
+        </ul>
+      </div>`
+    : "";
+  return `<!doctype html><html><body>
+    <input id="ASIN" type="hidden" value="${asin}">
+    <div id="title_feature_div"><h1 id="productTitle">${title}</h1></div>
+    ${variation}
+    <div id="corePriceDisplay_desktop_feature_div"><span class="priceToPay"><span class="a-price-whole">${price}</span></span></div>
+    <div id="productDescription">Colour: ${colour ? swatchLabel : "as shown"}. Delivery details and sponsored copy.</div>
+  </body></html>`;
+}
+
+function setTwisterSelection(
+  document,
+  location,
+  { title, colour, modelLabel = "WH-1000XM5", asin, href, price },
+) {
+  if (title !== undefined) document.querySelector("#productTitle").textContent = title;
+  if (asin !== undefined) document.querySelector("#ASIN").setAttribute("value", asin);
+  if (price !== undefined)
+    document.querySelector("#corePriceDisplay_desktop_feature_div .a-price-whole").textContent =
+      price;
+  const label = colour ? `${modelLabel}, ${colour}` : "";
+  const swatch = document.querySelector("li.inline-twister-swatch");
+  if (swatch) {
+    if (asin !== undefined) swatch.setAttribute("data-asin", asin);
+    swatch.setAttribute("data-initiallyselected", "true");
+    const img = swatch.querySelector("img");
+    if (img && colour) img.setAttribute("alt", label);
+  }
+  const titleNode = document.querySelector("#inline-twister-dim-title-color_name");
+  if (titleNode && colour) titleNode.textContent = `Colour: ${label}`;
+  const expanded = document.querySelector("#inline-twister-expanded-dimension-text-color_name");
+  if (expanded && colour) expanded.textContent = label;
+  if (href !== undefined) location.href = href;
+}
+
 function createFakeWindow() {
   const listeners = new Map();
   return {
@@ -273,10 +326,10 @@ function createHarness({ html, href, responder, honorAbort = true }) {
 }
 
 test("variant matcher normalises aliases and fails closed on missing or different colour", () => {
-  const context = vm.createContext({ console });
+  const context = vm.createContext({ console, URL });
   vm.runInContext(SCRIPT, context, { filename: "comparison.js" });
   const api = context.__graftShoppingComparison;
-  const model = { token: "WH1000XM5", query: "Sony WH-1000XM5" };
+  const model = { token: "WH1000XM5", match: /\bWH-?1000XM5\b/i, query: "Sony WH-1000XM5" };
 
   assert.equal(api.normalizeColour("Mid Night Blue"), "midnight blue");
   assert.equal(api.normalizeColour("Midnight Blue"), "midnight blue");
@@ -284,6 +337,35 @@ test("variant matcher normalises aliases and fails closed on missing or differen
   assert.equal(api.normalizeColour("Black"), "black");
   assert.equal(api.normalizeColour("Pale Grey"), "pale gray");
   assert.equal(api.normalizeColour(""), "");
+  assert.equal(api.cleanColourCandidate("Colour: WH-1000XM5, Black"), "Black");
+  assert.equal(api.cleanColourCandidate("WH-1000XM5, Mid Night Blue"), "Mid Night Blue");
+  assert.equal(api.cleanColourCandidate("WH-1000XM5, Silver"), "Silver");
+  assert.equal(api.cleanColourCandidate("WH-"), null);
+  assert.equal(api.cleanColourCandidate("no colour word here"), null);
+  assert.equal(
+    api.parseFlipkartUrl("/p/xm5?pid=ACCHGBCBER76KTUB").href,
+    "https://www.flipkart.com/p/xm5?pid=ACCHGBCBER76KTUB",
+  );
+  assert.equal(api.parseFlipkartUrl("https://example.test/p/xm5"), null);
+  const links = [
+    ...api.candidateLinks(
+      searchHtml([
+        {
+          url: "/p/xm5?pid=ACCHGBCBER76KTUB&lid=tracking",
+          name: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
+        },
+        {
+          url: "https://www.flipkart.com/p/xm5?pid=ACCHGBCBNHYFSVFZ&lid=tracking",
+          name: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
+        },
+      ]),
+      model,
+    ),
+  ];
+  assert.deepEqual(links, [
+    "https://www.flipkart.com/p/xm5?pid=ACCHGBCBER76KTUB",
+    "https://www.flipkart.com/p/xm5?pid=ACCHGBCBNHYFSVFZ",
+  ]);
 
   assert.equal(
     api.variantMatch({ model, colour: "Black" }, { colour: "Mid Night Blue" }).reason,
@@ -577,6 +659,193 @@ test("repeated mounts reuse one card, remove duplicates and stop leaves zero res
   assert.equal(harness.cards().length, 0);
   assert.equal(harness.calls.length, requestCount);
   assert.equal(afterRemount.isConnected, false);
+});
+
+test("actual Amazon twister markup reads the selected colour and suppresses wrong variants", async () => {
+  const black = createHarness({
+    html: amazonTwisterPage({
+      title:
+        "Sony WH-1000XM5 Best Active Noise Cancelling Wireless Bluetooth Over Ear Headphones -Black",
+      colour: "Black",
+      asin: "B09XS7JWHH",
+    }),
+    href: "https://www.amazon.in/dp/B09XS7JWHH?th=1",
+    responder: siteResponder(),
+  });
+  await wait();
+  const blackCard = black.cards()[0];
+  assert.equal(black.cards().length, 1);
+  assert.equal(blackCard.getAttribute("data-state"), "mismatch");
+  const blackText = black.text(blackCard);
+  assert.match(blackText, /No matching Flipkart variant/);
+  assert.match(blackText, /Selected Black/);
+  assert.match(blackText, /Mid Night Blue/);
+  assert.doesNotMatch(blackText, /Selected WH-|WH-;|₹|23,499/);
+  assert.equal(blackCard.querySelector("a"), null);
+  black.stop();
+
+  const blue = createHarness({
+    html: amazonTwisterPage({
+      title:
+        "Sony WH-1000XM5 Best Active Noise Cancelling Wireless Bluetooth Over Ear Headphones -Mid Night Blue",
+      colour: "Mid Night Blue",
+      asin: "B0BZP2H373",
+    }),
+    href: "https://www.amazon.in/dp/B0BZP2H373?th=1",
+    responder: siteResponder(),
+  });
+  await wait();
+  const blueCard = blue.cards()[0];
+  assert.equal(blueCard.getAttribute("data-state"), "matched");
+  const blueText = blue.text(blueCard);
+  assert.match(blueText, /Flipkart ₹23,499/);
+  assert.match(blueText, /Mid Night Blue/);
+  assert.match(blueText, /variant matched/);
+  assert.equal(
+    blueCard.querySelector("a")?.getAttribute("href"),
+    "https://www.flipkart.com/p/xm5-blue",
+  );
+  blue.stop();
+});
+
+test("Flipkart pid-keyed offers stay distinct and product switches re-key and clean up", async () => {
+  const search = searchHtml([
+    {
+      url: "https://www.flipkart.com/p/xm5?pid=ACCHGBCBER76KTUB&lid=tracking",
+      name: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
+    },
+    {
+      url: "/p/xm5?pid=ACCHGBCBNHYFSVFZ&lid=tracking",
+      name: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
+    },
+  ]);
+  const responder = (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/search") {
+      if (/WH-1000XM5/i.test(parsed.searchParams.get("q") || "")) return { text: search };
+      if (/MX Master 3S/i.test(parsed.searchParams.get("q") || ""))
+        return { text: LOGITECH_SEARCH };
+      return { status: 404, text: "" };
+    }
+    if (parsed.pathname === "/p/xm5") {
+      if (parsed.searchParams.get("pid") === "ACCHGBCBER76KTUB")
+        return {
+          text: productHtml({
+            name: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
+            color: "Mid Night Blue",
+            price: 23499,
+          }),
+        };
+      if (parsed.searchParams.get("pid") === "ACCHGBCBNHYFSVFZ")
+        return {
+          text: productHtml({
+            name: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
+            color: "Smoky Pink",
+            price: 25989,
+          }),
+        };
+      return { status: 404, text: "" };
+    }
+    if (parsed.pathname === "/p/mx-graphite") return { text: PRODUCTS["/p/mx-graphite"] };
+    return { status: 404, text: "" };
+  };
+
+  const page = amazonTwisterPage({
+    title:
+      "Sony WH-1000XM5 Best Active Noise Cancelling Wireless Bluetooth Over Ear Headphones -Mid Night Blue",
+    colour: "Mid Night Blue",
+    asin: "B0BZP2H373",
+  });
+  const harness = createHarness({
+    html: page,
+    href: "https://www.amazon.in/dp/B0BZP2H373?th=1",
+    responder,
+  });
+  await wait();
+  const blueCard = harness.cards()[0];
+  assert.equal(blueCard.getAttribute("data-state"), "matched");
+  assert.equal(
+    blueCard.querySelector("a")?.getAttribute("href"),
+    "https://www.flipkart.com/p/xm5?pid=ACCHGBCBER76KTUB",
+  );
+
+  setTwisterSelection(harness.document, harness.location, {
+    title:
+      "Sony WH-1000XM5 Best Active Noise Cancelling Wireless Bluetooth Over Ear Headphones -Black",
+    colour: "Black",
+    asin: "B09XS7JWHH",
+    href: "https://www.amazon.in/dp/B09XS7JWHH?th=1",
+  });
+  harness.window.dispatchEvent({ type: "urlchange" });
+  await wait();
+  assert.equal(harness.cards().length, 1);
+  const blackCard = harness.cards()[0];
+  assert.equal(blackCard.getAttribute("data-state"), "mismatch");
+  assert.match(
+    harness.text(blackCard),
+    /Selected Black; Flipkart offers Mid Night Blue, Smoky Pink/,
+  );
+  assert.doesNotMatch(harness.text(blackCard), /₹|23,499/);
+  assert.equal(blackCard.querySelector("a"), null);
+
+  setTwisterSelection(harness.document, harness.location, {
+    title: "Logitech MX Master 3S Wireless Performance Mouse - Graphite",
+    colour: "Graphite",
+    modelLabel: "MX Master 3S",
+    asin: "B0B11LJ69K",
+    href: "https://www.amazon.in/dp/B0B11LJ69K?th=1",
+    price: "7,994",
+  });
+  harness.window.dispatchEvent({ type: "urlchange" });
+  await wait();
+  assert.equal(harness.cards().length, 1);
+  const graphiteCard = harness.cards()[0];
+  assert.equal(graphiteCard.getAttribute("data-state"), "matched");
+  assert.match(harness.text(graphiteCard), /Flipkart ₹7,994/);
+  assert.match(harness.text(graphiteCard), /Graphite/);
+  assert.equal(
+    graphiteCard.querySelector("a")?.getAttribute("href"),
+    "https://www.flipkart.com/p/mx-graphite",
+  );
+
+  const requestCount = harness.calls.length;
+  harness.document.body.appendChild(graphiteCard.cloneNode(true));
+  assert.equal(harness.cards().length, 2);
+  harness.notify();
+  await wait(1);
+  assert.equal(harness.cards().length, 1);
+  assert.equal(harness.cards()[0], graphiteCard);
+
+  graphiteCard.remove();
+  harness.notify();
+  await wait(1);
+  assert.equal(harness.cards().length, 1);
+  assert.equal(harness.calls.length, requestCount, "same-key remount reuses the result");
+
+  harness.stop();
+  assert.equal(harness.cards().length, 0);
+  for (const observer of harness.observers) assert.equal(observer.observing, false);
+  harness.window.dispatchEvent({ type: "popstate" });
+  harness.notify();
+  await wait(1);
+  assert.equal(harness.cards().length, 0);
+  assert.equal(harness.calls.length, requestCount);
+
+  // A reload starts from a fresh document and mounts the same single card again.
+  const reloaded = createHarness({
+    html: amazonTwisterPage({
+      title:
+        "Sony WH-1000XM5 Best Active Noise Cancelling Wireless Bluetooth Over Ear Headphones -Mid Night Blue",
+      colour: "Mid Night Blue",
+      asin: "B0BZP2H373",
+    }),
+    href: "https://www.amazon.in/dp/B0BZP2H373?th=1",
+    responder,
+  });
+  await wait();
+  assert.equal(reloaded.cards().length, 1);
+  assert.equal(reloaded.cards()[0].getAttribute("data-state"), "matched");
+  reloaded.stop();
 });
 
 test("GM.onStop aborts a pending request and the example CSS stays scoped", async () => {

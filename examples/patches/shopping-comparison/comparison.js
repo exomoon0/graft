@@ -16,7 +16,16 @@
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["class", "aria-checked", "aria-selected", "value"],
+    attributeFilter: [
+      "class",
+      "aria-checked",
+      "aria-selected",
+      "aria-label",
+      "data-asin",
+      "data-defaultasin",
+      "data-initiallyselected",
+      "value",
+    ],
   };
 
   const MODELS = [
@@ -77,12 +86,23 @@
   }
 
   function cleanColourCandidate(raw) {
-    const text = cleanText(raw).replace(/^colou?r\s*[:\-]\s*/i, "");
+    const text = cleanText(raw)
+      .replace(/^colou?r\s*[:\-]\s*/i, "")
+      .replace(/^selected\s+colou?r\s*[:\-]\s*/i, "");
     if (!text) return null;
-    const cut = text.split(/\s*(?:[|,;\n\r]|\bSize\b|\bStyle\b|\bPattern\b|\bEdition\b|₹)\s*/i)[0];
-    const cleaned = cleanText(cut);
-    if (!cleaned || cleaned.length > 40) return null;
-    return cleaned;
+    // A variant label often leads with the model ("WH-1000XM5, Black"); keep the colour
+    // segment and fail closed when no known colour word survives.
+    const parts = text
+      .split(/\s*(?:[|;\n\r,])+?\s*|\s+[-–—]\s+|\s*(?:\bSize\b|\bStyle\b|\bPattern\b|\bEdition\b|₹)\s*/i)
+      .map((part) => cleanText(part))
+      .filter(Boolean);
+    let chosen = null;
+    for (const part of parts) {
+      if (!part || part.length > 40 || !COLOUR_KEYWORDS.test(part)) continue;
+      const cleaned = cleanText(part.replace(/^(?:selected\s+)?colou?r\s*[:\-]\s*/i, ""));
+      if (cleaned && cleaned.length <= 40) chosen = cleaned;
+    }
+    return chosen;
   }
 
   function colourFromTitle(title) {
@@ -196,13 +216,18 @@
 
   function parseFlipkartUrl(raw) {
     try {
-      const url = new URL(raw);
+      const url = new URL(String(raw == null ? "" : raw), "https://www.flipkart.com");
       if (url.protocol !== "https:" || url.hostname !== "www.flipkart.com") return null;
       if (url.pathname === "/search" || url.pathname.includes("/p/")) return url;
     } catch {
       // Not a usable URL.
     }
     return null;
+  }
+
+  function productLink(url) {
+    const pid = url.searchParams.get("pid");
+    return url.origin + url.pathname + (pid ? `?pid=${encodeURIComponent(pid)}` : "");
   }
 
   function readJsonLd(html) {
@@ -214,7 +239,12 @@
     if (!scripts.length) throw new Error("No structured data");
     const out = [];
     for (const match of scripts) {
-      const parsed = JSON.parse(match[1]);
+      let parsed;
+      try {
+        parsed = JSON.parse(match[1]);
+      } catch {
+        continue;
+      }
       const stack = [parsed];
       while (stack.length) {
         const value = stack.pop();
@@ -224,6 +254,7 @@
         } else if (value && typeof value === "object") out.push(value);
       }
     }
+    if (!out.length) throw new Error("No structured data");
     return out;
   }
 
@@ -250,7 +281,7 @@
         continue;
       }
       const url = parseFlipkartUrl(rawUrl);
-      if (url && url.pathname.includes("/p/")) links.add(url.origin + url.pathname);
+      if (url && url.pathname.includes("/p/")) links.add(productLink(url));
     }
     return [...links];
   }
@@ -321,6 +352,20 @@
     return match ? Number(match[1].replace(/,/g, "")) : null;
   }
 
+  function colourFromElement(el) {
+    if (!el) return null;
+    for (const raw of [
+      el.getAttribute && el.getAttribute("alt"),
+      el.getAttribute && el.getAttribute("title"),
+      el.getAttribute && el.getAttribute("aria-label"),
+      el.textContent,
+    ]) {
+      const candidate = cleanColourCandidate(raw);
+      if (candidate) return candidate;
+    }
+    return null;
+  }
+
   function selectedColour(title) {
     const altSelectors = [
       "#variation_color_name li.selected img[alt]",
@@ -329,35 +374,63 @@
       "li.inline-twister-swatch.selected img[alt]",
       "li.inline-twister-swatch[aria-checked='true'] img[alt]",
       "li.inline-twister-swatch[aria-selected='true'] img[alt]",
+      "li.inline-twister-swatch[data-initiallyselected='true'] img[alt]",
       "#twister li.selected img[alt]",
       "[aria-checked='true'] img[alt]",
       "[aria-selected='true'] img[alt]",
     ];
     for (const selector of altSelectors) {
-      const el = document.querySelector(selector);
-      const candidate = cleanColourCandidate(el && el.getAttribute("alt"));
+      const candidate = colourFromElement(document.querySelector(selector));
       if (candidate) return candidate;
     }
-    const textSelectors = [
+    // Amazon's current twister marks the selected swatch on a child or data attribute
+    // rather than a `selected` class on the list item itself. Prefer live selected markers
+    // over the server-rendered `data-initiallyselected` snapshot.
+    const swatches = [...document.querySelectorAll("li.inline-twister-swatch, #variation_color_name li")];
+    const marked = (swatch, initial) => {
+      if (!swatch) return false;
+      const live =
+        swatch.classList?.contains("selected") ||
+        swatch.getAttribute("aria-checked") === "true" ||
+        swatch.getAttribute("aria-selected") === "true" ||
+        swatch.querySelector(".a-button-selected, [aria-checked='true'], [aria-selected='true']");
+      return live || (initial && swatch.getAttribute("data-initiallyselected") === "true");
+    };
+    for (const initial of [false, true]) {
+      for (const swatch of swatches) {
+        if (!marked(swatch, initial)) continue;
+        const candidate = colourFromElement(
+          swatch.querySelector("img[alt]") ||
+            swatch.querySelector("img[title]") ||
+            swatch,
+        );
+        if (candidate) return candidate;
+        const altCandidate = cleanColourCandidate(
+          swatch.querySelector("img") && swatch.querySelector("img").getAttribute("alt"),
+        );
+        if (altCandidate) return altCandidate;
+      }
+    }
+    const elementSelectors = [
       "#variation_color_name .selection",
       "#variation_color_name li.selected",
       "li.inline-twister-swatch.selected",
       "#twister li.selected",
       "#variation_color_name .a-button-selected",
+      "#inline-twister-expanded-dimension-text-color_name",
+      "#inline-twister-dim-title-color_name",
+      "[id*='twister-dim-title-color']",
+      "[id*='twister-expanded-dimension-text-color']",
     ];
-    for (const selector of textSelectors) {
-      const el = document.querySelector(selector);
-      const candidate = cleanColourCandidate(el && el.textContent);
+    for (const selector of elementSelectors) {
+      const candidate = colourFromElement(document.querySelector(selector));
       if (candidate) return candidate;
     }
     const region = document.querySelector("#variation_color_name");
-    const regionMatch = cleanText(region && region.textContent).match(
-      /(?:Colour|Color)\s*[:\-]?\s*([A-Za-z][A-Za-z /&-]{1,35})/i,
-    );
-    const regionColour = regionMatch && cleanColourCandidate(regionMatch[1]);
+    const regionColour = cleanColourCandidate(region && region.textContent);
     if (regionColour) return regionColour;
     const body = cleanText(document.body && document.body.textContent);
-    const bodyMatch = body.match(/(?:Colour|Color)\s*[:\-]\s*([A-Za-z][A-Za-z /&-]{1,35})/i);
+    const bodyMatch = body.match(/(?:Colour|Color)\s*[:\-]\s*([^₹\n\r|;]{1,80})/i);
     const bodyColour = bodyMatch && cleanColourCandidate(bodyMatch[1]);
     if (bodyColour) return bodyColour;
     return colourFromTitle(title);
@@ -726,6 +799,8 @@
     if (observer) observer.disconnect();
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("urlchange", onUrlChange);
+      window.removeEventListener("popstate", onUrlChange);
+      window.removeEventListener("hashchange", onUrlChange);
     }
     mutate(removeCards);
   }
@@ -742,6 +817,8 @@
     observer = new MutationObserver(() => scheduleEvaluate());
     observer.observe(document.documentElement, OBSERVE_OPTIONS);
     window.addEventListener("urlchange", onUrlChange);
+    window.addEventListener("popstate", onUrlChange);
+    window.addEventListener("hashchange", onUrlChange);
     if (typeof GM.onStop === "function") GM.onStop(stop);
     evaluate();
   }
@@ -752,6 +829,7 @@
     cleanText,
     normalizeKeyText,
     normalizeColour,
+    cleanColourCandidate,
     variantMatch,
     selectExactOffer,
     priceBand,
