@@ -244,7 +244,7 @@ appendFileSync(log, "finish:" + label + "\\n");
 process.stdout.write(JSON.stringify({ label }));
 `;
 
-async function queueFixture(t) {
+async function queueSetup(t) {
   const root = await mkdtemp(join(tmpdir(), "graft-cli-queue-"));
   const registryPath = join(root, "capabilities.json");
   const workPath = join(root, "work.mjs");
@@ -290,6 +290,11 @@ async function queueFixture(t) {
     output.close();
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
+  return { child, messages, logPath };
+}
+
+async function queueFixture(t) {
+  const { child, messages, logPath } = await queueSetup(t);
   const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
   const callMessage = (id, label, delay) => ({
     jsonrpc: "2.0",
@@ -363,7 +368,6 @@ async function queueFixture(t) {
     messages,
   };
 }
-
 test("concurrent CLI calls queue FIFO instead of racing, and cli_status shows the queue", async (t) => {
   const fx = await queueFixture(t);
   fx.call(1, "one", 1_000);
