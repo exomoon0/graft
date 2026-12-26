@@ -92,6 +92,10 @@ export function schemaChanges(
   propertyChanges(before, after, path, out);
   if (before.items && after.items)
     schemaChanges(before.items as JsonSchema, after.items as JsonSchema, `${path}/*`, out);
+  const oldMap = before.additionalProperties;
+  const newMap = after.additionalProperties;
+  if (oldMap && newMap && typeof oldMap === "object" && typeof newMap === "object")
+    schemaChanges(oldMap as JsonSchema, newMap as JsonSchema, `${path}/*`, out);
   return out;
 }
 
@@ -145,6 +149,12 @@ export function resolveAll(
       ]),
     );
   if (schema.items) out.items = resolveAll(model, schema.items as JsonSchema, depth + 1);
+  if (schema.additionalProperties && typeof schema.additionalProperties === "object")
+    out.additionalProperties = resolveAll(
+      model,
+      schema.additionalProperties as JsonSchema,
+      depth + 1,
+    );
   return out;
 }
 
