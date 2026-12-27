@@ -88,10 +88,10 @@ export function signerExpression(request: RuntimeRequest, signer: string): strin
 /** The cell that closes every owned pooled transport tab and forgets them (session end / idle). */
 export const POOL_RELEASE_CODE = `
 const __store = globalThis.__siteToApiTabs ?? {};
-const __opened = globalThis.__abilityOpened ?? [];
+const __poolOpened = globalThis.__abilityOpened ?? [];
 const __toClose = new Set([
-  ...Object.values(__store).filter((__t) => __t && (__t.mine === true || __t.__ownedByPool === true || __opened.includes(__t))),
-  ...__opened,
+  ...Object.values(__store).filter((__t) => __t && (__t.mine === true || __t.__ownedByPool === true || __poolOpened.includes(__t))),
+  ...__poolOpened,
 ]);
 globalThis.__siteToApiTabs = {};
 globalThis.__abilityOpened = [];
@@ -238,7 +238,7 @@ export class PageTransport implements Transport {
     const origin = JSON.stringify(new URL(home).origin);
     return `
 const __store = (globalThis.__siteToApiTabs ??= {});
-const __opened = (globalThis.__abilityOpened ??= []);
+const __poolOpened = (globalThis.__abilityOpened ??= []);
 const __tabIdOf = (t) => { const target = t && typeof t === "object" && typeof t.target === "object" ? t.target : t; const id = target?.tabId ?? t?.tabId ?? t?.id; return typeof id === "number" ? id : undefined; };
 const __incOf = (t) => { const target = t && typeof t === "object" && typeof t.target === "object" ? t.target : t; return target?.tabIncarnation ?? t?.tabIncarnation; };
 ${keyedTabCode(home, needs)}
@@ -247,7 +247,7 @@ let __tab = __store[${origin}];
 let __liveTabs;
 const __getTabs = async () => (__liveTabs ??= typeof browser.tabs === "function" ? await browser.tabs() : []);
 if (__tab) {
-  const __owned = __tab.__ownedByPool === true || __tab.mine === true || __opened.includes(__tab);
+  const __owned = __tab.__ownedByPool === true || __tab.mine === true || __poolOpened.includes(__tab);
   if (!__owned) {
     __tab = undefined;
   } else {
@@ -289,7 +289,7 @@ if (!__tab) {
   __tab = await browser.openTab(${JSON.stringify(home)}, { newTab: true, background: true, present: false });
   __created = true;
   if (__tab) __tab.__ownedByPool = true;
-  __opened.push(__tab);
+  __poolOpened.push(__tab);
   __store[${origin}] = __tab;
 }
 if (__keyless && !__tab.__keyWaited) { __tab.__keyWaited = true; await __waitKeys(); }
@@ -300,8 +300,8 @@ ${body}
   if (__created) {
     try { await browser.closeTab(__tab.tabId ?? __tab.id); } catch {}
     if (__store[${origin}] === __tab) delete __store[${origin}];
-    const __idx = __opened.indexOf(__tab);
-    if (__idx !== -1) __opened.splice(__idx, 1);
+    const __idx = __poolOpened.indexOf(__tab);
+    if (__idx !== -1) __poolOpened.splice(__idx, 1);
   }
   throw __err;
 }
