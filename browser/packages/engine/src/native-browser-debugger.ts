@@ -440,7 +440,7 @@ export async function clickAt(
   spec?: PointerPress,
   target?: PressTarget,
 ): Promise<void> {
-  showAgentCursor(debuggee, x, y, true);
+  showAgentCursor(debuggee, x, y, true, { place: true });
   noteActionTiming(debuggee.tabId, { tAct: Date.now(), point: { x, y } });
   await withFocusEmulation(debuggee.tabId, () => pressAt(debuggee, x, y, spec, target));
 }
@@ -498,7 +498,7 @@ export async function holdAt(
   ms?: number,
   target?: PressTarget,
 ): Promise<void> {
-  showAgentCursor(debuggee, x, y, true);
+  showAgentCursor(debuggee, x, y, true, { place: true });
   noteActionTiming(debuggee.tabId, { tAct: Date.now(), point: { x, y } });
   await withFocusEmulation(debuggee.tabId, () =>
     holdPressed(debuggee, x, y, clampHoldMs(ms), target),

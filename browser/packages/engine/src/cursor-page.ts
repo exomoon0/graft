@@ -30,12 +30,16 @@ const PAGE_STYLE = [
   ".t{left:-6px;top:-11px;opacity:0}.c.text .a{opacity:0}.c.text .t{opacity:1}",
   ".c.down .a,.c.down .t{transform:scale(.82)}",
   "i{position:absolute;left:-16px;top:-16px;width:32px;height:32px;border-radius:var(--graft-r-half);",
-  "border:2px solid var(--graft-island-ripple);background:var(--graft-island-ripple-fill);transform:scale(0);opacity:0}",
+  "border:2px solid var(--graft-island-ripple);background:var(--graft-island-ripple-fill);",
+  "box-shadow:0 0 0 1.5px var(--graft-island-ripple-halo),inset 0 0 0 1px var(--graft-island-ripple-halo);",
+  "transform:scale(0);opacity:0}",
   "i.on{animation:r 520ms cubic-bezier(.2,.7,.2,1)}@keyframes r{0%{transform:scale(.25);opacity:1}100%{transform:scale(1.6);opacity:0}}",
   "svg.trail{position:absolute;inset:0;width:100%;height:100%;overflow:visible}",
-  ".s{position:fixed;left:0;top:0;border-radius:var(--graft-r-12);border:1px solid var(--graft-island-ring);",
-  "box-shadow:none;opacity:0;pointer-events:none;",
+  ".s{position:fixed;left:0;top:0;border-radius:var(--graft-r-12);border:1.5px solid var(--graft-island-ring);",
+  "box-shadow:0 0 0 1px var(--graft-island-ring-halo),inset 0 0 0 1px var(--graft-island-ring-halo);",
+  "opacity:0;pointer-events:none;",
   "transition:left .25s ease,top .25s ease,width .25s ease,height .25s ease,opacity .2s ease}.s.on{opacity:1}",
+  "@media (prefers-reduced-motion: reduce){.c,.a,.t,.s{transition:none!important}i.on{animation:none!important;transform:scale(1);opacity:0}}",
 ].join("");
 
 const PAGE_BODY = `
@@ -82,7 +86,8 @@ const PAGE_BODY = `
         make("i"),
         arrow,
         svg("svg", { class: "t", width: String(mark.ibeamWidth || 12), height: String(mark.ibeamHeight || 22), viewBox: String(mark.ibeamViewBox || "0 0 12 22") }, [
-          svg("path", { d: String(mark.ibeam || ""), stroke: "var(--graft-cursor-stroke)", "stroke-width": "2.2", "stroke-linecap": "round", fill: "none" })
+          svg("path", { d: String(mark.ibeam || ""), stroke: "var(--graft-cursor-ibeam-casing)", "stroke-width": "4", "stroke-linecap": "round", "stroke-linejoin": "round", fill: "none" }),
+          svg("path", { d: String(mark.ibeam || ""), stroke: "var(--graft-cursor-ibeam-core)", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", fill: "none" })
         ])
       ])
     ]));
@@ -185,8 +190,10 @@ const PAGE_BODY = `
   else if (!summonIgnored && typeof update.x === "number" && typeof update.y === "number") s.agent = true;
   if (!summonIgnored && typeof update.x === "number" && typeof update.y === "number") {
     var toX = update.x + scrollX, toY = update.y + scrollY;
-    if (update.place) { cancelAnimationFrame(s.frame); s.pageX = toX; s.pageY = toY; s.place(); if (update.press) press(s); }
-    else glideTo(s, toX, toY, Boolean(update.press));
+    // Instantaneous placement on press (click/doubleClick/hold) keeps the real cursor and ripple
+    // aligned with the actual click target without delaying or blocking browser execution.
+    if (update.place || update.press) { cancelAnimationFrame(s.frame); s.pageX = toX; s.pageY = toY; s.place(); if (update.press) press(s); }
+    else glideTo(s, toX, toY, false);
     if (update.from) trail(s, update.from.x, update.from.y, update.x, update.y);
   } else if (update.press) press(s);
   if (update.release) rest(s, hostFor(s));
@@ -217,7 +224,11 @@ const PAGE_BODY = `
     state.ripple.classList.remove("on"); void state.ripple.offsetWidth; state.ripple.classList.add("on");
   }
   function trail(state, x1, y1, x2, y2) {
-    state.trail.replaceChildren(svg("path", { d: "M" + x1 + " " + y1 + " L" + x2 + " " + y2, stroke: "var(--graft-island-trail)", "stroke-width": "3", "stroke-linecap": "round", "stroke-dasharray": "6 6", fill: "none" }));
+    var d = "M" + x1 + " " + y1 + " L" + x2 + " " + y2;
+    state.trail.replaceChildren(
+      svg("path", { d: d, stroke: "var(--graft-island-trail-casing)", "stroke-width": "4.5", "stroke-linecap": "round", "stroke-dasharray": "6 6", fill: "none" }),
+      svg("path", { d: d, stroke: "var(--graft-island-trail)", "stroke-width": "2", "stroke-linecap": "round", "stroke-dasharray": "6 6", fill: "none" })
+    );
     setTimeout(function () { state.trail.replaceChildren(); }, 900);
   }
   function applySummon(state, data) {
