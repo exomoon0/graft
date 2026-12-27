@@ -56,5 +56,5 @@ test("the page painter is the one cursor and dispatches only neutral state event
   // Waiting wears the active state's colours: no needs ring rule, and the one spotlight ring
   // token is the ring every state already shared.
   assert.doesNotMatch(source, /island-needs|\.needs \.s\{/);
-  assert.match(source, /\.s\{[^}]*border:1px solid var\(--graft-island-ring\)/);
+  assert.match(source, /\.s\{[^}]*border:1\.5px solid var\(--graft-island-ring\)/);
 });

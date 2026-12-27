@@ -39,7 +39,7 @@ const PAGE_STYLE = [
   "box-shadow:0 0 0 1px var(--graft-island-ring-halo),inset 0 0 0 1px var(--graft-island-ring-halo);",
   "opacity:0;pointer-events:none;",
   "transition:left .25s ease,top .25s ease,width .25s ease,height .25s ease,opacity .2s ease}.s.on{opacity:1}",
-  "@media (prefers-reduced-motion: reduce){.c,.a,.t,.s{transition:none!important}i.on{animation:none!important;transform:scale(1);opacity:.85}}",
+  "@media (prefers-reduced-motion: reduce){.c,.a,.t,.s{transition:none!important}i.on{animation:none!important;transform:scale(1);opacity:0}}",
 ].join("");
 
 const PAGE_BODY = `
