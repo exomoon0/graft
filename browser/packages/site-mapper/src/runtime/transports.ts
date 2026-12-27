@@ -24,6 +24,8 @@ export interface CallContext {
   via?: "fetch" | "xhr";
   /** In-page code that makes the call itself: `async (request) => ({ status, json })`. */
   signer?: string;
+  /** Optional cancellation signal for aborting an in-flight call and cleaning up its tab. */
+  signal?: AbortSignal;
 }
 
 export interface Transport {
@@ -83,16 +85,17 @@ export function signerExpression(request: RuntimeRequest, signer: string): strin
   return `(${signer})(${JSON.stringify(arg)})`;
 }
 
-/** The cell that closes every pooled transport tab and forgets them (session end / idle). */
+/** The cell that closes every owned pooled transport tab and forgets them (session end / idle). */
 export const POOL_RELEASE_CODE = `
 const __store = globalThis.__siteToApiTabs ?? {};
-for (const __tab of Object.values(__store)) {
-  try { await browser.closeTab(__tab.tabId ?? __tab.id); } catch {}
-}
+const __poolOpened = globalThis.__abilityOpened ?? [];
+const __toClose = new Set([
+  ...Object.values(__store).filter((__t) => __t && (__t.mine === true || __t.__ownedByPool === true || __poolOpened.includes(__t))),
+  ...__poolOpened,
+]);
 globalThis.__siteToApiTabs = {};
-const __opened = globalThis.__abilityOpened ?? [];
 globalThis.__abilityOpened = [];
-for (const __tab of __opened) {
+for (const __tab of __toClose) {
   try { await browser.closeTab(__tab.tabId ?? __tab.id); } catch {}
 }
 true`;
@@ -122,12 +125,12 @@ function finish(raw: {
 export const TRANSPORT_IDLE_MS = 120_000;
 
 /**
- * Keeps one pooled tab per site page origin: the user's open tab of it when there is one, else a
- * single background tab opened on first use and reused for every later call in the session —
- * across calls, across cells and across processes (a pooled tab a dead process left behind is
- * adopted, and its duplicate siblings closed). Keyless calls reuse it too: waiting for the site's
+ * Keeps one isolated, pool-owned background tab per site page origin: reused across calls in
+ * this session — across calls, across cells and across processes (a pooled tab a dead process
+ * left behind is adopted, and its duplicate siblings closed). User tabs are NEVER adopted,
+ * navigated, focused, or closed. Keyless calls reuse the pooled tab too: waiting for the site's
  * public client key never justifies a second tab. The pooled tab closes when the transport goes
- * idle or `release()` runs.
+ * idle, fails/times out/cancels, or `releaseIdle()` runs.
  */
 export { pageSessionFor } from "./session.js";
 
@@ -183,63 +186,149 @@ export class PageTransport implements Transport {
     return (await (await this.bridge()).status()).browsers > 0;
   }
 
-  /** The site's one pooled tab for `home` in a cell, then `body` run with it as `__tab`. */
+  /** Runs a cell with optional AbortSignal; cleans up pooled tabs and listeners on failure/cancel. */
+  private async runCell(code: string, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) {
+      await this.releaseIdle();
+      throw signal.reason ?? new Error("ABORTED: page transport call cancelled");
+    }
+    let settled = false;
+    try {
+      const bridge = await this.bridge();
+      const runPromise = bridge.run(code, this.runOptions(timeoutMs));
+      const result = signal
+        ? await new Promise<unknown>((resolve, reject) => {
+            const onAbort = () => {
+              if (settled) return;
+              settled = true;
+              reject(signal.reason ?? new Error("ABORTED: page transport call cancelled"));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            runPromise.then(
+              (value) => {
+                signal.removeEventListener("abort", onAbort);
+                if (!settled) {
+                  settled = true;
+                  resolve(value);
+                }
+              },
+              (error) => {
+                signal.removeEventListener("abort", onAbort);
+                if (!settled) {
+                  settled = true;
+                  reject(error);
+                }
+              },
+            );
+          })
+        : await runPromise;
+      this.armIdleClose();
+      return result;
+    } catch (error) {
+      await this.releaseIdle();
+      throw error;
+    }
+  }
+
+  /**
+   * The site's one isolated, pool-owned background tab for `home` in a cell, then `body` run
+   * with it as `__tab`. Never adopts, navigates, focuses, or closes a user tab.
+   */
   private cell(home: string, body: string, needs: readonly string[] = []): string {
     const origin = JSON.stringify(new URL(home).origin);
     return `
 const __store = (globalThis.__siteToApiTabs ??= {});
+const __poolOpened = (globalThis.__abilityOpened ??= []);
+const __tabIdOf = (t) => { const target = t && typeof t === "object" && typeof t.target === "object" ? t.target : t; const id = target?.tabId ?? t?.tabId ?? t?.id; return typeof id === "number" ? id : undefined; };
+const __incOf = (t) => { const target = t && typeof t === "object" && typeof t.target === "object" ? t.target : t; return target?.tabIncarnation ?? t?.tabIncarnation; };
 ${keyedTabCode(home, needs)}
+let __created = false;
 let __tab = __store[${origin}];
-if (__tab) { try { if ((await __tab.inspect(() => location.origin)) !== ${origin}) __tab = undefined; } catch { __tab = undefined; } if (!__tab) delete __store[${origin}]; }
+let __liveTabs;
+const __getTabs = async () => (__liveTabs ??= typeof browser.tabs === "function" ? await browser.tabs() : []);
+if (__tab) {
+  const __owned = __tab.__ownedByPool === true || __tab.mine === true || __poolOpened.includes(__tab);
+  if (!__owned) {
+    __tab = undefined;
+  } else {
+    try {
+      const __id = __tabIdOf(__tab);
+      if (__id !== undefined) {
+        const __listed = (await __getTabs()).find((t) => __tabIdOf(t) === __id);
+        if (__listed) {
+          const __mineInc = __incOf(__tab);
+          const __listedInc = __incOf(__listed);
+          if (__listed.heldByOther || __listed.mine === false || (__mineInc && __listedInc && __mineInc !== __listedInc)) {
+            __tab = undefined;
+          }
+        }
+      }
+      if (__tab && (await __tab.inspect(() => location.origin)) !== ${origin}) __tab = undefined;
+    } catch { __tab = undefined; }
+  }
+  if (!__tab) delete __store[${origin}];
+}
 if (!__tab) {
-  // Adopt before opening: a pooled tab an earlier process left behind (mine:true) first, then
-  // the user's own open tab of this origin (the active one if several). Either way at most one
-  // pooled tab per origin: extra pooled siblings are closed, the user's tabs never are.
+  // Adopt only an existing pool-owned tab (mine:true) on this origin, never a user tab.
+  // Extra pooled siblings are closed; user tabs are never touched.
   try {
-    const __same = (await browser.tabs()).filter((t) => { try { return !t.heldByOther && !t.graftUi && new URL(t.url).origin === ${origin}; } catch { return false; } });
-    const __pooled = __same.find((t) => t.mine);
-    const __own = __pooled || __same.find((t) => t.active) || __same[0];
-    if (__own) {
-      await browser.attachTab(__own.target);
-      __tab = __own;
+    const __same = (await __getTabs()).filter((t) => { try { return t.mine === true && !t.heldByOther && !t.graftUi && new URL(t.url).origin === ${origin}; } catch { return false; } });
+    const __pooled = __same[0];
+    if (__pooled) {
+      await browser.attachTab(__pooled.target);
+      __pooled.__ownedByPool = true;
+      __tab = __pooled;
       __store[${origin}] = __tab;
-      for (const __extra of __same.filter((t) => t.mine && t !== __own)) {
+      for (const __extra of __same.filter((t) => t !== __pooled)) {
         try { await browser.closeTab(__extra.tabId ?? __extra.id); } catch {}
       }
     }
   } catch { __tab = undefined; }
 }
 if (!__tab) {
-  __tab = await browser.openTab(${JSON.stringify(home)});
-  (globalThis.__abilityOpened ??= []).push(__tab);
+  __tab = await browser.openTab(${JSON.stringify(home)}, { newTab: true, background: true, present: false });
+  __created = true;
+  if (__tab) __tab.__ownedByPool = true;
+  __poolOpened.push(__tab);
   __store[${origin}] = __tab;
 }
 if (__keyless && !__tab.__keyWaited) { __tab.__keyWaited = true; await __waitKeys(); }
-${body}`;
+let __value;
+try { __value = await (async () => (
+${body}
+))(); } catch (__err) {
+  if (__created) {
+    try { await browser.closeTab(__tab.tabId ?? __tab.id); } catch {}
+    if (__store[${origin}] === __tab) delete __store[${origin}];
+    const __idx = __poolOpened.indexOf(__tab);
+    if (__idx !== -1) __poolOpened.splice(__idx, 1);
+  }
+  throw __err;
+}
+__value`;
   }
 
-  /** Runs `expression` inside the site's tab for `home`, opening a background tab when needed. */
-  async inPage(home: string, expression: string, timeoutMs = 120_000): Promise<unknown> {
+  /** Runs `expression` inside the site's isolated background tab for `home`. */
+  async inPage(
+    home: string,
+    expression: string,
+    timeoutMs = 120_000,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     const code = this.cell(home, `await __tab.inspect(${JSON.stringify(expression)})`);
-    try {
-      return await (await this.bridge()).run(code, this.runOptions(timeoutMs));
-    } finally {
-      this.armIdleClose();
-    }
+    return this.runCell(code, timeoutMs, signal);
   }
 
-  /** One request sent by the engine from the site's tab; the cell never sees sign-in values. */
-  async pageCall(home: string, call: Record<string, unknown>): Promise<unknown> {
+  /** One request sent by the engine from the site's isolated background tab; the cell never sees sign-in values. */
+  async pageCall(
+    home: string,
+    call: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     const body = `await __call({ pageCall: { target: __tab.target, ...${JSON.stringify(call)} } })`;
     const pageHeaders = (call.request as { pageHeaders?: string[] } | undefined)?.pageHeaders ?? [];
     const needs = pageHeaders.filter((name) => PUBLIC_CLIENT_KEY_HEADER.test(name));
-    try {
-      return await (
-        await this.bridge()
-      ).run(this.cell(home, body, needs), this.runOptions(120_000));
-    } finally {
-      this.armIdleClose();
-    }
+    return this.runCell(this.cell(home, body, needs), 120_000, signal);
   }
 
   async send(request: RuntimeRequest, context: CallContext): Promise<RuntimeResponse> {
@@ -264,8 +353,17 @@ ${body}`;
     else delete next.body;
     const raw = (
       context.signer && !hop.crossSite
-        ? await this.inPage(context.home, signerExpression(next, context.signer))
-        : await this.pageCall(context.home, pageCallRequest(next, context, hop.crossSite))
+        ? await this.inPage(
+            context.home,
+            signerExpression(next, context.signer),
+            120_000,
+            context.signal,
+          )
+        : await this.pageCall(
+            context.home,
+            pageCallRequest(next, context, hop.crossSite),
+            context.signal,
+          )
     ) as SingleHop;
     if (!raw || typeof raw.status !== "number") throw new Error("The page returned no response.");
     return raw;
