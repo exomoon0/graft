@@ -8,6 +8,7 @@ import { isRateLimited } from "./limits.js";
 import { softErrorReason, withNotes } from "./outcome.js";
 import type { Operation } from "../types.js";
 import { badRequestDetail, invalidInputNames } from "./bad-request.js";
+import { formatBodySchemaIssues, type BodyValidationResult } from "./json-body.js";
 import { MissingParams, type Params, type RuntimeResponse } from "./request.js";
 
 export class HttpError extends Error {
@@ -128,6 +129,19 @@ export class WriteThroughApi extends Error {
   }
 }
 
+/** Pre-network JSON body schema validation error with missing fields, type errors and schema list. */
+export class InvalidRequestBody extends Error {
+  public readonly operationId: string;
+  constructor(
+    operation: Operation,
+    public readonly validation: BodyValidationResult,
+  ) {
+    super(formatBodySchemaIssues(operation, validation));
+    this.name = "InvalidRequestBody";
+    this.operationId = operation.id;
+  }
+}
+
 export type ErrorKind =
   "signed-out" | "challenged" | "missing-input" | "browser-offline" | "broken" | "failed";
 
@@ -137,7 +151,12 @@ export function errorKind(error: unknown): ErrorKind {
   if (cause instanceof Error) return errorKind(cause);
   if (error instanceof Challenged) return "challenged";
   if (error instanceof SignedOut) return "signed-out";
-  if (error instanceof MissingParams || error instanceof BadRequest) return "missing-input";
+  if (
+    error instanceof MissingParams ||
+    error instanceof BadRequest ||
+    error instanceof InvalidRequestBody
+  )
+    return "missing-input";
   if (error instanceof BrowserNotConnected) return "browser-offline";
   if (error instanceof HttpError) return "broken";
   return "failed";

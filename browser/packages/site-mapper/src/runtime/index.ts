@@ -19,6 +19,8 @@ export {
   type SiteMapper,
   type SiteMapperOptions,
 } from "./site-mapper.js";
+export { InvalidRequestBody } from "./errors.js";
+export { validateJsonBody, type BodyIssue, type BodyValidationResult } from "./json-body.js";
 export { runAction, acceptedInputs, type SiteAction, type ActionResult } from "./actions.js";
 export {
   channelStartExpression,

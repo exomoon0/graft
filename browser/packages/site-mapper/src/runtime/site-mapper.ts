@@ -13,7 +13,7 @@ import {
 } from "../transport-preference.js";
 import type { Operation, PageEndpoint, SecurityScheme, SiteModel } from "../types.js";
 import { BrowserNotConnected, type Bridge } from "./bridge.js";
-import { finishRead, WriteThroughApi } from "./errors.js";
+import { finishRead, InvalidRequestBody, WriteThroughApi } from "./errors.js";
 import { RateLimiter, retryDelay, shouldRetryRead, sleep } from "./limits.js";
 import {
   expectsStructuredResponse,
@@ -61,7 +61,6 @@ export {
   errorKind,
   type ErrorKind,
 } from "./errors.js";
-
 export interface SiteMapperOptions {
   /** auto (default): the page whenever a browser is connected, else direct. */
   transport?: "auto" | "page" | "direct";
@@ -332,6 +331,7 @@ export class SiteClient {
         operation,
         await fillMissingInputs(operation, params, built.missing, depth, this),
       );
+    if (built.bodyIssues?.issues.length) throw new InvalidRequestBody(operation, built.bodyIssues);
     return built.request;
   }
   /** Sends; when the browser is gone and the mode allows it, falls back to a direct call. */

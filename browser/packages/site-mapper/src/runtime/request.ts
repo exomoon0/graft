@@ -5,6 +5,17 @@ import { isSessionSecretHeader } from "../session-headers.js";
 import { isTelemetryHeader } from "../infer/operations.js";
 import { SECRET_QUERY_PARAM } from "../request-words.js";
 import { isSealedValue, undoubled } from "../sealed.js";
+import {
+  deepMergeBody,
+  isDottedBodyKey,
+  isPlainRecord,
+  isSafePathKey,
+  seedJsonReadBody,
+  setDottedPath,
+  setParts,
+  validateJsonBody,
+  type BodyValidationResult,
+} from "./json-body.js";
 import type { Dependency, Operation, Param } from "../types.js";
 
 // Builds a concrete request from an operation and the caller's parameters. The last recorded
@@ -69,20 +80,8 @@ function setPointer(target: unknown, pointer: string, value: unknown): unknown {
     .slice(1)
     .map((part) => (part === "*" ? "0" : part.replace(/~1/g, "/").replace(/~0/g, "~")));
   if (!parts.length) return value;
-  const root = (
-    target && typeof target === "object" ? target : /^\d+$/.test(parts[0] ?? "") ? [] : {}
-  ) as Record<string, unknown>;
-  let current = root;
-  parts.forEach((part, index) => {
-    if (index === parts.length - 1) current[part] = value;
-    else {
-      const next = current[part];
-      current[part] =
-        next && typeof next === "object" ? next : /^\d+$/.test(parts[index + 1] ?? "") ? [] : {};
-      current = current[part] as Record<string, unknown>;
-    }
-  });
-  return root;
+  if (parts.some((part) => !isSafePathKey(part))) return target;
+  return setParts(target, parts, 0, value);
 }
 
 function lastSampleBody(operation: Operation): unknown {
@@ -178,8 +177,17 @@ function graphqlQuery(operation: Operation, url: URL, params: Params, consumed: 
   }
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
+const isRecord = isPlainRecord;
+
+function isJsonReadOperation(operation: Operation): boolean {
+  return (
+    operation.role === "read" &&
+    operation.kind !== "graphql" &&
+    !operation.match?.rpcMethod &&
+    !operation.requestBody?.form &&
+    !isMultipart(operation)
+  );
+}
 
 function rpcBody(operation: Operation, params: Params, consumed: Set<string>): unknown {
   // JSON-RPC keeps its envelope (jsonrpc, method, id) and takes only the caller's params.
@@ -190,19 +198,34 @@ function rpcBody(operation: Operation, params: Params, consumed: Set<string>): u
   return { ...record, params: nested };
 }
 
-function jsonBody(operation: Operation, params: Params, consumed: Set<string>): unknown {
-  // Other bodies start empty: every field must be passed, never replayed from the recording.
-  // The exception is a field that had the same value in every recorded body: the caller never
-  // needed to say it, so it is filled in, and anything the caller passes still wins.
+function mergeExplicitBody(base: unknown, incoming: unknown, deepMerge: boolean): unknown {
+  if (!isRecord(base) || !isRecord(incoming)) return incoming;
+  return deepMerge ? deepMergeBody(base, incoming) : { ...base, ...incoming };
+}
+
+function initialJsonBody(operation: Operation, isJsonRead: boolean): Record<string, unknown> {
   const recorded = operation.requestBody;
-  let body: unknown = { ...recorded?.defaults, ...recorded?.constants };
+  const learned: Record<string, unknown> = { ...recorded?.defaults, ...recorded?.constants };
+  return isJsonRead
+    ? deepMergeBody(seedJsonReadBody(operation, lastSampleBody(operation)), learned)
+    : learned;
+}
+
+function jsonBody(operation: Operation, params: Params, consumed: Set<string>): unknown {
+  // Writes start empty (plus learned defaults/constants) so recordings are never replayed as mutations.
+  // JSON reads also seed safe, non-sensitive structure from the last captured sample so nested
+  // required objects/arrays survive minimal changed-input replays.
+  const isJsonRead = isJsonReadOperation(operation);
+  let body: unknown = initialJsonBody(operation, isJsonRead);
   if (params.body !== undefined) {
     consumed.add("body");
-    body = isRecord(body) && isRecord(params.body) ? { ...body, ...params.body } : params.body;
+    body = mergeExplicitBody(body, params.body, isJsonRead);
   }
   if (!isRecord(body)) return body;
-  topFields(operation, body, params, consumed);
-  if (operation.kind === "rest" || operation.kind === "action") restFields(body, params, consumed);
+  topFields(operation, body, params, consumed, isJsonRead);
+  if (isJsonRead) body = dottedFields(body, params, consumed);
+  if ((operation.kind === "rest" || operation.kind === "action") && isRecord(body))
+    restFields(body, params, consumed, isJsonRead);
   return body;
 }
 
@@ -212,23 +235,51 @@ function topFields(
   body: Record<string, unknown>,
   params: Params,
   consumed: Set<string>,
+  deepMerge: boolean,
 ): void {
   const top = Object.keys((operation.requestBody?.schema.properties as object | undefined) ?? {});
   for (const key of top)
     if (params[key] !== undefined && !consumed.has(key)) {
-      body[key] = params[key];
+      const incoming = params[key];
+      body[key] =
+        deepMerge && isRecord(body[key]) && isRecord(incoming)
+          ? deepMergeBody(body[key] as Record<string, unknown>, incoming)
+          : incoming;
       consumed.add(key);
     }
+}
+
+/** Nested dotted overrides for JSON reads: { "searchParameters.input": "desk" }. */
+function dottedFields(
+  body: Record<string, unknown>,
+  params: Params,
+  consumed: Set<string>,
+): unknown {
+  let current: unknown = body;
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || consumed.has(key) || !isDottedBodyKey(key)) continue;
+    current = setDottedPath(current, key, value);
+    consumed.add(key);
+  }
+  return current;
 }
 
 /**
  * A REST write takes the caller's other fields too: a PATCH recorded with only `name` still
  * sets `price`. Unknown names never reach a GraphQL or RPC envelope.
  */
-function restFields(body: Record<string, unknown>, params: Params, consumed: Set<string>): void {
+function restFields(
+  body: Record<string, unknown>,
+  params: Params,
+  consumed: Set<string>,
+  deepMerge: boolean,
+): void {
   for (const [key, value] of Object.entries(params))
     if (value !== undefined && !consumed.has(key) && !key.startsWith("$")) {
-      body[key] = value;
+      body[key] =
+        deepMerge && isRecord(body[key]) && isRecord(value)
+          ? deepMergeBody(body[key] as Record<string, unknown>, value)
+          : value;
       consumed.add(key);
     }
 }
@@ -431,7 +482,12 @@ function buildBody(operation: Operation, inputs: Inputs, consumed: Set<string>):
     (operation.requestBody || operation.samples.some((s) => s.requestBody !== undefined));
   let body = hasBody ? bodyFor(operation, inputs.params, consumed) : undefined;
   for (const [target, value] of Object.entries(inputs.sets))
-    if (target.startsWith("body:")) body = setPointer(body, target.slice(5), value);
+    if (target.startsWith("body:")) {
+      const path = target.slice(5);
+      body = path.startsWith("/")
+        ? setPointer(body, path, value)
+        : setDottedPath(body, path, value);
+    }
   for (const [target, kind] of inputs.generated)
     if (target.startsWith("body:") && !(target in inputs.sets))
       body = setPointer(body, target.slice(5), generate(kind));
@@ -463,11 +519,21 @@ function sessionHeaders(operation: Operation): string[] {
     .map((param) => param.name);
 }
 
+function bodyValidationIssues(
+  operation: Operation,
+  body: unknown,
+): BodyValidationResult | undefined {
+  if (operation.method === "GET" || !isJsonReadOperation(operation) || body === undefined)
+    return undefined;
+  const result = validateJsonBody(operation, body);
+  return result.issues.length ? result : undefined;
+}
+
 /** Builds the request; `missing` lists required inputs nobody supplied, for dependency resolution. */
 export function buildRequest(
   operation: Operation,
   params: Params = {},
-): { request: RuntimeRequest; missing: string[] } {
+): { request: RuntimeRequest; missing: string[]; bodyIssues?: BodyValidationResult } {
   const sets = (params[SET] ?? {}) as Params;
   const inputs: Inputs = { params, sets, generated: generatedTargets(operation) };
   const consumed = new Set<string>([SET]);
@@ -478,7 +544,6 @@ export function buildRequest(
   extraQuery(operation, url, inputs, consumed);
   url.pathname = path;
   contentType(operation, headers);
-  // Next links from link-style pagination replace the whole URL.
   const href = typeof sets.$url === "string" ? sets.$url : url.href;
   const request: RuntimeRequest = {
     operationId: operation.id,
@@ -491,7 +556,12 @@ export function buildRequest(
   if (page.length) request.pageHeaders = page;
   const serialized = serializeBody(operation, body);
   if (serialized !== undefined && operation.method !== "GET") request.body = serialized;
-  return { request, missing: missing.filter((target) => !(target in sets)) };
+  const bodyIssues = bodyValidationIssues(operation, body);
+  return {
+    request,
+    missing: missing.filter((target) => !(target in sets)),
+    ...(bodyIssues ? { bodyIssues } : {}),
+  };
 }
 
 /** The dependency that can supply a missing input, if it comes from another operation's response. */
