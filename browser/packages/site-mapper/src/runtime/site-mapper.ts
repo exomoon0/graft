@@ -61,7 +61,6 @@ export {
   errorKind,
   type ErrorKind,
 } from "./errors.js";
-
 export interface SiteMapperOptions {
   /** auto (default): the page whenever a browser is connected, else direct. */
   transport?: "auto" | "page" | "direct";
