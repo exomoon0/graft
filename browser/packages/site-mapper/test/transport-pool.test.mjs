@@ -17,15 +17,17 @@ function fakePage(name, origin = "https://shop.test") {
 }
 
 /** A fake bridge: runs the generated cell code with `browser` and `__call` in scope. */
-function fakeBridge({ tabs = [], sessionHeaderSeenOnCall = Infinity } = {}) {
+function fakeBridge({ tabs = [], sessionHeaderSeenOnCall = Infinity, failPageCall, onRun } = {}) {
   const log = [];
   let headerCalls = 0;
+  let nextId = 99;
   const browser = {
     tabs: async () => tabs,
     attachTab: async (target) => log.push(["attach", target]),
-    openTab: async (url) => {
-      log.push(["open", url]);
-      return { ...fakePage(`opened-${url}`), tabId: 99, id: 99, target: 99 };
+    openTab: async (url, options) => {
+      const id = nextId++;
+      log.push(["open", url, options]);
+      return { ...fakePage(`opened-${url}`), tabId: id, id, target: id };
     },
     closeTab: async (id) => log.push(["close", id]),
   };
@@ -36,6 +38,7 @@ function fakeBridge({ tabs = [], sessionHeaderSeenOnCall = Infinity } = {}) {
     }
     if (arg?.pageCall) {
       log.push(["pageCall", arg.pageCall.target]);
+      if (failPageCall) throw failPageCall;
       return { status: 200, headers: {}, text: "{}" };
     }
     return {};
@@ -44,8 +47,10 @@ function fakeBridge({ tabs = [], sessionHeaderSeenOnCall = Infinity } = {}) {
     log,
     headerCalls: () => headerCalls,
     run: async (code) => {
-      const body = code.replace(/\nawait __tab\.inspect/, "\nreturn await __tab.inspect");
-      return new Function("browser", "__call", `return (async () => { ${body} })()`)(
+      if (onRun) return onRun(code);
+      const lines = code.trim().split("\n");
+      lines[lines.length - 1] = "return " + lines[lines.length - 1];
+      return new Function("browser", "__call", `return (async () => { ${lines.join("\n")} })()`)(
         browser,
         __call,
       );
@@ -137,14 +142,156 @@ test("release closes the pooled tabs and forgets them", async () => {
   await page.releaseIdle();
   assert.deepEqual(
     bridge.log.filter(([kind]) => kind === "close"),
-    [
-      ["close", 99],
-      ["close", 99],
-    ],
-    "the pooled tab closes from both the store and the opened list (double close is a no-op)",
+    [["close", 99]],
+    "the pooled tab closes once (deduplicated across store and opened list)",
   );
   assert.deepEqual(globalThis.__siteToApiTabs, {}, "the pool is forgotten");
+  assert.deepEqual(globalThis.__abilityOpened, [], "the opened list is cleared");
   // The next call starts a fresh pool rather than reusing the closed tab.
   await page.inPage("https://shop.test/", "1");
   assert.equal(bridge.log.filter(([kind]) => kind === "open").length, 2);
+});
+
+test("pageCall never navigates, attaches, focuses, or closes a user's active tab on the same origin", async () => {
+  delete globalThis.__siteToApiTabs;
+  delete globalThis.__abilityOpened;
+  const userTab = {
+    name: "user-product",
+    url: "https://shop.test/en/p/billy-bookcase/",
+    title: "BILLY Bookcase",
+    content: "product-details-dom",
+    mine: false,
+    active: true,
+    target: 42,
+    tabId: 42,
+    id: 42,
+    inspect: async () => {
+      throw new Error("user tab must never be inspected");
+    },
+    navigate: async () => {
+      throw new Error("user tab must never be navigated");
+    },
+  };
+  const bridge = fakeBridge({ tabs: [userTab] });
+  const page = new PageTransport(async () => bridge, "site-to-api", 0);
+  await page.pageCall("https://shop.test/", KEYLESS_CALL);
+  assert.deepEqual(
+    bridge.log.filter(([kind]) => kind === "attach"),
+    [],
+    "user tab was never attached",
+  );
+  assert.deepEqual(
+    bridge.log.filter(([kind]) => kind === "open"),
+    [["open", "https://shop.test/", { newTab: true, background: true, present: false }]],
+    "opened an isolated background tab with newTab/background/present:false",
+  );
+  assert.deepEqual(
+    bridge.log.filter(([kind]) => kind === "pageCall"),
+    [["pageCall", 99]],
+    "pageCall ran in the isolated tab, not the user's tab",
+  );
+  assert.equal(userTab.url, "https://shop.test/en/p/billy-bookcase/");
+  assert.equal(userTab.title, "BILLY Bookcase");
+  assert.equal(userTab.content, "product-details-dom");
+  assert.equal(userTab.active, true);
+  // Release must never close the user's tab either, even if it somehow appeared in the pool.
+  globalThis.__siteToApiTabs["https://user.test"] = userTab;
+  await page.releaseIdle();
+  assert.deepEqual(
+    bridge.log.filter(([kind]) => kind === "close"),
+    [["close", 99]],
+    "only the pool-owned tab closed; the user's tab was untouched",
+  );
+});
+
+test("a failing pageCall immediately closes the tab it created and leaves no leaks", async () => {
+  delete globalThis.__siteToApiTabs;
+  delete globalThis.__abilityOpened;
+  const userTab = {
+    name: "user-product",
+    url: "https://shop.test/item/123",
+    mine: false,
+    active: true,
+    target: 42,
+    tabId: 42,
+    id: 42,
+  };
+  const bridge = fakeBridge({
+    tabs: [userTab],
+    failPageCall: new Error("NETWORK: simulated timeout"),
+  });
+  const page = new PageTransport(async () => bridge, "site-to-api", 0);
+  await assert.rejects(
+    () => page.pageCall("https://shop.test/", KEYLESS_CALL),
+    /simulated timeout/,
+  );
+  assert.deepEqual(
+    bridge.log.filter(([kind]) => kind === "close"),
+    [["close", 99]],
+    "the newly opened tab was closed immediately on failure",
+  );
+  assert.deepEqual(globalThis.__siteToApiTabs, {});
+  assert.deepEqual(globalThis.__abilityOpened, []);
+  assert.equal(userTab.url, "https://shop.test/item/123");
+});
+
+test("aborting a pageCall cancels cleanly, releases pooled tabs, and removes abort listeners", async () => {
+  delete globalThis.__siteToApiTabs;
+  delete globalThis.__abilityOpened;
+  const controller = new AbortController();
+  let removed = 0;
+  let added = 0;
+  const origAdd = controller.signal.addEventListener.bind(controller.signal);
+  const origRemove = controller.signal.removeEventListener.bind(controller.signal);
+  controller.signal.addEventListener = (...args) => {
+    added += 1;
+    return origAdd(...args);
+  };
+  controller.signal.removeEventListener = (...args) => {
+    removed += 1;
+    return origRemove(...args);
+  };
+
+  let releaseRun;
+  const bridge = {
+    log: [],
+    status: async () => ({ browsers: 1 }),
+    close: () => undefined,
+    run: async (code) => {
+      if (code.trim().endsWith("true")) {
+        bridge.log.push(["release"]);
+        return true;
+      }
+      return new Promise((resolve) => {
+        releaseRun = () => resolve({ status: 200, headers: {}, text: "{}" });
+      });
+    },
+  };
+  const page = new PageTransport(async () => bridge, "site-to-api", 0);
+  const pending = page.pageCall("https://shop.test/", KEYLESS_CALL, controller.signal);
+  await Promise.resolve();
+  controller.abort(new Error("USER_CANCELLED"));
+  await assert.rejects(() => pending, /USER_CANCELLED/);
+  assert.deepEqual(bridge.log, [["release"]], "releaseIdle ran on cancellation");
+  releaseRun?.();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(added, 1);
+  assert.equal(removed, 1, "abort listener was cleaned up when the underlying run settled");
+
+  // Pre-aborted signal never executes a cell at all.
+  const preAborted = new AbortController();
+  preAborted.abort(new Error("ALREADY_ABORTED"));
+  let ran = false;
+  const preBridge = fakeBridge({
+    onRun: async (code) => {
+      if (!code.includes("browser.closeTab")) ran = true;
+      return true;
+    },
+  });
+  const prePage = new PageTransport(async () => preBridge, "site-to-api", 0);
+  await assert.rejects(
+    () => prePage.pageCall("https://shop.test/", KEYLESS_CALL, preAborted.signal),
+    /ALREADY_ABORTED/,
+  );
+  assert.equal(ran, false, "pre-aborted call did not execute browser cell");
 });

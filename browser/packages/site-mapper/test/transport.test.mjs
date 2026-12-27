@@ -217,7 +217,7 @@ test("preferences live beside the site, and a broken file means none", async (t)
   });
 });
 
-test("page transport adopts the user's open tab of the origin before opening one", async () => {
+test("page transport opens an isolated background tab instead of adopting the user's open tab", async () => {
   const { PageTransport } = await import("../dist/runtime/transports.js");
   const run = async (tabs) => {
     const log = [];
@@ -225,28 +225,56 @@ test("page transport adopts the user's open tab of the origin before opening one
     const browser = {
       tabs: async () => tabs.map((tab) => ({ ...page(tab.name), ...tab })),
       attachTab: async (target) => log.push(["attach", target]),
-      openTab: async (url) => (log.push(["open", url]), page("opened")),
+      openTab: async (url, options) => (log.push(["open", url, options]), page("opened")),
     };
     const bridge = {
       run: async (code) => {
         delete globalThis.__siteToApiTabs;
-        const body = code.replace(/\nawait __tab\.inspect/, "\nreturn await __tab.inspect");
-        return new Function("browser", `return (async () => { ${body} })()`)(browser);
+        delete globalThis.__abilityOpened;
+        const lines = code.trim().split("\n");
+        lines[lines.length - 1] = "return " + lines[lines.length - 1];
+        return new Function("browser", `return (async () => { ${lines.join("\n")} })()`)(browser);
       },
     };
     const result = await new PageTransport(async () => bridge).inPage("https://shop.test/", "1");
     return { result, log };
   };
-  const own = await run([
-    { name: "other", url: "https://elsewhere.test/", active: true, target: 1 },
-    { name: "back", url: "https://shop.test/a", active: false, target: 2 },
-    { name: "front", url: "https://shop.test/b", active: true, target: 3 },
+  const userTabs = [
+    {
+      name: "other",
+      url: "https://elsewhere.test/",
+      title: "Elsewhere",
+      active: false,
+      target: 1,
+    },
+    {
+      name: "back",
+      url: "https://shop.test/a",
+      title: "Shop A",
+      active: false,
+      target: 2,
+    },
+    {
+      name: "front",
+      url: "https://shop.test/product/billy",
+      title: "BILLY Bookcase",
+      active: true,
+      target: 3,
+    },
+  ];
+  const own = await run(userTabs);
+  assert.equal(own.result, "opened");
+  assert.deepEqual(own.log, [
+    ["open", "https://shop.test/", { newTab: true, background: true, present: false }],
   ]);
-  assert.equal(own.result, "front");
-  assert.deepEqual(own.log, [["attach", 3]]);
+  assert.equal(userTabs[2].url, "https://shop.test/product/billy");
+  assert.equal(userTabs[2].title, "BILLY Bookcase");
+  assert.equal(userTabs[2].active, true);
   const none = await run([
     { name: "other", url: "https://elsewhere.test/", active: true, target: 1 },
   ]);
   assert.equal(none.result, "opened");
-  assert.deepEqual(none.log, [["open", "https://shop.test/"]]);
+  assert.deepEqual(none.log, [
+    ["open", "https://shop.test/", { newTab: true, background: true, present: false }],
+  ]);
 });
