@@ -4,6 +4,7 @@
 
 import { inputParams } from "../params.js";
 import type { Operation } from "../types.js";
+import { formatBodySchemaDetail } from "./json-body.js";
 import type { Params, RuntimeResponse } from "./request.js";
 
 const NAME = /^[A-Za-z_][\w.\-[\]]{0,63}$/;
@@ -128,12 +129,15 @@ export function badRequestDetail(
       `The site flagged: ${named.join(", ")}${flagged.length < named.length ? " (not all are declared inputs)" : ""}.`,
     );
   else parts.push("The site did not name the input it rejected.");
-  if (operation)
+  if (operation) {
     parts.push(
       `${operation.id} declares: ${declaredInputs(operation).join(", ") || "no inputs"}.`,
       `Passed: ${passed(params)}.`,
       `Required inputs missing from this call: ${missingRequired(operation, params).join(", ") || "none"}.`,
     );
+    const bodyDetail = formatBodySchemaDetail(operation, params.body);
+    if (bodyDetail) parts.push(bodyDetail);
+  }
   parts.push("Next: pass the named inputs with valid values and call again.");
   return parts.join(" ");
 }
