@@ -43,7 +43,10 @@ export async function dispatchPointer(
         from: { x: step.x, y: step.y },
       });
     else showAgentCursor(debuggee, step.x, step.y, false);
-  } else showAgentCursor(debuggee, step.x, step.y, step.action !== "hover");
+  } else {
+    const isPress = step.action !== "hover";
+    showAgentCursor(debuggee, step.x, step.y, isPress, isPress ? { place: true } : {});
+  }
   // The whole gesture, including its landing move, runs while the tab is focus-emulated.
   // On macOS an Input.dispatchMouseEvent sent after a previous click turned focus emulation off
   // is never answered: the browser waits for the window to be key. Keeping the move inside the
