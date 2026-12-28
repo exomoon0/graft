@@ -2,9 +2,8 @@ import { INTERACTIVE_ROLES, type TreeNode } from "./types.js";
 
 const HINT_CAP = 30;
 
-/** Controls whose printed name is empty or shared, and that a named row does not already explain. */
+/** Controls whose printed name is empty or duplicated in the same snapshot. */
 export function hintTargets(nodes: readonly TreeNode[]): TreeNode[] {
-  const byId = new Map(nodes.map((node) => [node.axId, node]));
   const counts = new Map<string, number>();
   const controls = nodes.filter(isHintControl);
   for (const node of controls) {
@@ -16,8 +15,8 @@ export function hintTargets(nodes: readonly TreeNode[]): TreeNode[] {
   for (const node of controls) {
     if (wanted.length >= HINT_CAP) break;
     if (node.frame || node.backendNodeId === undefined) continue;
-    if (underNamedRow(node, byId)) continue;
     const label = printedName(node);
+    // Unique named controls stay clean; only empty or duplicated names get disambiguation hints.
     if (label && (counts.get(label) ?? 0) < 2) continue;
     wanted.push(node);
   }
@@ -30,17 +29,6 @@ function isHintControl(node: TreeNode): boolean {
 
 function printedName(node: TreeNode): string {
   return (node.name || node.placeholder || "").replace(/\s+/g, " ").trim();
-}
-
-function underNamedRow(node: TreeNode, byId: Map<string, TreeNode>): boolean {
-  let current = node.parentAxId ? byId.get(node.parentAxId) : undefined;
-  let guard = 0;
-  while (current && guard++ < 200) {
-    if ((current.role === "row" || current.role === "listitem") && printedName(current))
-      return true;
-    current = current.parentAxId ? byId.get(current.parentAxId) : undefined;
-  }
-  return false;
 }
 
 /** Icon, image file, one stable attribute, then the nearest row. Runs on the element itself. */

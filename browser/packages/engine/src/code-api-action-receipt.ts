@@ -37,6 +37,45 @@ function __checkedPageFact(expect) {
   const text = String(els[0].innerText || '');
   return expect.exact ? text.trim() === expect.contains.trim() : text.includes(expect.contains);
 }
+function __formatNetworkLine(network) {
+  if (!network) return undefined;
+  const count = Number(network.requests || 0);
+  const failed = Array.isArray(network.failed) ? network.failed : [];
+  const pending = Array.isArray(network.pending) ? network.pending : [];
+  const errors = Array.isArray(network.pageErrors) ? network.pageErrors : [];
+  const waited = Math.max(0, Math.round(Number(network.waitedMs || 0)));
+  if (count === 0 && !failed.length && !errors.length) {
+    return 'network: quiet (0 requests, ' + waited + 'ms)';
+  }
+  const short = (url) => {
+    try { const u = new URL(url); return (u.pathname || '/') + u.search; }
+    catch { return String(url || '').slice(0, 120); }
+  };
+  const parts = [
+    network.settled
+      ? 'network: waited ' + waited + 'ms for ' + count + ' req'
+      : 'network: waited ' + waited + 'ms for ' + count + ' req (' + pending.length + ' pending: ' + pending.map(p => p.method + ' ' + short(p.url)).join(', ') + ')',
+  ];
+  if (failed.length) {
+    parts.push('failed: ' + failed.map(f => f.method + ' ' + short(f.url) + ' ' + (f.status ?? f.error ?? 'failed')).join(', '));
+  }
+  if (errors.length) {
+    parts.push('errors: ' + errors.join(' | '));
+  }
+  return parts.join('; ');
+}
+function __extractReceiptNetwork(result) {
+  const net = result && result.receipt && result.receipt.network;
+  if (!net || typeof net !== 'object') return undefined;
+  return {
+    waitedMs: Math.max(0, Math.round(Number(net.waitedMs || 0))),
+    requests: Math.max(0, Math.floor(Number(net.requests || 0))),
+    settled: Boolean(net.settled),
+    pending: Array.isArray(net.pending) ? net.pending.slice(0, 5) : [],
+    failed: Array.isArray(net.failed) ? net.failed.slice(0, 5) : [],
+    pageErrors: Array.isArray(net.pageErrors) ? net.pageErrors.slice(0, 3) : [],
+  };
+}
 async function __actionReceipt(target, action, options) {
   if (!action || !['click','fill','press'].includes(action.kind))
     throw Error('INVALID_INPUT: actionReceipt needs kind click, fill or press');
@@ -87,12 +126,16 @@ async function __actionReceipt(target, action, options) {
     } while (Date.now() < deadline);
     if (verification === 'unknown' && read) verification = 'not_observed';
   }
+  const network = __extractReceiptNetwork(result);
+  const networkSummary = network ? __formatNetworkLine(network) : undefined;
   // No extra observation demand on the fastest path. The compact snapshot may reset after nav.
   let observation;
   if (options.observe !== false)
     observation = await page.snapshot({delta:true,pin:true,budget:1000}).catch(() => undefined);
   return { effect: result.effect || 'unverifiable', outcome: result.outcome,
-    verification, ...(observation ? {delta: observation.view, documentEpoch: observation.documentEpoch} : {}),
+    verification,
+    ...(network ? { network, networkSummary } : {}),
+    ...(observation ? {delta: observation.view, documentEpoch: observation.documentEpoch} : {}),
     ...(expect && verification !== 'satisfied' ? {next: 'Inspect the result before retrying. The input may have been delivered.'} : {}) };
 }
 `;

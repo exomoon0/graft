@@ -20,6 +20,11 @@ import {
 } from "./evidence/receipt.js";
 import { onEngineInstall } from "./native-engine-install.js";
 import { isStreamingResponse } from "./streaming-response.js";
+import {
+  ActionNetworkCollector,
+  MAX_PAGE_ERRORS,
+  type ActionNetworkSummary,
+} from "./observe/action-network.js";
 
 // One receipt per action: the dialog, download, navigation and document/fetch/XHR calls that
 // action could have caused. A click with nothing in flight still closes at once.
@@ -35,6 +40,10 @@ export interface ActionReceipt {
   open?: string[];
   /** A request was attributed here while another action on the tab was still open. */
   overlap?: string;
+  /** Uncaught page errors emitted during the action (max 3). */
+  pageErrors?: string[];
+  /** Bounded action-scoped network settle summary. */
+  network?: ActionNetworkSummary;
 }
 export interface ReceiptRequest {
   method: string;
@@ -93,6 +102,7 @@ export function rememberReissuedName(url: string, name: string): void {
 interface LiveReceipt {
   open: OpenReceipt;
   body: ActionReceipt;
+  collector: ActionNetworkCollector;
 }
 
 const lives = new Map<string, LiveReceipt>();
@@ -121,7 +131,12 @@ export function beginReceipt(tabId: number): string {
     navigated: false,
     ...(lateReply ? { lateReply } : {}),
   };
-  lives.set(actionId, { open: createOpenReceipt(actionId, tabId), body });
+  const startedAt = Date.now();
+  lives.set(actionId, {
+    open: createOpenReceipt(actionId, tabId, startedAt),
+    body,
+    collector: new ActionNetworkCollector(startedAt),
+  });
   const open = byTab.get(tabId) ?? [];
   open.push(actionId);
   byTab.set(tabId, open);
@@ -206,6 +221,11 @@ function copyRequests(live: LiveReceipt): void {
   const requests = keptRequests(settledRequests(live.open));
   if (requests.length) live.body.requests = requests;
   else delete live.body.requests;
+  const network = live.collector.summary(Date.now());
+  if (network.pageErrors.length)
+    live.body.pageErrors = network.pageErrors.slice(0, MAX_PAGE_ERRORS);
+  else delete live.body.pageErrors;
+  live.body.network = network;
 }
 
 function detach(actionId: string): ActionReceipt | undefined {
@@ -382,8 +402,12 @@ onEngineInstall(() => {
     const live = liveFor(source.tabId, method === "Network.requestWillBeSent");
     if (!live) return;
     const data = (params ?? {}) as Record<string, unknown>;
-    if (method.startsWith("Network.")) applyNetwork(live, method, data);
-    else if (method === "Page.javascriptDialogClosed") onDialogClosed(live, data);
+    if (method.startsWith("Network.")) {
+      live.collector.handle({ method, params: data }, eventTime(data));
+      applyNetwork(live, method, data);
+    } else if (method === "Runtime.exceptionThrown") {
+      live.collector.handle({ method, params: data }, Date.now());
+    } else if (method === "Page.javascriptDialogClosed") onDialogClosed(live, data);
     else if (method === "Page.downloadWillBegin") onDownload(live, data);
     else if (method === "Page.frameNavigated") onFrame(live, data);
     else if (method === "Page.loadEventFired" || method === "Page.navigatedWithinDocument")
