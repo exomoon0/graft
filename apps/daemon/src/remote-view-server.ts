@@ -366,7 +366,7 @@ class RemoteViewRouter implements RemoteViewRoute {
 
   setPort(port: number): void {
     this.hosts = hostsFor(this.config.bind, port, this.config.allowedHosts);
-    this.requestRoute?.setPort(port);
+    this.requestRoute?.setPort(port, this.config.bind.listen);
   }
 
   resetConnections(): number {

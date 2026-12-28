@@ -493,6 +493,7 @@ export class TabHandoffHub {
       return this.unified?.renderPage(req, res, target.session);
     }
     const remaining = Math.max(1, Math.ceil((target.session.ticket.expiresAt - this.now()) / 1000));
+    const cookiePath = this.cookiePathFor(req, target.session);
     res.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -502,10 +503,16 @@ export class TabHandoffHub {
         target.session.viewerCookie,
         remaining,
         secureHandoffRequest(req, target.session.publicUrl ?? this.publicUrl?.url),
-        handoffViewerCookiePath(target.session.ticket.token, target.session.publicUrl),
+        cookiePath,
       ),
     });
     res.end(tabHandoffHtml(target.session.title));
+  }
+  private cookiePathFor(req: IncomingMessage, session: Session): string {
+    const requestPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (session.publicUrl && requestPath.endsWith(`/handoff/${session.ticket.token}`))
+      return requestPath;
+    return handoffViewerCookiePath(session.ticket.token, session.publicUrl);
   }
   private refuseUpgrade(socket: Duplex, message: string): undefined {
     refuseSocket(socket, 401, message);
@@ -581,7 +588,7 @@ export class TabHandoffHub {
     ws.on("close", () => this.viewerClosed(session, ws));
     ws.on("error", () => undefined);
     try {
-      if (!session.casting) await this.startCast(session);
+      await this.ensureCasting(session);
       this.send(session, { type: "state", state: this.gate.state(key) });
     } catch (error) {
       this.send(session, {
@@ -674,36 +681,53 @@ export class TabHandoffHub {
       this.forwardFrame(session, params, sessionId);
     }
   }
-  private forwardFrame(
+  private async ensureCasting(session: Session): Promise<void> {
+    if (!session.casting) await this.startCast(session);
+    else if (session.lastFrame) this.send(session, session.lastFrame);
+  }
+  private buildFrame(
     session: Session,
     params: Record<string, unknown>,
-    sessionId: unknown,
-  ): void {
-    if (!session.casting || !session.viewer || session.viewer.readyState !== WebSocket.OPEN) return;
-    const frameSessionId = params.sessionId ?? sessionId;
-    if (session.viewer.bufferedAmount > 4 * 1024 * 1024) {
-      this.ack(session, frameSessionId);
-      return;
-    }
+    frameSessionId: unknown,
+  ): Record<string, unknown> | undefined {
     const metadata = (params.metadata ?? {}) as Record<string, unknown>;
     const width = positiveNumber(metadata.deviceWidth);
     const height = positiveNumber(metadata.deviceHeight);
     const geometry = frameGeometry(width, height, metadata.deviceScaleFactor, session.cssViewport);
     if (geometry) session.viewport = geometry;
-    const data = typeof params.data === "string" ? params.data : undefined;
-    if (data)
-      this.send(session, {
-        type: "frame",
-        format: "jpeg",
-        data,
-        sessionId: frameSessionId,
-        metadata: {
-          timestamp: metadata.timestamp,
-          deviceWidth: width,
-          deviceHeight: height,
-          ...(geometry?.deviceScaleFactor ? { deviceScaleFactor: geometry.deviceScaleFactor } : {}),
-        },
-      });
+    if (typeof params.data !== "string") return undefined;
+    return {
+      type: "frame",
+      format: "jpeg",
+      data: params.data,
+      sessionId: frameSessionId,
+      metadata: {
+        timestamp: metadata.timestamp,
+        deviceWidth: width,
+        deviceHeight: height,
+        ...(geometry?.deviceScaleFactor ? { deviceScaleFactor: geometry.deviceScaleFactor } : {}),
+      },
+    };
+  }
+  private forwardFrame(
+    session: Session,
+    params: Record<string, unknown>,
+    sessionId: unknown,
+  ): void {
+    if (!session.casting) return;
+    const frameSessionId = params.sessionId ?? sessionId;
+    const frame = this.buildFrame(session, params, frameSessionId);
+    if (frame) session.lastFrame = frame;
+    if (!session.viewer || session.viewer.readyState !== WebSocket.OPEN) {
+      // CDP halts screencast delivery permanently if a frame is dropped without an ack.
+      this.ack(session, frameSessionId);
+      return;
+    }
+    if (session.viewer.bufferedAmount > 4 * 1024 * 1024) {
+      this.ack(session, frameSessionId);
+      return;
+    }
+    if (frame) this.send(session, frame);
     this.ack(session, frameSessionId);
   }
   private ack(session: Session, sessionId: unknown): void {
@@ -760,7 +784,8 @@ export class TabHandoffHub {
       if (hostMatchesPublicBase(host, base)) return true;
     if (!this.server) return false;
     const { port, bind } = this.server;
-    const names = bind === "127.0.0.1" ? ["127.0.0.1", "localhost", "[::1]"] : [bind];
-    return names.some((name) => host === `${name}:${port}`);
+    const formatted = bind.includes(":") && !bind.startsWith("[") ? `[${bind}]` : bind;
+    const names = bind === "127.0.0.1" ? ["127.0.0.1", "localhost", "[::1]"] : [formatted];
+    return names.some((name) => host === `${name}:${port}`.toLowerCase());
   }
 }

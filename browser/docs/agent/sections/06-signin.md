@@ -94,7 +94,11 @@ Turnstile and slider stages with human-shaped motion, clamps `maxStages` to 1..3
 a rejected stage and returns `handoffRequired: true` when a person is needed. Never use a
 third-party solving service.
 
-Never read or copy raw cookies to move a session; use the page or siteMapper. To bring over a sign-in already active in another paired Chrome profile, call `await browser.handoff({kind: "auth", site, account})` and give the person its one link: the card's human click is the approval (or they choose manual sign-in). `help('gated')`.
+Never read or copy raw cookies to move a session; use the page or siteMapper. Choosing between `carryover` and `handoff`:
+- **Local signed-in paired Chrome available:** use scoped `carryover` first (via `await browser.handoff({kind: "auth", site, account})` and the card's human click, or `graft remote carryover` when authorized).
+- **Fresh sign-in, 2FA, DBSC, or CAPTCHA:** use `handoff` (`browser.handoff({kind: "auth", site, account})` manual viewer or `bu.handoff()`).
+- **Remote datacenter Cloudflare/anti-bot loop inside `handoff`:** sign in locally in your paired Chrome first, then run scoped `carryover` to the remote profile.
+`help('gated')`.
 
 A code, password or PIN the user types into a `{kind: "auth"}` hand-off comes back as an opaque
 `graft-protected:` handle, never the value: pass it to `page.locator(selector).fill(handle)` on the same site

@@ -419,6 +419,15 @@ function followNavigation(
   };
 }
 
+export interface HandOffToUserOptions {
+  /**
+   * When `active()` turns false (for example an invoking `graft repl --timeout`), return true
+   * to keep the pending approval entry alive until its TTL expires, the user answers, or the
+   * tab closes instead of clearing it immediately.
+   */
+  keepPendingWhenInactive?: () => boolean;
+}
+
 export async function handOffToUser(
   tabId: number,
   message: string,
@@ -426,6 +435,7 @@ export async function handOffToUser(
   spotlight?: { x: number; y: number; width: number; height: number },
   meta: HandoffMeta = {},
   startedAt?: number,
+  options: HandOffToUserOptions = {},
 ): Promise<HandoffOutcome> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab) throw new Error("TARGET_LOST");
@@ -495,6 +505,7 @@ export async function handOffToUser(
       ...(meta.actionLabel ? { actionLabel: meta.actionLabel } : {}),
     };
   }
+  let keepPending = false;
   try {
     const result = await waitOnUser(
       tabId,
@@ -506,15 +517,28 @@ export async function handOffToUser(
       meta,
       mode,
       record,
+      options,
     );
+    keepPending = result.keepPending === true;
     if (result.outcome === "done" && meta.order && !result.auto)
       rememberApprovedOrder(tabId, meta.order);
-    else if (result.outcome === "cancelled" && meta.order) forgetApprovedOrder(tabId);
+    else if (result.outcome === "cancelled" && meta.order && !keepPending)
+      forgetApprovedOrder(tabId);
     return result.outcome;
   } finally {
-    endHandoff(tabId);
-    publish(tabId);
-    void forgetPendingHandoff(record.id).catch(() => undefined);
+    if (keepPending) {
+      // The caller timed out (e.g. `graft repl --timeout`), not the human: keep the approval
+      // entry alive until the hand-off TTL expires, the user answers it, or the tab closes.
+      clearQuietHandoff(tabId);
+      const remainingMs = Math.max(0, record.expiresAt - Date.now()) + 25;
+      const timer = setTimeout(() => answerQuietFromUser(tabId, "cancelled"), remainingMs);
+      (timer as { unref?: () => void }).unref?.();
+      quietHandoffs.set(tabId, timer);
+    } else {
+      endHandoff(tabId);
+      publish(tabId);
+      void forgetPendingHandoff(record.id).catch(() => undefined);
+    }
   }
 }
 
@@ -535,7 +559,8 @@ async function waitOnUser(
   meta: HandoffMeta,
   mode: HandoffMode,
   record: PendingHandoffRecord,
-): Promise<{ outcome: HandoffOutcome; auto: boolean }> {
+  options: HandOffToUserOptions = {},
+): Promise<{ outcome: HandoffOutcome; auto: boolean; keepPending?: boolean }> {
   engineDebug("handoff", "start", { tab: tabId, window: tab.windowId });
   // Notification-first by default: the tab stays where it is. Only the explicit `focus` setting
   // brings it to the front, with its banner saying why.
@@ -606,6 +631,7 @@ async function waitOnUser(
     !meta.order &&
     !meta.actionLabel &&
     !meta.confirmation;
+  let preservePending = false;
   try {
     while (active() && Date.now() < deadline) {
       const answered = answers.get(tabId);
@@ -623,16 +649,29 @@ async function waitOnUser(
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
+    if (
+      !active() &&
+      !answers.get(tabId) &&
+      handoffFor(tabId) &&
+      Date.now() < deadline &&
+      options.keepPendingWhenInactive?.() === true
+    ) {
+      preservePending = true;
+      return { outcome: "cancelled", auto: false, keepPending: true };
+    }
     return { outcome: "cancelled", auto: false };
   } finally {
     chrome.webNavigation.onCommitted.removeListener(follow);
     engineDebug("handoff", "end", { tab: tabId, ms: Date.now() - startedAt });
-    guardAgentTab(tabId, false);
-    handoffActive(tabId, false);
+    if (!preservePending) {
+      guardAgentTab(tabId, false);
+      handoffActive(tabId, false);
+    }
     void hideHandoffAsk(tabId);
     showAgentNeeds(tabId, null);
     answers.delete(tabId);
-    void chrome.notifications.clear(handoffNotificationId(record)).catch(() => undefined);
+    if (!preservePending)
+      void chrome.notifications.clear(handoffNotificationId(record)).catch(() => undefined);
   }
 }
 

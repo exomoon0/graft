@@ -193,7 +193,30 @@ fi
 "$NODE_BIN" "$ROOT/apps/native-host/node/native-host.mjs" --daemon-supervisor &
 SUPERVISOR_PID=$!
 
+clear_stale_sw_cache() {
+  local build_file="$EXTENSION_DIR/build-info.json"
+  local marker="$CHROME_PROFILE/graft-extension-build.txt"
+  [ -f "$build_file" ] || return 0
+  local current
+  current=$("$NODE_BIN" -e '
+    const fs = require("node:fs");
+    try {
+      const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+      const parsed = JSON.parse(raw);
+      process.stdout.write(typeof parsed.build === "string" ? parsed.build.trim() : raw);
+    } catch {}
+  ' "$build_file" 2>/dev/null || true)
+  [ -n "$current" ] || return 0
+  local previous=""
+  [ -f "$marker" ] && previous=$(cat "$marker" 2>/dev/null || true)
+  if [ "$previous" != "$current" ]; then
+    rm -rf "$CHROME_PROFILE/Default/Service Worker/ScriptCache"
+    printf '%s\n' "$current" > "$marker" 2>/dev/null || true
+  fi
+}
+
 launch_chrome() {
+  clear_stale_sw_cache
   # GRAFT_CHROME_EXTRA_FLAGS is split into words on purpose (for example an explicit opt-in
   # flag on a host whose kernel forbids Chrome's sandbox). The default keeps the sandbox.
   # shellcheck disable=SC2086

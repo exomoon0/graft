@@ -147,12 +147,25 @@ function siteMatches(site: string, url: string): boolean {
   }
 }
 
+const MAX_EVIDENCE_LENGTH = 200;
+const MAX_EVIDENCE_ITEMS = 20;
+
+export function clipEvidence(value: string): string {
+  if (value.length <= MAX_EVIDENCE_LENGTH) return value;
+  return `${value.slice(0, MAX_EVIDENCE_LENGTH - 1)}…`;
+}
+
+export function clipEvidenceList(values: readonly string[] | undefined): string[] | undefined {
+  if (!values?.length) return undefined;
+  return values.slice(0, MAX_EVIDENCE_ITEMS).map(clipEvidence);
+}
+
 function observationEvidence(facts: ObservedTabFacts): string[] | undefined {
   const evidence: string[] = [];
   if (facts.signedIn === false) evidence.push("sign-in form or route observed");
   if (facts.accountSupport === "unsupported" && facts.signedIn === "unknown")
     evidence.push("account-observation-unsupported: no exact active-account marker for this site");
-  return evidence.length ? evidence : undefined;
+  return clipEvidenceList(evidence);
 }
 
 function observedFromFacts(
@@ -181,7 +194,7 @@ export async function observeSiteAccount(
   const unknown = (reason: string): SiteAccountObservation => ({
     site,
     signedIn: "unknown",
-    evidence: [reason],
+    evidence: [clipEvidence(reason)],
     observedAt,
   });
   if (!input.profile || input.signal?.aborted) return unknown("exact browser profile unavailable");

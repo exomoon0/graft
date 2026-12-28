@@ -15,7 +15,7 @@ import { pin } from "./core-browsers.js";
 import { CarryoverError } from "./carryover-errors.js";
 import { assertSourceAccountMatches } from "./carryover-account-guard.js";
 import { sessionChatId } from "./site-browser.js";
-import { observeSiteAccount } from "./site-account-observer.js";
+import { clipEvidenceList, observeSiteAccount } from "./site-account-observer.js";
 import { exportScopedCarryoverViaCdp, importScopedCarryoverViaCdp } from "./site-carryover-cdp.js";
 import {
   destinationSwitcherArtifacts,
@@ -169,15 +169,18 @@ function observedSubset(
   observed: Awaited<ReturnType<typeof observeSiteAccount>>,
   isolationEvidence?: string,
 ): CarryoverObserved {
+  const evidence = clipEvidenceList([
+    ...(observed.evidence ?? []),
+    ...(isolationEvidence ? [isolationEvidence] : []),
+  ]);
   return {
     signedIn: observed.signedIn,
     ...(observed.document ? { document: observed.document } : {}),
     ...(observed.account ? { account: observed.account } : {}),
     ...(observed.accounts ? { accounts: observed.accounts } : {}),
-    ...(observed.evidence ? { evidence: observed.evidence } : {}),
     ...(observed.observedAt ? { observedAt: observed.observedAt } : {}),
     ...(observed.challenge ? { challenge: observed.challenge } : {}),
-    ...(isolationEvidence ? { evidence: [...(observed.evidence ?? []), isolationEvidence] } : {}),
+    ...(evidence ? { evidence } : {}),
   };
 }
 

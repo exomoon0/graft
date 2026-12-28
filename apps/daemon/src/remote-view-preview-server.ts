@@ -340,19 +340,36 @@ function listenLoopback(
   }).then(() => server.address() as AddressInfo);
 }
 
-function localSecurity(security: ProxySecurityConfig, port: number): ProxySecurityConfig {
-  return {
+function formatHostForUrl(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+
+function localSecurity(
+  security: ProxySecurityConfig,
+  port: number,
+  bindHost?: string,
+): ProxySecurityConfig {
+  const hosts = [
+    ...security.allowedHosts,
+    `127.0.0.1:${port}`,
+    `localhost:${port}`,
+    `[::1]:${port}`,
+  ];
+  const trimmedBind = bindHost?.trim();
+  const nonLoopback =
+    trimmedBind &&
+    trimmedBind !== "127.0.0.1" &&
+    trimmedBind !== "localhost" &&
+    trimmedBind !== "::1" &&
+    trimmedBind !== "[::1]";
+  if (nonLoopback) hosts.push(`${formatHostForUrl(trimmedBind)}:${port}`.toLowerCase());
+  const next: ProxySecurityConfig = {
     ...security,
-    publicOrigin: `http://127.0.0.1:${port}`,
-    allowedHosts: [
-      ...new Set([
-        ...security.allowedHosts,
-        `127.0.0.1:${port}`,
-        `localhost:${port}`,
-        `[::1]:${port}`,
-      ]),
-    ],
+    allowedHosts: [...new Set(hosts)],
   };
+  if (nonLoopback) delete next.publicOrigin;
+  else next.publicOrigin = `http://127.0.0.1:${port}`;
+  return next;
 }
 
 async function writeConnectionFile(directory: string, value: unknown): Promise<void> {
@@ -364,8 +381,8 @@ async function writeConnectionFile(directory: string, value: unknown): Promise<v
 }
 
 export interface RemoteViewRequestRoute {
-  /** Updates the loopback Host allowlist when the server binds a concrete port. */
-  setPort(port: number): void;
+  /** Updates the Host allowlist when the server binds a concrete port (and optional bind host). */
+  setPort(port: number, bindHost?: string): void;
   /** Handles one `/remote-view/requests/<id>...` request, writing the response or an error. */
   handle(request: IncomingMessage, response: ServerResponse): Promise<void>;
 }
@@ -398,8 +415,8 @@ export function createRemoteViewRequestRoute(
     ...(publicBase ? { publicBase } : {}),
   };
   return {
-    setPort(port: number): void {
-      if (!publicBase) ctx.security = localSecurity(security, port);
+    setPort(port: number, bindHost?: string): void {
+      if (!publicBase) ctx.security = localSecurity(security, port, bindHost);
     },
     handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
       return route(ctx, request, response).catch((error: unknown) => sendError(response, error));
