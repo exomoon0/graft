@@ -441,9 +441,79 @@ function reportSend(
   );
 }
 
+export const TAB_KEEP_HELP = `Usage: graft tab keep <live|throttled|frozen> [--tab <id>] [--json]
+
+Sets the background keepalive mode for a tab:
+  live       keep the tab active and prevent Chrome background throttling
+  throttled  restore default Chrome background throttling (default)
+  frozen     explicitly freeze an idle background tab`;
+
+const TAB_KEEP_MODES = new Set(["live", "throttled", "frozen"]);
+
+async function resolveKeepTabId(host: DaemonHost, args: Args): Promise<number | undefined> {
+  const tabFlag = flag(args, "tab");
+  if (tabFlag !== undefined) {
+    const parsed = Number(tabFlag);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      process.stderr.write(`Invalid --tab id: ${tabFlag}\n`);
+      return undefined;
+    }
+    return parsed;
+  }
+  const collected = await collectLocalTabs(host);
+  const active =
+    collected.tabs.find((tab) => tab.active && tab.id !== undefined) ??
+    collected.tabs.find((tab) => tab.id !== undefined);
+  if (active?.id === undefined) {
+    process.stderr.write("No active tab found; pass --tab <id>.\n");
+    return undefined;
+  }
+  return active.id;
+}
+
+async function applyKeepLifecycle(
+  host: DaemonHost,
+  tabId: number,
+  lifecycleState: "active" | "frozen" | undefined,
+): Promise<boolean> {
+  if (!lifecycleState) return true;
+  const code = `const tab = await browser.attachTab(${tabId}); const page = browser.page(tab); await page.cdp('Page.setWebLifecycleState', { state: ${JSON.stringify(lifecycleState)} }); return { ok: true };`;
+  const reply = await host.runInBrowser(code, { session: "tab-keep" }).catch(() => undefined);
+  return Boolean(reply);
+}
+
+async function keepTab(host: DaemonHost, args: Args): Promise<number> {
+  const rawMode = String(args.positional[1] ?? "")
+    .trim()
+    .toLowerCase();
+  if (!TAB_KEEP_MODES.has(rawMode)) {
+    process.stderr.write(TAB_KEEP_HELP + "\n");
+    return 2;
+  }
+  const mode = rawMode as "live" | "throttled" | "frozen";
+  const tabId = await resolveKeepTabId(host, args);
+  if (tabId === undefined) return flag(args, "tab") !== undefined ? 2 : 1;
+  const lifecycleState = mode === "live" ? "active" : mode === "frozen" ? "frozen" : undefined;
+  const applied = await applyKeepLifecycle(host, tabId, lifecycleState);
+  const result = {
+    ok: true,
+    tabId,
+    mode,
+    applied,
+    ...(lifecycleState ? { lifecycleState } : {}),
+  };
+  if (has(args, "json")) {
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+  } else {
+    process.stdout.write(`Tab ${tabId} keepalive mode: ${mode}\n`);
+  }
+  return 0;
+}
+
 async function runTab(host: DaemonHost, args: Args): Promise<number> {
+  if (args.positional[0] === "keep") return keepTab(host, args);
   if (args.positional[0] !== "send") {
-    process.stderr.write(TAB_SEND_HELP + "\n");
+    process.stderr.write(TAB_SEND_HELP + "\n\n" + TAB_KEEP_HELP + "\n");
     return 2;
   }
   return sendTabs(host, args);
@@ -453,8 +523,8 @@ export function tabCommand(host: DaemonHost): Command {
   return {
     name: "tab",
     group: "Browser",
-    summary: "preview or send a tab or tab group to another Graft browser",
-    help: TAB_SEND_HELP,
+    summary: "preview/send tabs to another Graft browser, or set tab keepalive mode",
+    help: `${TAB_SEND_HELP}\n\n${TAB_KEEP_HELP}`,
     run: (args) => runTab(host, args),
   };
 }

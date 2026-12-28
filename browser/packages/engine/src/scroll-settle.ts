@@ -99,3 +99,51 @@ export async function probeWindowScroll(
   if (!value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return null;
   return { x: value.x, y: value.y };
 }
+
+export const SCROLL_SETTLE_FRAMES = 2;
+export const SCROLL_SETTLE_FRAME_TIMEOUT_MS = 120;
+
+export function scrollFramesExpression(
+  frames = SCROLL_SETTLE_FRAMES,
+  timeoutMs = SCROLL_SETTLE_FRAME_TIMEOUT_MS,
+): string {
+  const count = Math.max(0, Math.min(4, Math.floor(frames)));
+  const cap = Math.max(16, Math.min(500, Math.floor(timeoutMs)));
+  return `new Promise((resolve) => {
+    let left = ${count};
+    let done = false;
+    const finish = (settled) => { if (done) return; done = true; clearTimeout(timer); resolve(settled); };
+    const timer = setTimeout(() => finish(false), ${cap});
+    const tick = () => {
+      if (left-- <= 0) return finish(true);
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(tick);
+      else finish(true);
+    };
+    tick();
+  })`;
+}
+
+/**
+ * Waits up to `frames` (default 2) animation frames after an instant programmatic scroll so
+ * layout reflow finishes before click coordinates are measured. Bounded by `timeoutMs` so
+ * hidden or throttled tabs never stall.
+ */
+export async function settleScrollFrames(
+  debuggee: chrome.debugger.Debuggee,
+  options: { frames?: number; timeoutMs?: number } = {},
+): Promise<boolean> {
+  const frames = options.frames ?? SCROLL_SETTLE_FRAMES;
+  const timeoutMs = options.timeoutMs ?? SCROLL_SETTLE_FRAME_TIMEOUT_MS;
+  if (frames <= 0) return true;
+  const result = (await evalIsolated(
+    debuggee,
+    {
+      expression: scrollFramesExpression(frames, timeoutMs),
+      awaitPromise: true,
+      returnByValue: true,
+      silent: true,
+    },
+    { label: "scrollSettleFrames", ms: timeoutMs + 250 },
+  ).catch(() => undefined)) as { result?: { value?: boolean } } | undefined;
+  return result?.result?.value === true;
+}

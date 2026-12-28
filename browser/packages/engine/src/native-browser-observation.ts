@@ -37,7 +37,8 @@ import {
   renderCaptured,
   type CaptureTree,
 } from "./observe/view.js";
-import { changedIds, rememberNodes } from "./observe/baseline.js";
+import { changedIds, rememberNodes, seedBaseline } from "./observe/baseline.js";
+import { scopeAxToTopModal } from "./observe/modal-scope.js";
 import { diffAriaSnapshot, type AriaDiffNode } from "./observe/aria-diff.js";
 import { CLICKABLE_NODE_LIMIT, type ResolvedClickable, type TreeNode } from "./observe/types.js";
 import { SignatureIndex, type RefReplacement } from "./observe/ref-signatures.js";
@@ -144,7 +145,16 @@ export async function observeSemantic(
   const scoped = await scopeAx(captured.ax, request, target);
   await revalidateTarget(request, target.tabId);
   const loads = await implicitFeedLoadsFor(target.tabId, tab.url ?? current.url, captured);
-  return semanticResult(request, target, current, tab, scoped, captured, loads);
+  return semanticResult(
+    request,
+    target,
+    current,
+    tab,
+    scoped.nodes,
+    captured,
+    loads,
+    scoped.modalScoped,
+  );
 }
 
 async function collectPage(
@@ -231,14 +241,21 @@ async function scopeAx(
   ax: AxNode[],
   request: BrowserExecutorRequest,
   target: BrowserTargetKey,
-): Promise<AxNode[]> {
+): Promise<{ nodes: AxNode[]; modalScoped: boolean }> {
   const step = request.step.op === "observe" ? request.step : undefined;
-  const rooted = step?.root ? rootScope(ax, target, step.root, request.chatId) : ax;
-  if (!step?.selector) return rooted;
-  const ids = await withDebugger(target.tabId, (debuggee) =>
-    scopedBackendIds(debuggee, step.selector ?? ""),
-  );
-  return rooted.filter((node) => ids.has(node.backendDOMNodeId ?? -1));
+  if (step?.root)
+    return { nodes: rootScope(ax, target, step.root, request.chatId), modalScoped: false };
+  if (step?.selector) {
+    const ids = await withDebugger(target.tabId, (debuggee) =>
+      scopedBackendIds(debuggee, step.selector ?? ""),
+    );
+    return {
+      nodes: ax.filter((node) => ids.has(node.backendDOMNodeId ?? -1)),
+      modalScoped: false,
+    };
+  }
+  const modal = scopeAxToTopModal(ax);
+  return { nodes: modal.nodes, modalScoped: modal.scoped };
 }
 
 async function semanticResult(
@@ -249,6 +266,7 @@ async function semanticResult(
   scoped: AxNode[],
   captured: PageCapture,
   implicitFeedLoads: readonly ImplicitFeedLoad[] = [],
+  modalScoped = false,
 ): Promise<BrowserExecutorResult> {
   const step = request.step.op === "observe" ? request.step : undefined;
   const options = step ?? {};
@@ -298,11 +316,9 @@ async function semanticResult(
     const pinKey = `${targetIdentity(target)}:${current.documentEpoch}`;
     const baseline = baselineFor(fullNodes, semantic.nodes, step);
     const delta = changedIds(pinKey, baseline, Boolean(step?.delta) || autoDiff);
-    rememberNodes(
-      pinKey,
-      baseline,
-      !lookup && (Boolean(step?.pin) || Boolean(step?.delta) || autoDiff),
-    );
+    const shouldPin = !lookup && (Boolean(step?.pin) || Boolean(step?.delta) || autoDiff);
+    if (shouldPin) rememberNodes(pinKey, baseline, true);
+    else if (!lookup && !scopedRead) seedBaseline(pinKey, baseline);
     for (const ref of semantic.refs.values()) ref.documentEpoch = current.documentEpoch;
     if (lookup) {
       // An internal lookup resolves a locator but never becomes the agent's page state: its own
@@ -348,6 +364,7 @@ async function semanticResult(
       tab.title,
       delta,
       hints,
+      modalScoped,
     );
     const view = implicitFeedLoads.length
       ? `${baseView}\n[${implicitFeedGuardNote(implicitFeedLoads)}]`.slice(0, 40_000)
@@ -452,7 +469,9 @@ function viewOf(
   title: string | undefined,
   delta: Set<number> | undefined,
   hints: ReadonlyMap<number, string>,
+  modalScoped = false,
 ): string {
+  const note = scopeNote(step) ?? (modalScoped ? "scoped to open modal dialog" : undefined);
   return renderCaptured({
     ax,
     shown,
@@ -468,7 +487,7 @@ function viewOf(
     ...(step?.query ? { focus: step.query } : {}),
     ...(delta ? { delta } : {}),
     ...(step?.expand?.length ? { expand: step.expand } : {}),
-    ...(scopeNote(step) ? { scopeNote: scopeNote(step) } : {}),
+    ...(note ? { scopeNote: note } : {}),
   });
 }
 

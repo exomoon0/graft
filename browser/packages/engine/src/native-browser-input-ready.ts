@@ -2,6 +2,7 @@ import { BrowserActionError, type AxRef } from "./native-browser-common.js";
 import type { BrowserElementTarget } from "@browserkit/protocol";
 import { nodeState, onNode } from "./native-browser-dom.js";
 import { coveringElement, hitPoint, scrollNearest } from "./native-browser-input-page.js";
+import { settleScrollFrames } from "./scroll-settle.js";
 import { pageStillChanging } from "./native-browser-navigation.js";
 import { snapshotRefs } from "./native-browser-observation.js";
 import { hiddenTargetError } from "./native-browser-reveal.js";
@@ -44,6 +45,7 @@ export async function actionablePoint(
     },
   );
   await onNode(debuggee, id, scrollNearest).catch(() => undefined);
+  await settleScrollFrames(debuggee);
   const state = await onNode<{
     visible: boolean;
     enabled: boolean;

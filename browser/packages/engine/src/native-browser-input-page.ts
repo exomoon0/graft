@@ -104,7 +104,7 @@ function activateNode(this: HTMLElement): void {
 }
 // Brings the target into view inside its nearest scrollable container (dialogs, panels, lists).
 function scrollNearest(this: HTMLElement): void {
-  this.scrollIntoView({ block: "nearest", inline: "nearest" });
+  this.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
 }
 
 function hitPoint(this: HTMLElement): PointerTarget {
@@ -341,7 +341,7 @@ function framePoint(this: HTMLElement): {
   }
   if (this.matches('input[type="file"]')) return { x: 0, y: 0, file: true };
   const target = pointerTarget(this);
-  target.scrollIntoView({ block: "center", inline: "center" });
+  target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const box = target.getBoundingClientRect();
   if (!box.width || !box.height || target.matches(":disabled"))
     return { x: 0, y: 0, disabled: true };

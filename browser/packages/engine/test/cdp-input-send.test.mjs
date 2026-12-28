@@ -405,7 +405,7 @@ function pasteCases() {
     direct("pasteNode", "Page.bringToFront", own(paste)),
     direct("pageClipboard", "Runtime.evaluate", own(paste), {
       eval: true,
-      hang: nth("Runtime.evaluate", 2),
+      hang: nth("Runtime.evaluate", 3),
     }),
     direct("pasteNode", "Input.dispatchKeyEvent", own(paste)),
   ];

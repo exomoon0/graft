@@ -62,3 +62,18 @@ export function rememberNodes(key: string, nodes: readonly PinNode[], pin: boole
     pins.delete(oldest);
   }
 }
+
+/** Seeds a delta baseline on a plain snapshot read without overwriting an existing pin. */
+export function seedBaseline(key: string, nodes: readonly PinNode[]): boolean {
+  if (pins.has(key)) return false;
+  rememberNodes(key, nodes, true);
+  return true;
+}
+
+export function hasBaseline(key: string): boolean {
+  return pins.has(key);
+}
+
+export function clearBaselines(): void {
+  pins.clear();
+}

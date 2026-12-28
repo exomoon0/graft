@@ -461,6 +461,33 @@ export const BrowserExecutorResultSchema = z.discriminatedUnion("kind", [
           open: z.array(z.string().max(300)).max(20).optional(),
           /** A request landed here while another action on this tab was still open. */
           overlap: z.string().max(300).optional(),
+          /** Uncaught page errors emitted during the action (max 3). */
+          pageErrors: z.array(z.string().max(200)).max(3).optional(),
+          /** Bounded action-scoped network settle summary. */
+          network: z
+            .object({
+              waitedMs: z.number().nonnegative(),
+              requests: z.number().int().nonnegative(),
+              settled: z.boolean(),
+              pending: z
+                .array(z.object({ method: z.string().max(20), url: z.string().max(300) }).strict())
+                .max(5),
+              failed: z
+                .array(
+                  z
+                    .object({
+                      method: z.string().max(20),
+                      url: z.string().max(300),
+                      status: z.number().int().optional(),
+                      error: z.string().max(120).optional(),
+                    })
+                    .strict(),
+                )
+                .max(5),
+              pageErrors: z.array(z.string().max(200)).max(3),
+            })
+            .strict()
+            .optional(),
         })
         .strict()
         .optional(),

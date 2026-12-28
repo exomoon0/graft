@@ -94,9 +94,75 @@ export function resetSnapshotRegistry(): void {
   valid.clear();
   lookupValid.clear();
   maps.clear();
+  bfcacheByKey.clear();
 }
 
 /** How many targets have a registered read, for tests and diagnostics. */
 export function snapshotRegistrySize(): number {
   return valid.size;
+}
+
+/** Maximum BFCache history entries retained per target key. */
+export const MAX_BFCACHE_SNAPSHOTS = 4;
+
+interface BfcacheEntry {
+  url: string;
+  documentEpoch: number;
+  snapshotId: string;
+  refs: Map<string, AxRef>;
+}
+
+const bfcacheByKey = new Map<string, BfcacheEntry[]>();
+
+/**
+ * Archives a target's latest snapshot refs before a navigation so a subsequent Chrome BFCache
+ * restore on back/forward can preserve them without a full re-snapshot round-trip.
+ */
+export function archiveSnapshotForBfcache(
+  key: string,
+  url: string,
+  documentEpoch: number,
+  snapshotId: string,
+  refs: ReadonlyMap<string, AxRef>,
+): void {
+  if (!url || !snapshotId || !refs.size) return;
+  const copy = new Map<string, AxRef>();
+  for (const [ref, value] of refs) copy.set(ref, { ...value });
+  const list = (bfcacheByKey.get(key) ?? []).filter(
+    (entry) => entry.url !== url && entry.snapshotId !== snapshotId,
+  );
+  list.push({ url, documentEpoch, snapshotId, refs: copy });
+  while (list.length > MAX_BFCACHE_SNAPSHOTS) list.shift();
+  bfcacheByKey.set(key, list);
+}
+
+/**
+ * Restores cached refs after a BFCache back/forward navigation to `url`.
+ * Re-registers the snapshot under `nextDocumentEpoch` and updates each ref's epoch so callers
+ * still verify live DOM node existence on use (never role/name fallback).
+ */
+export function restoreBfcacheSnapshot(
+  key: string,
+  url: string,
+  nextDocumentEpoch: number,
+): { snapshotId: string; refs: Map<string, AxRef>; refsValid: true } | undefined {
+  const list = bfcacheByKey.get(key);
+  if (!list?.length || !url) return undefined;
+  const index = list.findIndex((entry) => entry.url === url);
+  if (index === -1) return undefined;
+  const [entry] = list.splice(index, 1);
+  if (!entry) return undefined;
+  const restored = new Map<string, AxRef>();
+  for (const [ref, value] of entry.refs) {
+    restored.set(ref, { ...value, documentEpoch: nextDocumentEpoch });
+  }
+  registerSnapshot(key, entry.snapshotId, restored);
+  if (list.length) bfcacheByKey.set(key, list);
+  else bfcacheByKey.delete(key);
+  return { snapshotId: entry.snapshotId, refs: restored, refsValid: true };
+}
+
+export function clearBfcacheSnapshots(key?: string): void {
+  if (key === undefined) bfcacheByKey.clear();
+  else bfcacheByKey.delete(key);
 }
