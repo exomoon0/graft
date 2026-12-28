@@ -1,7 +1,33 @@
-import { BrowserStepSchema, completedActionsOf, lastStateExcerptOf } from "@browserkit/protocol";
+import {
+  BrowserStepSchema,
+  completedActionsOf,
+  lastStateExcerptOf,
+  type BrowserStep,
+} from "@browserkit/protocol";
 import { executeLocalBrowserStep } from "./native-browser-executor.js";
 import { settleWithin } from "./settle-within.js";
 import type { Cell } from "./code-runtime-host.js";
+
+/** True when a cell error indicates a timeout or deadline expiration. */
+export function isTimeoutError(error: unknown): boolean {
+  return typeof error === "string" && /timed?\s?out|timeout|deadline/i.test(error);
+}
+
+/** Records a Page.captureScreenshot step result onto the cell trace. */
+export function recordScreenshot(cell: Cell, step: BrowserStep, result: unknown): void {
+  if (step.op !== "cdp" || step.method !== "Page.captureScreenshot") return;
+  const data = (result as { data?: { value?: { data?: unknown } } }).data?.value?.data;
+  if (typeof data !== "string") return;
+  const format = (step.params as { format?: string } | undefined)?.format;
+  cell.steps.push({
+    result: {
+      kind: "screenshot",
+      screenshotId: crypto.randomUUID(),
+      dataBase64: data,
+      mimeType: format === "jpeg" ? "image/jpeg" : format === "webp" ? "image/webp" : "image/png",
+    },
+  });
+}
 
 /** Retry-safety fields for a result: sent on failure, and whenever actions completed. */
 export function retrySafetyFields(steps: Record<string, unknown>[], hasError: boolean) {

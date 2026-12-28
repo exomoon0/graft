@@ -1,6 +1,12 @@
 import { stepTrace, takeActionTiming } from "./native-browser-action-timing.js";
 import { recordStep } from "./evidence/step-record.js";
-import { enrichTimeoutResult, progressSteps, retrySafetyFields } from "./code-runtime-progress.js";
+import {
+  enrichTimeoutResult,
+  isTimeoutError,
+  progressSteps,
+  recordScreenshot,
+  retrySafetyFields,
+} from "./code-runtime-progress.js";
 import {
   addNote,
   cancelForTab,
@@ -283,8 +289,7 @@ function finish(cell: Cell, result: CellOutcome): void {
   if (cell.done) return;
   cell.done = true;
   if (cell.progressTimer) clearTimeout(cell.progressTimer);
-  const timedOut =
-    typeof result.error === "string" && /timed?\s?out|timeout|deadline/i.test(result.error);
+  const timedOut = isTimeoutError(result.error);
   cell.timedOut = timedOut;
   // A cell that failed never waits for the hand-offs it started: they end with it,
   // unless it merely timed out (approval entries honor their hand-off TTL).
@@ -752,21 +757,6 @@ function authorize(cell: Cell, step: BrowserStep): void {
     throw new Error(`TARGET_LOST: tab ${target.tabId} is not open; browser.tabs() lists open tabs`);
   cell.allowed.set(key, target);
   cell.opened.set(key, target);
-}
-
-function recordScreenshot(cell: Cell, step: BrowserStep, result: unknown): void {
-  if (step.op !== "cdp" || step.method !== "Page.captureScreenshot") return;
-  const data = (result as { data?: { value?: { data?: unknown } } }).data?.value?.data;
-  if (typeof data !== "string") return;
-  const format = (step.params as { format?: string } | undefined)?.format;
-  cell.steps.push({
-    result: {
-      kind: "screenshot",
-      screenshotId: crypto.randomUUID(),
-      dataBase64: data,
-      mimeType: format === "jpeg" ? "image/jpeg" : format === "webp" ? "image/webp" : "image/png",
-    },
-  });
 }
 
 function callCore(cell: Cell, request: unknown): Promise<unknown> {
