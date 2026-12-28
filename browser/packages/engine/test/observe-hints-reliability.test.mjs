@@ -261,17 +261,16 @@ test("actionReceipt includes structured network + 1-line summary and keeps preex
   assert.equal(out.delta, "delta view");
 });
 
-test("hintTargets annotates only empty or duplicate accessible names", () => {
+test("hintTargets annotates only empty or duplicate accessible names and skips named rows", () => {
   const nodes = [
     { axId: "1", role: "button", name: "", ref: "e1", backendNodeId: 1 },
-    { axId: "2", role: "button", name: "Edit", ref: "e2", backendNodeId: 2, parentAxId: "r1" },
+    { axId: "2", role: "button", name: "Edit", ref: "e2", backendNodeId: 2 },
     { axId: "3", role: "button", name: "Edit", ref: "e3", backendNodeId: 3, parentAxId: "r2" },
     { axId: "4", role: "button", name: "Save changes", ref: "e4", backendNodeId: 4 },
-    { axId: "r1", role: "row", name: "Blue mug" },
     { axId: "r2", role: "row", name: "Red mug" },
   ];
   const targets = hintTargets(nodes).map((n) => n.axId);
-  assert.deepEqual(targets, ["1", "2", "3"]);
+  assert.deepEqual(targets, ["1", "2"]);
 });
 
 test("scopeAxToTopModal scopes to topmost open modal dialog and ignores non-modal pages", () => {
