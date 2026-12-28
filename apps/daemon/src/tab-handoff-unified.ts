@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HandoffPublicBase } from "./handoff-public-url.js";
-import { parseHandoffPublicUrl } from "./handoff-public-url.js";
+import { hostMatchesPublicBase, parseHandoffPublicUrl } from "./handoff-public-url.js";
 import {
   handoffViewerCookiePath,
   handoffViewerCookies,
@@ -102,14 +102,19 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
 }
 
 function secureRequest(req: IncomingMessage, publicUrl: string | undefined): boolean {
+  if (String(req.headers["x-forwarded-proto"] ?? "").toLowerCase() === "https") return true;
   if (publicUrl) {
     try {
-      if (new URL(publicUrl).protocol === "https:") return true;
+      const base = parseHandoffPublicUrl(publicUrl);
+      if (base?.protocol === "https:") {
+        const host = String(req.headers.host ?? "").toLowerCase();
+        if (!host || hostMatchesPublicBase(host, base)) return true;
+      }
     } catch {
-      // Fall through to the forwarded header check.
+      // Fall through.
     }
   }
-  return String(req.headers["x-forwarded-proto"] ?? "").toLowerCase() === "https";
+  return false;
 }
 
 function originAllowed(req: IncomingMessage): boolean {

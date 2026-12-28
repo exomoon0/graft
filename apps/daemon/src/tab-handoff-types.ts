@@ -93,6 +93,7 @@ export interface Session {
   publicUrl?: string;
   viewport: HandoffViewport;
   cssViewport?: { width: number; height: number };
+  lastFrame?: Record<string, unknown>;
   casting: boolean;
   ended: boolean;
   tunnel?: { publicUrl: string; stop(): void };

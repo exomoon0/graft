@@ -9,6 +9,7 @@ import {
 } from "./profile-chrome-io.js";
 import { profileNotRunningHint } from "./hints.js";
 import { chromeArgsFor } from "./profile-chrome-args.js";
+import { clearStaleServiceWorkerCache } from "./profile-extension-cache.js";
 import { bindBrowserName, defaultExtensionDir } from "./profile-files.js";
 export { bindBrowserName, defaultExtensionDir } from "./profile-files.js";
 import { PORT_BASE, PORT_SPAN, preferredPort, validateProfileName } from "./profile-naming.js";
@@ -382,6 +383,10 @@ export class ProfileManager {
     try {
       const started = await this.startGuardFor(checked, entry);
       guard = started.guard;
+      if (options.loadExtension !== false) {
+        const extension = await this.deps.extensionDir().catch(() => undefined);
+        if (extension) await clearStaleServiceWorkerCache(started.guarded.userDataDir, extension);
+      }
       const args = await this.chromeArgs(started.guarded, options);
       const env = started.guarded.timezone ? { TZ: started.guarded.timezone } : undefined;
       const child = (this.deps.spawnChrome ?? defaultSpawn)(chrome, args, env);
