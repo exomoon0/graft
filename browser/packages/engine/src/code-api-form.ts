@@ -549,9 +549,39 @@ async function __fillFormTyped(target, values, options = {}) {
           throw Error('FORM_FIELD_AMBIGUOUS: ' + JSON.stringify(key) + ' matches ' + res.candidates.length + ' fields (' +
             res.candidates.map((c) => (c.label || c.name || '') + (c.name ? ' [' + c.name + ']' : '')).join('; ') +
             '); nothing was filled. Use a field name or a more specific label, or {exact: true}');
-        if (res && res.status === 'badvalue')
-          throw Error('FORM_NO_OPTION: ' + JSON.stringify(String(value)) + ' is not one of the options for ' + JSON.stringify(key) + ' (' +
-            res.candidates.map((c) => c.value || c.label).join(' | ') + '); nothing was filled');
+        if (res && res.status === 'badvalue') {
+          var candidates = (res.candidates || []).map((c) => ({value: String(c.value ?? ''), label: String(c.label ?? '')}));
+          var err = Error('FORM_NO_OPTION: option_not_found: ' + JSON.stringify(String(value)) + ' is not one of the options for ' + JSON.stringify(key) + ' (' +
+            candidates.map((c) => c.value || c.label).join(' | ') + '); nothing was filled');
+          err.code = 'option_not_found';
+          err.data = {options: candidates};
+          throw err;
+        }
+        if (res && res.status === 'one' && res.field) {
+          var f = res.field;
+          if (f.readOnly === true) {
+            var roErr = Error('read_only: ' + JSON.stringify(key) + ' is read-only; nothing was filled');
+            roErr.code = 'read_only';
+            throw roErr;
+          }
+          if (Array.isArray(value) && f.tag === 'select' && f.multiple !== true) {
+            var nmErr = Error('not_multiple: ' + JSON.stringify(key) + ' does not accept multiple values; nothing was filled');
+            nmErr.code = 'not_multiple';
+            throw nmErr;
+          }
+          if (f.tag === 'select' && Array.isArray(f.options) && f.options.length && !Array.isArray(value)) {
+            var wantNorm = __formNorm(value);
+            var okOpt = f.options.some((o) => __formNorm(o.value) === wantNorm || __formNorm(o.label) === wantNorm);
+            if (!okOpt) {
+              var sCands = f.options.map((o) => ({value: String(o.value ?? ''), label: String(o.label ?? '')}));
+              var oErr = Error('FORM_NO_OPTION: option_not_found: ' + JSON.stringify(String(value)) + ' is not one of the options for ' + JSON.stringify(key) + ' (' +
+                sCands.map((c) => c.value || c.label).join(' | ') + '); nothing was filled');
+              oErr.code = 'option_not_found';
+              oErr.data = {options: sCands};
+              throw oErr;
+            }
+          }
+        }
       });
     }
     var specs = entries.map(([key], index) => specFor(key, resolutions[index]));

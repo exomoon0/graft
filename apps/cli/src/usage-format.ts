@@ -41,6 +41,7 @@ export function formatUsage(
       lines.push(`  ${command.name.padEnd(width)}${command.summary}`);
     lines.push("");
   }
+  lines.push(`Global flags: --max-output <n> caps output characters with a truncation marker.`);
   lines.push(`Run \`${program} <command> --help\` for the arguments and flags of one command.`);
   if (!includeHidden)
     lines.push(`Run \`${program} commands\` or \`${program} help --all\` for every command.`);

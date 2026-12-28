@@ -14,6 +14,7 @@ import {
 import type { Operation, PageEndpoint, SecurityScheme, SiteModel } from "../types.js";
 import { BrowserNotConnected, type Bridge } from "./bridge.js";
 import { finishRead, InvalidRequestBody, WriteThroughApi } from "./errors.js";
+import { withReplayOutcome } from "./replay-outcome.js";
 import { RateLimiter, retryDelay, shouldRetryRead, sleep } from "./limits.js";
 import {
   expectsStructuredResponse,
@@ -481,11 +482,7 @@ export class SiteClient {
     if (!healthProbe) await assertRouteReady(this.model, id);
     return this.exchange(operation, params, depth, true);
   }
-  /**
-   * Sends a write (an operation that changes state) once, from the site's own tab, with no
-   * retries. The runtime never decides on its own that a write may go through the API: callers
-   * do (site-to-api's live learning allows a write only after the page has proven it).
-   */
+  /** Sends a write once from the site's own tab with no retries. */
   async write(id: string, params: Params = {}): Promise<RuntimeResponse> {
     const operation = this.operation(id);
     if (operation.role === "auth") throw new WriteThroughApi(id);
@@ -618,13 +615,18 @@ export class SiteClient {
     params: Params = {},
     options?: { pace?: boolean; shape?: string },
   ): Promise<unknown> {
-    this.operation(id);
+    const operation = this.operation(id);
     const shape = options?.shape ? await prepareShape(this.site, id, options.shape) : undefined;
     if (options?.pace !== false) await takePace(this.site);
-    const pages = takeMaxItems(this.operation(id), params);
-    const result = pages
-      ? await collectPages(this, this.operation(id), pages.rest, pages.maxItems)
-      : await this.singleRead(id, params);
+    const pages = takeMaxItems(operation, params);
+    const run = pages
+      ? collectPages(this, operation, pages.rest, pages.maxItems)
+      : this.singleRead(id, params);
+    const result = await withReplayOutcome(
+      run,
+      operation,
+      Boolean(this.options.session?.cookies?.length),
+    );
     return shape ? projectShape(result, shape.fields) : result;
   }
   private async singleRead(id: string, params: Params): Promise<unknown> {
@@ -738,12 +740,10 @@ type Outcome = {
   authRetried: boolean;
 };
 
-/** Applies saved overrides, then any one-call override the user asked for. */
 async function applyOptionsRestrictions(site: string, options: SiteMapperOptions): Promise<void> {
   await applySavedRestrictionOverrides(site, options.account).catch(() => undefined);
   if (options.restrictions) applyRestrictionOverrides(site, options.restrictions, options.account);
 }
-
 /** Opens a mapped site from the registry (or a given model) as a callable API. */
 export async function siteMapper(
   site: string,

@@ -10,8 +10,10 @@ import type { Operation } from "../types.js";
 import { badRequestDetail, invalidInputNames } from "./bad-request.js";
 import { formatBodySchemaIssues, type BodyValidationResult } from "./json-body.js";
 import { MissingParams, type Params, type RuntimeResponse } from "./request.js";
+import type { ReplayOutcomeCode } from "./replay-outcome.js";
 
 export class HttpError extends Error {
+  public replayCode?: ReplayOutcomeCode;
   constructor(
     public readonly operationId: string,
     public readonly response: RuntimeResponse,
@@ -28,6 +30,7 @@ export class SignedOut extends HttpError {
   constructor(operationId: string, response: RuntimeResponse) {
     super(operationId, response);
     this.name = "SignedOut";
+    this.replayCode = "auth_expired";
     // A 401/403 also comes back when the site wants a sign-in header its own code adds; say both.
     this.message = `The site refused the call as not signed in: ${this.message}. Either the browser is signed out of it (sign in, then call again), or the site adds a sign-in header browserkit has not seen yet: use the site in a tab once so its header can be borrowed, or read the page instead.`;
   }
@@ -90,6 +93,7 @@ export class SoftError extends HttpError {
   ) {
     super(operationId, response);
     this.name = "SoftError";
+    this.replayCode = /sign-?in|log-?in|password/i.test(reason) ? "auth_expired" : "drifted";
     this.message =
       `${operationId} answered HTTP ${response.status} with an error inside it (${reason}), ` +
       `not data. Never replay or learn from it as a success: the site wants a sign-in or the ` +

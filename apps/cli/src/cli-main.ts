@@ -2,8 +2,9 @@ import { exitAfterFlush } from "./exit.js";
 import { readFileSync } from "node:fs";
 import { closeSharedBridge as closeCrawlBridge } from "@browserkit/tools/browser-crawl";
 import { closeSharedBridge, errorKind } from "@browserkit/tools/site-to-api";
+import { parseMaxOutput } from "@graft/protocol";
 import { has, parseArgs } from "browserkit/dist/args.js";
-import { out, printError } from "browserkit/dist/output.js";
+import { out, printError, setMaxOutput } from "browserkit/dist/output.js";
 import { commandHelp, type Command } from "browserkit/dist/usage.js";
 import { graftCommands } from "./commands.js";
 import { DaemonHost, installGraftCliHost } from "./host.js";
@@ -63,6 +64,12 @@ async function main(argv: string[]): Promise<number> {
   if (VERSION.has(argv[0] ?? "")) return printVersion();
   if (HELP.has(argv[0] ?? "")) return printHelp(commands, argv.slice(1));
   const args = parseArgs(argv);
+  const rawMaxOutput = args.flags["max-output"];
+  if (rawMaxOutput !== undefined) {
+    if (typeof rawMaxOutput !== "string")
+      throw new Error("--max-output requires a positive integer character count");
+    setMaxOutput(parseMaxOutput(rawMaxOutput));
+  }
   applyAdBlockArgs(host, args);
   const [name, ...rest] = args.positional;
   if (!name) {
