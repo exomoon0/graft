@@ -244,3 +244,22 @@ test("structured hand-off choices resume with the chosen label and reject unknow
   assert.deepEqual(await run, { choice: "Personal" });
   assert.equal(handoffFor(1), undefined);
 });
+
+test("caller timeout with keepPendingWhenInactive preserves the approval entry until answered", async () => {
+  let live = true;
+  const run = handOffToUser(
+    5,
+    "Approve after timeout",
+    () => live,
+    undefined,
+    { kind: "auth" },
+    undefined,
+    { keepPendingWhenInactive: () => true },
+  );
+  await pendingSoon(5);
+  live = false;
+  assert.equal(await run, "cancelled");
+  assert.equal(handoffFor(5)?.message, "Approve after timeout");
+  onMessage.fire({ kind: "graft.handoff.answer", tabId: 5, answer: "cancelled" }, { id: "self" });
+  assert.equal(handoffFor(5), undefined);
+});

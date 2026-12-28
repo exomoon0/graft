@@ -105,6 +105,7 @@ export interface Cell {
   progressTimer: ReturnType<typeof setTimeout> | undefined;
   waitingForUser: boolean;
   done: boolean;
+  timedOut?: boolean;
   /** Sites the machine says are off limits for this cell, asked once. */
   siteRules?: Promise<SiteRules>;
   /** Tabs holding a block rule for this cell, lifted when it finishes. */
@@ -282,8 +283,12 @@ function finish(cell: Cell, result: CellOutcome): void {
   if (cell.done) return;
   cell.done = true;
   if (cell.progressTimer) clearTimeout(cell.progressTimer);
-  // A cell that failed never waits for the hand-offs it started: they end with it.
-  if (result.error) endStartedHandoffs(cell.run.cellId);
+  const timedOut =
+    typeof result.error === "string" && /timed?\s?out|timeout|deadline/i.test(result.error);
+  cell.timedOut = timedOut;
+  // A cell that failed never waits for the hand-offs it started: they end with it,
+  // unless it merely timed out (approval entries honor their hand-off TTL).
+  if (result.error && !timedOut) endStartedHandoffs(cell.run.cellId);
   finalize(cell, result);
 }
 
@@ -599,6 +604,7 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
       box,
       meta,
       startedAt,
+      { keepPendingWhenInactive: () => cell.timedOut === true },
     );
     startedHandoffs.set(target.tabId, { token, run, cellId: cell.run.cellId, protect });
     setTimeout(() => {
@@ -627,7 +633,17 @@ async function handoff(cell: Cell, request: object): Promise<unknown> {
   }
   setWaiting(cell, true);
   try {
-    const outcome = await handOffToUser(target.tabId, text, () => !cell.done, box, meta);
+    const outcome = await handOffToUser(
+      target.tabId,
+      text,
+      () => !cell.done,
+      box,
+      meta,
+      undefined,
+      {
+        keepPendingWhenInactive: () => cell.timedOut === true,
+      },
+    );
     Object.assign(entry, {
       disposition: outcome === "cancelled" ? "failed" : "completed",
       handoffDecision: handoffDecisionOf(outcome),

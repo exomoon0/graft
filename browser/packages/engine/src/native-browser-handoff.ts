@@ -419,6 +419,15 @@ function followNavigation(
   };
 }
 
+export interface HandOffToUserOptions {
+  /**
+   * When `active()` turns false (for example an invoking `graft repl --timeout`), return true
+   * to keep the pending approval entry alive until its TTL expires, the user answers, or the
+   * tab closes instead of clearing it immediately.
+   */
+  keepPendingWhenInactive?: () => boolean;
+}
+
 export async function handOffToUser(
   tabId: number,
   message: string,
@@ -426,6 +435,7 @@ export async function handOffToUser(
   spotlight?: { x: number; y: number; width: number; height: number },
   meta: HandoffMeta = {},
   startedAt?: number,
+  options: HandOffToUserOptions = {},
 ): Promise<HandoffOutcome> {
   const tab = await chrome.tabs.get(tabId).catch(() => undefined);
   if (!tab) throw new Error("TARGET_LOST");
@@ -507,6 +517,7 @@ export async function handOffToUser(
       meta,
       mode,
       record,
+      options,
     );
     keepPending = result.keepPending === true;
     if (result.outcome === "done" && meta.order && !result.auto)
@@ -548,6 +559,7 @@ async function waitOnUser(
   meta: HandoffMeta,
   mode: HandoffMode,
   record: PendingHandoffRecord,
+  options: HandOffToUserOptions = {},
 ): Promise<{ outcome: HandoffOutcome; auto: boolean; keepPending?: boolean }> {
   engineDebug("handoff", "start", { tab: tabId, window: tab.windowId });
   // Notification-first by default: the tab stays where it is. Only the explicit `focus` setting
@@ -637,7 +649,13 @@ async function waitOnUser(
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
-    if (!active() && !answers.get(tabId) && handoffFor(tabId) && Date.now() < deadline) {
+    if (
+      !active() &&
+      !answers.get(tabId) &&
+      handoffFor(tabId) &&
+      Date.now() < deadline &&
+      options.keepPendingWhenInactive?.() === true
+    ) {
       preservePending = true;
       return { outcome: "cancelled", auto: false, keepPending: true };
     }
