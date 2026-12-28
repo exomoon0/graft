@@ -111,7 +111,7 @@ async function handle(message: Json, bridge: () => Promise<BridgeClient>): Promi
       session: typeof args.session === "string" ? args.session : "mcp",
     });
     return {
-      content: [{ type: "text", text: formatResult(result).text }],
+      content: [{ type: "text", text: formatResult(result, { boundary: true }).text }],
       isError: Boolean(result.error),
     };
   }
@@ -129,9 +129,10 @@ async function handle(message: Json, bridge: () => Promise<BridgeClient>): Promi
       session,
       ...(timeoutMs ? { timeoutMs } : {}),
     });
-    const formatted = formatResult(result);
-    const text = await spillText(formatted.text, session);
     const place = where.error ? null : (where.value as Json | null);
+    const origin = typeof place?.url === "string" ? place.url : undefined;
+    const formatted = formatResult(result, { boundary: true, ...(origin ? { origin } : {}) });
+    const text = await spillText(formatted.text, session);
     return {
       content: [
         { type: "text", text },
@@ -153,7 +154,7 @@ async function handle(message: Json, bridge: () => Promise<BridgeClient>): Promi
     session,
     ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
   });
-  const formatted = formatResult(result);
+  const formatted = formatResult(result, { boundary: true });
   const text = await spillText(formatted.text, session);
   return {
     content: [

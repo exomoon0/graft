@@ -41,6 +41,26 @@ export {
   type WriteVerification,
 } from "./write-outcome.js";
 export {
+  REPLAY_OUTCOME_CODES,
+  assertWriteRetryAllowed,
+  attachReplayCode,
+  canRetryWrite,
+  classifyReplayError,
+  isReplayOutcomeCode,
+  replayOutcomeFromWriteVerdict,
+  type ReplayOutcomeCode,
+  type ReplayOutcomeContext,
+} from "./runtime/replay-outcome.js";
+export {
+  suggestPassiveReadApis,
+  type PassiveDropReason,
+  type PassiveExchange,
+  type PassiveReadApiSuggestion,
+  type PassiveSessionInput,
+  type PassiveSuggestOptions,
+  type PassiveSuggestResult,
+} from "./passive-suggest.js";
+export {
   pageDataExpression,
   sliceEmbedded,
   type PageDataOptions,

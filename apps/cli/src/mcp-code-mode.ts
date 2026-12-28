@@ -1,3 +1,4 @@
+import { wrapErrorBoundary, type BoundaryOptions } from "@graft/protocol";
 import { CATALOG_SEARCH_TOOL } from "./catalog.js";
 
 // The default `graft mcp` surface: one primary tool and one discovery tool, whatever the number
@@ -95,9 +96,14 @@ export const LEGACY_SURFACE_NAMES: ReadonlySet<string> = new Set(
   LEGACY_SURFACE_TOOLS.map((tool) => tool.name),
 );
 
-export function errorResult(error: unknown): Json {
+export function errorResult(
+  error: unknown,
+  options: BoundaryOptions & { boundary?: boolean } = {},
+): Json {
+  const raw = error instanceof Error ? error.message : String(error);
+  const text = options.boundary === false ? raw : wrapErrorBoundary(raw, options);
   return {
-    content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+    content: [{ type: "text", text }],
     isError: true,
   };
 }

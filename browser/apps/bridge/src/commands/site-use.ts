@@ -1,4 +1,5 @@
 import {
+  classifyReplayError,
   code as readSiteCode,
   federate,
   inputParams,
@@ -119,9 +120,27 @@ export async function call(args: Args, browserIdentity?: string): Promise<number
     printJson(project(items));
     return 0;
   }
-  const result = api.pageEndpoint(operation)
-    ? await api.fetchPage(operation, params as Record<string, string>)
-    : await api.call(operation, params);
+  const result = await (async () => {
+    try {
+      return api.pageEndpoint(operation)
+        ? await api.fetchPage(operation, params as Record<string, string>)
+        : await api.call(operation, params);
+    } catch (error) {
+      const replayCode = classifyReplayError(error);
+      if (replayCode && error instanceof Error && !error.message.includes(`[${replayCode}]`)) {
+        const tagged = new Error(`[${replayCode}] ${error.message}`) as Error & {
+          replayCode: string;
+          code: string;
+          cause: unknown;
+        };
+        tagged.replayCode = replayCode;
+        tagged.code = replayCode;
+        tagged.cause = error;
+        throw tagged;
+      }
+      throw error;
+    }
+  })();
   callReceipt(args, performance.now() - started);
   printJson(project(result));
   return 0;

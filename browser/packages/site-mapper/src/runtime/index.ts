@@ -20,6 +20,17 @@ export {
   type SiteMapperOptions,
 } from "./site-mapper.js";
 export { InvalidRequestBody } from "./errors.js";
+export {
+  REPLAY_OUTCOME_CODES,
+  assertWriteRetryAllowed,
+  attachReplayCode,
+  canRetryWrite,
+  classifyReplayError,
+  isReplayOutcomeCode,
+  replayOutcomeFromWriteVerdict,
+  type ReplayOutcomeCode,
+  type ReplayOutcomeContext,
+} from "./replay-outcome.js";
 export { validateJsonBody, type BodyIssue, type BodyValidationResult } from "./json-body.js";
 export { runAction, acceptedInputs, type SiteAction, type ActionResult } from "./actions.js";
 export {

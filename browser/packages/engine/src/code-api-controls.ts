@@ -449,9 +449,20 @@ async function __pickOption(scope, token, value, waitMs = 4000) {
     if (!last.waiting) break;
     await __sleep(100);
   } while (Date.now() < deadline);
-  if (!last || last.waiting) throw Error('NO_OPTION: ' + JSON.stringify(String(value)) + ' is not one of (no options appeared)');
+  if (!last || last.waiting) {
+    var emptyErr = Error('NO_OPTION: option_not_found: ' + JSON.stringify(String(value)) + ' is not one of (no options appeared)');
+    emptyErr.code = 'option_not_found';
+    emptyErr.data = {options: []};
+    throw emptyErr;
+  }
   if (last.unclear) throw __unclearOption(last);
-  if (!last.selector && !last.already) throw Error('NO_OPTION: ' + JSON.stringify(String(value)) + ' is not one of ' + (last.options || []).join(' | '));
+  if (!last.selector && !last.already) {
+    var optCands = (last.options || []).map((o) => (typeof o === 'object' && o ? {value: String(o.value ?? o.label ?? ''), label: String(o.label ?? o.value ?? '')} : {value: String(o), label: String(o)}));
+    var missErr = Error('NO_OPTION: option_not_found: ' + JSON.stringify(String(value)) + ' is not one of ' + optCands.map((c) => c.label || c.value).join(' | '));
+    missErr.code = 'option_not_found';
+    missErr.data = {options: optCands};
+    throw missErr;
+  }
   return last;
 }
 async function __batchSelect(target, op, found) {
@@ -518,6 +529,12 @@ async function __batchControl(target, op, found) {
   return (await __batchFind(target, op)).control;
 }
 async function __batchCheck(target, op, found) {
+  var checkRole = String((found.control && found.control.role) || '').toLowerCase();
+  if (checkRole && !['checkbox', 'radio', 'switch'].includes(checkRole)) {
+    var ncErr = Error('not_checkable: control with role ' + JSON.stringify(checkRole) + ' is not checkable');
+    ncErr.code = 'not_checkable';
+    throw ncErr;
+  }
   var want = op.action === 'check';
   if (found.control.checked === want) return {checked: want, unchanged: true};
   await __batchAct(target, found, 'click');

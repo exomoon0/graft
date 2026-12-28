@@ -15,6 +15,7 @@ export * from "./order.js";
 export * from "./handoff-status.js";
 export * from "./signin-capabilities.js";
 export * from "./webauthn-proxy.js";
+export * from "./content-boundary.js";
 export {
   connectionAddress,
   literalLoopback,

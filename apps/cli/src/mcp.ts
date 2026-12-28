@@ -28,6 +28,7 @@ import {
   buildExecutionReceipt,
   chooseMcpSession,
   isModernMcp,
+  unwrapContentBoundary,
   mcpDiscoverResult,
   mcpListResult,
   mcpResult,
@@ -242,8 +243,10 @@ function replyText(reply: Json): string {
 }
 
 function parseMaybeJson(text: string): unknown {
+  const trimmed = text.trim();
+  const unwrapped = unwrapContentBoundary(trimmed)?.text ?? trimmed;
   try {
-    return JSON.parse(text);
+    return JSON.parse(unwrapped);
   } catch {
     return undefined;
   }
