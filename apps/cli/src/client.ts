@@ -480,9 +480,9 @@ export class GraftClient {
     return reply.result;
   }
 
-  /** `graft handoff`: start, list or stop a live interactive tab hand-off in the daemon. */
+  /** `graft handoff`: start, list, stop, revoke or inspect outcome of a live tab hand-off. */
   async handoff(body: {
-    handoff: "start" | "stop" | "list";
+    handoff: "start" | "stop" | "revoke" | "outcome" | "list";
     tabId?: number;
     browser?: string;
     ttlSeconds?: number;
@@ -490,6 +490,7 @@ export class GraftClient {
     publicUrl?: string;
     reconnectGraceSeconds?: number;
     tunnel?: boolean;
+    focus?: Record<string, unknown>;
     id?: string;
   }): Promise<unknown> {
     // A first --tunnel use may download and verify the tunnel binary before answering.

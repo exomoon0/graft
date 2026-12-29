@@ -187,7 +187,7 @@ test("tabHandoffCall starts with a structured receipt and validates fail-closed"
     assert.match(receipt.id, /^[0-9a-f]{8}$/);
     assert.match(receipt.url, /^http:\/\/127\.0\.0\.1:\d+\/handoff\/[A-Za-z0-9_-]+$/);
     assert.equal(receipt.link, receipt.url);
-    assert.equal(receipt.ttlSeconds, 600);
+    assert.equal(receipt.ttlSeconds, 300);
     assert.equal(receipt.bind, "127.0.0.1");
     assert.equal(receipt.mode, "loopback");
     assert.equal(typeof receipt.expiresAt, "number");

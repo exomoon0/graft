@@ -32,9 +32,13 @@ async function __browserHandoff(tab, options = {}) {
   } else {
     var tabId = __tabId(tabInput);
     if (tabId === undefined) throw Error('INVALID_TARGET: browser.handoff needs a tab id or a tab from browser.tabs()');
-    var allowed = {bind: true, publicUrl: true, ttlSeconds: true, reconnectGraceSeconds: true};
+    var allowed = {bind: true, publicUrl: true, ttlSeconds: true, reconnectGraceSeconds: true, focus: true};
     for (var key of Object.keys(options)) if (!allowed[key]) throw Error('INVALID_INPUT: browser.handoff does not accept option ' + JSON.stringify(key));
     request.tabId = tabId;
+    if (options.focus !== undefined) {
+      if (!options.focus || typeof options.focus !== 'object' || Array.isArray(options.focus)) throw Error('INVALID_INPUT: browser.handoff focus must be an object');
+      request.focus = options.focus;
+    }
   }
   for (var field of ['bind', 'publicUrl']) {
     if (options[field] !== undefined) {
@@ -61,6 +65,14 @@ __browserHandoff.list = () => __call({tabHandoff: 'list'});
 __browserHandoff.stop = (id) => {
   if (typeof id !== 'string' || !id.trim()) throw Error('INVALID_INPUT: browser.handoff.stop needs a hand-off id');
   return __call({tabHandoff: 'stop', id: id.trim()});
+};
+__browserHandoff.revoke = (id) => {
+  if (typeof id !== 'string' || !id.trim()) throw Error('INVALID_INPUT: browser.handoff.revoke needs a hand-off id');
+  return __call({tabHandoff: 'revoke', id: id.trim()});
+};
+__browserHandoff.outcome = (id) => {
+  if (typeof id !== 'string' || !id.trim()) throw Error('INVALID_INPUT: browser.handoff.outcome needs a hand-off id');
+  return __call({tabHandoff: 'outcome', id: id.trim()});
 };
 browser = Object.freeze(Object.assign({}, browser, {handoff: __browserHandoff}));
 `;

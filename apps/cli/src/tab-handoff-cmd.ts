@@ -7,16 +7,24 @@ import { terminalQr } from "./qr-terminal.js";
 // single-use link. While it is open the agent pauses on that tab; Hand Back in the viewer (or
 // stop, expiry, or closing the viewer) ends the link and resumes the agent on the same tab.
 
-export const HANDOFF_HELP = `Usage: graft handoff <tabId> [--ttl <seconds>] [--bind <addr>] [--public-url <https-url>] [--reconnect-grace <seconds>] [--tunnel] [--qr] [--browser <id-prefix>] [--json]
+export const HANDOFF_HELP = `Usage: graft handoff <tabId> [--ttl <seconds>] [--bind <addr>] [--public-url <https-url>] [--reconnect-grace <seconds>] [--focus-selector <css>] [--focus-padding <px>] [--input-scope <crop|page>] [--input-mode <numeric|text|none>] [--auto-close <ms>] [--focus-label <text>] [--tunnel] [--qr] [--browser <id-prefix>] [--json]
        graft handoff list [--json]
        graft handoff stop <id>
+       graft handoff revoke <id> [--json]
 
 Opens a live interactive viewer for one tab (ids from graft tabs) at a single-use link:
-the first socket connection spends the link, it expires after the ttl (default 600 seconds,
+the first socket connection spends the link, it expires after the ttl (default 300 seconds,
 at most 3600), and there is no cookie or re-login. Drag, scroll, tap, type and press keys in
-the viewer to drive the tab itself. Press Hand Back to end the session and resume the agent
-on that exact tab at once. While a hand-off is open, agent steps on that tab pause instead
+the viewer to drive the tab itself. Press Done (or Hand Back) to wake the agent to re-verify
+the actual page state; timeout, closing the viewer, revoking, or tapping Done never implies
+approval. While a hand-off is open, agent steps on that tab pause instead
 of racing you; other tabs are unaffected. The tab is never brought to the front for this.
+
+--focus-selector crops the viewer around a matching widget/challenge/2FA/approval element
+(presentation only, with an Expand to full page toggle). --input-scope crop (default when
+focused) enforces input scoping separately from the visual crop; use --input-scope page to
+allow pointer input outside the crop. --input-mode numeric enables the OTP/PIN numeric keypad.
+--auto-close <ms> optionally auto-closes the viewer after tapping Done (e.g. 3000).
 
 --bind names the one address to serve on. Loopback (127.0.0.1) is the default. A named
 private address of this machine (a LAN or mesh-VPN address) also works; every interface and
@@ -106,6 +114,27 @@ async function stopHandoff(
   return answer.stopped ? 0 : 1;
 }
 
+async function revokeHandoff(
+  host: DaemonHost,
+  id: string | undefined,
+  json: boolean,
+): Promise<number> {
+  if (!id) {
+    process.stderr.write("Usage: graft handoff revoke <id>\n");
+    return 2;
+  }
+  const client = await host.connect();
+  const answer = (await client.handoff({ handoff: "revoke", id })) as Json;
+  if (json) process.stdout.write(JSON.stringify(answer, null, 2) + "\n");
+  else
+    process.stdout.write(
+      answer.revoked
+        ? `Revoked ${id}. Re-verify page state before continuing.\n`
+        : `No hand-off ${id}.\n`,
+    );
+  return answer.revoked ? 0 : 1;
+}
+
 /** Prints the link as a terminal QR code (--qr); an over-long link degrades to a note. */
 function printQr(url: string): void {
   try {
@@ -124,6 +153,27 @@ interface StartHandoffBody {
   publicUrl?: string;
   reconnectGraceSeconds?: number;
   tunnel?: boolean;
+  focus?: Record<string, unknown>;
+}
+
+function focusOptionFrom(args: Args): Record<string, unknown> | undefined {
+  const entries: [string, unknown][] = [
+    ["selector", flag(args, "focus-selector")],
+    [
+      "padding",
+      flag(args, "focus-padding") !== undefined ? Number(flag(args, "focus-padding")) : undefined,
+    ],
+    ["inputScope", flag(args, "input-scope")],
+    ["inputMode", flag(args, "input-mode")],
+    [
+      "autoCloseMs",
+      flag(args, "auto-close") !== undefined ? Number(flag(args, "auto-close")) : undefined,
+    ],
+    ["label", flag(args, "focus-label")],
+  ];
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of entries) if (value !== undefined) out[key] = value;
+  return Object.keys(out).length ? out : undefined;
 }
 
 function startHandoffBody(args: Args, tabId: number): StartHandoffBody {
@@ -132,6 +182,7 @@ function startHandoffBody(args: Args, tabId: number): StartHandoffBody {
   const browser = flag(args, "browser");
   const publicUrl = flag(args, "public-url");
   const reconnectGrace = flag(args, "reconnect-grace");
+  const focus = focusOptionFrom(args);
   return {
     handoff: "start",
     tabId,
@@ -141,6 +192,7 @@ function startHandoffBody(args: Args, tabId: number): StartHandoffBody {
     ...(publicUrl ? { publicUrl } : {}),
     ...(reconnectGrace !== undefined ? { reconnectGraceSeconds: Number(reconnectGrace) } : {}),
     ...(has(args, "tunnel") ? { tunnel: true } : {}),
+    ...(focus ? { focus } : {}),
   };
 }
 
@@ -171,6 +223,7 @@ async function runHandoff(host: DaemonHost, args: Args): Promise<number> {
   const json = has(args, "json");
   if (action === "list") return listHandoffs(host, json);
   if (action === "stop") return stopHandoff(host, value, json);
+  if (action === "revoke") return revokeHandoff(host, value, json);
   return startHandoff(host, args, json);
 }
 
