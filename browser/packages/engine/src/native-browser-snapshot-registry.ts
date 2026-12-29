@@ -85,9 +85,121 @@ export function latestRegistered(key: string): string | undefined {
   return valid.get(key)?.at(-1);
 }
 
+/** Maximum lines embedded in a STALE_REF fresh delta snapshot. */
+export const MAX_STALE_DELTA_LINES = 8;
+/** Maximum characters embedded in a STALE_REF fresh delta snapshot. */
+export const MAX_STALE_DELTA_CHARS = 600;
+
+export type RefDriftReason = "role_changed" | "unnamed_to_named" | "renamed" | "shifted_row";
+
+export interface RefDriftCandidate {
+  role?: string | undefined;
+  name?: string | undefined;
+  rowIndex?: number | undefined;
+  rowKey?: string | undefined;
+}
+
+export type RefDrift =
+  | { drifted: false }
+  | { drifted: true; reason: RefDriftReason; detail?: string | undefined };
+
+const cleanLabel = (value: string | undefined): string =>
+  String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * Detects semantic or structural drift between a prior ref and a live node before clicking:
+ * role change, unnamed-to-named promotion, rename, or shifted table/list row.
+ */
+export function detectRefDrift(prior: RefDriftCandidate, live: RefDriftCandidate): RefDrift {
+  const priorRole = cleanLabel(prior.role).toLowerCase();
+  const liveRole = cleanLabel(live.role).toLowerCase();
+  if (priorRole && liveRole && priorRole !== liveRole) {
+    return { drifted: true, reason: "role_changed", detail: `${priorRole} -> ${liveRole}` };
+  }
+  const priorName = cleanLabel(prior.name);
+  const liveName = cleanLabel(live.name);
+  if (!priorName && liveName) {
+    return {
+      drifted: true,
+      reason: "unnamed_to_named",
+      detail: `unnamed -> "${liveName.slice(0, 80)}"`,
+    };
+  }
+  if (priorName && liveName && priorName !== liveName) {
+    return {
+      drifted: true,
+      reason: "renamed",
+      detail: `"${priorName.slice(0, 60)}" -> "${liveName.slice(0, 60)}"`,
+    };
+  }
+  if (prior.rowKey !== undefined && live.rowKey !== undefined && prior.rowKey !== live.rowKey) {
+    return {
+      drifted: true,
+      reason: "shifted_row",
+      detail: `rowKey ${prior.rowKey} -> ${live.rowKey}`,
+    };
+  }
+  if (
+    prior.rowIndex !== undefined &&
+    live.rowIndex !== undefined &&
+    prior.rowIndex !== live.rowIndex
+  ) {
+    return {
+      drifted: true,
+      reason: "shifted_row",
+      detail: `row ${prior.rowIndex} -> ${live.rowIndex}`,
+    };
+  }
+  return { drifted: false };
+}
+
+export interface SnapshotDeltaEntry {
+  ref?: string | undefined;
+  role: string;
+  name?: string | undefined;
+}
+
+const deltasByKey = new Map<string, string>();
+
+/** Formats a bounded read-only delta snapshot suitable for embedding inside STALE_REF errors. */
+export function formatStaleDelta(
+  entries: readonly SnapshotDeltaEntry[],
+  maxLines = MAX_STALE_DELTA_LINES,
+  maxChars = MAX_STALE_DELTA_CHARS,
+): string {
+  const lines: string[] = [];
+  let length = 0;
+  for (const entry of entries) {
+    if (lines.length >= maxLines) break;
+    const refPart = entry.ref ? `${entry.ref} ` : "";
+    const role = cleanLabel(entry.role) || "node";
+    const name = cleanLabel(entry.name).slice(0, 60);
+    const line = `${refPart}${role}${name ? ` "${name}"` : ""}`;
+    if (length + line.length + (lines.length ? 1 : 0) > maxChars) break;
+    lines.push(line);
+    length += line.length + (lines.length > 1 ? 1 : 0);
+  }
+  return lines.join("\n");
+}
+
+/** Stores a bounded read-only delta summary for `key` so STALE_REF errors can embed fresh context. */
+export function recordSnapshotDelta(key: string, entries: readonly SnapshotDeltaEntry[]): void {
+  const formatted = formatStaleDelta(entries);
+  if (formatted) deltasByKey.set(key, formatted);
+  else deltasByKey.delete(key);
+}
+
+/** Returns the latest bounded read-only delta summary for `key`, if recorded. */
+export function latestSnapshotDelta(key: string): string | undefined {
+  return deltasByKey.get(key);
+}
+
 export function forgetSnapshots(key: string): void {
   valid.delete(key);
   lookupValid.delete(key);
+  deltasByKey.delete(key);
 }
 
 export function resetSnapshotRegistry(): void {
@@ -95,6 +207,7 @@ export function resetSnapshotRegistry(): void {
   lookupValid.clear();
   maps.clear();
   bfcacheByKey.clear();
+  deltasByKey.clear();
 }
 
 /** How many targets have a registered read, for tests and diagnostics. */

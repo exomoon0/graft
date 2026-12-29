@@ -55,12 +55,37 @@ export function disabledError(): BrowserActionError {
   );
 }
 
-/** The page changed under a ref that was still in use (same code, clearer words). */
-export function pageChangedError(ref?: string): BrowserActionError {
+export interface PageChangedOptions {
+  /** Bounded fresh read-only delta snapshot embedded inside STALE_REF. */
+  delta?: string | undefined;
+  /** Detected drift detail (role_changed, unnamed_to_named, renamed, shifted_row). */
+  drift?: { reason: string; detail?: string | undefined } | undefined;
+}
+
+const MAX_EMBEDDED_DELTA_CHARS = 600;
+
+/** The page changed under a ref that was still in use (same code, clearer words + optional fresh delta). */
+export function pageChangedError(ref?: string, options?: PageChangedOptions): BrowserActionError {
+  const driftTag = options?.drift
+    ? `, ${options.drift.reason}${options.drift.detail ? `: ${options.drift.detail}` : ""}`
+    : "";
+  const rawDelta = options?.delta?.trim();
+  const deltaBlock = rawDelta
+    ? `\nFresh delta (read-only):\n${rawDelta.slice(0, MAX_EMBEDDED_DELTA_CHARS)}`
+    : "";
   return new BrowserActionError(
     "STALE_REF",
-    `Element changed since last read${ref ? ` (${ref})` : ""}: the page re-rendered or navigated after that read, so its ids may name other nodes now. Call bu.state() again before retrying.`,
+    `Element changed since last read${ref ? ` (${ref}${driftTag})` : ""}: the page re-rendered or navigated after that read, so its ids may name other nodes now. Call bu.state() again before retrying.${deltaBlock}`,
   );
+}
+
+/** A ref drifted (shifted row, renamed control, unnamed-to-named, or role change) before acting. */
+export function refDriftError(
+  ref: string,
+  drift: { reason: string; detail?: string | undefined },
+  delta?: string,
+): BrowserActionError {
+  return pageChangedError(ref, { drift, delta });
 }
 
 export interface EditabilityFacts {

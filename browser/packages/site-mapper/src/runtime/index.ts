@@ -21,13 +21,25 @@ export {
 } from "./site-mapper.js";
 export { InvalidRequestBody } from "./errors.js";
 export {
+  DoorGate,
+  OUTCOME_CODES,
   REPLAY_OUTCOME_CODES,
   assertWriteRetryAllowed,
+  attachOutcomeCode,
   attachReplayCode,
   canRetryWrite,
+  classifyOutcomeError,
+  classifyRefusalMessage,
   classifyReplayError,
+  isOutcomeCode,
   isReplayOutcomeCode,
   replayOutcomeFromWriteVerdict,
+  type Door,
+  type DoorClearance,
+  type DoorStorage,
+  type OutcomeCode,
+  type RefusalDetail,
+  type RefusalOutcome,
   type ReplayOutcomeCode,
   type ReplayOutcomeContext,
 } from "./replay-outcome.js";

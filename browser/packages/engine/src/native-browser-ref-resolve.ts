@@ -3,9 +3,14 @@
 import { send } from "./cdp/send.js";
 import { snapshotKey, textValue, type AxNode, type AxRef } from "./native-browser-common.js";
 import type { BrowserElementTarget, BrowserTargetKey } from "@browserkit/protocol";
-import { isSnapshotValid, snapshotRefMap } from "./native-browser-snapshot-registry.js";
+import {
+  detectRefDrift,
+  isSnapshotValid,
+  latestSnapshotDelta,
+  snapshotRefMap,
+} from "./native-browser-snapshot-registry.js";
 import { recoverRefNode } from "./native-browser-ref-recovery.js";
-import { pageChangedError } from "./observe/actionability-errors.js";
+import { pageChangedError, refDriftError } from "./observe/actionability-errors.js";
 
 export async function describeBackend(
   debuggee: chrome.debugger.Debuggee,
@@ -51,13 +56,16 @@ export async function describeRef(
   documentEpoch?: number,
   chatId?: string,
 ): Promise<AxRef | undefined> {
-  if (!isCurrentRef(element, target, latestSnapshots, chatId)) throw pageChangedError(element.ref);
+  const key = snapshotKey(chatId, target);
+  const delta = latestSnapshotDelta(key);
+  if (!isCurrentRef(element, target, latestSnapshots, chatId))
+    throw pageChangedError(element.ref, { delta });
   const prior = (refs.get(element.snapshotId) ?? snapshotRefMap(element.snapshotId))?.get(
     element.ref,
   );
-  if (!prior) throw pageChangedError(element.ref);
+  if (!prior) throw pageChangedError(element.ref, { delta });
   if (documentEpoch !== undefined && prior.documentEpoch !== documentEpoch)
-    throw pageChangedError(element.ref);
+    throw pageChangedError(element.ref, { delta });
   const where = prior.sessionId ? { ...debuggee, sessionId: prior.sessionId } : debuggee;
   // A ref names one DOM node. Once that node is gone the id is stale even when another node
   // with the same role and name took its place: never recover onto it, fail with the id.
@@ -69,10 +77,35 @@ export async function describeRef(
         label: "resolveElement",
       })) as { nodes?: AxNode[] };
       const live = tree.nodes?.find((node) => node.backendDOMNodeId === prior.backendNodeId);
-      if (!sameSemanticNode(live, prior)) throw pageChangedError(element.ref);
+      if (!sameSemanticNode(live, prior)) {
+        const drift = live
+          ? detectRefDrift(prior, {
+              role: textValue(live.role?.value),
+              name: textValue(live.name?.value),
+            })
+          : undefined;
+        throw drift?.drifted
+          ? refDriftError(element.ref, drift, delta)
+          : pageChangedError(element.ref, { delta });
+      }
       return prior;
     }
-    throw pageChangedError(element.ref);
+    throw pageChangedError(element.ref, { delta });
+  }
+  // Check for unnamed-to-named, renamed, or role-changed drift before acting on the live node.
+  const partial = (await send(
+    where,
+    "Accessibility.getPartialAXTree",
+    { backendNodeId: prior.backendNodeId, fetchRelatives: false },
+    { label: "resolveElement" },
+  ).catch(() => undefined)) as { nodes?: AxNode[] } | undefined;
+  const liveNode = partial?.nodes?.[0];
+  if (liveNode) {
+    const drift = detectRefDrift(prior, {
+      role: textValue(liveNode.role?.value),
+      name: textValue(liveNode.name?.value),
+    });
+    if (drift.drifted) throw refDriftError(element.ref, drift, delta);
   }
   return prior;
 }

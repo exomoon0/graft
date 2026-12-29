@@ -54,6 +54,7 @@ import { engineConfig } from "./engine-config.js";
 import { recorderOf } from "./native-browser-network.js";
 import {
   forgetSnapshots,
+  recordSnapshotDelta,
   registerLookupSnapshot,
   registerSnapshot,
   unregisterSnapshot,
@@ -338,6 +339,10 @@ async function semanticResult(
       signatures.set(scopeIndexKey, semantic.signatures);
       readScopes.set(key, new Set([...seen, scopeKey]));
       registerSnapshot(key, snapshotId, semantic.refs);
+      recordSnapshotDelta(
+        key,
+        semantic.nodes.map((node) => ({ ref: node.ref, role: node.role, name: node.name })),
+      );
       trimOldRefs(snapshotId);
     }
     // An explicit {diff: true} is the terse id summary. An automatic reread diffs through the
