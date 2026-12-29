@@ -12,6 +12,170 @@ export interface JoinOptions {
   delta?: boolean;
 }
 
+export interface LiveJoinSourceSpec {
+  id: string;
+  host?: string;
+  context?: string;
+  op?: string;
+  /** Key field on this source's rows to match against the lookup key. */
+  key: string;
+  /** Field on the anchor row or `<prevSourceId>.<field>` supplying the lookup key. */
+  fromKey?: string;
+  /** Permission scopes required to read this source. */
+  scopes?: string[];
+  /** Fields to project into `sourceFields[id]`. Omit to keep all fields. */
+  fields?: string[];
+  /** Explicit fetch timestamp (epoch ms or ISO string). */
+  fetchedAt?: number | string;
+}
+
+export interface LiveJoinSourceResult {
+  id: string;
+  host?: string;
+  context?: string;
+  status: "ok" | "unavailable" | "forbidden";
+  rows?: Row[];
+  fetchedAt?: number | string;
+  ageMs?: number;
+  error?: string;
+}
+
+export interface LiveJoinMismatch {
+  field: string;
+  sources: Record<string, unknown>;
+  reason: string;
+}
+
+export interface LiveJoinFreshnessEntry {
+  fetchedAt?: string | undefined;
+  ageMs?: number | undefined;
+  stale?: boolean | undefined;
+  status: "ok" | "unavailable" | "forbidden";
+}
+
+export interface LiveJoinCompareRule {
+  left: string;
+  right: string;
+  field?: string;
+}
+
+export interface LiveJoinOptions {
+  anchorKey: string;
+  anchorSource?: string;
+  anchorFetchedAt?: number | string;
+  grantedScopes?: string[];
+  allowedContexts?: string[];
+  sources: LiveJoinSourceSpec[];
+  compare?: LiveJoinCompareRule[];
+  now?: number;
+  maxAgeMs?: number;
+}
+
+export interface LiveJoinRecord {
+  key: unknown;
+  status: "complete" | "partial" | "missing" | "ambiguous" | "unavailable";
+  data: Row;
+  sourceFields: Record<string, Row | Row[] | null>;
+  missing: string[];
+  ambiguous: string[];
+  unavailable: string[];
+  mismatches: LiveJoinMismatch[];
+  freshness: Record<string, LiveJoinFreshnessEntry>;
+}
+
+export interface LiveJoinSummary {
+  total: number;
+  complete: number;
+  partial: number;
+  missing: number;
+  ambiguous: number;
+  unavailable: number;
+  mismatches: number;
+  stale: boolean;
+}
+
+export interface LiveJoinResult {
+  records: LiveJoinRecord[];
+  summary: LiveJoinSummary;
+  freshness: {
+    oldestAgeMs?: number | undefined;
+    newestAgeMs?: number | undefined;
+    stale: boolean;
+    sources: Record<string, LiveJoinFreshnessEntry>;
+  };
+  unavailableSources: Array<{ id: string; status: "unavailable" | "forbidden"; error?: string }>;
+  models: 0;
+}
+
+export function isNameOnlyJoinKey(key: string): boolean {
+  const leaf = key.split(".").pop() ?? key;
+  return /^(?:customer_?name|buyer_?name|client_?name|recipient_?name|full_?name|first_?name|last_?name|display_?name|user_?name|name)$/i.test(
+    leaf.trim(),
+  );
+}
+
+export function assertSafeJoinKey(key: unknown, label = "join key"): string {
+  if (typeof key !== "string" || !key.trim()) {
+    throw new Error("INVALID_INPUT: " + label + " must be a non-empty key name");
+  }
+  if (isNameOnlyJoinKey(key)) {
+    throw new Error(
+      "INVALID_INPUT: " +
+        label +
+        " '" +
+        key +
+        "' cannot match by customer name alone; use a stable ID key",
+    );
+  }
+  return key;
+}
+
+export function isSourcePermitted(
+  source: Pick<LiveJoinSourceSpec, "id" | "host" | "context" | "scopes">,
+  grantedScopes?: readonly string[],
+  allowedContexts?: readonly string[],
+): { ok: true } | { ok: false; reason: string } {
+  const ctx = source.context ?? source.host;
+  if (Array.isArray(allowedContexts)) {
+    if (!ctx || !allowedContexts.includes(ctx)) {
+      return {
+        ok: false,
+        reason:
+          "PERMISSION_DENIED: source '" +
+          source.id +
+          "' context '" +
+          String(ctx ?? "") +
+          "' is outside allowedContexts",
+      };
+    }
+  }
+  if (Array.isArray(source.scopes) && source.scopes.length > 0) {
+    if (!Array.isArray(grantedScopes)) {
+      return {
+        ok: false,
+        reason:
+          "PERMISSION_DENIED: source '" +
+          source.id +
+          "' requires scopes [" +
+          source.scopes.join(", ") +
+          "]",
+      };
+    }
+    const missing = source.scopes.filter((scope) => !grantedScopes.includes(scope));
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        reason:
+          "PERMISSION_DENIED: source '" +
+          source.id +
+          "' missing required scope(s): " +
+          missing.join(", "),
+      };
+    }
+  }
+  return { ok: true };
+}
+
 export function joinKeys(on: JoinOn): [KeyOf, KeyOf] {
   const pick =
     (name: string): KeyOf =>
@@ -20,9 +184,15 @@ export function joinKeys(on: JoinOn): [KeyOf, KeyOf] {
         .split(".")
         .reduce<unknown>((value, part) => (value == null ? value : (value as Row)[part]), row);
   if (typeof on === "function") return [(row) => on(row, "left"), (row) => on(row, "right")];
-  if (Array.isArray(on) && on.length === 2 && on.every((part) => typeof part === "string"))
+  if (Array.isArray(on) && on.length === 2 && on.every((part) => typeof part === "string")) {
+    assertSafeJoinKey(on[0], "left join key");
+    assertSafeJoinKey(on[1], "right join key");
     return [pick(on[0]), pick(on[1])];
-  if (typeof on === "string" && on) return [pick(on), pick(on)];
+  }
+  if (typeof on === "string" && on) {
+    assertSafeJoinKey(on, "join key");
+    return [pick(on), pick(on)];
+  }
   throw new Error("INVALID_INPUT: join needs on: a key name, [leftKey, rightKey] or a function");
 }
 
@@ -211,5 +381,291 @@ export function pipeViewTarget(view: unknown): {
     url: parsed.href,
     token: typeof spec.token === "string" ? spec.token : undefined,
     title: typeof spec.title === "string" ? spec.title : undefined,
+  };
+}
+
+// Multi-source keyed join across separate authenticated contexts with permission scoping,
+// freshness metadata, source attribution, mismatch preservation, and explicit distinction
+// between missing (no-match) and unavailable/forbidden sources.
+export function liveJoinRows(
+  anchor: unknown,
+  sourceResults: Record<string, LiveJoinSourceResult>,
+  options: LiveJoinOptions,
+): LiveJoinResult {
+  if (!Array.isArray(anchor)) {
+    throw new Error("INVALID_INPUT: liveJoin expects an array of anchor rows");
+  }
+  if (!options || typeof options !== "object" || !Array.isArray(options.sources)) {
+    throw new Error("INVALID_INPUT: liveJoin needs {anchorKey, sources}");
+  }
+  const anchorKey = assertSafeJoinKey(options.anchorKey, "anchorKey");
+  for (const source of options.sources) {
+    assertSafeJoinKey(source.key, "source '" + source.id + "' key");
+    if (source.fromKey !== undefined) {
+      assertSafeJoinKey(source.fromKey, "source '" + source.id + "' fromKey");
+    }
+  }
+
+  const pickPath = (row: Row | null | undefined, path: string): unknown =>
+    path
+      .split(".")
+      .reduce<unknown>(
+        (value, part) =>
+          value == null || typeof value !== "object" ? undefined : (value as Row)[part],
+        row,
+      );
+
+  const projectFields = (row: Row, fields?: string[]): Row => {
+    if (!Array.isArray(fields) || fields.length === 0) return { ...row };
+    const out: Row = {};
+    for (const field of fields) if (field in row) out[field] = row[field];
+    return out;
+  };
+
+  const valuesEqual = (a: unknown, b: unknown): boolean => {
+    if (Object.is(a, b)) return true;
+    if (a == null || b == null || typeof a !== "object" || typeof b !== "object") return false;
+    return JSON.stringify(a) === JSON.stringify(b);
+  };
+
+  const now = typeof options.now === "number" ? options.now : Date.now();
+  const maxAgeMs = typeof options.maxAgeMs === "number" ? options.maxAgeMs : undefined;
+  const parseTime = (value: number | string | undefined): { iso?: string; ageMs?: number } => {
+    if (value === undefined) return {};
+    const ms = typeof value === "number" ? value : Date.parse(value);
+    if (!Number.isFinite(ms)) return {};
+    return { iso: new Date(ms).toISOString(), ageMs: Math.max(0, now - ms) };
+  };
+
+  const anchorSourceId = options.anchorSource ?? "anchor";
+  const sourceFreshness: Record<string, LiveJoinFreshnessEntry> = {};
+  const anchorTime = parseTime(options.anchorFetchedAt);
+  const anchorFresh: LiveJoinFreshnessEntry = {
+    fetchedAt: anchorTime.iso,
+    ageMs: anchorTime.ageMs,
+    stale:
+      maxAgeMs !== undefined && anchorTime.ageMs !== undefined
+        ? anchorTime.ageMs > maxAgeMs
+        : undefined,
+    status: "ok",
+  };
+  sourceFreshness[anchorSourceId] = anchorFresh;
+
+  const unavailableSources: Array<{
+    id: string;
+    status: "unavailable" | "forbidden";
+    error?: string;
+  }> = [];
+  const indexedSources = new Map<
+    string,
+    { status: "ok" | "unavailable" | "forbidden"; index: Map<string, Row[]> }
+  >();
+
+  let oldestAgeMs: number | undefined = anchorTime.ageMs;
+  let newestAgeMs: number | undefined = anchorTime.ageMs;
+  let anyStale = Boolean(anchorFresh.stale);
+
+  for (const source of options.sources) {
+    const permission = isSourcePermitted(source, options.grantedScopes, options.allowedContexts);
+    const provided = sourceResults[source.id];
+    if (!permission.ok) {
+      unavailableSources.push({ id: source.id, status: "forbidden", error: permission.reason });
+      sourceFreshness[source.id] = { status: "forbidden" };
+      indexedSources.set(source.id, { status: "forbidden", index: new Map() });
+      continue;
+    }
+    if (!provided || provided.status !== "ok") {
+      const status = provided?.status === "forbidden" ? "forbidden" : "unavailable";
+      unavailableSources.push({
+        id: source.id,
+        status,
+        error: provided?.error ?? "source '" + source.id + "' is unavailable",
+      });
+      sourceFreshness[source.id] = { status };
+      indexedSources.set(source.id, { status, index: new Map() });
+      continue;
+    }
+    const time = parseTime(provided.fetchedAt ?? source.fetchedAt);
+    const ageMs = typeof provided.ageMs === "number" ? provided.ageMs : time.ageMs;
+    const stale = maxAgeMs !== undefined && ageMs !== undefined ? ageMs > maxAgeMs : undefined;
+    if (ageMs !== undefined) {
+      oldestAgeMs = oldestAgeMs === undefined ? ageMs : Math.max(oldestAgeMs, ageMs);
+      newestAgeMs = newestAgeMs === undefined ? ageMs : Math.min(newestAgeMs, ageMs);
+    }
+    if (stale) anyStale = true;
+    sourceFreshness[source.id] = { fetchedAt: time.iso, ageMs, stale, status: "ok" };
+
+    const index = new Map<string, Row[]>();
+    const rows = Array.isArray(provided.rows) ? provided.rows : [];
+    for (const row of rows) {
+      const key = joinKeyText(pickPath(row, source.key));
+      if (key === undefined) continue;
+      const bucket = index.get(key);
+      if (bucket) bucket.push(row);
+      else index.set(key, [row]);
+    }
+    indexedSources.set(source.id, { status: "ok", index });
+  }
+
+  const records: LiveJoinRecord[] = [];
+  const summary: LiveJoinSummary = {
+    total: 0,
+    complete: 0,
+    partial: 0,
+    missing: 0,
+    ambiguous: 0,
+    unavailable: 0,
+    mismatches: 0,
+    stale: anyStale,
+  };
+
+  for (const anchorRow of anchor as Row[]) {
+    const keyVal = pickPath(anchorRow, anchorKey);
+    const sourceFields: Record<string, Row | Row[] | null> = {
+      [anchorSourceId]: { ...anchorRow },
+    };
+    const matchedSingle = new Map<string, Row>();
+    const missing: string[] = [];
+    const ambiguous: string[] = [];
+    const unavailable: string[] = [];
+    const mismatches: LiveJoinMismatch[] = [];
+    const data: Row = { ...anchorRow };
+    const seenFieldValues = new Map<string, Record<string, unknown>>();
+    for (const [field, value] of Object.entries(anchorRow)) {
+      if (field === anchorKey) continue;
+      seenFieldValues.set(field, { [anchorSourceId]: value });
+    }
+
+    let matchedCount = 0;
+    let prevSourceId: string | undefined;
+
+    for (const source of options.sources) {
+      const entry = indexedSources.get(source.id)!;
+      if (entry.status !== "ok") {
+        sourceFields[source.id] = null;
+        unavailable.push(source.id);
+        continue;
+      }
+
+      const fromKey = source.fromKey ?? anchorKey;
+      let lookupValue: unknown;
+      if (fromKey.includes(".")) {
+        const dot = fromKey.indexOf(".");
+        const refSource = fromKey.slice(0, dot);
+        const refField = fromKey.slice(dot + 1);
+        const refRow = refSource === anchorSourceId ? anchorRow : matchedSingle.get(refSource);
+        lookupValue = refRow ? pickPath(refRow, refField) : undefined;
+      } else if (fromKey in anchorRow) {
+        lookupValue = pickPath(anchorRow, fromKey);
+      } else if (prevSourceId && matchedSingle.has(prevSourceId)) {
+        lookupValue = pickPath(matchedSingle.get(prevSourceId)!, fromKey);
+      }
+
+      const lookupKey = joinKeyText(lookupValue);
+      const matches = lookupKey === undefined ? undefined : entry.index.get(lookupKey);
+      if (!matches || matches.length === 0) {
+        sourceFields[source.id] = null;
+        missing.push(source.id);
+        continue;
+      }
+      if (matches.length > 1) {
+        sourceFields[source.id] = matches.map((row) => projectFields(row, source.fields));
+        ambiguous.push(source.id);
+        continue;
+      }
+
+      const matched = matches[0]!;
+      const projected = projectFields(matched, source.fields);
+      sourceFields[source.id] = projected;
+      matchedSingle.set(source.id, matched);
+      prevSourceId = source.id;
+      matchedCount += 1;
+
+      for (const [field, value] of Object.entries(projected)) {
+        if (field === source.key || field === fromKey) continue;
+        const seen = seenFieldValues.get(field);
+        if (!seen) {
+          seenFieldValues.set(field, { [source.id]: value });
+          if (!(field in data)) data[field] = value;
+        } else {
+          const priorEntry = Object.entries(seen)[0];
+          seen[source.id] = value;
+          if (priorEntry && !valuesEqual(priorEntry[1], value)) {
+            mismatches.push({
+              field,
+              sources: { ...seen },
+              reason:
+                "field '" +
+                field +
+                "' differs between '" +
+                priorEntry[0] +
+                "' and '" +
+                source.id +
+                "'",
+            });
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(options.compare)) {
+      for (const rule of options.compare) {
+        const readRef = (ref: string): { source: string; value: unknown; present: boolean } => {
+          const dot = ref.indexOf(".");
+          if (dot === -1)
+            return { source: anchorSourceId, value: anchorRow[ref], present: ref in anchorRow };
+          const src = ref.slice(0, dot);
+          const field = ref.slice(dot + 1);
+          const row = src === anchorSourceId ? anchorRow : matchedSingle.get(src);
+          if (!row) return { source: src, value: undefined, present: false };
+          return { source: src, value: pickPath(row, field), present: field in row };
+        };
+        const left = readRef(rule.left);
+        const right = readRef(rule.right);
+        if (left.present && right.present && !valuesEqual(left.value, right.value)) {
+          mismatches.push({
+            field: rule.field ?? rule.left + " vs " + rule.right,
+            sources: { [left.source]: left.value, [right.source]: right.value },
+            reason: "comparison '" + rule.left + "' != '" + rule.right + "'",
+          });
+        }
+      }
+    }
+
+    let status: LiveJoinRecord["status"];
+    if (ambiguous.length > 0) status = "ambiguous";
+    else if (unavailable.length > 0 && matchedCount === 0) status = "unavailable";
+    else if (unavailable.length > 0 || missing.length > 0) {
+      status = matchedCount === 0 && unavailable.length === 0 ? "missing" : "partial";
+    } else status = "complete";
+
+    summary.total += 1;
+    summary[status] += 1;
+    summary.mismatches += mismatches.length;
+
+    records.push({
+      key: keyVal,
+      status,
+      data,
+      sourceFields,
+      missing,
+      ambiguous,
+      unavailable,
+      mismatches,
+      freshness: sourceFreshness,
+    });
+  }
+
+  return {
+    records,
+    summary,
+    freshness: {
+      oldestAgeMs,
+      newestAgeMs,
+      stale: anyStale,
+      sources: sourceFreshness,
+    },
+    unavailableSources,
+    models: 0,
   };
 }
