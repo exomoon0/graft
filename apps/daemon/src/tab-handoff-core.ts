@@ -10,6 +10,7 @@ import {
   HANDOFF_MIN_TTL_MS,
   HANDOFF_MAX_RECONNECT_GRACE_MS,
 } from "./tab-handoff-config.js";
+import { validateFocusSpec } from "./handoff-focus.js";
 
 type RequestBody = Record<string, unknown>;
 
@@ -21,6 +22,7 @@ const TAB_HANDOFF_START_KEYS = new Set([
   "publicUrl",
   "ttlSeconds",
   "reconnectGraceSeconds",
+  "focus",
 ]);
 
 const TAB_HANDOFF_AUTH_KEYS = new Set([
@@ -110,6 +112,12 @@ export function handoffReceipt(handle: HandoffHandle): Record<string, unknown> {
     ...(handle.tunnel ? { tunnel: handle.tunnel } : {}),
     ...(handle.tunnelError ? { tunnelError: handle.tunnelError } : {}),
     ...(handle.reconnectGraceMs !== undefined ? { reconnectGraceMs: handle.reconnectGraceMs } : {}),
+    ...(handle.focused ? { focused: true } : {}),
+    ...(handle.inputScope ? { inputScope: handle.inputScope } : {}),
+    ...(handle.autoCloseMs !== undefined ? { autoCloseMs: handle.autoCloseMs } : {}),
+    ...(handle.revokePath ? { revokePath: handle.revokePath } : {}),
+    verificationRequired: true,
+    approved: false,
     tab: { tabId: handle.tabId, title: handle.title, target: handle.target },
   };
 }
@@ -156,6 +164,24 @@ function authOptionsFrom(request: RequestBody, keys: ReadonlySet<string>): Unifi
   };
 }
 
+function tabStartOptions(request: RequestBody, tabId: number) {
+  const browser = optionalString(request.browser, "browser");
+  const bind = strictBind(request.bind);
+  const publicUrl = strictPublicUrl(request.publicUrl);
+  const ttlSeconds = strictTtl(request.ttlSeconds);
+  const reconnectGraceSeconds = strictGrace(request.reconnectGraceSeconds);
+  const focus = validateFocusSpec(request.focus);
+  return {
+    tabId,
+    ...(browser ? { browser } : {}),
+    ...(bind ? { bind } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
+    ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+    ...(reconnectGraceSeconds !== undefined ? { reconnectGraceSeconds } : {}),
+    ...(focus ? { focus } : {}),
+  };
+}
+
 async function startTabHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
   if (request.kind === "auth")
     return hub.startAuth(authOptionsFrom(request, TAB_HANDOFF_AUTH_KEYS));
@@ -166,23 +192,10 @@ async function startTabHandoffCall(request: RequestBody, hub: TabHandoffHub): Pr
   const tabId = request.tabId;
   if (typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 0)
     throw new Error("INVALID_INPUT: browser.handoff needs a non-negative tab id");
-  const browser = optionalString(request.browser, "browser");
-  const bind = strictBind(request.bind);
-  const publicUrl = strictPublicUrl(request.publicUrl);
-  const ttlSeconds = strictTtl(request.ttlSeconds);
-  const reconnectGraceSeconds = strictGrace(request.reconnectGraceSeconds);
-  const handle = await hub.start({
-    tabId,
-    ...(browser ? { browser } : {}),
-    ...(bind ? { bind } : {}),
-    ...(publicUrl ? { publicUrl } : {}),
-    ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
-    ...(reconnectGraceSeconds !== undefined ? { reconnectGraceSeconds } : {}),
-  });
-  return handoffReceipt(handle);
+  return handoffReceipt(await hub.start(tabStartOptions(request, tabId)));
 }
 
-/** `{tabHandoff: 'start'|'stop'|'list', ...}` from browser.handoff() in any host handler. */
+/** `{tabHandoff: 'start'|'stop'|'revoke'|'outcome'|'list', ...}` from browser.handoff() in any host handler. */
 export async function tabHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
   const action = request.tabHandoff;
   if (action === "start") return startTabHandoffCall(request, hub);
@@ -191,8 +204,20 @@ export async function tabHandoffCall(request: RequestBody, hub: TabHandoffHub): 
     if (!id) throw new Error("INVALID_INPUT: browser.handoff.stop needs an id");
     return { id, stopped: hub.stop(id) };
   }
+  if (action === "revoke") {
+    const id = optionalString(request.id, "id");
+    if (!id) throw new Error("INVALID_INPUT: browser.handoff.revoke needs an id");
+    return { ...hub.revoke(id), verificationRequired: true, approved: false };
+  }
+  if (action === "outcome") {
+    const id = optionalString(request.id, "id");
+    if (!id) throw new Error("INVALID_INPUT: browser.handoff.outcome needs an id");
+    return hub.getOutcome(id) ?? null;
+  }
   if (action === "list") return hub.list();
-  throw new Error(`UNSUPPORTED: tabHandoff.${String(action)}; use start, stop or list`);
+  throw new Error(
+    `UNSUPPORTED: tabHandoff.${String(action)}; use start, stop, revoke, outcome or list`,
+  );
 }
 
 export function handleCoreHandoff(
@@ -237,6 +262,7 @@ function coreHandoffStartOptions(request: RequestBody) {
   const browser = nonEmptyString(request.browser);
   const bind = nonEmptyString(request.bind);
   const publicUrl = nonEmptyString(request.publicUrl);
+  const focus = validateFocusSpec(request.focus);
   return {
     ...(browser ? { browser } : {}),
     ...(typeof request.ttlSeconds === "number" ? { ttlSeconds: request.ttlSeconds } : {}),
@@ -246,6 +272,7 @@ function coreHandoffStartOptions(request: RequestBody) {
       ? { reconnectGraceSeconds: request.reconnectGraceSeconds }
       : {}),
     ...(request.tunnel === true ? { tunnel: true } : {}),
+    ...(focus ? { focus } : {}),
   };
 }
 
@@ -261,6 +288,9 @@ async function runHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise
   if (action === "start") return startHandoffCall(request, hub);
   if (action === "stop")
     return { id: String(request.id ?? ""), stopped: hub.stop(String(request.id ?? "")) };
+  if (action === "revoke")
+    return { ...hub.revoke(String(request.id ?? "")), verificationRequired: true, approved: false };
+  if (action === "outcome") return hub.getOutcome(String(request.id ?? "")) ?? null;
   if (action === "list") return hub.list();
-  throw new Error(`UNSUPPORTED: handoff.${action}; use start, stop or list`);
+  throw new Error(`UNSUPPORTED: handoff.${action}; use start, stop, revoke, outcome or list`);
 }

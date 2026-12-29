@@ -4,6 +4,12 @@ import type { BrowserTargetKey } from "@graft/protocol";
 import type { HandoffPublicBase } from "./handoff-public-url.js";
 import type { HandoffGateState, HandoffTicket } from "./tab-handoff-state.js";
 import type { HandoffViewport } from "./tab-handoff-input.js";
+import type {
+  HandoffFocusSpec,
+  HandoffInputScope,
+  HandoffOutcome,
+  HandoffResolvedFocus,
+} from "./handoff-focus.js";
 
 /** The DevTools channel the relay rides: the tab's own browser, over the browser socket. */
 export interface HandoffCdpChannel {
@@ -71,6 +77,10 @@ export interface HandoffSummary {
   kind?: "auth";
   site?: string;
   account?: string;
+  focused?: boolean;
+  inputScope?: HandoffInputScope;
+  verificationRequired?: true;
+  approved?: false;
 }
 
 export interface Session {
@@ -98,6 +108,9 @@ export interface Session {
   ended: boolean;
   tunnel?: { publicUrl: string; stop(): void };
   tunnelError?: string;
+  focus?: HandoffFocusSpec;
+  resolvedFocus?: HandoffResolvedFocus;
+  outcome?: HandoffOutcome;
 }
 
 export interface RelayServer {

@@ -121,3 +121,15 @@ export function handoffActionFromPath(
   if (prefix && !prefixes.includes(prefix)) return undefined;
   return { token: match[2] ?? "", action: "action" };
 }
+
+/** Extracts an instant kill-switch revoke path: `/handoff/<token>/revoke` (same prefix rules). */
+export function handoffRevokeFromPath(
+  pathname: string,
+  prefixes: readonly string[],
+): { token: string; action: "revoke" } | undefined {
+  const match = /^(.*)\/handoff\/([A-Za-z0-9_-]{1,200})\/revoke$/.exec(pathname);
+  if (!match) return undefined;
+  const prefix = (match[1] ?? "").replace(/\/+$/, "");
+  if (prefix && !prefixes.includes(prefix)) return undefined;
+  return { token: match[2] ?? "", action: "revoke" };
+}

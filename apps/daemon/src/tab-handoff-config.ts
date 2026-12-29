@@ -1,5 +1,5 @@
 // Hand-off timing and reconnect-grace limits, shared by the relay and its core handler.
-export const HANDOFF_DEFAULT_TTL_MS = 10 * 60_000;
+export const HANDOFF_DEFAULT_TTL_MS = 5 * 60_000;
 export const HANDOFF_MAX_TTL_MS = 60 * 60_000;
 export const HANDOFF_MIN_TTL_MS = 5_000;
 export const HANDOFF_DEFAULT_RECONNECT_GRACE_MS = 60_000;

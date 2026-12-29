@@ -1,5 +1,6 @@
 // Hand-off handle shape and URL/address helpers, split out to keep the relay module compact.
 import { validateHandoffBind, type HandoffBind } from "./tab-handoff-bind.js";
+import type { HandoffFocusSpec, HandoffInputScope, HandoffResolvedFocus } from "./handoff-focus.js";
 
 export interface HandoffHandle {
   id: string;
@@ -14,6 +15,12 @@ export interface HandoffHandle {
   reconnectGraceMs?: number;
   tunnel?: string;
   tunnelError?: string;
+  focused?: boolean;
+  inputScope?: HandoffInputScope;
+  autoCloseMs?: number;
+  revokePath?: string;
+  verificationRequired: true;
+  approved: false;
 }
 
 export interface HandoffSessionView {
@@ -28,6 +35,8 @@ export interface HandoffSessionView {
   reconnectGraceMs: number;
   tunnel?: { publicUrl: string };
   tunnelError?: string;
+  focus?: HandoffFocusSpec;
+  resolvedFocus?: HandoffResolvedFocus;
 }
 
 export function serverBase(server: { port: number }, displayBind: string): string {
@@ -35,9 +44,18 @@ export function serverBase(server: { port: number }, displayBind: string): strin
   return `http://${host}:${server.port}`;
 }
 
+function focusHandleFields(session: HandoffSessionView): Partial<HandoffHandle> {
+  const inputScope = session.resolvedFocus?.inputScope ?? session.focus?.inputScope;
+  return {
+    ...(session.focus ? { focused: true } : {}),
+    ...(inputScope ? { inputScope } : {}),
+    ...(session.focus?.autoCloseMs !== undefined ? { autoCloseMs: session.focus.autoCloseMs } : {}),
+  };
+}
+
 export function handleOf(session: HandoffSessionView, loopbackUrl: string): HandoffHandle {
   const base = session.tunnel?.publicUrl ?? session.publicUrl;
-  const handle: HandoffHandle = {
+  return {
     id: session.id,
     tabId: session.tabId,
     title: session.title,
@@ -50,8 +68,11 @@ export function handleOf(session: HandoffSessionView, loopbackUrl: string): Hand
     reconnectGraceMs: session.reconnectGraceMs,
     ...(session.tunnel ? { tunnel: session.tunnel.publicUrl } : {}),
     ...(session.tunnelError ? { tunnelError: session.tunnelError } : {}),
+    ...focusHandleFields(session),
+    revokePath: `/handoff/${session.ticket.token}/revoke`,
+    verificationRequired: true,
+    approved: false,
   };
-  return handle;
 }
 
 export function requestedBind(address: string | undefined): HandoffBind {

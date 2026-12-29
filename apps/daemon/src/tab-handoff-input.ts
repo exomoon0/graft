@@ -13,6 +13,17 @@
 // so one gesture inserts once. Pasted text is clipboard content: it is forwarded to the
 // tab and nowhere else -- never logged, never echoed in an error or status message.
 
+import {
+  extractViewState,
+  isDoneMessage,
+  isPointInScope,
+  isRevokeMessage,
+  mapCropFractionToCss,
+  type HandoffInputScope,
+  type HandoffRect,
+  type HandoffViewState,
+} from "./handoff-focus.js";
+
 export interface HandoffViewport {
   /** Frame width as reported (screencast deviceWidth); see deviceScaleFactor. */
   width: number;
@@ -90,6 +101,13 @@ export interface HandoffCdpCommand {
   params: Record<string, unknown>;
 }
 
+export interface HandoffInputFocusOptions {
+  /** Authoritative widget crop rectangle in CSS pixels. */
+  crop?: HandoffRect;
+  /** Separate server-side input scope ("crop" blocks outside even if visually expanded). */
+  inputScope?: HandoffInputScope;
+}
+
 const DEFAULT_VIEWPORT: HandoffViewport = { width: 1280, height: 720 };
 const BUTTONS = new Set(["left", "middle", "right"]);
 
@@ -103,25 +121,33 @@ export function isHandbackMessage(candidate: unknown): boolean {
 }
 
 /**
- * One viewer message to the DevTools commands it means. A hand-back message maps to no
- * commands (the relay acts on it itself). Anything malformed throws INVALID_HANDOFF_INPUT.
+ * One viewer message to the DevTools commands it means. Hand-back, done, and revoke messages
+ * map to no commands (the relay acts on them itself). Anything malformed throws
+ * INVALID_HANDOFF_INPUT; pointer/touch events outside a scoped crop throw HANDOFF_INPUT_OUT_OF_SCOPE.
  */
 export function mapViewerInput(
   candidate: unknown,
   viewport: HandoffViewport = DEFAULT_VIEWPORT,
+  focus?: HandoffInputFocusOptions,
 ): HandoffCdpCommand[] {
   const input = record(candidate);
   const type = input.type;
-  if (type === "handback") return [];
-  if (type === "mouse") return mouse(input, viewport);
+  if (type === "handback" || isDoneMessage(input) || isRevokeMessage(input)) return [];
+  const view = extractViewState(input);
+  if (type === "mouse") return mouse(input, viewport, focus, view);
   if (type === "key") return [key(input)];
   if (type === "paste") return paste(input);
-  if (type === "touch") return touch(input, viewport);
+  if (type === "touch") return touch(input, viewport, focus, view);
   throw invalid(`unknown type ${JSON.stringify(type)}`);
 }
 
-function mouse(input: Record<string, unknown>, viewport: HandoffViewport): HandoffCdpCommand[] {
-  const { x, y } = point(input, viewport);
+function mouse(
+  input: Record<string, unknown>,
+  viewport: HandoffViewport,
+  focus?: HandoffInputFocusOptions,
+  view?: HandoffViewState,
+): HandoffCdpCommand[] {
+  const { x, y } = point(input, viewport, focus, view);
   const action = actionOf(input, ["move", "down", "up", "wheel"]);
   if (action === "wheel") {
     return [
@@ -270,14 +296,20 @@ const TOUCH_TYPES = {
   cancel: "touchCancel",
 } as const;
 
-function touch(input: Record<string, unknown>, viewport: HandoffViewport): HandoffCdpCommand[] {
+function touch(
+  input: Record<string, unknown>,
+  viewport: HandoffViewport,
+  focus?: HandoffInputFocusOptions,
+  view?: HandoffViewState,
+): HandoffCdpCommand[] {
   const action = actionOf(input, Object.keys(TOUCH_TYPES));
   const points = input.points;
   if (!Array.isArray(points)) throw invalid("touch input needs a points array");
   if (points.length > 10) throw invalid("touch input carries at most 10 points");
   const touchPoints = points.map((pointValue, index) => {
-    const { x, y } = point(record(pointValue), viewport);
-    return { x, y, id: nonNegativeInt(record(pointValue).id) ?? index };
+    const rec = record(pointValue);
+    const { x, y } = point(rec, viewport, focus, view);
+    return { x, y, id: nonNegativeInt(rec.id) ?? index };
   });
   return [
     command("Input.dispatchTouchEvent", {
@@ -314,6 +346,8 @@ export function virtualKeyCode(key: string, code?: string): number | undefined {
 function point(
   input: Record<string, unknown>,
   viewport: HandoffViewport,
+  focus?: HandoffInputFocusOptions,
+  view?: HandoffViewState,
 ): { x: number; y: number } {
   const width = positive(viewport.width) ?? DEFAULT_VIEWPORT.width;
   const height = positive(viewport.height) ?? DEFAULT_VIEWPORT.height;
@@ -322,10 +356,16 @@ function point(
   // without the divide every click overshoots by that factor. Fractions are
   // dimensionless, so the viewer's painted-rect mapping is unaffected.
   const scale = saneDeviceScaleFactor(viewport.deviceScaleFactor) ?? 1;
-  return {
-    x: Math.round((clamp01(input.fx) * width) / scale),
-    y: Math.round((clamp01(input.fy) * height) / scale),
-  };
+  const cssWidth = width / scale;
+  const cssHeight = height / scale;
+  const fx = clamp01(input.fx);
+  const fy = clamp01(input.fy);
+  const coords = focus?.crop
+    ? mapCropFractionToCss(fx, fy, { width: cssWidth, height: cssHeight }, focus.crop, view)
+    : { x: Math.round(fx * cssWidth), y: Math.round(fy * cssHeight) };
+  if (focus?.inputScope === "crop" && focus.crop && !isPointInScope(coords.x, coords.y, focus.crop))
+    throw new Error("HANDOFF_INPUT_OUT_OF_SCOPE: pointer input is outside the focused widget");
+  return coords;
 }
 
 const clamp01 = (value: unknown): number => {

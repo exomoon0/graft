@@ -1,37 +1,48 @@
 // One-use tab relay links and cookie reconnects. A connected human keeps the exact tab lease
 // through link expiry and daemon restart; only verified explicit handback releases it.
 import { randomBytes, randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import type { BrowserTargetKey } from "@graft/protocol";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocket } from "ws";
 import { targetIdentity } from "./browser-control-values.js";
 import { validateHandoffBind, type HandoffBind } from "./tab-handoff-bind.js";
-import { spawnHandoffTunnel } from "./tab-handoff-tunnel.js";
 import { TabRelayLeases } from "./tab-handoff-lease.js";
-import { tabHandoffHtml } from "./tab-handoff-html.js";
 import { pageTargetFor, type HandoffPageTarget } from "./tab-handoff-page.js";
 import { observeExactDocument } from "./site-account-observer.js";
 import {
   handoffActionFromPath,
+  handoffRevokeFromPath,
   handoffTokenFromPath,
-  hostMatchesPublicBase,
   parseHandoffPublicUrl,
   type HandoffPublicBase,
 } from "./handoff-public-url.js";
 import {
-  handoffViewerCookiePath,
-  handoffViewerCookies,
-  handoffViewerSetCookie,
-  safeEqualCookie,
-} from "./handoff-cookies.js";
+  isDoneMessage,
+  isRevokeMessage,
+  probeFocusTargetCdp,
+  type HandoffFocusSpec,
+  type HandoffOutcome,
+  type HandoffOutcomeReason,
+} from "./handoff-focus.js";
+import { createHandoffHookDispatcher, type HandoffHookDispatcher } from "./handoff-hook.js";
+import { HandoffOutcomeBook } from "./tab-handoff-outcomes.js";
 import {
-  cssViewportByMetrics,
-  frameGeometry,
-  isHandbackMessage,
-  mapViewerInput,
-} from "./tab-handoff-input.js";
+  closeRelayServer,
+  focusMessageOf,
+  forwardScreencastFrame,
+  handleRevokeHttp,
+  hookEventForReason,
+  isHostAllowed,
+  listenRelayServer,
+  notifyBrowserDisconnected,
+  notifyBrowserReconnected,
+  openHandoffTunnel,
+  renderTabHandoffPage,
+  summaryOfSession,
+} from "./tab-handoff-helpers.js";
+import { handoffViewerCookies, safeEqualCookie } from "./handoff-cookies.js";
+import { cssViewportByMetrics, isHandbackMessage, mapViewerInput } from "./tab-handoff-input.js";
 import {
   HandoffPauseGate,
   HandoffTokenStore,
@@ -41,17 +52,10 @@ import {
 import {
   clampReconnectGraceSeconds,
   clampTtl,
-  positiveNumber,
   resolveReconnectGraceMs,
 } from "./tab-handoff-config.js";
-import {
-  refuseSocket,
-  secureHandoffRequest,
-  sendJson,
-  sendStatusPage,
-} from "./tab-handoff-http.js";
-import { handleOf, requestedBind, serverBase } from "./tab-handoff-handle.js";
-import type { HandoffHandle } from "./tab-handoff-handle.js";
+import { refuseSocket, sendJson, sendStatusPage } from "./tab-handoff-http.js";
+import { handleOf, requestedBind, serverBase, type HandoffHandle } from "./tab-handoff-handle.js";
 import type { HandoffSummary, RelayServer, Session, TabHandoffDeps } from "./tab-handoff-types.js";
 import { defaultTailnetBind } from "./tailnet-bind.js";
 import { createUnifiedRelay } from "./tab-handoff-unified.js";
@@ -88,6 +92,8 @@ export class TabHandoffHub {
   readonly gate = new HandoffPauseGate();
   private readonly tokens: HandoffTokenStore;
   private readonly leases: TabRelayLeases;
+  private readonly outcomes: HandoffOutcomeBook;
+  private readonly hook: HandoffHookDispatcher;
   private readonly now: () => number;
   private readonly sessions = new Map<string, Session>();
   private server: RelayServer | undefined;
@@ -104,6 +110,7 @@ export class TabHandoffHub {
   constructor(private readonly deps: TabHandoffDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.tokens = new HandoffTokenStore(this.now);
+    this.outcomes = new HandoffOutcomeBook(this.now);
     this.leases = new TabRelayLeases(
       this.gate,
       (tabId, browser) => this.deps.resolveTarget(tabId, browser),
@@ -114,6 +121,7 @@ export class TabHandoffHub {
     );
     if (deps.dataDirectory) this.leases.persistAt(deps.dataDirectory);
     const env = deps.env ?? process.env;
+    this.hook = createHandoffHookDispatcher(env);
     const configured = deps.publicUrl ?? env.GRAFT_HANDOFF_PUBLIC_URL ?? env.GRAFT_PUBLIC_URL;
     this.setPublicUrl(configured);
     this.reconnectGraceMs = resolveReconnectGraceMs(deps.reconnectGraceMs, env);
@@ -168,6 +176,7 @@ export class TabHandoffHub {
     reconnectGraceSeconds?: number;
     /** The waiting auth request this fallback view belongs to (binds the lease). */
     request?: import("./tab-handoff-types.js").HandoffRequestBinding;
+    focus?: HandoffFocusSpec;
   }): Promise<HandoffHandle> {
     const resolved = await this.deps.resolveTarget(options.tabId, options.browser);
     const key = targetIdentity(resolved.target);
@@ -190,6 +199,7 @@ export class TabHandoffHub {
       title: resolved.title ?? "",
       ...(resolved.url ? { sourceUrl: resolved.url } : {}),
       ...(options.request ? { request: options.request } : {}),
+      ...(options.focus ? { focus: options.focus } : {}),
       ticket,
       startedAt: this.now(),
       bind: bind.display,
@@ -208,6 +218,7 @@ export class TabHandoffHub {
     this.ensureSweeper();
     const loopbackUrl = `${serverBase(server, bind.display)}/handoff/${ticket.token}`;
     if (options.tunnel) await this.openTunnel(session, loopbackUrl);
+    this.hook.emit({ event: "handoff.started", sessionId: id, expiresAt: ticket.expiresAt });
     return handleOf({ ...session, tabId: session.target.tabId }, loopbackUrl);
   }
   private checkStart(target: BrowserTargetKey, key: string): void {
@@ -238,16 +249,13 @@ export class TabHandoffHub {
   }
   list(): HandoffSummary[] {
     return [
-      ...[...this.sessions.values()].map((session) => ({
-        id: session.id,
-        tabId: session.target.tabId,
-        title: session.title,
-        url: this.sessionUrl(session),
-        state: this.gate.state(targetIdentity(session.target)),
-        viewerConnected: session.viewer !== null,
-        startedAt: session.startedAt,
-        expiresAt: session.ticket.expiresAt,
-      })),
+      ...[...this.sessions.values()].map((session) =>
+        summaryOfSession(
+          session,
+          this.sessionUrl(session),
+          this.gate.state(targetIdentity(session.target)),
+        ),
+      ),
       ...(this.unified?.list() ?? []),
     ];
   }
@@ -255,27 +263,49 @@ export class TabHandoffHub {
   stop(id: string): boolean {
     const session = this.sessions.get(id);
     if (session) {
-      this.teardown(session);
+      this.teardown(session, "revoked");
       return true;
     }
     return this.unified?.stop(id) ?? false;
   }
 
-  browserDisconnected(clientInstanceId: string): void {
-    for (const session of this.sessions.values()) {
-      if (session.target.clientInstanceId !== clientInstanceId) continue;
-      session.casting = false;
-      this.gate.browserDisconnected(targetIdentity(session.target));
-      this.send(session, { type: "state", state: "browser-disconnected" });
+  revoke(id: string): { id: string; revoked: boolean; outcome?: HandoffOutcome } {
+    const session = this.sessions.get(id);
+    if (session) {
+      this.teardown(session, "revoked");
+      return { id, revoked: true, ...(session.outcome ? { outcome: session.outcome } : {}) };
     }
+    const stopped = this.unified?.stop(id) ?? false;
+    return {
+      id,
+      revoked: stopped,
+      ...(stopped ? { outcome: this.outcomes.record(id, "revoked") } : {}),
+    };
   }
 
+  getOutcome(id: string): HandoffOutcome | undefined {
+    return this.outcomes.get(id);
+  }
+
+  waitOutcome(
+    id: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<HandoffOutcome | undefined> {
+    return this.outcomes.wait(id, timeoutMs, signal);
+  }
+
+  browserDisconnected(clientInstanceId: string): void {
+    notifyBrowserDisconnected(this.sessions.values(), clientInstanceId, (session) => {
+      this.gate.browserDisconnected(targetIdentity(session.target));
+      this.send(session, { type: "state", state: "browser-disconnected" });
+    });
+  }
   browserReconnected(clientInstanceId: string): void {
-    for (const session of this.sessions.values()) {
-      if (session.target.clientInstanceId !== clientInstanceId || session.ended) continue;
+    notifyBrowserReconnected(this.sessions.values(), clientInstanceId, (session) => {
       const key = targetIdentity(session.target);
       this.gate.browserReconnected(key, false);
-      if (!session.viewer) continue;
+      if (!session.viewer) return;
       this.deps.cdp.bind(session.target);
       void this.startCast(session).then(
         () => {
@@ -284,7 +314,7 @@ export class TabHandoffHub {
         },
         () => this.send(session, { type: "state", state: "browser-disconnected" }),
       );
-    }
+    });
   }
   async closeAll(): Promise<void> {
     for (const session of [...this.sessions.values()]) this.teardown(session);
@@ -295,22 +325,9 @@ export class TabHandoffHub {
     await this.closeServerIfIdle(true);
   }
 
-  /**
-   * Closes one relay server. The server slot is cleared synchronously, before the close
-   * settles, and the in-flight close is recorded so a concurrent `ensureServer` can await
-   * it instead of binding over a draining listener. The captured close only ever touches
-   * the server it captured.
-   */
   private async closeServer(server: RelayServer): Promise<void> {
     if (this.server === server) this.server = undefined;
-    const closing = (async () => {
-      for (const client of server.sockets.clients) client.terminate();
-      await new Promise<void>((resolve) => server.sockets.close(() => resolve()));
-      await new Promise<void>((resolve) => {
-        server.http.close(() => resolve());
-        server.http.closeAllConnections?.();
-      });
-    })();
+    const closing = closeRelayServer(server);
     this.serverClose = closing;
     try {
       await closing;
@@ -349,18 +366,13 @@ export class TabHandoffHub {
     this.leases.persistAt(directory);
   }
   private dataDirectory: string | undefined;
-  private async openTunnel(session: Session, loopbackUrl: string): Promise<void> {
-    const spawner =
-      this.deps.spawnTunnel ??
-      ((url: string) => spawnHandoffTunnel(url, this.dataDirectory ?? this.deps.dataDirectory));
-    try {
-      const tunnel = await spawner(loopbackUrl);
-      if (session.ended) tunnel.stop();
-      else session.tunnel = tunnel;
-    } catch (error) {
-      // A missing or failing tunnel binary never blocks the loopback link.
-      session.tunnelError = error instanceof Error ? error.message : String(error);
-    }
+  private openTunnel(session: Session, loopbackUrl: string): Promise<void> {
+    return openHandoffTunnel(
+      session,
+      loopbackUrl,
+      this.deps.spawnTunnel,
+      this.dataDirectory ?? this.deps.dataDirectory,
+    );
   }
   private sessionBase(session: Session): string | undefined {
     if (session.tunnel) return session.tunnel.publicUrl;
@@ -386,7 +398,7 @@ export class TabHandoffHub {
         session.graceUntil !== undefined &&
         this.now() >= session.graceUntil;
       if (!session.ended && (expired || graceOver)) {
-        this.teardown(session);
+        this.teardown(session, expired ? "timeout" : "closed");
         ended.push(session.id);
       }
     }
@@ -412,21 +424,11 @@ export class TabHandoffHub {
         );
       await this.closeServer(current);
     }
-    const http = createServer((req, res) => {
-      void this.dispatchHttp(req, res).catch(() => {
-        if (!res.headersSent)
-          sendStatusPage(res, 500, "Hand-off failed", "The hand-off could not be served.");
-        else res.end();
-      });
-    });
-    const sockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
-    http.on("upgrade", (req, socket, head) => this.upgrade(req, socket, head));
-    await new Promise<void>((resolve, reject) => {
-      http.once("error", reject);
-      http.listen(0, listen, () => resolve());
-    });
-    const port = (http.address() as AddressInfo).port;
-    this.server = { http, sockets, bind: listen, port };
+    this.server = await listenRelayServer(
+      listen,
+      (req, res) => this.dispatchHttp(req, res),
+      (req, socket, head) => this.upgrade(req, socket, head),
+    );
     return this.server;
   }
   private tokenFromRequest(req: IncomingMessage): string | undefined {
@@ -449,12 +451,25 @@ export class TabHandoffHub {
   }
   private async dispatchHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const revoke = handoffRevokeFromPath(pathname, [...this.publicPrefixes]);
+    if (req.method === "POST" && revoke) return this.handleRevoke(req, res, revoke.token);
     const action = handoffActionFromPath(pathname, [...this.publicPrefixes]);
     if (req.method === "POST" && action) {
       if (!this.unified) return sendJson(res, 404, { error: "not found" });
       return this.unified.handleAction(req, res, action.token);
     }
     return this.page(req, res);
+  }
+  private handleRevoke(req: IncomingMessage, res: ServerResponse, token: string): void {
+    handleRevokeHttp({
+      req,
+      res,
+      token,
+      refusal: this.refusal(req),
+      sessions: this.sessions.values(),
+      unspent: this.ticketUnspent(token),
+      onRevoke: (session) => this.teardown(session, "revoked"),
+    });
   }
   private pageTarget(req: IncomingMessage, res: ServerResponse): HandoffPageTarget | undefined {
     const token = this.tokenFromRequest(req);
@@ -492,27 +507,7 @@ export class TabHandoffHub {
     if (target.kind === "unified") {
       return this.unified?.renderPage(req, res, target.session);
     }
-    const remaining = Math.max(1, Math.ceil((target.session.ticket.expiresAt - this.now()) / 1000));
-    const cookiePath = this.cookiePathFor(req, target.session);
-    res.writeHead(200, {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
-      "set-cookie": handoffViewerSetCookie(
-        target.session.viewerCookie,
-        remaining,
-        secureHandoffRequest(req, target.session.publicUrl ?? this.publicUrl?.url),
-        cookiePath,
-      ),
-    });
-    res.end(tabHandoffHtml(target.session.title));
-  }
-  private cookiePathFor(req: IncomingMessage, session: Session): string {
-    const requestPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-    if (session.publicUrl && requestPath.endsWith(`/handoff/${session.ticket.token}`))
-      return requestPath;
-    return handoffViewerCookiePath(session.ticket.token, session.publicUrl);
+    renderTabHandoffPage(req, res, target.session, this.now(), this.publicUrl?.url);
   }
   private refuseUpgrade(socket: Duplex, message: string): undefined {
     refuseSocket(socket, 401, message);
@@ -590,6 +585,7 @@ export class TabHandoffHub {
     try {
       await this.ensureCasting(session);
       this.send(session, { type: "state", state: this.gate.state(key) });
+      this.sendFocusState(session);
     } catch (error) {
       this.send(session, {
         type: "error",
@@ -622,6 +618,15 @@ export class TabHandoffHub {
       this.deps.cdp.command(session.target, method, params),
     );
     if (cssViewport) session.cssViewport = cssViewport;
+    if (session.focus) {
+      const resolvedFocus = await probeFocusTargetCdp(
+        (method, params) => this.deps.cdp.command(session.target, method, params),
+        session.focus,
+        session.cssViewport ?? session.viewport,
+      );
+      if (resolvedFocus) session.resolvedFocus = resolvedFocus;
+      else delete session.resolvedFocus;
+    }
     await this.deps.cdp.command(session.target, "Page.startScreencast", {
       format: "jpeg",
       quality: 80,
@@ -631,6 +636,35 @@ export class TabHandoffHub {
     });
     session.casting = true;
   }
+  private handleLifecycleMessage(session: Session, ws: WebSocket, candidate: unknown): boolean {
+    if (isRevokeMessage(candidate)) {
+      this.teardown(session, "revoked");
+      return true;
+    }
+    if (isDoneMessage(candidate)) {
+      const autoCloseMs = session.resolvedFocus?.autoCloseMs ?? session.focus?.autoCloseMs ?? 0;
+      const outcome = this.outcomes.record(session.id, "done");
+      session.outcome = outcome;
+      this.send(session, { type: "done-ack", ...outcome, autoCloseMs });
+      this.teardown(session, "done");
+      return true;
+    }
+    if (!isHandbackMessage(candidate)) return false;
+    session.handbackPending = true;
+    void this.leases
+      .handback(session.id, session.target, () => !session.ended && session.viewer === ws)
+      .then((released) => {
+        session.handbackPending = false;
+        if (released) this.teardown(session, "handback");
+        else if (!session.ended)
+          this.send(session, {
+            type: "error",
+            message:
+              "Handback was not verified. Return to the original site and try again; the tab is still held.",
+          });
+      });
+    return true;
+  }
   private viewerMessage(session: Session, ws: WebSocket, raw: string): void {
     if (session.ended || session.viewer !== ws || session.handbackPending) return;
     let candidate: unknown;
@@ -639,25 +673,13 @@ export class TabHandoffHub {
     } catch {
       return this.send(session, { type: "error", message: "INVALID_HANDOFF_INPUT: send JSON" });
     }
-    if (isHandbackMessage(candidate)) {
-      session.handbackPending = true;
-      void this.leases
-        .handback(session.id, session.target, () => !session.ended && session.viewer === ws)
-        .then((released) => {
-          session.handbackPending = false;
-          if (released) this.teardown(session);
-          else if (!session.ended)
-            this.send(session, {
-              type: "error",
-              message:
-                "Handback was not verified. Return to the original site and try again; the tab is still held.",
-            });
-        });
-      return;
-    }
+    if (this.handleLifecycleMessage(session, ws, candidate)) return;
     let commands;
     try {
-      commands = mapViewerInput(candidate, session.viewport);
+      const focus = session.resolvedFocus
+        ? { crop: session.resolvedFocus.crop, inputScope: session.resolvedFocus.inputScope }
+        : undefined;
+      commands = mapViewerInput(candidate, session.viewport, focus);
     } catch (error) {
       return this.send(session, {
         type: "error",
@@ -685,60 +707,35 @@ export class TabHandoffHub {
     if (!session.casting) await this.startCast(session);
     else if (session.lastFrame) this.send(session, session.lastFrame);
   }
-  private buildFrame(
-    session: Session,
-    params: Record<string, unknown>,
-    frameSessionId: unknown,
-  ): Record<string, unknown> | undefined {
-    const metadata = (params.metadata ?? {}) as Record<string, unknown>;
-    const width = positiveNumber(metadata.deviceWidth);
-    const height = positiveNumber(metadata.deviceHeight);
-    const geometry = frameGeometry(width, height, metadata.deviceScaleFactor, session.cssViewport);
-    if (geometry) session.viewport = geometry;
-    if (typeof params.data !== "string") return undefined;
-    return {
-      type: "frame",
-      format: "jpeg",
-      data: params.data,
-      sessionId: frameSessionId,
-      metadata: {
-        timestamp: metadata.timestamp,
-        deviceWidth: width,
-        deviceHeight: height,
-        ...(geometry?.deviceScaleFactor ? { deviceScaleFactor: geometry.deviceScaleFactor } : {}),
-      },
-    };
-  }
   private forwardFrame(
     session: Session,
     params: Record<string, unknown>,
     sessionId: unknown,
   ): void {
-    if (!session.casting) return;
-    const frameSessionId = params.sessionId ?? sessionId;
-    const frame = this.buildFrame(session, params, frameSessionId);
-    if (frame) session.lastFrame = frame;
-    if (!session.viewer || session.viewer.readyState !== WebSocket.OPEN) {
-      // CDP halts screencast delivery permanently if a frame is dropped without an ack.
-      this.ack(session, frameSessionId);
-      return;
-    }
-    if (session.viewer.bufferedAmount > 4 * 1024 * 1024) {
-      this.ack(session, frameSessionId);
-      return;
-    }
-    if (frame) this.send(session, frame);
-    this.ack(session, frameSessionId);
+    forwardScreencastFrame(
+      session,
+      params,
+      sessionId,
+      (body) => this.send(session, body),
+      (frameSessionId) => this.ack(session, frameSessionId),
+    );
   }
   private ack(session: Session, sessionId: unknown): void {
     if (sessionId === undefined || sessionId === null) return;
     this.deps.cdp.fire(session.target, "Page.screencastFrameAck", { sessionId });
   }
 
+  private sendFocusState(session: Session): void {
+    const msg = focusMessageOf(session);
+    if (msg) this.send(session, msg);
+  }
+
   /** Ends one session: revoke the ticket, close the viewer, stop the cast, resume the agent. */
-  private teardown(session: Session): void {
-    if (session.ended) return;
+  private teardown(session: Session, reason: HandoffOutcomeReason = "closed"): HandoffOutcome {
+    if (session.ended) return session.outcome ?? this.outcomes.record(session.id, reason);
     session.ended = true;
+    const outcome = this.outcomes.record(session.id, reason);
+    session.outcome = outcome;
     if (session.graceTimer) {
       clearTimeout(session.graceTimer);
       session.graceTimer = undefined;
@@ -765,6 +762,8 @@ export class TabHandoffHub {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
     }
+    this.hook.emit({ event: hookEventForReason(reason), sessionId: session.id, reason });
+    return outcome;
   }
   private send(session: Session, body: Record<string, unknown>): void {
     if (session.viewer?.readyState === WebSocket.OPEN) session.viewer.send(JSON.stringify(body));
@@ -778,14 +777,6 @@ export class TabHandoffHub {
     return undefined;
   }
   private hostAllowed(req: IncomingMessage): boolean {
-    if ([...this.sessions.values()].some((session) => session.tunnel)) return true;
-    const host = String(req.headers.host ?? "").toLowerCase();
-    for (const base of this.knownPublicBases.values())
-      if (hostMatchesPublicBase(host, base)) return true;
-    if (!this.server) return false;
-    const { port, bind } = this.server;
-    const formatted = bind.includes(":") && !bind.startsWith("[") ? `[${bind}]` : bind;
-    const names = bind === "127.0.0.1" ? ["127.0.0.1", "localhost", "[::1]"] : [formatted];
-    return names.some((name) => host === `${name}:${port}`.toLowerCase());
+    return isHostAllowed(req, this.sessions.values(), this.knownPublicBases.values(), this.server);
   }
 }
