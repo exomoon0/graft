@@ -44,6 +44,33 @@ export interface SavedBoost extends BoostSummary {
   warnings: Warning[];
 }
 
+export interface ExportScope {
+  profile: string;
+  patchId: string;
+  exportName: string;
+}
+
+export interface ExportGrant extends ExportScope {
+  grantedAt: string;
+}
+
+export interface ExportEntry {
+  postId: string;
+  savedAt: string;
+}
+
+export interface ExportReadResult extends ExportScope {
+  entries: ExportEntry[];
+  count: number;
+  readAt: string;
+}
+
+export interface ExportAckResult extends ExportScope {
+  acked: number;
+  skipped: number;
+  ackedAt: string;
+}
+
 export interface BoostEngine {
   list(url?: string): Promise<BoostSummary[]>;
   get(id: string): Promise<Record<string, unknown> | undefined>;
@@ -54,6 +81,14 @@ export interface BoostEngine {
   forgetView(id: string): Promise<void>;
   remove(id: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
+  exportGrant(scope: ExportScope): Promise<ExportGrant>;
+  exportRevoke(input: { profile: string; patchId: string; exportName?: string }): Promise<{
+    revoked: boolean;
+    count: number;
+  }>;
+  exportList(profile?: string): Promise<ExportGrant[]>;
+  exportRead(scope: ExportScope): Promise<ExportReadResult>;
+  exportAck(scope: ExportScope & { entries: readonly ExportEntry[] }): Promise<ExportAckResult>;
   /** The wire rules of the boosts active on this URL, as saved. */
   wireFor(url: string): Promise<unknown[]>;
   /**

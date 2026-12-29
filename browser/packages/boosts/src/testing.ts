@@ -20,3 +20,9 @@ export {
 } from "./background/ws.js";
 export * from "./shared/checks.js";
 export { webSocket } from "./runtime/ws.js";
+export {
+  DEMO_INBOX_X_PATCH_ID,
+  PENDING_ENTRIES_EXPORT,
+  createPatchExportStore,
+  extractPendingEntries,
+} from "./background/exports.js";

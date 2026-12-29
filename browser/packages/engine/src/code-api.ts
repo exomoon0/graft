@@ -368,6 +368,11 @@ var browser = Object.freeze({
     remove: (id) => __call({boosts:"remove", id}),
     enable: (id, enabled = true) => __call({boosts:"enable", id, enabled}),
     undo: (id) => __call({boosts:"undo", id}),
+    exportGrant: (scope) => __call({boosts:"exportGrant", ...scope}),
+    exportRevoke: (scope) => __call({boosts:"exportRevoke", ...scope}),
+    exportList: (profile) => __call({boosts:"exportList", ...(profile ? {profile: String(profile)} : {})}),
+    exportRead: (scope) => __call({boosts:"exportRead", ...scope}),
+    exportAck: (scope) => __call({boosts:"exportAck", ...scope}),
   }),
   // The active tab, open tabs, recent and most used sites, and history/bookmark matches for a request.
   context: (request = "", options = {}) => __context(request, options),

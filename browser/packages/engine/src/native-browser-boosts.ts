@@ -28,7 +28,19 @@ export function isBoostsRequest(value: Request | null): boolean {
 export async function boostsCall(value: Request): Promise<unknown> {
   const result = await boostsCallOnce(value);
   // Wire rules follow every change at once, so an undo stops the interception too.
-  if (!["list", "get", "viewAdd", "viewRemove"].includes(String(value.boosts)))
+  if (
+    ![
+      "list",
+      "get",
+      "viewAdd",
+      "viewRemove",
+      "exportGrant",
+      "exportRevoke",
+      "exportList",
+      "exportRead",
+      "exportAck",
+    ].includes(String(value.boosts))
+  )
     await syncAllWireTabs().catch(() => undefined);
   return result;
 }
@@ -61,6 +73,40 @@ async function boostsCallOnce(value: Request): Promise<unknown> {
   if (value.boosts === "enable") {
     await engine.setEnabled(id, value.enabled !== false);
     return { id, enabled: value.enabled !== false };
+  }
+  if (value.boosts === "exportGrant") {
+    return engine.exportGrant({
+      profile: String(value.profile ?? ""),
+      patchId: String(value.patchId ?? ""),
+      exportName: String(value.exportName ?? ""),
+    });
+  }
+  if (value.boosts === "exportRevoke") {
+    return engine.exportRevoke({
+      profile: String(value.profile ?? ""),
+      patchId: String(value.patchId ?? ""),
+      ...(typeof value.exportName === "string" ? { exportName: value.exportName } : {}),
+    });
+  }
+  if (value.boosts === "exportList") {
+    return engine.exportList(typeof value.profile === "string" ? value.profile : undefined);
+  }
+  if (value.boosts === "exportRead") {
+    return engine.exportRead({
+      profile: String(value.profile ?? ""),
+      patchId: String(value.patchId ?? ""),
+      exportName: String(value.exportName ?? ""),
+    });
+  }
+  if (value.boosts === "exportAck") {
+    return engine.exportAck({
+      profile: String(value.profile ?? ""),
+      patchId: String(value.patchId ?? ""),
+      exportName: String(value.exportName ?? ""),
+      entries: Array.isArray(value.entries)
+        ? (value.entries as { postId: string; savedAt: string }[])
+        : [],
+    });
   }
   throw new Error("UNSUPPORTED: browser.boosts." + String(value.boosts));
 }

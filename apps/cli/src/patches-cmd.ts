@@ -4,6 +4,11 @@ import { has, type Args } from "browserkit/dist/args.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { dataDirectory } from "./client.js";
 import type { DaemonHost } from "./host.js";
+import {
+  hostPatchExportDeps,
+  PATCHES_EXPORT_USAGE,
+  runPatchesExport,
+} from "./patches-export-cmd.js";
 import { readConnection, notRunning, type LoopbackConnection } from "./loopback-connections.js";
 
 // `graft patches`: lasting page upgrades in two kinds — site Boosts (managed in Chrome by
@@ -15,6 +20,7 @@ export const PATCHES_HELP = `Usage: graft patches [list] [--json]
        graft patches open <slug|boostId> [--json]
        graft patches enable <boostId> [--json]
        graft patches disable <boostId> [--json]
+       graft patches export <list|grant|revoke|read|ack> ...
        graft patches url
 
 list     every Patch page and site Boost: id, kind, state and link
@@ -54,6 +60,7 @@ export interface PatchesDeps {
   listBoosts?(): Promise<PatchBoost[]>;
   getBoost?(id: string): Promise<PatchBoost | undefined>;
   setBoostEnabled?(id: string, enabled: boolean): Promise<unknown>;
+  runInBrowser?(code: string): Promise<unknown>;
   remote?: PatchesRemote;
 }
 
@@ -344,6 +351,17 @@ export async function runPatches(args: Args, deps: PatchesDeps): Promise<number>
   const [action = "list", target] = args.positional;
   const json = has(args, "json");
   if (deps.remote) return runRemotePatches(deps, action, target, json);
+  if (action === "export") {
+    if (!deps.runInBrowser) {
+      deps.stderr(`Patch exports need a running Graft browser.\n${PATCHES_EXPORT_USAGE}\n`);
+      return 1;
+    }
+    return runPatchesExport(args, {
+      stdout: deps.stdout,
+      stderr: deps.stderr,
+      runInBrowser: deps.runInBrowser,
+    });
+  }
   if (action === "enable" || action === "disable") return toggleBoost(deps, action, target, json);
   const connection = await (deps.loadConnection ?? (() => readConnection("patches")))();
   return connectedAction(deps, connection, action, target, json);
@@ -392,7 +410,7 @@ export function patchesCommand(host?: DaemonHost): Command {
               },
             }
           : host
-            ? hostBoostDeps(host)
+            ? { ...hostBoostDeps(host), ...hostPatchExportDeps(host) }
             : {}),
       }),
   };
