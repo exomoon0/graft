@@ -1,8 +1,10 @@
 # Graft
 
-Drive signed-in Chrome via shell or MCP. Real actions; no model or API key.
+The user sets the goal. You are the personal agent. You choose the plan, interpret tradeoffs and explain decisions. Graft provides browser actions, reusable operations, Patches and Watchers. Use only the parts needed.
 
-Optional Chrome debugging-banner flag:
+- **Control** signed-in Chrome to navigate, inspect or act. A one-off task can end here.
+- **Program** repeated reads with Site-to-API. Check the catalog first. If mapping a stock lookup, capture from the first search and verify a second SKU against the UI.
+- **Modify** a site with a Patch or show the lookup on a local Patch page. Join authorized rows by stable IDs with `browser.join`.
+- **Observe** with a Watcher. Reuse the read for the exact SKU and store. Missing data is unknown. An alert never authorizes a purchase.
 
-- **Windows/Linux:** add `--silent-debugger-extension-api` to the Chrome shortcut / `.desktop` launcher.
-- **macOS:** keep real Chrome in the Dock; wrapper apps duplicate it. Quit Chrome, then run `open -a "Google Chrome" --args --silent-debugger-extension-api`; or use a `RunAtLoad` LaunchAgent with that flag and `--no-startup-window`.
+Keep account and scope across steps. See `docs/tools-for-agents.md` for combinations.

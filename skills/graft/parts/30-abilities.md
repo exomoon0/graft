@@ -1,6 +1,6 @@
 ## Abilities and long jobs
 
-- **Vocabulary:** a **Watcher** is a scheduled model-free check; "teach Graft a site" is mapping into an **Operation** or **Ability**.
+- Mapping produces operations. Abilities package reusable steps.
 - **Long jobs.** A `graft tool` call runs up to 60 s; for hours use `browser.sweep`/`browser.job` (`graft job`, `graft sweep @urls.txt --pilot 5`); state `checkpoint`/`loadCheckpoint`.
 - **Varied samples.** Build from 5–8 public samples (other store/region/empty), one test per trait; writes rehearse read-only first.
 - **Login codes.** Email: the newest inbox message. SMS: messages.google.com/web.

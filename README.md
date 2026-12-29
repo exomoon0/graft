@@ -8,11 +8,16 @@
 
 # Graft
 
-**Give your agent a signed-in Chrome tab. Turn the requests behind it into tools.**
+**Give your agent a programmable browser.** Use the sites you already have access to, in your own signed-in Chrome.
 
-Suppose you check a supplier portal every morning. The first time, open the site in Chrome and look up an order. Graft records the requests the page makes. If the lookup is reusable, your next check can take an order ID and return the result directly, without a model navigating the page again.
+| Power                         | What your agent can do                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------------- |
+| **Control** · Browser Control | Open a supplier portal, search for a part and read the stock table.                          |
+| **Program** · Site-to-API     | Capture the lookup while browsing. If it's reusable, check another part from code or MCP.    |
+| **Modify** · Patches          | Add an availability column to your support desk or build a local view across sites.          |
+| **Observe** · Watchers        | Run a scheduled check and alert you when the right part is available at the right warehouse. |
 
-Use the same operation from a script, expose it over MCP, or schedule a watcher. When a task needs a person, your agent can hand back the tab.
+Use any one on its own. Combine them when the same lookup belongs in a script, on a page and in an alert. Your agent chooses the rule. Graft runs it within the permissions you grant. You can [hand control back to a person](docs/tools-for-agents.md) when a decision needs one.
 
 [Website](https://graft.exomoon.dev/) · [Connect an agent](#connect-an-agent) · [How mapping works](#turn-a-search-into-a-tool) · [Measurements](docs/evals.md) · [Security](#what-gets-access)
 
@@ -51,11 +56,11 @@ The [macOS and Linux installer](install.sh) and [Windows installer](install.ps1)
 
 Choose the command for your client.
 
-| Client | Command |
-| --- | --- |
+| Client      | Command                             |
+| ----------- | ----------------------------------- |
 | Claude Code | `claude mcp add graft -- graft mcp` |
-| Codex | `codex mcp add graft -- graft mcp` |
-| Gemini CLI | `gemini mcp add graft graft mcp` |
+| Codex       | `codex mcp add graft -- graft mcp`  |
+| Gemini CLI  | `gemini mcp add graft graft mcp`    |
 
 The default MCP server exposes two tools, `browser_code` and `catalog_search`. Restart your client if needed, then try this with a non-sensitive page open.
 
@@ -96,13 +101,13 @@ Some interactions have no reusable request. Others need a signed-in tab, fresh h
 
 ## What else can you do?
 
-| Task | Where to start |
-| --- | --- |
+| Task                      | Where to start                                                                                                                                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Watch a price or a status | Run a scheduled check as plain code. Inspect observations with `graft watchers history <name>`. Checks can notify subscribed MCP clients or configured webhooks. Keep the daemon and any required browser running. |
-| Change the page | Add a persistent JavaScript patch or build a local dashboard from authorized sources. Inspect installed patches with `graft patches list`. |
-| Separate accounts | Use `graft space use shared` for exclusive access to the shared Space, or `graft space create work --isolated` followed by `graft space use work` for a dedicated managed profile. |
-| Ask for human review | Have your workflow explicitly request a handoff before a sensitive step. To open a viewer for an existing tab, run `graft handoff <tab-id>`. |
-| Inspect a run | Use `graft status` for the execution timeline and [action receipts](docs/browser-action-receipts.md) for what was observed. |
+| Change the page           | Add a persistent JavaScript patch or build a local dashboard from authorized sources. Inspect installed patches with `graft patches list`.                                                                         |
+| Separate accounts         | Use `graft space use shared` for exclusive access to the shared Space, or `graft space create work --isolated` followed by `graft space use work` for a dedicated managed profile.                                 |
+| Ask for human review      | Have your workflow explicitly request a handoff before a sensitive step. To open a viewer for an existing tab, run `graft handoff <tab-id>`.                                                                       |
+| Inspect a run             | Use `graft status` for the execution timeline and [action receipts](docs/browser-action-receipts.md) for what was observed.                                                                                        |
 
 <details>
 <summary>Use the Node SDK</summary>
