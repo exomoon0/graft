@@ -245,3 +245,166 @@ export function detectPagination(operation: Operation, members: Member[]): Pagin
   if (evidence.items) pagination.itemsPointer = evidence.items;
   return pagination;
 }
+
+export interface DomPagerCandidate {
+  text: string;
+  href?: string;
+  rel?: string;
+  ariaLabel?: string;
+  ariaCurrent?: string;
+  disabled?: boolean;
+  inPagerContainer?: boolean;
+  tag?: string;
+  selector?: string;
+}
+
+export interface DomPagerScanResult {
+  kind: "next" | "load_more" | "page_number" | "none";
+  next?: DomPagerCandidate;
+  prev?: DomPagerCandidate;
+  pages: DomPagerCandidate[];
+  totalCandidates: number;
+  duplicatesSkipped: number;
+}
+
+const NEXT_TEXT = /^(?:next(?:\s+page)?|older(?:\s+posts|\s+items)?|forward|[›»→>]+)$/i;
+const PREV_TEXT = /^(?:prev(?:ious)?(?:\s+page)?|newer(?:\s+posts|\s+items)?|back|[‹«←<]+)$/i;
+const LOAD_MORE_TEXT = /^(?:load\s+more|show\s+more|view\s+more|more\s+results)(?:\s*[…\.]+)?$/i;
+
+function normalizeHref(href: string | undefined, currentUrl?: string): string | undefined {
+  if (!href) return undefined;
+  const trimmed = href.trim();
+  if (!trimmed || trimmed === "#" || /^javascript:/i.test(trimmed)) return undefined;
+  if (!currentUrl) return trimmed;
+  try {
+    return new URL(trimmed, currentUrl).toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
+ * Classifies DOM pagination controls in a single pass, deduplicating repeated target URLs and
+ * ignoring disabled or current-page controls.
+ */
+export function scanDomPager(
+  candidates: readonly DomPagerCandidate[],
+  currentUrl?: string,
+): DomPagerScanResult {
+  const seenUrls = new Set<string>();
+  const currentNorm = normalizeHref(currentUrl);
+  let duplicatesSkipped = 0;
+  let bestNext: { candidate: DomPagerCandidate; score: number } | undefined;
+  let bestLoadMore: { candidate: DomPagerCandidate; score: number } | undefined;
+  let bestPrev: { candidate: DomPagerCandidate; score: number } | undefined;
+  const pages: DomPagerCandidate[] = [];
+  let currentPageNum: number | undefined;
+
+  for (const raw of candidates) {
+    const text = (raw.text ?? "").replace(/\s+/g, " ").trim();
+    const aria = (raw.ariaLabel ?? "").replace(/\s+/g, " ").trim();
+    const rel = (raw.rel ?? "").toLowerCase();
+    const isCurrent = raw.ariaCurrent === "page" || raw.ariaCurrent === "true";
+    if (isCurrent && /^\d+$/.test(text)) {
+      currentPageNum = Number(text);
+      continue;
+    }
+    if (raw.disabled || isCurrent) continue;
+    const href = normalizeHref(raw.href, currentUrl);
+    if (href) {
+      if (currentNorm && href === currentNorm) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      if (seenUrls.has(href)) {
+        duplicatesSkipped += 1;
+        continue;
+      }
+      seenUrls.add(href);
+    }
+    const candidate: DomPagerCandidate = { ...raw, text, ...(href ? { href } : {}) };
+    const bonus = raw.inPagerContainer ? 20 : 0;
+
+    if (/\bnext\b/.test(rel)) {
+      const score = 100 + bonus;
+      if (!bestNext || score > bestNext.score) bestNext = { candidate, score };
+    } else if (NEXT_TEXT.test(text) || NEXT_TEXT.test(aria) || /\bnext\s+page\b/i.test(aria)) {
+      const score = 70 + bonus + (raw.tag === "a" && href ? 10 : 0);
+      if (!bestNext || score > bestNext.score) bestNext = { candidate, score };
+    } else if (LOAD_MORE_TEXT.test(text) || LOAD_MORE_TEXT.test(aria)) {
+      const score = 60 + bonus;
+      if (!bestLoadMore || score > bestLoadMore.score) bestLoadMore = { candidate, score };
+    } else if (/\bprev\b/.test(rel) || PREV_TEXT.test(text) || PREV_TEXT.test(aria)) {
+      const score = /\bprev\b/.test(rel) ? 100 + bonus : 70 + bonus;
+      if (!bestPrev || score > bestPrev.score) bestPrev = { candidate, score };
+    } else if (/^\d+$/.test(text) && (raw.inPagerContainer || href)) {
+      pages.push(candidate);
+    }
+  }
+
+  if (bestNext) {
+    return {
+      kind: "next",
+      next: bestNext.candidate,
+      ...(bestPrev ? { prev: bestPrev.candidate } : {}),
+      pages,
+      totalCandidates: candidates.length,
+      duplicatesSkipped,
+    };
+  }
+  if (bestLoadMore) {
+    return {
+      kind: "load_more",
+      next: bestLoadMore.candidate,
+      ...(bestPrev ? { prev: bestPrev.candidate } : {}),
+      pages,
+      totalCandidates: candidates.length,
+      duplicatesSkipped,
+    };
+  }
+  if (currentPageNum !== undefined) {
+    const nextNum = pages.find((p) => Number(p.text) === currentPageNum + 1);
+    if (nextNum) {
+      return {
+        kind: "page_number",
+        next: nextNum,
+        ...(bestPrev ? { prev: bestPrev.candidate } : {}),
+        pages,
+        totalCandidates: candidates.length,
+        duplicatesSkipped,
+      };
+    }
+  }
+  return {
+    kind: "none",
+    ...(bestPrev ? { prev: bestPrev.candidate } : {}),
+    pages,
+    totalCandidates: candidates.length,
+    duplicatesSkipped,
+  };
+}
+
+/** One-pass browser-side DOM pager candidate collector expression. */
+export const DOM_PAGER_SCAN_EXPRESSION = `(() => {
+  const pagerSel = 'nav[aria-label*="pag" i], [class*="paginat" i], [role="navigation"]';
+  const els = document.querySelectorAll('a[href], button, [role="button"], [role="link"]');
+  const out = [];
+  for (const el of els) {
+    const rect = el.getBoundingClientRect();
+    if (!rect.width && !rect.height) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') continue;
+    out.push({
+      text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
+      href: el.getAttribute('href') || undefined,
+      rel: el.getAttribute('rel') || undefined,
+      ariaLabel: el.getAttribute('aria-label') || undefined,
+      ariaCurrent: el.getAttribute('aria-current') || undefined,
+      disabled: el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true',
+      inPagerContainer: Boolean(el.closest(pagerSel)),
+      tag: el.tagName.toLowerCase(),
+    });
+    if (out.length >= 200) break;
+  }
+  return { url: location.href, candidates: out };
+})()`;

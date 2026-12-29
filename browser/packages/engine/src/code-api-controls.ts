@@ -103,7 +103,10 @@ function __pageControls(arg) {
     out.value = cut([...el.selectedOptions].map(optionText).join(', '), 200);
     out.options = options.slice(0, 40).map((o) => (o.selected ? '* ' : '') + optionText(o) +
       (o.value && clean(o.value) !== clean(o.label || o.text) ? ' [' + cut(o.value, 40) + ']' : '') + (o.disabled ? ' (disabled)' : ''));
-    if (options.length > 40) out.options.push('+' + (options.length - 40) + ' more');
+    if (options.length > 40) {
+      out.options_total = options.length;
+      out.options.push('+' + (options.length - 40) + ' more');
+    }
   };
   var valueState = (el, out) => {
     var tag = el.tagName.toLowerCase(), type = tag === 'input' ? el.type : '';
@@ -112,7 +115,11 @@ function __pageControls(arg) {
       out.checked = el.indeterminate ? 'mixed' : el.checked;
       if (el.value && el.value !== 'on') out.value = cut(el.value, 60);
     } else if (type === 'password') out.value = el.value ? '[' + el.value.length + ' characters, hidden]' : '';
-    else if (type === 'file') out.value = [...(el.files || [])].map((f) => f.name).join(', ');
+    else if (type === 'file') {
+      out.value = [...(el.files || [])].map((f) => f.name).join(', ');
+      if (el.getAttribute('accept')) out.accept = cut(el.getAttribute('accept'), 200);
+      if (el.multiple) out.multiple = true;
+    }
     else if (tag === 'input' || tag === 'textarea') out.value = cut(el.value, 300);
     else if (el.isContentEditable) out.value = cut(el.innerText, 300);
     if (type && !['text','checkbox','radio','submit','button'].includes(type) && roleOf(el) !== type) out.type = type;
@@ -126,7 +133,10 @@ function __pageControls(arg) {
       if (out.value === undefined) out.value = cut(el.value != null ? el.value : ownText(el), 200);
       var list = aria('controls') && byId(el, aria('controls'));
       var items = list ? [...list.querySelectorAll('[role=option]')] : [];
-      if (items.length) out.options = items.slice(0, 40).map((o) => (o.getAttribute('aria-selected') === 'true' ? '* ' : '') + cut(ownText(o), 60));
+      if (items.length) {
+        out.options = items.slice(0, 40).map((o) => (o.getAttribute('aria-selected') === 'true' ? '* ' : '') + cut(ownText(o), 60));
+        if (items.length > 40) out.options_total = items.length;
+      }
     }
     if (role === 'slider' || role === 'spinbutton' || /^(date|datetime-local|time|month|week)$/.test(el.type || '')) {
       if (out.value === undefined) out.value = aria('valuetext') || aria('valuenow') || '';
@@ -667,5 +677,62 @@ async function __batch(target, ops, options = {}) {
 }
 
 ${browserOverlayControlsApi}
+
+var PASTE_FILES_LIMITS = { maxFiles: 10, maxFileBytes: 10 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024, chunkBytes: 64 * 1024 };
+function __pagePasteFiles(arg) {
+  var limits = arg.limits;
+  var files = Array.isArray(arg.files) ? arg.files : [];
+  if (!files.length) throw new Error('INVALID_INPUT: pasteFiles requires at least one file');
+  if (files.length > limits.maxFiles) throw new Error('LIMIT_EXCEEDED: pasteFiles accepts at most ' + limits.maxFiles + ' files');
+  var target = arg.selector ? document.querySelector(arg.selector) : document.activeElement || document.body;
+  if (!target) throw new Error('TARGET_NOT_FOUND: nothing matches ' + JSON.stringify(arg.selector));
+  var decodeChunked = (b64) => {
+    var clean = String(b64 || '').replace(/\\s+/g, '');
+    var raw = atob(clean);
+    var len = raw.length;
+    if (len > limits.maxFileBytes) throw new Error('LIMIT_EXCEEDED: file exceeds ' + limits.maxFileBytes + ' bytes');
+    var bytes = new Uint8Array(len);
+    for (var offset = 0; offset < len; offset += limits.chunkBytes) {
+      var end = Math.min(len, offset + limits.chunkBytes);
+      for (var i = offset; i < end; i++) bytes[i] = raw.charCodeAt(i);
+    }
+    return bytes;
+  };
+  var dt = new DataTransfer();
+  var totalBytes = 0;
+  for (var entry of files) {
+    var bytes = decodeChunked(entry.base64);
+    totalBytes += bytes.length;
+    if (totalBytes > limits.maxTotalBytes) throw new Error('LIMIT_EXCEEDED: total pasted size exceeds ' + limits.maxTotalBytes + ' bytes');
+    var name = String(entry.name || 'file');
+    var type = String(entry.mimeType || 'application/octet-stream');
+    dt.items.add(new File([bytes], name, { type }));
+  }
+  if (typeof target.focus === 'function') target.focus();
+  var event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+  var notCancelled = target.dispatchEvent(event);
+  return {
+    pasted: files.length,
+    totalBytes,
+    target: target.tagName ? target.tagName.toLowerCase() : '',
+    defaultPrevented: !notCancelled,
+  };
+}
+async function __pasteFiles(target, selector, files) {
+  if (files === undefined) { files = selector; selector = ''; }
+  var list = [].concat(files || []);
+  if (!list.length) throw Error('INVALID_INPUT: pasteFiles requires at least one file');
+  if (list.length > PASTE_FILES_LIMITS.maxFiles) throw Error('LIMIT_EXCEEDED: pasteFiles accepts at most ' + PASTE_FILES_LIMITS.maxFiles + ' files');
+  var totalApprox = 0;
+  for (var entry of list) {
+    if (!entry || typeof entry.base64 !== 'string') throw Error('INVALID_INPUT: each file must include {name, mimeType, base64}');
+    var cleanLen = entry.base64.replace(/\\s+/g, '').length;
+    var approx = Math.floor(cleanLen * 0.75);
+    if (approx > PASTE_FILES_LIMITS.maxFileBytes) throw Error('LIMIT_EXCEEDED: file exceeds ' + PASTE_FILES_LIMITS.maxFileBytes + ' bytes');
+    totalApprox += approx;
+    if (totalApprox > PASTE_FILES_LIMITS.maxTotalBytes) throw Error('LIMIT_EXCEEDED: total pasted size exceeds ' + PASTE_FILES_LIMITS.maxTotalBytes + ' bytes');
+  }
+  return browser.page(target).inspect(__pagePasteFiles, { selector: String(selector || ''), files: list, limits: PASTE_FILES_LIMITS });
+}
 
 `;

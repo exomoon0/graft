@@ -106,7 +106,19 @@ export {
 } from "./session-headers.js";
 export { inferSchema } from "./infer/schema.js";
 export { templatePaths } from "./infer/templates.js";
-export { builtinAbilities, builtinSites } from "./builtin-abilities.js";
+export {
+  builtinAbilities,
+  builtinSites,
+  detectBuiltinShadows,
+  hasBuiltinAbility,
+  type BuiltinShadowInfo,
+} from "./builtin-abilities.js";
+export {
+  DOM_PAGER_SCAN_EXPRESSION,
+  scanDomPager,
+  type DomPagerCandidate,
+  type DomPagerScanResult,
+} from "./infer/pagination.js";
 export { PLAYBOOKS, playbookBrief, playbookFor, playbookUrl } from "./builtin-playbooks.js";
 export { googleFileId, notionPageId, youtubeId } from "./builtin-clients.js";
 export { hostsNamed, matchAbilities, scoreAbility, type AbilityMatch } from "./match.js";
@@ -160,6 +172,7 @@ export {
 export {
   abilityDirectory,
   abilitySlug,
+  checkSiteAbilities,
   createAbility,
   listAbilities,
   maintainAbilities,
@@ -168,12 +181,15 @@ export {
   readSiteNotes,
   renderSiteNotes,
   resetAbilityStats,
+  resetBuiltinOverride,
   runAbility,
   saveSiteNote,
   saveAbility,
   testAbility,
   trashAbility,
+  validateAbilitySchema,
   writeSiteNotes,
+  type AbilityCheckReport,
   type SiteNote,
   type AbilityRunOptions,
   type SaveAbilityOptions,

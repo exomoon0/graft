@@ -14,7 +14,13 @@ export type OutputFinding =
   | "duplicate_rows"
   | "constant_field"
   | "card_text"
-  | "truncated";
+  | "truncated"
+  | "unread_number"
+  | "garbled_text"
+  | "invisible_chars"
+  | "format_mismatch"
+  | "case_variant"
+  | "collapsed_text";
 
 export interface OutputIssue {
   check: OutputFinding;
@@ -22,11 +28,36 @@ export interface OutputIssue {
   detail: string;
 }
 
+export interface LintOutputOptions {
+  /** Optional output JSON schema (properties/type/format) for unread_number and format_mismatch. */
+  schema?: Record<string, unknown>;
+}
+
 const LEFTOVER =
   /\bundefined\b|\[object Object\]|<\/?(?:div|span|script|style)\b|\bfunction\s*\(|\{\{[^}]*\}\}|^\s*[.#][\w-]+\s*\{/i;
 // Short status labels a card carries next to the real value (badges, ribbons, promos).
 const BADGE =
   /\b\d{1,3}% on time\b|\b(?:guest favou?rite|best seller|sponsored|recommended|top rated|new|sold out|limited offer|free cancellation)\b/i;
+// Classic UTF-8-as-Latin-1/Windows-1252 mojibake or replacement character.
+const GARBLED =
+  /\uFFFD|Ã[\x80-\xBF]|â€[\x80-\xBF\u0152-\u017E\u2018-\u203A\u2122]|Â[\xA0-\xBF]|ðŸ[\x80-\xBF]/;
+// Zero-width, bidi control, soft hyphen, word joiner, BOM, or invisible formatting code points.
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/;
+// Collapsed/unexpanded UI text markers left at the tail of an extracted field.
+const COLLAPSED =
+  /\b(?:show more|read more|see more|view more|load more|continue reading)\s*(?:…|\.\.\.|»|›|▾|▼)?\s*$/i;
+// Field names that normally hold numeric values.
+const NUMERIC_FIELD_NAME =
+  /(?:^|_)(?:price|cost|amount|total|rating|score|count|qty|quantity|views|likes|stars|followers|replies|duration|minutes|seconds|age|year|num|number)$/i;
+// Formatted number inside sibling text (currency, percent, or comma-grouped number).
+const FORMATTED_NUMBER = /[$€£₹¥]\s*\d|\d+(?:\.\d+)?%|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/;
+const ISO_DATETIME_TZ =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+const ISO_DATETIME_NAIVE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const SLASH_DATE = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/;
+const MONTH_DATE =
+  /^(?:\d{1,2}\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s+\d{4})?$/i;
 
 function isBlank(value: unknown): boolean {
   return value === null || value === undefined || (typeof value === "string" && !value.trim());
@@ -65,22 +96,41 @@ export function requestedFields(ability: Pick<Ability, "outputs">): string[] {
 export function lintOutput(
   results: readonly unknown[],
   fields: readonly string[] = [],
+  options: LintOutputOptions = {},
 ): OutputIssue[] {
   const rows = recordsOf(results);
   if (!rows.length) return [];
   const keys = fields.length ? [...fields] : [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const props = schemaProperties(options.schema);
   const issues: OutputIssue[] = [];
-  for (const key of keys) issues.push(...fieldIssues(key, rows));
+  for (const key of keys) issues.push(...fieldIssues(key, rows, props[key]));
   if (rows.length > 1 && new Set(rows.map((row) => JSON.stringify(row))).size === 1)
     issues.push({ check: "duplicate_rows", detail: `all ${rows.length} rows are identical` });
   return issues;
 }
 
-function fieldIssues(key: string, rows: Record<string, unknown>[]): OutputIssue[] {
+function schemaProperties(
+  schema?: Record<string, unknown>,
+): Record<string, Record<string, unknown>> {
+  if (!schema || typeof schema !== "object") return {};
+  const items = schema.items as { properties?: unknown } | undefined;
+  const raw = items?.properties ?? schema.properties;
+  return raw && typeof raw === "object" ? (raw as Record<string, Record<string, unknown>>) : {};
+}
+
+function fieldIssues(
+  key: string,
+  rows: Record<string, unknown>[],
+  propSchema?: Record<string, unknown>,
+): OutputIssue[] {
   const values = rows.map((row) => row[key]);
+  const unread = unreadNumberIssue(key, rows, propSchema);
   if (values.every(isBlank))
-    return [{ check: "empty_field", field: key, detail: `${key} is empty in every row` }];
+    return unread
+      ? [{ check: "empty_field", field: key, detail: `${key} is empty in every row` }, unread]
+      : [{ check: "empty_field", field: key, detail: `${key} is empty in every row` }];
   const issues: OutputIssue[] = zeroIssues(key, values);
+  if (unread) issues.push(unread);
   const texts = values.filter((value): value is string => typeof value === "string");
   const leftover = texts.find((text) => LEFTOVER.test(text));
   if (leftover)
@@ -94,6 +144,31 @@ function fieldIssues(key: string, rows: Record<string, unknown>[]): OutputIssue[
     issues.push({ check: "card_text", field: key, detail: `${key} holds badge text "${badge}"` });
   if (texts.some((text) => /(?:…|\.\.\.)\s*$/.test(text)))
     issues.push({ check: "truncated", field: key, detail: `${key} is cut off with "…"` });
+  const garbled = texts.find((text) => GARBLED.test(text));
+  if (garbled)
+    issues.push({
+      check: "garbled_text",
+      field: key,
+      detail: `${key} contains garbled text "${garbled.slice(0, 40)}"`,
+    });
+  const invisible = texts.find((text) => INVISIBLE.test(text));
+  if (invisible)
+    issues.push({
+      check: "invisible_chars",
+      field: key,
+      detail: `${key} contains invisible/zero-width characters`,
+    });
+  const collapsed = texts.find((text) => COLLAPSED.test(text));
+  if (collapsed)
+    issues.push({
+      check: "collapsed_text",
+      field: key,
+      detail: `${key} ends with collapsed marker "${collapsed.slice(-30)}"`,
+    });
+  const formatIssue = formatMismatchIssue(key, texts, propSchema);
+  if (formatIssue) issues.push(formatIssue);
+  const caseIssue = caseVariantIssue(key, texts);
+  if (caseIssue) issues.push(caseIssue);
   if (
     rows.length >= 3 &&
     texts.length === rows.length &&
@@ -106,6 +181,118 @@ function fieldIssues(key: string, rows: Record<string, unknown>[]): OutputIssue[
       detail: `${key} is "${texts[0]}" in every row`,
     });
   return issues;
+}
+
+function isNumericSchema(propSchema?: Record<string, unknown>): boolean {
+  const type = propSchema?.type;
+  return type === "number" || type === "integer";
+}
+
+function unreadNumberIssue(
+  key: string,
+  rows: Record<string, unknown>[],
+  propSchema?: Record<string, unknown>,
+): OutputIssue | undefined {
+  const expectsNumber = isNumericSchema(propSchema) || NUMERIC_FIELD_NAME.test(key);
+  if (!expectsNumber) return undefined;
+  for (const row of rows) {
+    if (!isBlank(row[key])) continue;
+    for (const [otherKey, otherValue] of Object.entries(row)) {
+      if (otherKey === key || typeof otherValue !== "string") continue;
+      if (FORMATTED_NUMBER.test(otherValue)) {
+        return {
+          check: "unread_number",
+          field: key,
+          detail: `${key} is empty while ${otherKey} holds "${otherValue.slice(0, 40)}"`,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+type DateFormatFamily =
+  "iso_datetime_tz" | "iso_datetime_naive" | "iso_date" | "slash_date" | "month_date";
+
+function dateFormatOf(text: string): DateFormatFamily | undefined {
+  const trimmed = text.trim();
+  if (ISO_DATETIME_TZ.test(trimmed)) return "iso_datetime_tz";
+  if (ISO_DATETIME_NAIVE.test(trimmed)) return "iso_datetime_naive";
+  if (ISO_DATE.test(trimmed)) return "iso_date";
+  if (SLASH_DATE.test(trimmed)) return "slash_date";
+  if (MONTH_DATE.test(trimmed)) return "month_date";
+  return undefined;
+}
+
+function formatMismatchIssue(
+  key: string,
+  texts: readonly string[],
+  propSchema?: Record<string, unknown>,
+): OutputIssue | undefined {
+  const nonBlank = texts.filter((text) => text.trim().length > 0);
+  if (!nonBlank.length) return undefined;
+  const families = new Map<DateFormatFamily, string>();
+  for (const value of nonBlank) {
+    const family = dateFormatOf(value);
+    if (family && !families.has(family)) families.set(family, value.trim());
+  }
+  if (propSchema?.format === "date-time") {
+    const naive = families.get("iso_datetime_naive");
+    if (naive) {
+      return {
+        check: "format_mismatch",
+        field: key,
+        detail: `${key} is declared date-time but "${naive}" lacks a timezone offset`,
+      };
+    }
+  }
+  if (families.size >= 2) {
+    const seen = [...families.entries()].map(([family, sample]) => `${family}("${sample}")`);
+    return {
+      check: "format_mismatch",
+      field: key,
+      detail: `${key} mixes date/timezone formats: ${seen.join(", ")}`,
+    };
+  }
+  if (families.has("iso_datetime_tz")) {
+    const zones = new Set(
+      nonBlank
+        .map((value) => {
+          const match = /(?:Z|[+-]\d{2}:?\d{2})$/i.exec(value.trim());
+          return match ? match[0].toUpperCase() : undefined;
+        })
+        .filter((z): z is string => Boolean(z)),
+    );
+    if (zones.size >= 2) {
+      return {
+        check: "format_mismatch",
+        field: key,
+        detail: `${key} mixes timezone offsets: ${[...zones].join(", ")}`,
+      };
+    }
+  }
+  return undefined;
+}
+
+function caseVariantIssue(key: string, texts: readonly string[]): OutputIssue | undefined {
+  const byFold = new Map<string, Set<string>>();
+  for (const raw of texts) {
+    const value = raw.trim();
+    if (!value) continue;
+    const folded = value.toLowerCase();
+    const set = byFold.get(folded) ?? new Set<string>();
+    set.add(value);
+    byFold.set(folded, set);
+    if (set.size >= 2) {
+      const variants = [...set].slice(0, 3).map((v) => `"${v}"`);
+      return {
+        check: "case_variant",
+        field: key,
+        detail: `${key} has case variants ${variants.join(" vs ")}`,
+      };
+    }
+  }
+  return undefined;
 }
 
 /** Share of rows a number may be 0 in before the field reads as unmapped (DEV.to reading time 0

@@ -377,3 +377,65 @@ test("a demonstration-style named function saves as a read ability and runs with
   assert.equal(await fn({}, {}, { q: "Beta" }), "Beta");
   assert.equal(await fn({}, {}, { q: "Gamma" }), "Gamma");
 });
+
+test("G14: shadow warning, offline schema check, and resetBuiltinOverride", async () => {
+  const shadowHome = await mkdtemp(join(tmpdir(), "builtin-shadow-"));
+  const prevHome = process.env.SITE_TO_API_HOME;
+  process.env.SITE_TO_API_HOME = shadowHome;
+  try {
+    const { checkSiteAbilities, resetBuiltinOverride, validateAbilitySchema, hasBuiltinAbility } =
+      await import("../dist/index.js");
+    assert.equal(hasBuiltinAbility("gemini.google.com", "make_image"), true);
+    assert.equal(hasBuiltinAbility("gemini.google.com", "nonexistent"), false);
+
+    const now = new Date().toISOString();
+    const saved = await saveAbility({
+      name: "make_image",
+      site: "gemini.google.com",
+      kind: "read",
+      description: "custom override",
+      inputs: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },
+      ways: [{ kind: "script", runtime: "node", code: "return { text: inputs.prompt };" }],
+      options: {},
+      stats: { runs: 0, failures: 0 },
+      createdBy: "user",
+      createdAt: now,
+      updatedAt: now,
+    });
+    assert.ok(saved.warnings.some((w) => /shadows built-in/i.test(w)));
+
+    const reports = await checkSiteAbilities("gemini.google.com");
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].invalid.length, 0);
+    assert.equal(reports[0].shadows.length, 1);
+    assert.equal(reports[0].shadows[0].name, "make_image");
+
+    const badErrors = validateAbilitySchema({
+      name: "bad!",
+      site: "",
+      kind: "invalid",
+      inputs: { properties: {}, required: ["missing"] },
+      ways: [],
+      options: {},
+      stats: { runs: 0, failures: 0 },
+      createdBy: "user",
+      createdAt: now,
+      updatedAt: now,
+    });
+    assert.ok(badErrors.length >= 4);
+
+    const notBuiltin = await resetBuiltinOverride("gemini.google.com", "nope");
+    assert.equal(notBuiltin.isBuiltin, false);
+
+    const reset = await resetBuiltinOverride("gemini.google.com", "make_image");
+    assert.equal(reset.reset, true);
+    assert.equal(reset.hadOverride, true);
+
+    const after = await checkSiteAbilities("gemini.google.com");
+    assert.equal(after[0].shadows.length, 0);
+  } finally {
+    if (prevHome === undefined) delete process.env.SITE_TO_API_HOME;
+    else process.env.SITE_TO_API_HOME = prevHome;
+    await rm(shadowHome, { recursive: true, force: true });
+  }
+});

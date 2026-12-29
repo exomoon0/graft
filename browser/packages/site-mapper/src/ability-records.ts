@@ -5,6 +5,7 @@
 // rows being added or removed between calls, and declared checks that fail loudly when the site
 // ignored an input.
 
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Ability, AbilityHost, AbilityVia, AbilityWay, AbilityWayApi } from "./abilities.js";
 import { recordKey } from "./recipe-map.js";
 import type { RecipeStrategy, SiteRecipe } from "./recipes.js";
@@ -141,10 +142,49 @@ export function rowsOf(value: unknown): unknown[] | undefined {
 }
 
 interface Cursor {
+  /** Format version. */
+  v: 1;
   /** Rows returned so far. */
   o: number;
   /** Keys of the last rows returned. */
   k: string[];
+  /** SHA-256 hex digest binding this cursor to origin and query inputs. */
+  h?: string;
+}
+
+export interface PageRowsOptions {
+  limit?: number;
+  cursor?: string;
+  key?: string;
+  inputs?: Record<string, unknown>;
+  origin?: string;
+  secret?: string | Buffer;
+}
+
+const CURSOR_PREFIX = "pc1";
+const DEFAULT_CURSOR_SECRET = randomBytes(32);
+
+function canonicalize(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalize).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalize(v)}`).join(",")}}`;
+}
+
+function bindingHash(origin?: string, inputs?: Record<string, unknown>): string | undefined {
+  if (origin === undefined && inputs === undefined) return undefined;
+  return createHash("sha256")
+    .update(canonicalize({ origin: origin ?? "", inputs: inputs ?? {} }))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+function signCursor(payload: Cursor, secret: string | Buffer): string {
+  const body = `${CURSOR_PREFIX}.${Buffer.from(JSON.stringify(payload)).toString("base64url")}`;
+  const sig = createHmac("sha256", secret).update(body).digest("base64url");
+  return `${body}.${sig}`;
 }
 
 function keyOf(row: unknown, field?: string): string {
@@ -153,27 +193,57 @@ function keyOf(row: unknown, field?: string): string {
     : JSON.stringify(row);
 }
 
-function decode(cursor: string): Cursor {
-  try {
-    const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Cursor;
-    if (typeof value.o === "number" && Array.isArray(value.k)) return value;
-  } catch {
-    // Falls through to the error below.
+function decode(cursor: string, secret: string | Buffer, expectedBinding?: string): Cursor {
+  const parts = cursor.split(".");
+  if (parts.length !== 3 || parts[0] !== CURSOR_PREFIX || !parts[1] || !parts[2]) {
+    throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
   }
-  throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
+  const body = `${parts[0]}.${parts[1]}`;
+  const expectedSig = createHmac("sha256", secret).update(body).digest();
+  let actualSig: Buffer;
+  try {
+    actualSig = Buffer.from(parts[2], "base64url");
+  } catch {
+    throw new Error("ABILITY_BAD_CURSOR: invalid cursor signature");
+  }
+  if (actualSig.length !== expectedSig.length || !timingSafeEqual(actualSig, expectedSig)) {
+    throw new Error("ABILITY_BAD_CURSOR: invalid cursor signature");
+  }
+  let value: Partial<Cursor>;
+  try {
+    value = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Partial<Cursor>;
+  } catch {
+    throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
+  }
+  if (
+    value.v !== 1 ||
+    typeof value.o !== "number" ||
+    !Number.isInteger(value.o) ||
+    value.o < 0 ||
+    !Array.isArray(value.k) ||
+    !value.k.every((item) => typeof item === "string")
+  ) {
+    throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
+  }
+  if (expectedBinding !== undefined || value.h !== undefined) {
+    const a = Buffer.from(value.h ?? "", "utf8");
+    const b = Buffer.from(expectedBinding ?? "", "utf8");
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      throw new Error("ABILITY_BAD_CURSOR: cursor does not match the current query or origin");
+    }
+  }
+  return value as Cursor;
 }
 
 /**
- * One page of rows. The cursor finds the last row it returned in the fresh list and continues
- * after it, so rows inserted or removed above it neither repeat nor go missing; when that row is
- * gone it falls back to the offset and still drops rows it already returned.
+ * One page of rows. The cursor is HMAC-signed (pc1.<payload>.<sig>) and optionally bound to
+ * query inputs and origin so tampered or cross-query/cross-origin cursors are refused.
  */
-export function pageRows(
-  rows: unknown[],
-  options: { limit?: number; cursor?: string; key?: string },
-): AbilityPage {
+export function pageRows(rows: unknown[], options: PageRowsOptions): AbilityPage {
   const limit = Math.max(1, Math.floor(options.limit ?? 50));
-  const cursor = options.cursor ? decode(options.cursor) : { o: 0, k: [] };
+  const secret = options.secret ?? DEFAULT_CURSOR_SECRET;
+  const binding = bindingHash(options.origin, options.inputs);
+  const cursor = options.cursor ? decode(options.cursor, secret, binding) : { v: 1, o: 0, k: [] };
   const keys = rows.map((row) => keyOf(row, options.key));
   // The most recent returned row still in the list marks the place; the offset is the fallback.
   let found = -1;
@@ -187,10 +257,15 @@ export function pageRows(
     if (!seen.has(keys[index] ?? "")) items.push(rows[index]);
   const has_more = index < rows.length;
   const returned = [...cursor.k, ...items.map((row) => keyOf(row, options.key))].slice(-SEEN);
-  const next: Cursor = { o: cursor.o + items.length, k: returned };
+  const next: Cursor = {
+    v: 1,
+    o: cursor.o + items.length,
+    k: returned,
+    ...(binding !== undefined ? { h: binding } : {}),
+  };
   return {
     items,
-    next_cursor: has_more ? Buffer.from(JSON.stringify(next)).toString("base64url") : null,
+    next_cursor: has_more ? signCursor(next, secret) : null,
     has_more,
   };
 }

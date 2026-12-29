@@ -436,6 +436,7 @@ var browser = Object.freeze({
     // or any element with a background image); {all:true} saves every match. Uses the user's cookies.
     saveMedia: (what, options = {}) => __saveMedia(target, what, options),
     setFileInputFiles: (backendNodeId, files) => __step({op:'upload',target,backendNodeId,files}),
+    pasteFiles: (selector, files) => __pasteFiles(target, selector, files),
     clickAt: (x,y,options) => __step(Object.assign({op:'pointer',target,action:'click',x,y}, __pointerFields(options))),
     hold: (element, options) => { var loc = __locatorFor(target, element); return loc ? loc.hold(options) : __step(Object.assign({op:'hold',target,element:__wire(__element(target, element)),observe:false}, __holdFields(options))); },
     holdAt: (x, y, options) => __step(Object.assign({op:'hold',target,x:Number(x),y:Number(y),observe:false}, __holdFields(options))),

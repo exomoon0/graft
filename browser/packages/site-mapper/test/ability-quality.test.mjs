@@ -92,3 +92,66 @@ test("a number that is 0 in most rows is flagged, a few real zeros are not", () 
   const fine = rows.map((row, index) => ({ ...row, reading_time_minutes: index % 2 ? 0 : 4 }));
   assert.deepEqual(lintOutput(fine, ["title", "reading_time_minutes"]), []);
 });
+
+test("G06: unread_number, garbled_text, invisible_chars, format_mismatch, case_variant, collapsed_text", () => {
+  // unread_number: blank numeric field while sibling holds currency/formatted number
+  const unread = lintOutput([{ raw: "$49.00", price: null }], ["raw", "price"]);
+  assert.ok(unread.some((issue) => issue.check === "unread_number" && issue.field === "price"));
+
+  // unread_number via schema type
+  const unreadSchema = lintOutput([{ text: "1,250 views", metric: null }], ["text", "metric"], {
+    schema: { properties: { metric: { type: "number" } } },
+  });
+  assert.ok(
+    unreadSchema.some((issue) => issue.check === "unread_number" && issue.field === "metric"),
+  );
+
+  // garbled_text
+  assert.ok(
+    lintOutput([{ title: "Caf\uFFFD latte" }], ["title"]).some((i) => i.check === "garbled_text"),
+  );
+  assert.ok(
+    lintOutput([{ title: "itâ€™s broken" }], ["title"]).some((i) => i.check === "garbled_text"),
+  );
+
+  // invisible_chars
+  assert.ok(
+    lintOutput([{ name: "hello\u200Bworld" }], ["name"]).some((i) => i.check === "invisible_chars"),
+  );
+
+  // collapsed_text
+  assert.ok(
+    lintOutput([{ body: "Summary text Show more..." }], ["body"]).some(
+      (i) => i.check === "collapsed_text",
+    ),
+  );
+
+  // format_mismatch: mixed naive & timezone-aware timestamps, and mixed offsets
+  assert.ok(
+    lintOutput([{ at: "2026-12-01T10:00:00" }, { at: "2026-12-02T10:00:00Z" }], ["at"]).some(
+      (i) => i.check === "format_mismatch",
+    ),
+  );
+  assert.ok(
+    lintOutput([{ at: "2026-12-01T10:00:00Z" }, { at: "2026-12-02T10:00:00+05:30" }], ["at"]).some(
+      (i) => i.check === "format_mismatch",
+    ),
+  );
+  assert.ok(
+    lintOutput([{ at: "2026-12-01T10:00:00" }], ["at"], {
+      schema: { properties: { at: { format: "date-time" } } },
+    }).some((i) => i.check === "format_mismatch"),
+  );
+  // homogeneous timezone-aware timestamps pass
+  assert.deepEqual(
+    lintOutput([{ at: "2026-12-01T10:00:00Z" }, { at: "2026-12-02T11:00:00Z" }], ["at"]),
+    [],
+  );
+
+  // case_variant
+  assert.ok(
+    lintOutput([{ status: "In Stock" }, { status: "in stock" }], ["status"]).some(
+      (i) => i.check === "case_variant",
+    ),
+  );
+});

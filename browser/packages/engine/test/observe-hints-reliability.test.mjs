@@ -18,7 +18,8 @@ const { changedIds, clearBaselines, rememberNodes, seedBaseline } =
 const { browserActionReceiptApi } = await import("../dist/code-api-action-receipt.js");
 const { hintTargets } = await import("../dist/observe/hints.js");
 const { scopeAxToTopModal } = await import("../dist/observe/modal-scope.js");
-const { scrollFramesExpression } = await import("../dist/scroll-settle.js");
+const { scrollFramesExpression, oopifHitTestSyncExpression } =
+  await import("../dist/scroll-settle.js");
 const { scrollNearest, framePoint } = await import("../dist/native-browser-input-page.js");
 const {
   MAX_BFCACHE_SNAPSHOTS,
@@ -383,4 +384,55 @@ test("tab keepalive modes apply lifecycle state and hold debugger appropriately"
     ["hold", 7, false],
     ["lifecycle", 7, "frozen"],
   ]);
+});
+
+test("G11: modal-scope traverses open shadow-root hosts and childIds; OOPIF hit-test sync expression", () => {
+  const shadowAx = [
+    { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["bg", "host"] },
+    { nodeId: "bg", parentId: "root", role: { value: "button" }, name: { value: "Background" } },
+    {
+      nodeId: "host",
+      parentId: "root",
+      ignored: true,
+      role: { value: "none" },
+      shadowRoot: { nodeId: "sr" },
+    },
+    { nodeId: "sr", ignored: true, role: { value: "none" }, childIds: ["dlg"] },
+    {
+      nodeId: "dlg",
+      role: { value: "dialog" },
+      properties: [{ name: "modal", value: { value: true } }],
+      childIds: ["ok"],
+    },
+    { nodeId: "ok", role: { value: "button" }, name: { value: "Accept" } },
+  ];
+  const scoped = scopeAxToTopModal(shadowAx);
+  assert.equal(scoped.scoped, true);
+  assert.equal(scoped.modal?.nodeId, "dlg");
+  assert.deepEqual(
+    scoped.nodes.map((n) => n.nodeId),
+    ["dlg", "ok"],
+  );
+
+  // Dialog inside an inert ancestor stays unreachable
+  const inertAx = [
+    {
+      nodeId: "wrap",
+      role: { value: "none" },
+      properties: [{ name: "inert", value: { value: true } }],
+    },
+    {
+      nodeId: "dlg",
+      parentId: "wrap",
+      role: { value: "dialog" },
+      properties: [{ name: "modal", value: { value: true } }],
+    },
+    { nodeId: "ok", parentId: "dlg", role: { value: "button" }, name: { value: "No" } },
+  ];
+  assert.equal(scopeAxToTopModal(inertAx).scoped, false);
+
+  const syncExpr = oopifHitTestSyncExpression(120);
+  assert.match(syncExpr, /getBoundingClientRect/);
+  assert.match(syncExpr, /requestAnimationFrame/);
+  assert.match(syncExpr, /120/);
 });
