@@ -22,6 +22,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, resolve, sep } from "node:path";
+import type { RoutineOwnerScope } from "@graft/domain";
 import { loopbackHosts, loopbackRefusal } from "./loopback-guard.js";
 import {
   PATCH_SITE_CALL_PATH,
@@ -73,6 +74,8 @@ export interface PatchesServerOptions {
   dataDirectory: string;
   /** Fixed port (tests); 0 picks a free loopback port. */
   port?: number;
+  /** Trusted server-side owner/profile scope for defaultPatchApiDeps watcher reads. */
+  watcherOwner?: RoutineOwnerScope;
   /** The dynamic api deps (tests inject fakes); defaults to the daemon's own stores/bridge. */
   api?: PatchApiDeps;
 }
@@ -205,7 +208,12 @@ export async function startPatchesServer(options: PatchesServerOptions): Promise
       else res.end();
     });
   });
-  const api = options.api ?? defaultPatchApiDeps(options.dataDirectory);
+  const api =
+    options.api ??
+    defaultPatchApiDeps(
+      options.dataDirectory,
+      options.watcherOwner ? { watcherOwner: options.watcherOwner } : undefined,
+    );
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     // The dynamic api rides the same origin/port as the static mount. `api` is a reserved

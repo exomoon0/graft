@@ -38,6 +38,7 @@ export async function boostsCall(value: Request): Promise<unknown> {
       "exportRevoke",
       "exportList",
       "exportRead",
+      "exportCursor",
       "exportAck",
     ].includes(String(value.boosts))
   )
@@ -93,6 +94,13 @@ async function boostsCallOnce(value: Request): Promise<unknown> {
   }
   if (value.boosts === "exportRead") {
     return engine.exportRead({
+      profile: String(value.profile ?? ""),
+      patchId: String(value.patchId ?? ""),
+      exportName: String(value.exportName ?? ""),
+    });
+  }
+  if (value.boosts === "exportCursor") {
+    return engine.exportCursor({
       profile: String(value.profile ?? ""),
       patchId: String(value.patchId ?? ""),
       exportName: String(value.exportName ?? ""),

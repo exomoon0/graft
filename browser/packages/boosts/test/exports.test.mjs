@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   DEMO_INBOX_X_PATCH_ID,
   PENDING_ENTRIES_EXPORT,
+  PATCH_EXPORT_CURSOR_KIND,
   createPatchExportStore,
   extractPendingEntries,
 } from "../build-test/lib.mjs";
@@ -345,4 +346,101 @@ test("grants, pending entries, and ack watermarks survive extension restart", as
     ["keep-me"],
   );
   await assert.rejects(() => after.read(scope), /EXPORT_DENIED/);
+});
+
+test("cursor() is read-only, grant-scoped, profile-isolated, and tracks monotonic ack watermarks", async () => {
+  const mem = makeMemoryStorage();
+  let setItemCalls = 0;
+  const trackingAdapter = {
+    getItem: (key) => mem.adapter.getItem(key),
+    setItem: (key, value) => {
+      setItemCalls++;
+      return mem.adapter.setItem(key, value);
+    },
+    getValues: (patchId) => mem.adapter.getValues(patchId),
+  };
+
+  await mem.setValues(DEMO_INBOX_X_PATCH_ID, {
+    pending: [
+      { postId: "p1", savedAt: "2026-12-29T10:00:00.000Z" },
+      { postId: "p2", savedAt: "2026-12-29T10:05:00.000Z" },
+      { postId: "p1", savedAt: "2026-12-29T10:02:00.000Z" }, // deduped to newer savedAt
+    ],
+  });
+
+  const store = createPatchExportStore(trackingAdapter, () =>
+    Date.parse("2026-12-29T12:00:00.000Z"),
+  );
+  const profileA = {
+    profile: "profile-a",
+    patchId: DEMO_INBOX_X_PATCH_ID,
+    exportName: PENDING_ENTRIES_EXPORT,
+  };
+  const profileB = {
+    profile: "profile-b",
+    patchId: DEMO_INBOX_X_PATCH_ID,
+    exportName: PENDING_ENTRIES_EXPORT,
+  };
+
+  // Ungranted cursor read is denied and does not write storage.
+  await assert.rejects(() => store.cursor(profileA), /EXPORT_DENIED/);
+  assert.equal(setItemCalls, 0);
+
+  await store.grant(profileA);
+  await store.grant(profileB);
+  const writesAfterGrant = setItemCalls;
+
+  // Initial cursor before any ack: strictly read-only, zero writes.
+  const c0 = await store.cursor(profileA);
+  const c0Repeat = await store.cursor(profileA);
+  assert.equal(setItemCalls, writesAfterGrant);
+  assert.deepEqual(c0, {
+    ...profileA,
+    cursorKind: PATCH_EXPORT_CURSOR_KIND,
+    readOnly: true,
+    watermarks: {},
+    watermarkCount: 0,
+    latestWatermark: null,
+    pendingCount: 2,
+    readAt: "2026-12-29T12:00:00.000Z",
+  });
+  assert.deepEqual(c0Repeat, c0);
+
+  // Ack p1 on profile-a; profile-b cursor stays untouched.
+  await store.ack({
+    ...profileA,
+    entries: [{ postId: "p1", savedAt: "2026-12-29T10:02:00.000Z" }],
+  });
+  const writesAfterAck = setItemCalls;
+
+  const c1A = await store.cursor(profileA);
+  const c1B = await store.cursor(profileB);
+  assert.equal(setItemCalls, writesAfterAck);
+  assert.deepEqual(c1A.watermarks, { p1: "2026-12-29T10:02:00.000Z" });
+  assert.equal(c1A.watermarkCount, 1);
+  assert.equal(c1A.latestWatermark, "2026-12-29T10:02:00.000Z");
+  assert.equal(c1A.pendingCount, 1);
+  assert.deepEqual(c1B.watermarks, {});
+  assert.equal(c1B.pendingCount, 2);
+
+  // Stale ack retry does not move watermark backward; newer re-save increments pendingCount.
+  const stale = await store.ack({
+    ...profileA,
+    entries: [{ postId: "p1", savedAt: "2026-12-29T10:00:00.000Z" }],
+  });
+  assert.equal(stale.acked, 0);
+  assert.equal(stale.skipped, 1);
+  await mem.updateValues(DEMO_INBOX_X_PATCH_ID, (values) => {
+    values.pending.push({ postId: "p1", savedAt: "2026-12-29T11:00:00.000Z" });
+  });
+  const c2A = await store.cursor(profileA);
+  assert.deepEqual(c2A.watermarks, { p1: "2026-12-29T10:02:00.000Z" });
+  assert.equal(c2A.pendingCount, 2);
+
+  // Revoking access blocks cursor inspection without deleting the underlying watermarks.
+  await store.revoke(profileA);
+  await assert.rejects(() => store.cursor(profileA), /EXPORT_DENIED/);
+  await store.grant(profileA);
+  const c3A = await store.cursor(profileA);
+  assert.deepEqual(c3A.watermarks, { p1: "2026-12-29T10:02:00.000Z" });
 });

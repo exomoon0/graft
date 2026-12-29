@@ -1,3 +1,4 @@
+import { isRuntimeApiAllowed } from "../shared/grants.js";
 import { world, type Run } from "./lifecycle.js";
 import type { Tracker } from "./tracker.js";
 import type { Transport } from "./transport.js";
@@ -10,9 +11,12 @@ export interface ScriptConfig {
   id: string;
   nonce: string;
   world: "page" | "isolated";
-  /** Boosts get every API; userscripts get what they @grant. */
-  grantAll: boolean;
+  /** Explicit @grant entries (applies to both boosts and userscripts). */
   grants: string[];
+  /** True for kind === "boost": preserves local non-privileged GM helpers without @grant. */
+  localBoostApis?: boolean;
+  /** Legacy field kept optional for compatibility; privileged APIs ignore it. */
+  grantAll?: boolean;
   values: Record<string, unknown>;
   resources: Record<string, { url: string; mime: string; data: string }>;
   info: Record<string, unknown>;
@@ -359,11 +363,7 @@ export function exposeGm(
   apis: Api = gmApis(context),
 ): Record<string, unknown> {
   const { config } = context;
-  const granted = (name: string): boolean =>
-    config.grantAll ||
-    config.grants.includes(`GM_${name}`) ||
-    config.grants.includes(`GM.${name}`) ||
-    config.grants.includes(`GM.${ASYNC_NAMES[name] ?? name}`);
+  const granted = (name: string): boolean => isRuntimeApiAllowed(config, name, ASYNC_NAMES[name]);
   const globals: Record<string, unknown> = { GM_info: info };
   const GM: Record<string, unknown> = { info };
   for (const [name, api] of Object.entries(apis)) {

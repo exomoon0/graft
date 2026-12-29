@@ -14,6 +14,7 @@ import { planFor } from "../background/sites.js";
 import {
   createPatchExportStore,
   type ExportAckResult,
+  type ExportCursorSnapshot,
   type ExportEntry,
   type ExportGrant,
   type ExportReadResult,
@@ -98,6 +99,7 @@ export interface BoostEngine {
   }>;
   exportList(profile?: string): Promise<ExportGrant[]>;
   exportRead(scope: ExportScope): Promise<ExportReadResult>;
+  exportCursor(scope: ExportScope): Promise<ExportCursorSnapshot>;
   exportAck(scope: ExportScope & { entries: readonly ExportEntry[] }): Promise<ExportAckResult>;
   /** The wire rules of the boosts active on this URL, as saved. */
   wireFor(url: string): Promise<unknown[]>;
@@ -343,6 +345,7 @@ export function startBoostEngine(options: BoostEngineOptions): BoostEngine {
     exportRevoke: (input) => patchExports.revoke(input),
     exportList: (profile) => patchExports.list(profile),
     exportRead: (scope) => patchExports.read(scope),
+    exportCursor: (scope) => patchExports.cursor(scope),
     exportAck: (scope) => patchExports.ack(scope),
     async wireFor(url) {
       const plan = await planFor(url);

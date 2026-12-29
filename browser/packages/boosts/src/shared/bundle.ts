@@ -1,4 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync, deflateSync, inflateSync } from "fflate";
+import { normalizeConnectList, normalizeGrantList } from "./grants.js";
 import { boostFromSource } from "./userscript.js";
 import type { Boost, Settings, SiteRule } from "./types.js";
 
@@ -94,6 +95,35 @@ function identity(
   };
 }
 
+function normalizeMeta(raw: Record<string, unknown>): Boost["meta"] {
+  const existing =
+    raw.meta && typeof raw.meta === "object" ? (raw.meta as Boost["meta"]) : undefined;
+  const hasTopLevelGrants = Array.isArray(raw.grants);
+  const hasTopLevelConnect = Array.isArray(raw.connect);
+  if (!existing && !hasTopLevelGrants && !hasTopLevelConnect) return undefined;
+  const base = existing ?? {
+    name: asString(raw.name) ?? "Untitled boost",
+    match: [],
+    include: [],
+    exclude: [],
+    excludeMatch: [],
+    grant: [],
+    require: [],
+    resource: [],
+    connect: [],
+    tags: [],
+    antifeatures: [],
+    raw: {},
+  };
+  const grant = hasTopLevelGrants
+    ? normalizeGrantList([...(base.grant ?? []), ...normalizeGrantList(raw.grants)])
+    : normalizeGrantList(base.grant);
+  const connect = hasTopLevelConnect
+    ? normalizeConnectList([...(base.connect ?? []), ...normalizeConnectList(raw.connect)])
+    : normalizeConnectList(base.connect);
+  return { ...base, grant, connect };
+}
+
 function parts(
   raw: Record<string, unknown>,
 ): Pick<
@@ -132,7 +162,7 @@ function parts(
     runAt: asString(raw.runAt) as Boost["runAt"],
     allFrames: raw.allFrames === true,
     source: asString(raw.source),
-    meta: raw.meta as Boost["meta"],
+    meta: normalizeMeta(raw),
     requires: asArray(raw.requires),
     resources: raw.resources as Boost["resources"],
     varValues: raw.varValues as Boost["varValues"],

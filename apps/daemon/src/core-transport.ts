@@ -3,6 +3,7 @@ import { writeFile, rename, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { once } from "node:events";
+import type { RoutineOwnerScope } from "@graft/domain";
 import { CoreHelloSchema, SUPPORTED_PROTOCOL_VERSION } from "@graft/protocol";
 import { SqliteChangeSetsStore, SqliteEventLog, type openChatStore } from "@graft/store";
 import { WebSocket, WebSocketServer } from "ws";
@@ -75,6 +76,7 @@ import { webAuthnRelay } from "./webauthn-proxy-relay.js";
 import { handleCoreActivity, idleActivity, type ActivityCounts } from "./daemon-activity.js";
 import type { McpBridge } from "./mcp-code-bridge.js";
 import { handleToolRequest } from "./core-external-tool.js";
+import { watcherOwner } from "./routine-tool.js";
 export { handleToolRequest } from "./core-external-tool.js";
 import {
   hostAllowed,
@@ -98,6 +100,8 @@ export type { ProductionRuntime };
 export interface CoreTransportOptions {
   /** Explicit opt-in remote listener. Omitted: the Core endpoint stays 127.0.0.1-only. */
   remote?: RemoteListenConfig | undefined;
+  /** Trusted server-side owner/profile scope for the loopback patches mount's watcher reads. */
+  watcherOwner?: RoutineOwnerScope | undefined;
 }
 
 export interface CoreTransport {
@@ -188,7 +192,7 @@ export async function startCoreTransport(
     hostName,
     sharedBind,
   });
-  const patches = await startPatchesMount(directory);
+  const patches = await startPatchesMount(directory, options.watcherOwner ?? watcherOwner("cli"));
   return {
     ...coreTransportLinks(approvals, patches, remote, remoteView),
     resetConnections: () => resetCoreConnections(server.clients, remote, remoteView),
@@ -316,8 +320,14 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
  * The patches mount rides this daemon like the approvals inbox: a loopback-only static server
  * for `<dataDir>/patches/<slug>/`, its base link left beside the core connection file (0600).
  */
-async function startPatchesMount(directory: string): Promise<PatchesServer | undefined> {
-  const patches = await startPatchesServer({ dataDirectory: directory }).catch(() => undefined);
+async function startPatchesMount(
+  directory: string,
+  owner: RoutineOwnerScope,
+): Promise<PatchesServer | undefined> {
+  const patches = await startPatchesServer({
+    dataDirectory: directory,
+    watcherOwner: owner,
+  }).catch(() => undefined);
   if (!patches) return undefined;
   const patchesPath = join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`);
   await writeFile(

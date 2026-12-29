@@ -34,6 +34,8 @@ export interface TriggerBridgeOptions {
    * connected, which is how a live --run silently never fired while --webhook did.
    */
   runCell: (trigger: TriggerRecord, code: string, event: TriggerEvent) => Promise<unknown>;
+  /** Returns true when an active human handoff pause blocks dispatch for this trigger/event. */
+  isHandoffPaused?: (trigger: TriggerRecord, event: TriggerEvent) => boolean;
   fetchFn?: typeof fetch;
   now?: () => number;
   /** Minimum gap between two firings of one trigger on the identical subject. Default 1000ms. */
@@ -166,7 +168,7 @@ export class TriggerBridge {
     const suppressed: string[] = [];
     for (const trigger of this.triggers) {
       if (!matchesTrigger(trigger, event)) continue;
-      if (this.inFlight.has(trigger.id) || this.insideWindow(trigger.id, event)) {
+      if (this.shouldSuppress(trigger, event)) {
         suppressed.push(trigger.id);
         continue;
       }
@@ -200,6 +202,14 @@ export class TriggerBridge {
     } catch {
       // Logging must never break dispatch.
     }
+  }
+
+  private shouldSuppress(trigger: TriggerRecord, event: TriggerEvent): boolean {
+    return (
+      this.options.isHandoffPaused?.(trigger, event) === true ||
+      this.inFlight.has(trigger.id) ||
+      this.insideWindow(trigger.id, event)
+    );
   }
 
   private insideWindow(triggerId: string, event: TriggerEvent): boolean {

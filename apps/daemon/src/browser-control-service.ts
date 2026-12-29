@@ -466,9 +466,8 @@ export class BrowserControlService {
   stopCdp(): Promise<unknown> {
     return this.cdpLink.stopCdp();
   }
-  tabHandoffs(): TabHandoffHub {
-    return this.cdpLink.handoffs;
-  }
+  tabHandoffs = (): TabHandoffHub => this.cdpLink.handoffs;
+  isHandoffPaused = (id?: string): boolean => this.cdpLink.isHandoffPaused(id);
   remoteViewLink = (): BrowserCdpLink => this.cdpLink;
   private clientIdOf(socket: WebSocket): string | undefined {
     return [...this.executors].find(([, item]) => item === socket)?.[0];

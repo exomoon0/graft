@@ -1,5 +1,6 @@
 import type { Boost, HealthReport } from "../shared/types.js";
 import { errorText } from "../shared/messages.js";
+import { effectiveConnect, isConnectAllowed, isOperationGranted } from "../shared/grants.js";
 import { callCompanion, callSiteMapper } from "./integrations.js";
 import { recordError, recordHealth, recordRun } from "./health.js";
 import { pushToView } from "./live.js";
@@ -7,7 +8,7 @@ import { copyToClipboard } from "./offscreen.js";
 import { syncSoon } from "./scripts.js";
 import { getBoost, getValues, log, noteCsp, setValues } from "./store.js";
 import { socketHub, type SocketArgs, type SocketData } from "./ws.js";
-import { mayConnect, runXhr, type XhrArgs } from "./xhr.js";
+import { runXhr, type XhrArgs } from "./xhr.js";
 
 // The service-worker side of the userscript API: one port per running script.
 
@@ -27,33 +28,8 @@ interface Ctx {
   url?: string;
 }
 
-/** Operations that need a grant, by the API names that allow them. */
-const NEEDS: Record<string, string[]> = {
-  xhr: ["xmlhttpRequest", "xmlHttpRequest"],
-  ws: ["webSocket"],
-  "ws.send": ["webSocket"],
-  "ws.close": ["webSocket"],
-  download: ["download"],
-  notify: ["notification"],
-  clipboard: ["setClipboard"],
-  "tab.open": ["openInTab"],
-  "tab.close": ["openInTab"],
-  "cookie.list": ["cookie"],
-  "cookie.set": ["cookie"],
-  "cookie.delete": ["cookie"],
-  "tab.get": ["getTab"],
-  "tab.save": ["saveTab"],
-  "tabs.list": ["getTabs"],
-  "audio.mute": ["audio"],
-  "audio.state": ["audio"],
-  "liveView.push": ["liveView"],
-};
-
 function granted(boost: Boost, op: string): boolean {
-  const names = NEEDS[op];
-  if (!names || boost.kind === "boost") return true;
-  const grants = boost.meta?.grant ?? [];
-  return names.some((name) => grants.includes(`GM_${name}`) || grants.includes(`GM.${name}`));
+  return isOperationGranted(boost, op);
 }
 
 const ports = new Map<string, Set<chrome.runtime.Port>>();
@@ -64,8 +40,7 @@ const tabStore = new Map<string, Map<number, unknown>>();
 const opened = new Map<number, chrome.runtime.Port>();
 const sockets = socketHub();
 
-const connectList = (ctx: Ctx): string[] | undefined =>
-  ctx.boost.kind === "boost" ? undefined : (ctx.boost.meta?.connect ?? []);
+const connectList = (ctx: Ctx): string[] => effectiveConnect(ctx.boost);
 
 export interface MenuCommand {
   boostId: string;
@@ -166,13 +141,7 @@ function notify(args: Record<string, unknown>): Promise<boolean> {
 
 function cookieTarget(ctx: Ctx, args: Record<string, unknown>): { url: string } {
   const url = String(args.url ?? ctx.url ?? "");
-  if (
-    !mayConnect(
-      url,
-      ctx.url,
-      ctx.boost.kind === "boost" ? undefined : (ctx.boost.meta?.connect ?? []),
-    )
-  )
+  if (!isConnectAllowed(ctx.boost, url, ctx.url))
     throw new Error(`Not allowed to use cookies of ${url}`);
   return { url };
 }
@@ -336,11 +305,16 @@ function startStream(ctx: Ctx, call: Call): void {
     }
   };
   const args = (call.args ?? {}) as unknown as XhrArgs;
-  const connect = ctx.boost.kind === "boost" ? undefined : (ctx.boost.meta?.connect ?? []);
-  if (!mayConnect(args.url, ctx.url, connect)) {
+  if (!isConnectAllowed(ctx.boost, args.url, ctx.url)) {
+    let host = String(args.url);
+    try {
+      host = new URL(args.url).hostname;
+    } catch {
+      /* keep raw url */
+    }
     emit("error", {
       status: 0,
-      error: `This script may not connect to ${new URL(args.url).hostname}: add it to @connect`,
+      error: `This script may not connect to ${host}: add it to @connect`,
     });
     emit("done");
     return;

@@ -71,6 +71,16 @@ export interface ExportAckResult extends ExportScope {
   ackedAt: string;
 }
 
+export interface ExportCursorSnapshot extends ExportScope {
+  cursorKind: "patch-export-ack";
+  readOnly: true;
+  watermarks: Record<string, string>;
+  watermarkCount: number;
+  latestWatermark: string | null;
+  pendingCount: number;
+  readAt: string;
+}
+
 export interface BoostEngine {
   list(url?: string): Promise<BoostSummary[]>;
   get(id: string): Promise<Record<string, unknown> | undefined>;
@@ -88,6 +98,7 @@ export interface BoostEngine {
   }>;
   exportList(profile?: string): Promise<ExportGrant[]>;
   exportRead(scope: ExportScope): Promise<ExportReadResult>;
+  exportCursor(scope: ExportScope): Promise<ExportCursorSnapshot>;
   exportAck(scope: ExportScope & { entries: readonly ExportEntry[] }): Promise<ExportAckResult>;
   /** The wire rules of the boosts active on this URL, as saved. */
   wireFor(url: string): Promise<unknown[]>;

@@ -211,7 +211,7 @@ export function start(
   globals.SB = sbHelpers(context, apis as unknown as ValueStore);
   globals.unsafeWindow = window;
   context.globals = globals;
-  const urlEvents = config.grantAll || config.grants.includes("window.onurlchange");
+  const urlEvents = config.grants.includes("window.onurlchange");
   const lifecycle = new Lifecycle(context, rule, isolated, urlEvents);
   ref.lifecycle = lifecycle;
   if (isolated) watchErrors(report);

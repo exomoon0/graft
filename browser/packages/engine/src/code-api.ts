@@ -372,6 +372,7 @@ var browser = Object.freeze({
     exportRevoke: (scope) => __call({boosts:"exportRevoke", ...scope}),
     exportList: (profile) => __call({boosts:"exportList", ...(profile ? {profile: String(profile)} : {})}),
     exportRead: (scope) => __call({boosts:"exportRead", ...scope}),
+    exportCursor: (scope) => __call({boosts:"exportCursor", ...scope}),
     exportAck: (scope) => __call({boosts:"exportAck", ...scope}),
   }),
   // The active tab, open tabs, recent and most used sites, and history/bookmark matches for a request.

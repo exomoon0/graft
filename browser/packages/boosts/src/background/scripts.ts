@@ -1,4 +1,5 @@
 import { matchPatternProblem } from "../shared/checks.js";
+import { effectiveGrants } from "../shared/grants.js";
 import { chromePatterns, ruleRegexSource, SCRIPT_ID_PREFIX } from "../shared/match.js";
 import type { Boost, SiteRule } from "../shared/types.js";
 import { GLOBAL_NAMES } from "../runtime/index.js";
@@ -104,8 +105,8 @@ function scriptCode(
     id: boost.id,
     nonce,
     world: boost.jsWorld === "page" ? "page" : "isolated",
-    grantAll: boost.kind === "boost",
-    grants: boost.meta?.grant ?? [],
+    localBoostApis: boost.kind === "boost",
+    grants: effectiveGrants(boost),
     values,
     resources: boost.resources ?? {},
     info: scriptInfo(boost),
