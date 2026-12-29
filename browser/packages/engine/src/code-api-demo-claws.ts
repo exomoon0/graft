@@ -3,11 +3,15 @@
 // The pure halves live in native-browser-*.ts and are embedded here by source, so the tests run
 // the same code. Nothing here touches a page until one of them is called.
 import {
+  assertSafeJoinKey,
+  isNameOnlyJoinKey,
+  isSourcePermitted,
   joinDelta,
   joinKeyText,
   joinKeys,
   joinRows,
   joinSelect,
+  liveJoinRows,
   pipeTransform,
   pipeViewTarget,
 } from "./native-browser-join.js";
@@ -34,11 +38,15 @@ import {
 } from "./native-browser-graft.js";
 
 const embedded = [
+  isNameOnlyJoinKey,
+  assertSafeJoinKey,
+  isSourcePermitted,
   joinKeys,
   joinKeyText,
   joinRows,
   joinSelect,
   joinDelta,
+  liveJoinRows,
   pipeTransform,
   pipeViewTarget,
   confineFilePath,
@@ -59,8 +67,8 @@ const embedded = [
 const HELP = {
   graft:
     "page.graft.apply({id?, match?: 'example.com' | '*.example.com', css?, js?, data?, widgets?, persist?: true}) puts a live overlay on a site (badges, extra table columns, bulk buttons, data from another site as the frozen `data` constant inside js) and keeps it on every reload with no model call; it is a boost underneath. persist: false applies css to this visit only. page.graft.list({host?}) lists grafts; page.graft.remove(id) takes one off every page.",
-  join: "browser.join(left, right, {on: 'id' | ['id', 'userId'] | (row, side) => key, type?: 'inner'|'left'|'right'|'full', select?: [names] | (l, r) => row}) joins rows from any two sources (site.call results, page tables, files); clashing right fields come back as right_<name>. {delta: true} compares an old snapshot (left) with a new one (right): {added, removed, changed: [{key, fields, before, after}], unchanged, summary}.",
-  pipe: "site.pipe([{call: ['github.com', 'listIssues', {repo}]}, {filter: {state: 'open'}}, {join: {with: {call: [...]}, on: ['user', 'login'], type: 'left'}}, {dedupe: 'id'}, {sort: {by: 'updated', desc: true}}, {limit: 20}, {to: 'issues.json'}]) runs compiled site ops and transforms (map, filter, pick, flat, join, dedupe, sort, limit) with zero model calls; {from: rows} starts from data, {to: name | fn} saves or hands the rows on; {to: {view: {url, token, title?}}} pushes them to a live viewer on 127.0.0.1 or localhost (never another host). Returns {rows, steps: [{step, rows}], models: 0}.",
+  join: "browser.join(left, right, {on: 'id' | ['id', 'userId'] | (row, side) => key, type?: 'inner'|'left'|'right'|'full', select?: [names] | (l, r) => row}) joins rows from any two sources (site.call results, page tables, files); clashing right fields come back as right_<name>. Customer-name-only join keys are refused. {delta: true} compares an old snapshot (left) with a new one (right): {added, removed, changed: [{key, fields, before, after}], unchanged, summary}. browser.join.live(anchor, sourceResults, {anchorKey, sources, grantedScopes?, allowedContexts?, compare?, maxAgeMs?}) joins across separate authenticated contexts with freshness, sourceFields, missing, ambiguous, unavailable, and preserved mismatches.",
+  pipe: "site.pipe([{call: ['github.com', 'listIssues', {repo}]}, {filter: {state: 'open'}}, {join: {with: {call: [...]}, on: ['user', 'login'], type: 'left'}}, {liveJoin: {anchorKey: 'orderId', sources: [{id: 'payments', call: [...], key: 'id', fromKey: 'paymentId', scopes: ['payments:read']}], grantedScopes: ['payments:read']}}, {dedupe: 'id'}, {sort: {by: 'updated', desc: true}}, {limit: 20}, {to: 'issues.json'}]) runs compiled site ops and transforms (map, filter, pick, flat, join, liveJoin, dedupe, sort, limit) with zero model calls; {from: rows} starts from data, {to: name | fn} saves or hands the rows on; {to: {view: {url, token, title?}}} pushes them to a live viewer on 127.0.0.1 or localhost (never another host). Returns {rows, steps: [{step, rows}], models: 0, liveJoin?}.",
   cache:
     "page.cache.read({cacheName?, url?: string | RegExp, contentType?, limit = 50, maxBytes = 200000, body?}) reads the site's Cache Storage (service-worker caches) from disk with no network request: {caches, entries: [{cacheName, url, status, contentType, json | text, truncated}]}. Secrets in bodies are redacted.",
   parse:
@@ -213,14 +221,43 @@ async function __d8PipeView(view, rows) {
   var response = await fetch(target.url, {method: 'POST', headers, body: JSON.stringify({rows, title: target.title})});
   if (!response.ok) throw Error('UPSTREAM: site.pipe view push answered ' + response.status);
 }
+async function __d8PipeLiveJoin(rows, spec) {
+  if (!spec || typeof spec !== 'object' || !Array.isArray(spec.sources))
+    throw Error('INVALID_INPUT: site.pipe liveJoin needs {anchorKey, sources}');
+  assertSafeJoinKey(spec.anchorKey, 'anchorKey');
+  for (var s of spec.sources) {
+    assertSafeJoinKey(s.key, "source '" + s.id + "' key");
+    if (s.fromKey !== undefined) assertSafeJoinKey(s.fromKey, "source '" + s.id + "' fromKey");
+  }
+  var sourceResults = {};
+  for (var source of spec.sources) {
+    var perm = isSourcePermitted(source, spec.grantedScopes, spec.allowedContexts);
+    if (!perm.ok) {
+      sourceResults[source.id] = {id: source.id, host: source.host, context: source.context, status: 'forbidden', error: perm.reason};
+      continue;
+    }
+    try {
+      var raw = Array.isArray(source.rows) ? source.rows : await __d8PipeSource(source);
+      var list = Array.isArray(raw) ? raw : raw && Array.isArray(raw.rows) ? raw.rows : raw && Array.isArray(raw.items) ? raw.items : [];
+      var fetchedAt = source.fetchedAt !== undefined ? source.fetchedAt : raw && !Array.isArray(raw) ? raw.fetchedAt : undefined;
+      sourceResults[source.id] = {id: source.id, host: source.host, context: source.context, status: 'ok', rows: list, fetchedAt: fetchedAt};
+    } catch (err) {
+      sourceResults[source.id] = {id: source.id, host: source.host, context: source.context, status: 'unavailable', error: err && err.message ? err.message : String(err)};
+    }
+  }
+  return liveJoinRows(rows, sourceResults, spec);
+}
 async function __d8Pipe(steps, options) {
   if (!Array.isArray(steps) || !steps.length) throw Error('INVALID_INPUT: site.pipe takes a non-empty array of steps: help("pipe")');
-  var rows = options && options.input !== undefined ? options.input : [], trace = [];
+  var rows = options && options.input !== undefined ? options.input : [], trace = [], lastLiveJoin;
   for (var step of steps) {
     if (!step || typeof step !== 'object') throw Error('INVALID_INPUT: each site.pipe step is an object');
     var label = Object.keys(step)[0];
     if (step.call || step.from !== undefined) rows = await __d8PipeSource(step);
-    else if (step.to !== undefined) {
+    else if (step.liveJoin !== undefined) {
+      lastLiveJoin = await __d8PipeLiveJoin(rows, step.liveJoin);
+      rows = lastLiveJoin.records;
+    } else if (step.to !== undefined) {
       if (typeof step.to === 'function') await step.to(rows);
       else if (step.to && typeof step.to === 'object' && step.to.view !== undefined) await __d8PipeView(step.to.view, rows);
       else await artifact(String(step.to), JSON.stringify(rows, null, 2));
@@ -230,7 +267,7 @@ async function __d8Pipe(steps, options) {
     }
     trace.push({step: label, rows: Array.isArray(rows) ? rows.length : rows == null ? 0 : 1});
   }
-  return {rows, steps: trace, models: 0};
+  return lastLiveJoin ? {rows, steps: trace, models: 0, liveJoin: lastLiveJoin} : {rows, steps: trace, models: 0};
 }
 // The same site.* as before (L2's proxy: site.<ability>(inputs) runs a saved ability), plus pipe.
 site = Object.freeze(new Proxy(Object.assign({}, __siteBase, __siteL2, {pipe: __d8Pipe}), {
@@ -240,5 +277,8 @@ site = Object.freeze(new Proxy(Object.assign({}, __siteBase, __siteL2, {pipe: __
     return async (inputs = {}, options = {}) => own.run(name, inputs, options);
   },
 }));
-browser = Object.freeze(Object.assign({}, browser, {join: (left, right, options) => joinRows(left, right, options)}));
+var __d8Join = Object.assign((left, right, options) => joinRows(left, right, options), {
+  live: (anchor, sourceResults, options) => liveJoinRows(anchor, sourceResults, options),
+});
+browser = Object.freeze(Object.assign({}, browser, {join: Object.freeze(__d8Join)}));
 `;
