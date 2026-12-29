@@ -2,6 +2,17 @@
 
 `graft mcp` is a stdio MCP server over the user's own Chrome. The default surface is strictly two tools: `browser_code` and `catalog_search`. `graft mcp --help` prints the surface and tool list generated from the registry. A watcher can POST a webhook when its check passes.
 
+## One lookup, several uses
+
+Start with the user's outcome. Keep a one-time lookup simple. If a verified read already exists, use it directly. An operation is a reusable call, a Patch changes a surface and a Watcher runs a check over time. None requires buying, submitting or sending anything.
+
+1. **Control.** Confirm the browser, account and allowed sites. For a repeated inventory question, begin mapping before the first search. Identify the SKU, warehouse, units and cutoff. Distinguish physical stock from available stock.
+2. **Program.** Find a supported read with `catalog_search`. Inspect its schema. Change the SKU and compare the returned warehouse rows with the normal interface. Reject a stale, partial or mismatched response. Fall back to the browser if needed. From the shell use `graft call <site> <operation> @inputs.json` with the actual names. Inside browser code use `siteMapper.call(site, operation, inputs)`. Never assume the operation is named after the button.
+3. **Modify.** For a local cross-site view, use the Patch page read interface below. Join the authorized order and stock rows on a stable SKU and warehouse key. Keep unmatched rows visible. For an inline stock column use a scoped Boost with an approved read path. A site's page scripts should never receive another site's credentials. Reload and then disable the Patch to verify the original UI returns.
+4. **Observe.** For an alert, schedule a read for the same account, SKU and warehouse. Compare available units against the requested threshold. Test an unrelated warehouse, a crossing and an unchanged repeat. Treat expired sessions and missing rows as unknown. A response listener sees matching traffic while browsing. A scheduled check can look again later while the browser and daemon are available.
+
+A local Patch page can display Watcher data. A Watcher can also report to an MCP client or webhook without any Patch. An alert can prompt the personal agent to open a tab for review. It grants no new authority. Use a handoff when the human must take control. Keep machine and account selection explicit across remote hosts and Spaces.
+
 ## Catalog
 
 `--tools full` (alias `all`) lists every browser tool (`browser_code`, `browser_tabs`, `browser_context`, `browser_identity`, `browser_handoff`, `crawl`, `site_mapper`), `browser_action`, `graft_routine`, `graft_timeline`, `graft_remote_readiness`, `graft_remote_carryover`, `send_feedback`, and each mapped operation and saved ability as its own tool. `--tools legacy` (alias `five`) keeps the older `browser_code`, `graft_find`, `graft_call` surface. `--tools data` (alias `memory`) is read-only over browser data / history.
