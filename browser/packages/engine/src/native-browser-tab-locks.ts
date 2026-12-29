@@ -24,6 +24,14 @@ export class TabLockError extends Error {
 export interface TabLocks {
   readOnly?: boolean;
   allowedOrigins?: string[];
+  /** Absolute epoch ms after which the lock fails closed. */
+  expiresAt?: number;
+  /** Sliding idle window in ms after which the lock fails closed. */
+  idleTimeoutMs?: number;
+  /** Last epoch ms an allowed step ran against this locked tab. */
+  lastActiveAt?: number;
+  /** Allows internal read-only snapshot ops even when arbitrary Runtime.evaluate is blocked. */
+  allowInternalReadOnlySnapshot?: boolean;
 }
 
 const STORAGE_KEY = "browserkit-tab-locks";
@@ -62,9 +70,42 @@ export function originAllowed(url: string, origins: readonly string[] | undefine
   return URL.canParse(url) && origins.includes(new URL(url).origin);
 }
 
+const INTERNAL_SNAPSHOT_OPS = new Set(["snapshot", "observe", "text", "aria", "listTabs"]);
+
+/** True when a step is an internal read-only snapshot read (never arbitrary JS or writes). */
+export function isInternalReadOnlySnapshotStep(step: BrowserStep): boolean {
+  if (!INTERNAL_SNAPSHOT_OPS.has(step.op)) return false;
+  return !writesPage(step);
+}
+
+/** True when a tab lock's absolute expiry or idle timeout has elapsed. */
+export function isLockExpired(tabLocks: TabLocks | undefined, now = Date.now()): boolean {
+  if (!tabLocks) return false;
+  if (typeof tabLocks.expiresAt === "number" && now >= tabLocks.expiresAt) return true;
+  if (
+    typeof tabLocks.idleTimeoutMs === "number" &&
+    tabLocks.idleTimeoutMs > 0 &&
+    typeof tabLocks.lastActiveAt === "number" &&
+    now - tabLocks.lastActiveAt >= tabLocks.idleTimeoutMs
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Why a step may not run on a tab with these locks, or undefined when it may. */
-export function lockedStep(step: BrowserStep, tabLocks: TabLocks | undefined): string | undefined {
+export function lockedStep(
+  step: BrowserStep,
+  tabLocks: TabLocks | undefined,
+  now = Date.now(),
+): string | undefined {
   if (!tabLocks) return undefined;
+  if (isLockExpired(tabLocks, now)) {
+    return `TAB_LOCK_EXPIRED: tab lock expired; re-open or re-grant scope before running ${step.op}`;
+  }
+  if (tabLocks.allowInternalReadOnlySnapshot && isInternalReadOnlySnapshotStep(step)) {
+    return undefined;
+  }
   if (tabLocks.readOnly && writesPage(step))
     return `TAB_READ_ONLY: tab is read-only, so ${step.op} is blocked; read it or open another tab to act`;
   if (step.op === "navigate" && !originAllowed(step.url, tabLocks.allowedOrigins))
@@ -124,14 +165,106 @@ export async function setTabLocks(tabId: number, wanted: TabLocks): Promise<void
     if (rules.length) await chrome.declarativeNetRequest.updateSessionRules(change);
     else await chrome.declarativeNetRequest.updateSessionRules(change).catch(() => undefined);
   }
-  if (wanted.readOnly || origins)
+  if (
+    wanted.readOnly ||
+    origins ||
+    wanted.expiresAt !== undefined ||
+    wanted.idleTimeoutMs !== undefined ||
+    wanted.allowInternalReadOnlySnapshot !== undefined
+  )
     locks.set(tabId, {
       ...(wanted.readOnly ? { readOnly: true } : {}),
       ...(origins ? { allowedOrigins: origins } : {}),
+      ...(wanted.expiresAt !== undefined ? { expiresAt: wanted.expiresAt } : {}),
+      ...(wanted.idleTimeoutMs !== undefined ? { idleTimeoutMs: wanted.idleTimeoutMs } : {}),
+      ...(wanted.idleTimeoutMs !== undefined
+        ? { lastActiveAt: wanted.lastActiveAt ?? Date.now() }
+        : wanted.lastActiveAt !== undefined
+          ? { lastActiveAt: wanted.lastActiveAt }
+          : {}),
+      ...(wanted.allowInternalReadOnlySnapshot ? { allowInternalReadOnlySnapshot: true } : {}),
       ruleIds: rules.map((rule) => rule.id),
     });
   else locks.delete(tabId);
   await save();
+}
+
+/**
+ * Pure monotonic merge helper: computes a narrowed lock object or throws TabLockError if the
+ * requested update attempts to widen readOnly, allowedOrigins, expiresAt, or idleTimeoutMs.
+ */
+export function computeNarrowedLocks(
+  existing: TabLocks | undefined,
+  wanted: TabLocks,
+  now = Date.now(),
+): TabLocks {
+  const next: TabLocks = { ...(existing ? { ...existing } : {}) };
+  if (existing?.readOnly && wanted.readOnly === false) {
+    throw new TabLockError(
+      "tab_read_only",
+      "TAB_READ_ONLY: cannot widen a read-only tab lock back to writable",
+      { reason: "monotonic lock narrowing forbids widening readOnly" },
+    );
+  }
+  if (wanted.readOnly || existing?.readOnly) next.readOnly = true;
+
+  if (wanted.allowedOrigins !== undefined) {
+    const requested = normalOrigins(wanted.allowedOrigins);
+    if (!requested.length) {
+      throw new Error("INVALID_INPUT: allowedOrigins needs at least one http(s) origin");
+    }
+    if (existing?.allowedOrigins?.length) {
+      const current = new Set(existing.allowedOrigins);
+      const outside = requested.filter((origin) => !current.has(origin));
+      if (outside.length) {
+        throw new TabLockError(
+          "origin_outside_scope",
+          `TAB_ORIGIN_BLOCKED: cannot widen allowedOrigins with ${outside.join(", ")}`,
+          { reason: "monotonic lock narrowing forbids adding origins" },
+        );
+      }
+    }
+    next.allowedOrigins = requested;
+  }
+
+  if (wanted.expiresAt !== undefined) {
+    if (existing?.expiresAt !== undefined && wanted.expiresAt > existing.expiresAt) {
+      throw new TabLockError(
+        "origin_outside_scope",
+        "TAB_LOCK_EXPIRED: cannot extend lock expiresAt beyond existing bound",
+        { reason: "monotonic lock narrowing forbids extending expiresAt" },
+      );
+    }
+    next.expiresAt = wanted.expiresAt;
+  }
+
+  if (wanted.idleTimeoutMs !== undefined) {
+    if (!Number.isFinite(wanted.idleTimeoutMs) || wanted.idleTimeoutMs <= 0) {
+      throw new Error("INVALID_INPUT: idleTimeoutMs must be a positive number");
+    }
+    if (existing?.idleTimeoutMs !== undefined && wanted.idleTimeoutMs > existing.idleTimeoutMs) {
+      throw new TabLockError(
+        "origin_outside_scope",
+        "TAB_LOCK_EXPIRED: cannot extend lock idleTimeoutMs beyond existing bound",
+        { reason: "monotonic lock narrowing forbids extending idleTimeoutMs" },
+      );
+    }
+    next.idleTimeoutMs = wanted.idleTimeoutMs;
+    next.lastActiveAt = existing?.lastActiveAt ?? now;
+  }
+
+  if (wanted.allowInternalReadOnlySnapshot !== undefined) {
+    next.allowInternalReadOnlySnapshot = wanted.allowInternalReadOnlySnapshot;
+  }
+  return next;
+}
+
+/** Monotonically narrows locks on an already-open or lent tab (never widens). */
+export async function narrowTabLocks(tabId: number, wanted: TabLocks): Promise<TabLocks> {
+  await restore();
+  const next = computeNarrowedLocks(locks.get(tabId), wanted);
+  await setTabLocks(tabId, next);
+  return next;
 }
 
 export async function tabLocks(tabId: number): Promise<TabLocks | undefined> {
@@ -141,7 +274,9 @@ export async function tabLocks(tabId: number): Promise<TabLocks | undefined> {
 
 /** Throws the step's typed lock error (with closed OutcomeCode + next_call) if forbidden. */
 export async function assertTabLocks(tabId: number, step: BrowserStep): Promise<void> {
-  const reason = lockedStep(step, await tabLocks(tabId));
+  const current = await tabLocks(tabId);
+  const now = Date.now();
+  const reason = lockedStep(step, current, now);
   if (reason) {
     if (reason.startsWith("TAB_READ_ONLY:")) {
       throw new TabLockError("tab_read_only", reason, {
@@ -150,9 +285,15 @@ export async function assertTabLocks(tabId: number, step: BrowserStep): Promise<
       });
     }
     throw new TabLockError("origin_outside_scope", reason, {
-      reason: "url origin outside allowedOrigins",
+      reason: reason.startsWith("TAB_LOCK_EXPIRED:")
+        ? "tab lock expired"
+        : "url origin outside allowedOrigins",
       next_call: "openTab({ allowedOrigins })",
     });
+  }
+  if (current && typeof current.idleTimeoutMs === "number") {
+    const record = locks.get(tabId);
+    if (record) record.lastActiveAt = now;
   }
   // The whole browser, not one tab: the user chose read-only permissions for this run.
   if (writesPage(step) && (await engineConfig.pageWritesLocked?.().catch(() => false)))
@@ -180,13 +321,31 @@ async function release(tabId: number): Promise<void> {
 
 /**
  * Chrome swapped a tab id (Memory Saver discard, prerender): the read-only/origin locks and the
- * DNR session rules follow the live tab id instead of silently dropping off it.
+ * DNR session rules follow the live tab id instead of silently dropping off it. If `currentUrl`
+ * (or the tab's live URL) is outside `allowedOrigins`, the swap fails closed.
  */
-export async function replaceTabLocks(removedTabId: number, addedTabId: number): Promise<void> {
+export async function replaceTabLocks(
+  removedTabId: number,
+  addedTabId: number,
+  currentUrl?: string,
+): Promise<void> {
   if (removedTabId === addedTabId) return;
   await restore();
   const record = locks.get(removedTabId);
   if (!record) return;
+  const checkUrl =
+    currentUrl ??
+    (await chrome.tabs
+      ?.get?.(addedTabId)
+      .then((tab) => tab?.pendingUrl || tab?.url || undefined)
+      .catch(() => undefined));
+  if (checkUrl && !originAllowed(checkUrl, record.allowedOrigins)) {
+    throw new TabLockError(
+      "origin_outside_scope",
+      `TAB_ORIGIN_BLOCKED: prerender/tab swap landed on ${checkUrl} outside ${record.allowedOrigins?.join(", ")}`,
+      { reason: "prerender swap origin check failed", next_call: "openTab({ allowedOrigins })" },
+    );
+  }
   locks.delete(removedTabId);
   const rules = record.allowedOrigins ? originRules(addedTabId, record.allowedOrigins) : [];
   const removeRuleIds = record.ruleIds ?? [];
@@ -203,6 +362,10 @@ export async function replaceTabLocks(removedTabId: number, addedTabId: number):
   locks.set(addedTabId, {
     ...(record.readOnly ? { readOnly: true } : {}),
     ...(record.allowedOrigins ? { allowedOrigins: record.allowedOrigins } : {}),
+    ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
+    ...(record.idleTimeoutMs !== undefined ? { idleTimeoutMs: record.idleTimeoutMs } : {}),
+    ...(record.lastActiveAt !== undefined ? { lastActiveAt: record.lastActiveAt } : {}),
+    ...(record.allowInternalReadOnlySnapshot ? { allowInternalReadOnlySnapshot: true } : {}),
     ruleIds: rules.map((rule) => rule.id),
   });
   await save();

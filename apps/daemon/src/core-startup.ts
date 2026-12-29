@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
@@ -19,6 +20,7 @@ import {
   stopSharedDispatcherGuard,
 } from "./dispatcher-guard.js";
 import { resetDaemonConnections } from "./wake-reset.js";
+import { parseDaemonLifecycleFlags, watchOwnerPid } from "./lifecycle-flags.js";
 
 export async function acquireCoreLock(
   directory: string,
@@ -46,12 +48,27 @@ export async function acquireCoreLock(
   };
 }
 
+function assertExistingDaemon(directory: string): void {
+  const identity = createHash("sha256").update(resolve(directory).toLowerCase()).digest("hex");
+  const address =
+    process.platform === "win32"
+      ? "\\\\.\\pipe\\graft-core-owner-" + identity
+      : join(directory, "core-owner.sock");
+  if (process.platform !== "win32" && !existsSync(address)) {
+    throw new Error("EXISTING_DAEMON_REQUIRED: no running core daemon found in " + directory);
+  }
+}
+
 export async function startStandaloneCore(): Promise<void> {
+  const args = process.argv.slice(2);
+  const lifecycle = parseDaemonLifecycleFlags(args);
   const directory = resolve(process.env.GRAFT_CORE_DATA_DIR ?? graftDataDirectory());
-  const remote = await resolveRemoteListenConfig(parseRemoteFlags(process.argv.slice(2)), {
+  if (lifecycle.requireExistingDaemon) assertExistingDaemon(directory);
+  const remote = await resolveRemoteListenConfig(parseRemoteFlags(args), {
     dataDir: directory,
   });
   let stopNow: (() => void) | undefined;
+  let stopOwnerWatch: (() => void) | undefined;
   const unlock = await acquireCoreLock(directory, { onYield: () => stopNow?.() });
   let runtime: ReturnType<typeof createProductionRuntime> | undefined;
   let core: Awaited<ReturnType<typeof startCoreTransport>> | undefined;
@@ -77,11 +94,15 @@ export async function startStandaloneCore(): Promise<void> {
     keepalive = await startSessionKeepalive(directory, { fetch: sharedGuardedFetch() });
     await new Promise<void>((resolveStop) => {
       stopNow = resolveStop;
+      if (lifecycle.ownerPid !== undefined) {
+        stopOwnerWatch = watchOwnerPid(lifecycle.ownerPid, () => resolveStop());
+      }
       process.once("SIGINT", resolveStop);
       process.once("SIGTERM", resolveStop);
     });
   } finally {
     try {
+      stopOwnerWatch?.();
       keepalive?.stop();
       stopWakeReset?.();
       await stopSharedDispatcherGuard();

@@ -223,7 +223,13 @@ function commandBody(
 ): { [key: string]: unknown } | undefined {
   const body = params as { [key: string]: unknown } | undefined;
   if (cls !== "eval") return body;
-  return { ...body, timeout: ms };
+  const requested =
+    typeof body?.timeout === "number" && Number.isFinite(body.timeout) && body.timeout > 0
+      ? body.timeout
+      : undefined;
+  const timeout =
+    requested !== undefined && ms !== undefined ? Math.min(requested, ms) : (ms ?? requested);
+  return { ...body, timeout };
 }
 
 function watch<T>(tabId: number | undefined, work: Promise<T>, meta: Meta, gate: Gate): Promise<T> {

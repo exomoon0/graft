@@ -241,3 +241,74 @@ const AUTOFILL_SCAN = `(() => {
 })()`;
 
 export { AUTOFILL_SCAN };
+
+export const DEFAULT_AUTOFILL_REOPEN_MAX = 2;
+export const DEFAULT_AUTOFILL_REOPEN_WINDOW_MS = 10_000;
+
+export interface ReopenAttemptResult {
+  allowed: boolean;
+  attempts: number;
+  tripped: boolean;
+}
+
+/**
+ * Bounds repeated password-manager/autofill focus-reopen attempts on a tab within a sliding
+ * window so dismissing a dropdown never traps the runtime in an infinite reopen loop.
+ */
+export class AutofillReopenGuard {
+  private readonly maxAttempts: number;
+  private readonly windowMs: number;
+  private readonly history = new Map<number, number[]>();
+
+  constructor(options: { maxAttempts?: number; windowMs?: number } = {}) {
+    this.maxAttempts = options.maxAttempts ?? DEFAULT_AUTOFILL_REOPEN_MAX;
+    this.windowMs = options.windowMs ?? DEFAULT_AUTOFILL_REOPEN_WINDOW_MS;
+  }
+
+  recordAttempt(tabId: number, now = Date.now()): ReopenAttemptResult {
+    const cutoff = now - this.windowMs;
+    const recent = (this.history.get(tabId) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= this.maxAttempts) {
+      this.history.set(tabId, recent);
+      return { allowed: false, attempts: recent.length, tripped: true };
+    }
+    recent.push(now);
+    this.history.set(tabId, recent);
+    return { allowed: true, attempts: recent.length, tripped: false };
+  }
+
+  reset(tabId?: number): void {
+    if (tabId === undefined) this.history.clear();
+    else this.history.delete(tabId);
+  }
+}
+
+export interface EscapeContainmentState {
+  hasOpenOverlay: boolean;
+  hasOpenDialog: boolean;
+  eventTargetInOverlay?: boolean;
+}
+
+export interface EscapeContainmentDecision {
+  stopPropagation: boolean;
+  dismissOverlayOnly: boolean;
+  closeDialog: boolean;
+}
+
+/**
+ * Escape containment policy: when an overlay (dropdown, popover, autofill menu, banner) is open
+ * above a `<dialog>`, Escape dismisses only the overlay and must not close the underlying dialog.
+ */
+export function shouldContainEscapeKey(state: EscapeContainmentState): EscapeContainmentDecision {
+  if (state.hasOpenOverlay && state.hasOpenDialog) {
+    return { stopPropagation: true, dismissOverlayOnly: true, closeDialog: false };
+  }
+  if (state.hasOpenOverlay) {
+    return { stopPropagation: false, dismissOverlayOnly: true, closeDialog: false };
+  }
+  return {
+    stopPropagation: false,
+    dismissOverlayOnly: false,
+    closeDialog: state.hasOpenDialog,
+  };
+}

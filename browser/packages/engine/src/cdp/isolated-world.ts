@@ -16,7 +16,59 @@ import { isContextGone, withContextRetry } from "./context-retry.js";
 /** The name every Graft isolated world is made with: nothing a page or a probe can tie to us. */
 export const ISOLATED_WORLD_NAME = "";
 
+/** Replacement token exposed for cookies and storage entries inside a session-masked world. */
+export const SESSION_MASK_TOKEN = "{session}";
+
+/**
+ * Self-contained preamble evaluated inside a session-masked isolated world so scripts running
+ * there cannot read raw `document.cookie`, `localStorage`, or `sessionStorage` values.
+ */
+export const SESSION_MASKED_WORLD_PREAMBLE = `(() => {
+  const TOKEN = ${JSON.stringify(SESSION_MASK_TOKEN)};
+  if (globalThis.__graftSessionMasked) return true;
+  Object.defineProperty(globalThis, "__graftSessionMasked", { value: true, configurable: false });
+  try {
+    Object.defineProperty(document, "cookie", {
+      configurable: false,
+      enumerable: true,
+      get() { return TOKEN; },
+      set() { /* masked */ },
+    });
+  } catch {}
+  const makeMaskedStorage = (target) => {
+    const noop = () => undefined;
+    return new Proxy({}, {
+      get(_t, prop) {
+        if (prop === "getItem") return (key) => {
+          try { return target && target.getItem(String(key)) !== null ? TOKEN : null; } catch { return null; }
+        };
+        if (prop === "setItem" || prop === "removeItem" || prop === "clear") return noop;
+        if (prop === "key") return (index) => {
+          try { return target ? target.key(index) : null; } catch { return null; }
+        };
+        if (prop === "length") {
+          try { return target ? target.length : 0; } catch { return 0; }
+        }
+        return undefined;
+      },
+      set() { return true; },
+    });
+  };
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try {
+      const original = globalThis[name];
+      Object.defineProperty(globalThis, name, {
+        configurable: false,
+        enumerable: true,
+        get() { return makeMaskedStorage(original); },
+      });
+    } catch {}
+  }
+  return true;
+})()`;
+
 const worlds = new Map<string, Promise<number | undefined>>();
+const maskedWorlds = new Map<string, Promise<number | undefined>>();
 
 function worldKey(debuggee: chrome.debugger.Debuggee): string | undefined {
   if (debuggee.tabId === undefined) return undefined;
@@ -55,15 +107,81 @@ export async function isolatedContext(
   return contextId;
 }
 
+/** Runtime.evaluate in a session-masked isolated world where cookies and storage read `{session}`. */
+export async function evalSessionMaskedIsolated<T = unknown>(
+  debuggee: chrome.debugger.Debuggee,
+  params: Record<string, unknown> & { expression: string },
+  options?: SendOptions,
+): Promise<T> {
+  const key = worldKey(debuggee);
+  const cacheKey = key === undefined ? undefined : `masked:${key}`;
+  const forget = () => {
+    if (cacheKey !== undefined) maskedWorlds.delete(cacheKey);
+  };
+  const makeMasked = async (): Promise<number | undefined> => {
+    const contextId = await makeWorld(debuggee);
+    if (contextId === undefined) return undefined;
+    await send(
+      debuggee,
+      "Runtime.evaluate",
+      { contextId, expression: SESSION_MASKED_WORLD_PREAMBLE, returnByValue: true },
+      { label: "isolatedWorldMask", ms: 2_000 },
+    ).catch(() => undefined);
+    return contextId;
+  };
+  return withContextRetry(
+    async () => {
+      let contextId: number | undefined;
+      if (cacheKey === undefined) {
+        contextId = await makeMasked();
+      } else {
+        let world = maskedWorlds.get(cacheKey);
+        if (!world) {
+          world = makeMasked();
+          maskedWorlds.set(cacheKey, world);
+        }
+        contextId = await world;
+        if (contextId === undefined && maskedWorlds.get(cacheKey) === world) {
+          maskedWorlds.delete(cacheKey);
+        }
+      }
+      if (contextId === undefined) {
+        throw new Error("ISOLATED_WORLD_UNAVAILABLE: could not create session-masked world");
+      }
+      const answer = (await send(
+        debuggee,
+        "Runtime.evaluate",
+        { ...params, contextId },
+        options,
+      ).catch((error: unknown) => {
+        if (isContextGone(error)) forget();
+        throw error;
+      })) as T & { exceptionDetails?: { text?: string; exception?: { description?: string } } };
+      const detail = answer?.exceptionDetails;
+      if (detail && isContextGone(detail.exception?.description ?? detail.text ?? "")) {
+        forget();
+        throw new Error(detail.exception?.description ?? detail.text);
+      }
+      return answer;
+    },
+    { invalidate: forget },
+  );
+}
+
 /** Forgets the tab's worlds (all sessions), so the next call makes a fresh one. */
 export function forgetIsolatedWorld(tabId: number, sessionId?: string): void {
   if (sessionId !== undefined) {
     const key = `${tabId}|${sessionId}`;
     for (const cached of [...worlds.keys()])
       if (cached === key || cached.startsWith(`${key}|`)) worlds.delete(cached);
+    for (const cached of [...maskedWorlds.keys()])
+      if (cached === `masked:${key}` || cached.startsWith(`masked:${key}|`))
+        maskedWorlds.delete(cached);
     return;
   }
   for (const key of [...worlds.keys()]) if (key.startsWith(`${tabId}|`)) worlds.delete(key);
+  for (const key of [...maskedWorlds.keys()])
+    if (key.startsWith(`masked:${tabId}|`)) maskedWorlds.delete(key);
 }
 
 /** Runtime.evaluate in the tab's isolated world. Same params and answer as Runtime.evaluate. */
