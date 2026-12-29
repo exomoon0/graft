@@ -245,3 +245,204 @@ export function detectPagination(operation: Operation, members: Member[]): Pagin
   if (evidence.items) pagination.itemsPointer = evidence.items;
   return pagination;
 }
+
+export interface DomPagerCandidate {
+  text: string;
+  href?: string;
+  rel?: string;
+  ariaLabel?: string;
+  ariaCurrent?: string;
+  disabled?: boolean;
+  inPagerContainer?: boolean;
+  tag?: string;
+  selector?: string;
+}
+
+export interface DomPagerScanResult {
+  kind: "next" | "load_more" | "page_number" | "none";
+  next?: DomPagerCandidate;
+  prev?: DomPagerCandidate;
+  pages: DomPagerCandidate[];
+  totalCandidates: number;
+  duplicatesSkipped: number;
+}
+
+const NEXT_TEXT = /^(?:next(?:\s+page)?|older(?:\s+posts|\s+items)?|forward|[›»→>]+)$/i;
+const PREV_TEXT = /^(?:prev(?:ious)?(?:\s+page)?|newer(?:\s+posts|\s+items)?|back|[‹«←<]+)$/i;
+const LOAD_MORE_TEXT = /^(?:load\s+more|show\s+more|view\s+more|more\s+results)(?:\s*[….]+)?$/i;
+
+function normalizeHref(href: string | undefined, currentUrl?: string): string | undefined {
+  if (!href) return undefined;
+  const trimmed = href.trim();
+  if (!trimmed || trimmed === "#" || /^javascript:/i.test(trimmed)) return undefined;
+  if (!currentUrl) return trimmed;
+  try {
+    return new URL(trimmed, currentUrl).toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+interface ScoredCandidate {
+  candidate: DomPagerCandidate;
+  score: number;
+}
+
+interface PagerScanState {
+  seenUrls: Set<string>;
+  currentNorm: string | undefined;
+  bestNext?: ScoredCandidate;
+  bestLoadMore?: ScoredCandidate;
+  bestPrev?: ScoredCandidate;
+  pages: DomPagerCandidate[];
+  currentPageNum?: number;
+  duplicatesSkipped: number;
+}
+
+function pickBetter(
+  current: ScoredCandidate | undefined,
+  candidate: DomPagerCandidate,
+  score: number,
+): ScoredCandidate {
+  return !current || score > current.score ? { candidate, score } : current;
+}
+
+function nextScore(candidate: DomPagerCandidate, rel: string, aria: string): number {
+  const bonus = candidate.inPagerContainer ? 20 : 0;
+  if (/\bnext\b/.test(rel)) return 100 + bonus;
+  const matched =
+    NEXT_TEXT.test(candidate.text) || NEXT_TEXT.test(aria) || /\bnext\s+page\b/i.test(aria);
+  if (!matched) return 0;
+  return 70 + bonus + (candidate.tag === "a" && candidate.href ? 10 : 0);
+}
+
+function prevScore(candidate: DomPagerCandidate, rel: string, aria: string): number {
+  const bonus = candidate.inPagerContainer ? 20 : 0;
+  if (/\bprev\b/.test(rel)) return 100 + bonus;
+  if (PREV_TEXT.test(candidate.text) || PREV_TEXT.test(aria)) return 70 + bonus;
+  return 0;
+}
+
+function classifyPagerCandidate(
+  state: PagerScanState,
+  candidate: DomPagerCandidate,
+  rel: string,
+  aria: string,
+): void {
+  const next = nextScore(candidate, rel, aria);
+  if (next > 0) {
+    state.bestNext = pickBetter(state.bestNext, candidate, next);
+    return;
+  }
+  if (LOAD_MORE_TEXT.test(candidate.text) || LOAD_MORE_TEXT.test(aria)) {
+    state.bestLoadMore = pickBetter(
+      state.bestLoadMore,
+      candidate,
+      60 + (candidate.inPagerContainer ? 20 : 0),
+    );
+    return;
+  }
+  const prev = prevScore(candidate, rel, aria);
+  if (prev > 0) {
+    state.bestPrev = pickBetter(state.bestPrev, candidate, prev);
+    return;
+  }
+  if (/^\d+$/.test(candidate.text) && (candidate.inPagerContainer || candidate.href)) {
+    state.pages.push(candidate);
+  }
+}
+
+function buildPagerResult(state: PagerScanState, totalCandidates: number): DomPagerScanResult {
+  const base = {
+    ...(state.bestPrev ? { prev: state.bestPrev.candidate } : {}),
+    pages: state.pages,
+    totalCandidates,
+    duplicatesSkipped: state.duplicatesSkipped,
+  };
+  if (state.bestNext) return { kind: "next", next: state.bestNext.candidate, ...base };
+  if (state.bestLoadMore) return { kind: "load_more", next: state.bestLoadMore.candidate, ...base };
+  const currentNum = state.currentPageNum;
+  if (currentNum !== undefined) {
+    const nextNum = state.pages.find((p) => Number(p.text) === currentNum + 1);
+    if (nextNum) return { kind: "page_number", next: nextNum, ...base };
+  }
+  return { kind: "none", ...base };
+}
+
+function cleanText(value?: string): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function isCurrentFlag(ariaCurrent?: string): boolean {
+  return ariaCurrent === "page" || ariaCurrent === "true";
+}
+
+function registerUrl(state: PagerScanState, href: string | undefined): boolean {
+  if (!href) return true;
+  if ((state.currentNorm && href === state.currentNorm) || state.seenUrls.has(href)) {
+    state.duplicatesSkipped += 1;
+    return false;
+  }
+  state.seenUrls.add(href);
+  return true;
+}
+
+/**
+ * Classifies DOM pagination controls in a single pass, deduplicating repeated target URLs and
+ * ignoring disabled or current-page controls.
+ */
+export function scanDomPager(
+  candidates: readonly DomPagerCandidate[],
+  currentUrl?: string,
+): DomPagerScanResult {
+  const state: PagerScanState = {
+    seenUrls: new Set<string>(),
+    currentNorm: normalizeHref(currentUrl),
+    pages: [],
+    duplicatesSkipped: 0,
+  };
+  for (const raw of candidates) {
+    const text = cleanText(raw.text);
+    const isCurrent = isCurrentFlag(raw.ariaCurrent);
+    if (isCurrent && /^\d+$/.test(text)) {
+      state.currentPageNum = Number(text);
+      continue;
+    }
+    if (raw.disabled || isCurrent) continue;
+    const href = normalizeHref(raw.href, currentUrl);
+    if (!registerUrl(state, href)) continue;
+    const candidate: DomPagerCandidate = { ...raw, text, ...(href ? { href } : {}) };
+    classifyPagerCandidate(
+      state,
+      candidate,
+      (raw.rel ?? "").toLowerCase(),
+      cleanText(raw.ariaLabel),
+    );
+  }
+  return buildPagerResult(state, candidates.length);
+}
+
+/** One-pass browser-side DOM pager candidate collector expression. */
+export const DOM_PAGER_SCAN_EXPRESSION = `(() => {
+  const pagerSel = 'nav[aria-label*="pag" i], [class*="paginat" i], [role="navigation"]';
+  const els = document.querySelectorAll('a[href], button, [role="button"], [role="link"]');
+  const out = [];
+  for (const el of els) {
+    const rect = el.getBoundingClientRect();
+    if (!rect.width && !rect.height) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') continue;
+    out.push({
+      text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
+      href: el.getAttribute('href') || undefined,
+      rel: el.getAttribute('rel') || undefined,
+      ariaLabel: el.getAttribute('aria-label') || undefined,
+      ariaCurrent: el.getAttribute('aria-current') || undefined,
+      disabled: el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true',
+      inPagerContainer: Boolean(el.closest(pagerSel)),
+      tag: el.tagName.toLowerCase(),
+    });
+    if (out.length >= 200) break;
+  }
+  return { url: location.href, candidates: out };
+})()`;

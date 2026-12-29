@@ -147,3 +147,42 @@ export async function settleScrollFrames(
   ).catch(() => undefined)) as { result?: { value?: boolean } } | undefined;
   return result?.result?.value === true;
 }
+
+/**
+ * Forces a lightweight layout/compositor hit-test sync inside an OOPIF after scrolling so
+ * Chromium's compositor updates hit-test regions before pointer coordinates are sampled.
+ */
+export function oopifHitTestSyncExpression(timeoutMs = SCROLL_SETTLE_FRAME_TIMEOUT_MS): string {
+  const cap = Math.max(16, Math.min(500, Math.floor(timeoutMs)));
+  return `new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => { if (done) return; done = true; clearTimeout(timer); resolve(ok); };
+    const timer = setTimeout(() => finish(false), ${cap});
+    const el = document.scrollingElement || document.documentElement;
+    if (el) void el.getBoundingClientRect();
+    if (document.body) void document.body.getBoundingClientRect();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(() => finish(true)));
+    } else {
+      finish(true);
+    }
+  })`;
+}
+
+export async function syncOopifHitTest(
+  debuggee: chrome.debugger.Debuggee,
+  options: { timeoutMs?: number } = {},
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? SCROLL_SETTLE_FRAME_TIMEOUT_MS;
+  const result = (await evalIsolated(
+    debuggee,
+    {
+      expression: oopifHitTestSyncExpression(timeoutMs),
+      awaitPromise: true,
+      returnByValue: true,
+      silent: true,
+    },
+    { label: "oopifHitTestSync", ms: timeoutMs + 250 },
+  ).catch(() => undefined)) as { result?: { value?: boolean } } | undefined;
+  return result?.result?.value === true;
+}

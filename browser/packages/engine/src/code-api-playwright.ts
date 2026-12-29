@@ -651,6 +651,7 @@ function __extendPage(target, base) {
     // Playwright's frame locator: the engine reaches into frames itself, so this scopes nothing.
     frameLocator: (selector) => __frameLocator(target, selector),
     setInputFiles: (selector, files) => base.upload(selector, [].concat(files)),
+    pasteFiles: (selector, files) => base.pasteFiles(selector, files),
     waitForLoadState: (state, options = {}) => base.waitFor(state === 'domcontentloaded' ? () => document.readyState !== 'loading' : () => document.readyState === 'complete', {timeoutMs: options.timeout ?? 8000}),
     // A common guess from other tools. Unlike waitForLoadState('load'), a timeout is not a
     // failure when the DOM is already interactive.

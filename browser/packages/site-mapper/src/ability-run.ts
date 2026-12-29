@@ -89,7 +89,7 @@ export async function executeRead(
   }
   const differ = record ? await maybeDiffer(ability, inputs, host, run, options) : undefined;
   if (record) await record(true, [...run.notes, ...(differ?.notes ?? [])], differ);
-  return publicRead(ability, run, options, differ);
+  return publicRead(ability, inputs, run, options, differ);
 }
 
 function rejected(notes: WayNote[]): WayNote[] {
@@ -470,11 +470,12 @@ async function maybeDiffer(
 
 function publicRead(
   ability: Ability,
+  inputs: Record<string, unknown>,
   run: TrackedRun,
   options: AbilityRunOptions,
   differ: DifferResult | undefined,
 ): AbilityRunResult {
-  const result = paged(ability, run.result, options);
+  const result = paged(ability, inputs, run.result, options);
   return {
     result,
     via: run.via,
@@ -485,17 +486,29 @@ function publicRead(
   };
 }
 
-function paged(ability: Ability, result: unknown, options: AbilityRunOptions): unknown {
+function paged(
+  ability: Ability,
+  inputs: Record<string, unknown>,
+  result: unknown,
+  options: AbilityRunOptions,
+): unknown {
   if (options.limit === undefined && options.cursor === undefined) return result;
-  return pageOf(ability, result, options);
+  return pageOf(ability, inputs, result, options);
 }
 
-function pageOf(ability: Ability, result: unknown, options: AbilityRunOptions): AbilityPage {
+function pageOf(
+  ability: Ability,
+  inputs: Record<string, unknown>,
+  result: unknown,
+  options: AbilityRunOptions,
+): AbilityPage {
   const key = (ability.options.recordMapping as { key?: string } | undefined)?.key;
   return pageRows(rowsOf(result) ?? [result], {
     ...(options.limit ? { limit: options.limit } : {}),
     ...(options.cursor ? { cursor: options.cursor } : {}),
     ...(key ? { key } : {}),
+    inputs,
+    origin: ability.site,
   });
 }
 

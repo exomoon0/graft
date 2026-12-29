@@ -2,9 +2,11 @@
 // versions and restore.
 
 import {
+  checkSiteAbilities,
   forgetAbility,
   listAbilityVersions,
   renameAbility,
+  resetBuiltinOverride,
   restoreAbility,
   testAllAbilities,
 } from "@browserkit/site-mapper";
@@ -16,15 +18,17 @@ export function abilitiesCommand(original: Command): Command {
   return {
     ...original,
     group: "Program",
-    summary: "list, run, test, rename, version, restore and forget saved abilities",
+    summary: "list, run, test, check, rename, version, restore, reset and forget saved abilities",
     help: `${original.help}
 
   test --all                 every saved ability's stored tests and saved HTTP/DOM captures, offline
+  check [site]               offline schema validation and built-in override shadow report
   rename <site> <from> <to>  rename one
   forget <site> <name>       drop one
   versions <site> <name>     earlier saved content, newest first
   restore <site> <name> <at> make an earlier version live again (same contract checks)
-  reset <site> <name>   clear a way's breaker backoff (failure counts and retry times)`,
+  reset <site> <name>        clear a way's breaker backoff (failure counts and retry times)
+  reset <site> <name> --builtin  remove a stored override so the built-in ability runs again`,
     run: (args) => dispatch(original, args),
   };
 }
@@ -37,13 +41,62 @@ type Handler = (
 ) => Promise<number | undefined>;
 
 const VERBS: Record<string, Handler> = {
+  check: async (site, _from, _to, args) => check(site, has(args, "json")),
   rename: async (site, from, to) => (site && from && to ? rename(site, from, to) : undefined),
   forget: async (site, from) => (site && from ? forget(site, from) : undefined),
   versions: async (site, from, _to, args) =>
     site && from ? versions(site, from, has(args, "json")) : undefined,
   restore: async (site, from, to, args) =>
     site && from && to ? restore(site, from, to, has(args, "breaking")) : undefined,
+  reset: async (site, from, _to, args) =>
+    site && from && has(args, "builtin") ? resetBuiltin(site, from) : undefined,
 };
+
+async function check(site: string | undefined, json: boolean): Promise<number> {
+  const reports = await checkSiteAbilities(site);
+  if (json) {
+    printJson(reports);
+    return reports.some((report) => report.invalid.length > 0) ? 1 : 0;
+  }
+  let invalidCount = 0;
+  let shadowCount = 0;
+  for (const report of reports) {
+    for (const bad of report.invalid) {
+      invalidCount += 1;
+      process.stdout.write(`invalid ${report.site} ${bad.name}: ${bad.errors.join("; ")}\n`);
+    }
+    for (const shadow of report.shadows) {
+      shadowCount += 1;
+      process.stdout.write(
+        `shadow ${shadow.site} ${shadow.name}: stored ability overrides built-in (run: graft abilities reset ${shadow.site} ${shadow.name} --builtin)\n`,
+      );
+    }
+  }
+  if (!invalidCount && !shadowCount) {
+    process.stdout.write(
+      `ok (${reports.reduce((sum, r) => sum + r.checked, 0)} abilities checked, 0 invalid, 0 shadows)\n`,
+    );
+  } else {
+    process.stdout.write(
+      `${reports.reduce((sum, r) => sum + r.checked, 0)} checked, ${invalidCount} invalid, ${shadowCount} shadows\n`,
+    );
+  }
+  return invalidCount ? 1 : 0;
+}
+
+async function resetBuiltin(site: string, name: string): Promise<number> {
+  const res = await resetBuiltinOverride(site, name);
+  if (!res.isBuiltin) {
+    process.stderr.write(`${res.site} ${res.name} is not a built-in ability\n`);
+    return 1;
+  }
+  if (!res.hadOverride) {
+    process.stdout.write(`${res.site} ${res.name} has no stored override; built-in is active\n`);
+    return 0;
+  }
+  process.stdout.write(`reset ${res.site} ${res.name} to built-in (override moved to trash)\n`);
+  return 0;
+}
 
 async function dispatch(original: Command, args: Args): Promise<number> {
   const [verb, site, from, to] = args.positional;

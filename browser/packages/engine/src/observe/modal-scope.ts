@@ -1,9 +1,14 @@
 // Scopes a semantic snapshot to the topmost open modal dialog when present so agents do not
-// act behind backdrops or waste tokens on inert page content.
+// act behind backdrops or waste tokens on inert page content. Traverses open shadow-root hosts
+// and childIds edges so web-component dialogs are scoped reliably.
 
 import type { AxNode } from "../native-browser-common.js";
 import { textValue } from "../native-browser-common.js";
-import { axUnreachable } from "./usable-main.js";
+
+type AxNodeWithShadow = AxNode & {
+  childIds?: readonly string[];
+  shadowRoot?: { nodeId?: string };
+};
 
 function prop(node: AxNode, name: string): unknown {
   return node.properties?.find((item) => item.name === name)?.value?.value;
@@ -22,10 +27,25 @@ function isModalDialog(node: AxNode): boolean {
   return modal === true || modal === "true";
 }
 
+function isHiddenOrInert(node: AxNode): boolean {
+  const hidden = prop(node, "hidden");
+  if (hidden === true || hidden === "true") return true;
+  const inert = prop(node, "inert");
+  return inert === true || inert === "true";
+}
+
+function addChild(children: Map<string, AxNode[]>, parentId: string, child: AxNode): void {
+  const list = children.get(parentId) ?? [];
+  if (!list.includes(child)) list.push(child);
+  children.set(parentId, list);
+}
+
 /**
  * Returns the reachable subtree of the topmost open modal dialog when one exists, or the
  * original AX list unchanged otherwise. Prefers `modal=true` dialogs over non-modal dialogs
- * and selects the innermost (leaf) dialog when dialogs are nested.
+ * and selects the innermost (leaf) dialog when dialogs are nested. Follows `parentId`,
+ * `childIds`, and open `#shadow-root` host links; ignores structural `ignored: true` shadow
+ * wrapper ancestors that are neither hidden nor inert.
  */
 export function scopeAxToTopModal(ax: readonly AxNode[]): {
   nodes: AxNode[];
@@ -35,20 +55,47 @@ export function scopeAxToTopModal(ax: readonly AxNode[]): {
   if (!ax.length) return { nodes: [...ax], scoped: false };
   const byId = new Map<string, AxNode>();
   const children = new Map<string, AxNode[]>();
+  const parentOf = new Map<string, string>();
   for (const node of ax) {
     if (node.nodeId) byId.set(node.nodeId, node);
-    if (node.parentId) {
-      const list = children.get(node.parentId) ?? [];
-      list.push(node);
-      children.set(node.parentId, list);
+  }
+  for (const raw of ax) {
+    const node = raw as AxNodeWithShadow;
+    if (node.parentId && node.nodeId) {
+      addChild(children, node.parentId, node);
+      if (!parentOf.has(node.nodeId)) parentOf.set(node.nodeId, node.parentId);
+    }
+    if (node.nodeId && Array.isArray(node.childIds)) {
+      for (const childId of node.childIds) {
+        const child = byId.get(childId);
+        if (!child) continue;
+        addChild(children, node.nodeId, child);
+        if (!parentOf.has(childId)) parentOf.set(childId, node.nodeId);
+      }
+    }
+    const shadowId = node.shadowRoot?.nodeId;
+    if (node.nodeId && shadowId) {
+      const shadowNode = byId.get(shadowId);
+      if (shadowNode) {
+        addChild(children, node.nodeId, shadowNode);
+        if (!parentOf.has(shadowId)) parentOf.set(shadowId, node.nodeId);
+      }
     }
   }
 
+  const getParent = (node: AxNode): AxNode | undefined => {
+    const pid = node.parentId ?? (node.nodeId ? parentOf.get(node.nodeId) : undefined);
+    return pid ? byId.get(pid) : undefined;
+  };
+
   const isReachable = (node: AxNode): boolean => {
-    let current: AxNode | undefined = node;
+    if (node.ignored === true || isHiddenOrInert(node)) return false;
+    let current = getParent(node);
     for (let depth = 0; current && depth < 200; depth++) {
-      if (axUnreachable(current)) return false;
-      current = current.parentId ? byId.get(current.parentId) : undefined;
+      // Truly hidden or inert ancestors block reachability. Structural ignored nodes (e.g.
+      // open #shadow-root wrappers / custom-element hosts) may enclose visible modal dialogs.
+      if (isHiddenOrInert(current)) return false;
+      current = getParent(current);
     }
     return true;
   };
@@ -63,10 +110,10 @@ export function scopeAxToTopModal(ax: readonly AxNode[]): {
   const candidates = modalDialogs.length ? modalDialogs : openDialogs;
 
   const isAncestor = (ancestorId: string, node: AxNode): boolean => {
-    let current = node.parentId ? byId.get(node.parentId) : undefined;
+    let current = getParent(node);
     for (let depth = 0; current && depth < 200; depth++) {
       if (current.nodeId === ancestorId) return true;
-      current = current.parentId ? byId.get(current.parentId) : undefined;
+      current = getParent(current);
     }
     return false;
   };

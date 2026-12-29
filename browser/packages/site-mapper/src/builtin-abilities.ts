@@ -213,3 +213,31 @@ export function builtinWay(
 export function builtinSites(): string[] {
   return [...new Set(BUILTINS.map((builtin) => builtin.site))];
 }
+
+/** True when a built-in ability exists for the given site and name. */
+export function hasBuiltinAbility(site: string, name: string): boolean {
+  const key = siteKey(site);
+  return BUILTINS.some((item) => matches(item, key) && item.name === name);
+}
+
+export interface BuiltinShadowInfo {
+  site: string;
+  name: string;
+  builtin: Ability;
+  override: Ability;
+}
+
+/** Detects stored abilities that shadow a built-in ability for the same site. */
+export function detectBuiltinShadows(
+  site: string,
+  stored: readonly Ability[],
+): BuiltinShadowInfo[] {
+  const builtins = new Map(builtinAbilities(site).map((ability) => [ability.name, ability]));
+  const shadows: BuiltinShadowInfo[] = [];
+  for (const override of stored) {
+    if (override.createdBy === "builtin") continue;
+    const builtin = builtins.get(override.name);
+    if (builtin) shadows.push({ site: builtin.site, name: override.name, builtin, override });
+  }
+  return shadows.sort((a, b) => a.name.localeCompare(b.name));
+}
