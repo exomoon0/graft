@@ -269,7 +269,7 @@ export interface DomPagerScanResult {
 
 const NEXT_TEXT = /^(?:next(?:\s+page)?|older(?:\s+posts|\s+items)?|forward|[›»→>]+)$/i;
 const PREV_TEXT = /^(?:prev(?:ious)?(?:\s+page)?|newer(?:\s+posts|\s+items)?|back|[‹«←<]+)$/i;
-const LOAD_MORE_TEXT = /^(?:load\s+more|show\s+more|view\s+more|more\s+results)(?:\s*[…\.]+)?$/i;
+const LOAD_MORE_TEXT = /^(?:load\s+more|show\s+more|view\s+more|more\s+results)(?:\s*[….]+)?$/i;
 
 function normalizeHref(href: string | undefined, currentUrl?: string): string | undefined {
   if (!href) return undefined;
@@ -283,6 +283,110 @@ function normalizeHref(href: string | undefined, currentUrl?: string): string | 
   }
 }
 
+interface ScoredCandidate {
+  candidate: DomPagerCandidate;
+  score: number;
+}
+
+interface PagerScanState {
+  seenUrls: Set<string>;
+  currentNorm: string | undefined;
+  bestNext?: ScoredCandidate;
+  bestLoadMore?: ScoredCandidate;
+  bestPrev?: ScoredCandidate;
+  pages: DomPagerCandidate[];
+  currentPageNum?: number;
+  duplicatesSkipped: number;
+}
+
+function pickBetter(
+  current: ScoredCandidate | undefined,
+  candidate: DomPagerCandidate,
+  score: number,
+): ScoredCandidate {
+  return !current || score > current.score ? { candidate, score } : current;
+}
+
+function nextScore(candidate: DomPagerCandidate, rel: string, aria: string): number {
+  const bonus = candidate.inPagerContainer ? 20 : 0;
+  if (/\bnext\b/.test(rel)) return 100 + bonus;
+  const matched =
+    NEXT_TEXT.test(candidate.text) || NEXT_TEXT.test(aria) || /\bnext\s+page\b/i.test(aria);
+  if (!matched) return 0;
+  return 70 + bonus + (candidate.tag === "a" && candidate.href ? 10 : 0);
+}
+
+function prevScore(candidate: DomPagerCandidate, rel: string, aria: string): number {
+  const bonus = candidate.inPagerContainer ? 20 : 0;
+  if (/\bprev\b/.test(rel)) return 100 + bonus;
+  if (PREV_TEXT.test(candidate.text) || PREV_TEXT.test(aria)) return 70 + bonus;
+  return 0;
+}
+
+function classifyPagerCandidate(
+  state: PagerScanState,
+  candidate: DomPagerCandidate,
+  rel: string,
+  aria: string,
+): void {
+  const next = nextScore(candidate, rel, aria);
+  if (next > 0) {
+    state.bestNext = pickBetter(state.bestNext, candidate, next);
+    return;
+  }
+  if (LOAD_MORE_TEXT.test(candidate.text) || LOAD_MORE_TEXT.test(aria)) {
+    state.bestLoadMore = pickBetter(
+      state.bestLoadMore,
+      candidate,
+      60 + (candidate.inPagerContainer ? 20 : 0),
+    );
+    return;
+  }
+  const prev = prevScore(candidate, rel, aria);
+  if (prev > 0) {
+    state.bestPrev = pickBetter(state.bestPrev, candidate, prev);
+    return;
+  }
+  if (/^\d+$/.test(candidate.text) && (candidate.inPagerContainer || candidate.href)) {
+    state.pages.push(candidate);
+  }
+}
+
+function buildPagerResult(state: PagerScanState, totalCandidates: number): DomPagerScanResult {
+  const base = {
+    ...(state.bestPrev ? { prev: state.bestPrev.candidate } : {}),
+    pages: state.pages,
+    totalCandidates,
+    duplicatesSkipped: state.duplicatesSkipped,
+  };
+  if (state.bestNext) return { kind: "next", next: state.bestNext.candidate, ...base };
+  if (state.bestLoadMore) return { kind: "load_more", next: state.bestLoadMore.candidate, ...base };
+  const currentNum = state.currentPageNum;
+  if (currentNum !== undefined) {
+    const nextNum = state.pages.find((p) => Number(p.text) === currentNum + 1);
+    if (nextNum) return { kind: "page_number", next: nextNum, ...base };
+  }
+  return { kind: "none", ...base };
+}
+
+function cleanText(value?: string): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function isCurrentFlag(ariaCurrent?: string): boolean {
+  return ariaCurrent === "page" || ariaCurrent === "true";
+}
+
+function registerUrl(state: PagerScanState, href: string | undefined): boolean {
+  if (!href) return true;
+  if ((state.currentNorm && href === state.currentNorm) || state.seenUrls.has(href)) {
+    state.duplicatesSkipped += 1;
+    return false;
+  }
+  state.seenUrls.add(href);
+  return true;
+}
+
 /**
  * Classifies DOM pagination controls in a single pass, deduplicating repeated target URLs and
  * ignoring disabled or current-page controls.
@@ -291,97 +395,31 @@ export function scanDomPager(
   candidates: readonly DomPagerCandidate[],
   currentUrl?: string,
 ): DomPagerScanResult {
-  const seenUrls = new Set<string>();
-  const currentNorm = normalizeHref(currentUrl);
-  let duplicatesSkipped = 0;
-  let bestNext: { candidate: DomPagerCandidate; score: number } | undefined;
-  let bestLoadMore: { candidate: DomPagerCandidate; score: number } | undefined;
-  let bestPrev: { candidate: DomPagerCandidate; score: number } | undefined;
-  const pages: DomPagerCandidate[] = [];
-  let currentPageNum: number | undefined;
-
+  const state: PagerScanState = {
+    seenUrls: new Set<string>(),
+    currentNorm: normalizeHref(currentUrl),
+    pages: [],
+    duplicatesSkipped: 0,
+  };
   for (const raw of candidates) {
-    const text = (raw.text ?? "").replace(/\s+/g, " ").trim();
-    const aria = (raw.ariaLabel ?? "").replace(/\s+/g, " ").trim();
-    const rel = (raw.rel ?? "").toLowerCase();
-    const isCurrent = raw.ariaCurrent === "page" || raw.ariaCurrent === "true";
+    const text = cleanText(raw.text);
+    const isCurrent = isCurrentFlag(raw.ariaCurrent);
     if (isCurrent && /^\d+$/.test(text)) {
-      currentPageNum = Number(text);
+      state.currentPageNum = Number(text);
       continue;
     }
     if (raw.disabled || isCurrent) continue;
     const href = normalizeHref(raw.href, currentUrl);
-    if (href) {
-      if (currentNorm && href === currentNorm) {
-        duplicatesSkipped += 1;
-        continue;
-      }
-      if (seenUrls.has(href)) {
-        duplicatesSkipped += 1;
-        continue;
-      }
-      seenUrls.add(href);
-    }
+    if (!registerUrl(state, href)) continue;
     const candidate: DomPagerCandidate = { ...raw, text, ...(href ? { href } : {}) };
-    const bonus = raw.inPagerContainer ? 20 : 0;
-
-    if (/\bnext\b/.test(rel)) {
-      const score = 100 + bonus;
-      if (!bestNext || score > bestNext.score) bestNext = { candidate, score };
-    } else if (NEXT_TEXT.test(text) || NEXT_TEXT.test(aria) || /\bnext\s+page\b/i.test(aria)) {
-      const score = 70 + bonus + (raw.tag === "a" && href ? 10 : 0);
-      if (!bestNext || score > bestNext.score) bestNext = { candidate, score };
-    } else if (LOAD_MORE_TEXT.test(text) || LOAD_MORE_TEXT.test(aria)) {
-      const score = 60 + bonus;
-      if (!bestLoadMore || score > bestLoadMore.score) bestLoadMore = { candidate, score };
-    } else if (/\bprev\b/.test(rel) || PREV_TEXT.test(text) || PREV_TEXT.test(aria)) {
-      const score = /\bprev\b/.test(rel) ? 100 + bonus : 70 + bonus;
-      if (!bestPrev || score > bestPrev.score) bestPrev = { candidate, score };
-    } else if (/^\d+$/.test(text) && (raw.inPagerContainer || href)) {
-      pages.push(candidate);
-    }
+    classifyPagerCandidate(
+      state,
+      candidate,
+      (raw.rel ?? "").toLowerCase(),
+      cleanText(raw.ariaLabel),
+    );
   }
-
-  if (bestNext) {
-    return {
-      kind: "next",
-      next: bestNext.candidate,
-      ...(bestPrev ? { prev: bestPrev.candidate } : {}),
-      pages,
-      totalCandidates: candidates.length,
-      duplicatesSkipped,
-    };
-  }
-  if (bestLoadMore) {
-    return {
-      kind: "load_more",
-      next: bestLoadMore.candidate,
-      ...(bestPrev ? { prev: bestPrev.candidate } : {}),
-      pages,
-      totalCandidates: candidates.length,
-      duplicatesSkipped,
-    };
-  }
-  if (currentPageNum !== undefined) {
-    const nextNum = pages.find((p) => Number(p.text) === currentPageNum + 1);
-    if (nextNum) {
-      return {
-        kind: "page_number",
-        next: nextNum,
-        ...(bestPrev ? { prev: bestPrev.candidate } : {}),
-        pages,
-        totalCandidates: candidates.length,
-        duplicatesSkipped,
-      };
-    }
-  }
-  return {
-    kind: "none",
-    ...(bestPrev ? { prev: bestPrev.candidate } : {}),
-    pages,
-    totalCandidates: candidates.length,
-    duplicatesSkipped,
-  };
+  return buildPagerResult(state, candidates.length);
 }
 
 /** One-pass browser-side DOM pager candidate collector expression. */

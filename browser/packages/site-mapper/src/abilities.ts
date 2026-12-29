@@ -3,7 +3,7 @@
 // action, workflow, skill and site-tool stores; site notes hold facts that are not callable.
 
 import { assertNoProtectedAnswer } from "./protected-marker.js";
-import { mkdir, readdir, readFile, rename } from "node:fs/promises";
+import { mkdir, readdir, rename } from "node:fs/promises";
 import { withResultAsserts, type AbilityAssert } from "./ability-assert.js";
 import { defaultHost } from "./ability-attempt.js";
 import { checkAbilityInputs } from "./ability-inputs.js";
@@ -55,14 +55,18 @@ import { join } from "node:path";
 import type { AbilityCheck } from "./ability-records.js";
 import type { ReadBack, WriteOutcome } from "./ability-writes.js";
 import type { WriteOutcomeVerdict } from "./write-outcome.js";
+import { builtinAbilities, builtinWay } from "./builtin-abilities.js";
 import {
-  builtinAbilities,
-  builtinSites,
-  builtinWay,
-  detectBuiltinShadows,
-  hasBuiltinAbility,
-  type BuiltinShadowInfo,
-} from "./builtin-abilities.js";
+  builtinShadowWarning,
+  checkSiteAbilities,
+  readStoredFile as readAbilityFile,
+  resetBuiltinOverrideWith,
+  validAbilityName,
+  validateAbility,
+  validateAbilitySchema,
+  type AbilityCheckReport,
+} from "./ability-schema.js";
+export { checkSiteAbilities, validateAbilitySchema, type AbilityCheckReport };
 import { loadModel, siteDir, siteName, writeAtomic } from "./registry.js";
 import type { CollectRecipe, RecipePagination } from "./recipes.js";
 import type { Json } from "./types.js";
@@ -339,7 +343,6 @@ export interface AbilityHost {
 }
 
 const TRASH = "trash";
-const NAME = /^[a-z0-9][a-z0-9 _.-]{0,80}$/i;
 
 export { abilityDirectory, abilitySlug };
 
@@ -363,21 +366,6 @@ export async function readAbility(site: string, name: string): Promise<Ability |
   const direct = await readAbilityFile(join(abilityDirectory(site), abilitySlug(name) + ".json"));
   if (direct) return direct;
   return (await listAbilities(site)).find((ability) => ability.name === name);
-}
-
-async function readAbilityFile(path: string): Promise<Ability | undefined> {
-  try {
-    const value = JSON.parse(await readFile(path, "utf8")) as Ability;
-    if (!value || typeof value.name !== "string" || !Array.isArray(value.ways)) return undefined;
-    // Hand-written or older files may leave out options and inputs; every reader expects them.
-    return {
-      ...value,
-      options: value.options ?? {},
-      inputs: value.inputs ?? { type: "object", properties: {} },
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 export interface SaveAbilityOptions {
@@ -444,16 +432,7 @@ export async function saveAbility(
   const { ability: saved, healed } = await versionedSave(site, existing, next);
   await writeAtomic(path, JSON.stringify(saved, null, 2) + "\n");
   await syncSiteOps(site);
-  const shadowWarning =
-    options.check !== false && saved.createdBy !== "builtin" && hasBuiltinAbility(site, saved.name)
-      ? [
-          `override warning: stored ability "${saved.name}" shadows built-in ${site}/${saved.name}; run "graft abilities reset ${site} ${saved.name} --builtin" to restore the built-in`,
-        ]
-      : [];
-  const warnings =
-    options.check === false
-      ? []
-      : [...contractWarnings(saved), ...scrubWarnings(scrub.marks), ...shadowWarning];
+  const warnings = saveWarnings(saved, site, scrub.marks, options.check);
   return {
     ability: saved,
     path,
@@ -463,6 +442,12 @@ export async function saveAbility(
     ...(inferred ? { inferred } : {}),
     ...(scrub.marks.length ? { scrubbed: scrub.marks } : {}),
   };
+}
+
+function saveWarnings(saved: Ability, site: string, marks: ScrubMark[], check?: boolean): string[] {
+  if (check === false) return [];
+  const shadow = builtinShadowWarning(saved, site);
+  return [...contractWarnings(saved), ...scrubWarnings(marks), ...(shadow ? [shadow] : [])];
 }
 
 interface PreparedSave {
@@ -798,117 +783,8 @@ async function recordAbilityRun(
   };
   await saveAbility(next, { check: false });
 }
-function validAbilityName(name: string): string {
-  if (!NAME.test(name.trim())) throw new Error(`INVALID_ABILITY_NAME: ${name}`);
-  return name.trim();
-}
-
-function validateAbility(ability: Ability): void {
-  if (!ability.ways.length) throw new Error(`ABILITY_NO_WAYS: ${ability.name}`);
-  for (const way of ability.ways) {
-    if (!["api", "steps", "script", "page"].includes(way.kind))
-      throw new Error(`ABILITY_BAD_WAY: ${ability.name}`);
-    if (way.kind === "script" && (!way.code || !["node", "page"].includes(way.runtime)))
-      throw new Error(`ABILITY_BAD_SCRIPT: ${ability.name}`);
-  }
-}
-
-/** Offline deterministic schema validation for a stored ability. Returns a list of error strings. */
-export function validateAbilitySchema(ability: Ability): string[] {
-  const errors: string[] = [];
-  if (!ability || typeof ability !== "object") return ["ability must be an object"];
-  if (typeof ability.name !== "string" || !NAME.test(ability.name.trim()))
-    errors.push(`invalid name: ${JSON.stringify(ability.name)}`);
-  if (typeof ability.site !== "string" || !ability.site.trim()) errors.push("missing site");
-  if (ability.kind !== "read" && ability.kind !== "write")
-    errors.push(`invalid kind: ${JSON.stringify(ability.kind)}`);
-  if (!Array.isArray(ability.ways) || !ability.ways.length) {
-    errors.push("ways must be a non-empty array");
-  } else {
-    for (const [index, way] of ability.ways.entries()) {
-      if (!way || typeof way !== "object") {
-        errors.push(`way[${index}] must be an object`);
-        continue;
-      }
-      if (!["api", "steps", "script", "page"].includes(way.kind)) {
-        errors.push(`way[${index}] has invalid kind ${JSON.stringify(way.kind)}`);
-      } else if (way.kind === "script") {
-        if (!way.code || typeof way.code !== "string")
-          errors.push(`way[${index}] script missing code`);
-        if (way.runtime !== "node" && way.runtime !== "page")
-          errors.push(`way[${index}] script has invalid runtime ${JSON.stringify(way.runtime)}`);
-      }
-    }
-  }
-  if (!ability.inputs || typeof ability.inputs !== "object" || Array.isArray(ability.inputs)) {
-    errors.push("inputs must be an object");
-  } else {
-    const props = ability.inputs.properties;
-    const req = ability.inputs.required;
-    if (props !== undefined && (!props || typeof props !== "object" || Array.isArray(props))) {
-      errors.push("inputs.properties must be an object");
-    }
-    if (req !== undefined) {
-      if (!Array.isArray(req) || !req.every((item) => typeof item === "string")) {
-        errors.push("inputs.required must be an array of strings");
-      } else if (props && typeof props === "object" && !Array.isArray(props)) {
-        for (const key of req) {
-          if (!(key in props))
-            errors.push(`inputs.required entry "${key}" missing from properties`);
-        }
-      }
-    }
-  }
-  if (
-    ability.outputs !== undefined &&
-    (!ability.outputs || typeof ability.outputs !== "object" || Array.isArray(ability.outputs))
-  ) {
-    errors.push("outputs must be an object");
-  }
-  return errors;
-}
-
-export interface AbilityCheckReport {
-  site: string;
-  checked: number;
-  invalid: { name: string; errors: string[] }[];
-  shadows: BuiltinShadowInfo[];
-}
-
-async function listStoredAbilities(site: string): Promise<Ability[]> {
-  const folder = abilityDirectory(site);
-  const files = (await readdir(folder).catch(() => [] as string[])).filter((file) =>
-    file.endsWith(".json"),
-  );
-  return (await Promise.all(files.map((file) => readAbilityFile(join(folder, file))))).filter(
-    (ability): ability is Ability => !!ability,
-  );
-}
-
-/**
- * Offline schema validation and built-in override shadow report for one site (or all sites
- * with built-in abilities when `site` is omitted).
- */
-export async function checkSiteAbilities(site?: string): Promise<AbilityCheckReport[]> {
-  const targets = site ? [siteName(site)] : builtinSites();
-  const reports: AbilityCheckReport[] = [];
-  for (const target of targets) {
-    const stored = await listStoredAbilities(target);
-    const invalid: { name: string; errors: string[] }[] = [];
-    for (const ability of stored) {
-      const errors = validateAbilitySchema(ability);
-      if (errors.length) invalid.push({ name: ability.name, errors });
-    }
-    const shadows = detectBuiltinShadows(target, stored);
-    reports.push({ site: target, checked: stored.length, invalid, shadows });
-  }
-  return reports;
-}
-
-/**
- * Restores a built-in ability by moving any stored override of the same name to trash/.
- */
-export async function resetBuiltinOverride(
+/** Restores a built-in ability by moving any stored override of the same name to trash/. */
+export function resetBuiltinOverride(
   site: string,
   name: string,
 ): Promise<{
@@ -918,14 +794,5 @@ export async function resetBuiltinOverride(
   isBuiltin: boolean;
   hadOverride: boolean;
 }> {
-  const key = siteName(site);
-  if (!hasBuiltinAbility(key, name)) {
-    return { reset: false, site: key, name, isBuiltin: false, hadOverride: false };
-  }
-  const direct = await readAbilityFile(join(abilityDirectory(key), abilitySlug(name) + ".json"));
-  if (!direct) {
-    return { reset: false, site: key, name, isBuiltin: true, hadOverride: false };
-  }
-  await trashAbility(key, name, "reset-builtin");
-  return { reset: true, site: key, name, isBuiltin: true, hadOverride: true };
+  return resetBuiltinOverrideWith(site, name, trashAbility);
 }

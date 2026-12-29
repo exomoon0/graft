@@ -193,46 +193,64 @@ function keyOf(row: unknown, field?: string): string {
     : JSON.stringify(row);
 }
 
-function decode(cursor: string, secret: string | Buffer, expectedBinding?: string): Cursor {
-  const parts = cursor.split(".");
-  if (parts.length !== 3 || parts[0] !== CURSOR_PREFIX || !parts[1] || !parts[2]) {
-    throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
-  }
-  const body = `${parts[0]}.${parts[1]}`;
+function verifySignature(body: string, signature: string, secret: string | Buffer): void {
   const expectedSig = createHmac("sha256", secret).update(body).digest();
   let actualSig: Buffer;
   try {
-    actualSig = Buffer.from(parts[2], "base64url");
+    actualSig = Buffer.from(signature, "base64url");
   } catch {
     throw new Error("ABILITY_BAD_CURSOR: invalid cursor signature");
   }
   if (actualSig.length !== expectedSig.length || !timingSafeEqual(actualSig, expectedSig)) {
     throw new Error("ABILITY_BAD_CURSOR: invalid cursor signature");
   }
+}
+
+function isValidCursorPayload(value: Partial<Cursor>): value is Cursor {
+  const validOffset = typeof value.o === "number" && Number.isInteger(value.o) && value.o >= 0;
+  const validKeys = Array.isArray(value.k) && value.k.every((item) => typeof item === "string");
+  return value.v === 1 && validOffset && validKeys;
+}
+
+function parseCursorPayload(encoded: string): Cursor {
   let value: Partial<Cursor>;
   try {
-    value = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Partial<Cursor>;
+    value = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Partial<Cursor>;
   } catch {
     throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
   }
-  if (
-    value.v !== 1 ||
-    typeof value.o !== "number" ||
-    !Number.isInteger(value.o) ||
-    value.o < 0 ||
-    !Array.isArray(value.k) ||
-    !value.k.every((item) => typeof item === "string")
-  ) {
+  if (!isValidCursorPayload(value)) {
     throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
   }
-  if (expectedBinding !== undefined || value.h !== undefined) {
-    const a = Buffer.from(value.h ?? "", "utf8");
-    const b = Buffer.from(expectedBinding ?? "", "utf8");
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
-      throw new Error("ABILITY_BAD_CURSOR: cursor does not match the current query or origin");
-    }
+  return value;
+}
+
+function assertCursorBinding(actual?: string, expected?: string): void {
+  if (expected === undefined && actual === undefined) return;
+  const a = Buffer.from(actual ?? "", "utf8");
+  const b = Buffer.from(expected ?? "", "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    throw new Error("ABILITY_BAD_CURSOR: cursor does not match the current query or origin");
   }
-  return value as Cursor;
+}
+
+function decode(cursor: string, secret: string | Buffer, expectedBinding?: string): Cursor {
+  const parts = cursor.split(".");
+  if (parts.length !== 3 || parts[0] !== CURSOR_PREFIX || !parts[1] || !parts[2]) {
+    throw new Error("ABILITY_BAD_CURSOR: pass back next_cursor exactly as returned");
+  }
+  verifySignature(`${parts[0]}.${parts[1]}`, parts[2], secret);
+  const value = parseCursorPayload(parts[1]);
+  assertCursorBinding(value.h, expectedBinding);
+  return value;
+}
+
+function cursorStartIndex(keys: readonly string[], cursor: Cursor): number {
+  for (let index = cursor.k.length - 1; index >= 0; index--) {
+    const found = keys.lastIndexOf(cursor.k[index] ?? "");
+    if (found >= 0) return found + 1;
+  }
+  return Math.min(cursor.o, keys.length);
 }
 
 /**
@@ -243,18 +261,17 @@ export function pageRows(rows: unknown[], options: PageRowsOptions): AbilityPage
   const limit = Math.max(1, Math.floor(options.limit ?? 50));
   const secret = options.secret ?? DEFAULT_CURSOR_SECRET;
   const binding = bindingHash(options.origin, options.inputs);
-  const cursor = options.cursor ? decode(options.cursor, secret, binding) : { v: 1, o: 0, k: [] };
+  const cursor: Cursor = options.cursor
+    ? decode(options.cursor, secret, binding)
+    : { v: 1, o: 0, k: [] };
   const keys = rows.map((row) => keyOf(row, options.key));
-  // The most recent returned row still in the list marks the place; the offset is the fallback.
-  let found = -1;
-  for (let index = cursor.k.length - 1; index >= 0 && found < 0; index--)
-    found = keys.lastIndexOf(cursor.k[index] ?? "");
-  const start = found >= 0 ? found + 1 : Math.min(cursor.o, rows.length);
+  const start = cursorStartIndex(keys, cursor);
   const seen = new Set(cursor.k);
   const items: unknown[] = [];
   let index = start;
-  for (; index < rows.length && items.length < limit; index++)
+  for (; index < rows.length && items.length < limit; index++) {
     if (!seen.has(keys[index] ?? "")) items.push(rows[index]);
+  }
   const has_more = index < rows.length;
   const returned = [...cursor.k, ...items.map((row) => keyOf(row, options.key))].slice(-SEEN);
   const next: Cursor = {
@@ -263,11 +280,7 @@ export function pageRows(rows: unknown[], options: PageRowsOptions): AbilityPage
     k: returned,
     ...(binding !== undefined ? { h: binding } : {}),
   };
-  return {
-    items,
-    next_cursor: has_more ? signCursor(next, secret) : null,
-    has_more,
-  };
+  return { items, next_cursor: has_more ? signCursor(next, secret) : null, has_more };
 }
 
 function valueAt(row: unknown, path: string): unknown {

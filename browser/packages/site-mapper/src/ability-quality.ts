@@ -125,61 +125,81 @@ function fieldIssues(
 ): OutputIssue[] {
   const values = rows.map((row) => row[key]);
   const unread = unreadNumberIssue(key, rows, propSchema);
-  if (values.every(isBlank))
-    return unread
-      ? [{ check: "empty_field", field: key, detail: `${key} is empty in every row` }, unread]
-      : [{ check: "empty_field", field: key, detail: `${key} is empty in every row` }];
+  if (values.every(isBlank)) {
+    const empty: OutputIssue = {
+      check: "empty_field",
+      field: key,
+      detail: `${key} is empty in every row`,
+    };
+    return unread ? [empty, unread] : [empty];
+  }
   const issues: OutputIssue[] = zeroIssues(key, values);
   if (unread) issues.push(unread);
   const texts = values.filter((value): value is string => typeof value === "string");
-  const leftover = texts.find((text) => LEFTOVER.test(text));
-  if (leftover)
-    issues.push({
+  issues.push(...textIssues(key, texts, rows.length, propSchema));
+  return issues;
+}
+
+function textIssues(
+  key: string,
+  texts: string[],
+  rowCount: number,
+  propSchema?: Record<string, unknown>,
+): OutputIssue[] {
+  const issues: OutputIssue[] = [];
+  const matchers: Array<{
+    test: (t: string) => boolean;
+    check: OutputFinding;
+    detail: (t: string) => string;
+  }> = [
+    {
+      test: (t) => LEFTOVER.test(t),
       check: "leftover",
-      field: key,
-      detail: `${key} holds "${leftover.slice(0, 40)}"`,
-    });
-  const badge = texts.find((text) => BADGE.test(text) && text.length <= 40);
-  if (badge && texts.every((text) => BADGE.test(text) || isBlank(text)))
-    issues.push({ check: "card_text", field: key, detail: `${key} holds badge text "${badge}"` });
-  if (texts.some((text) => /(?:…|\.\.\.)\s*$/.test(text)))
-    issues.push({ check: "truncated", field: key, detail: `${key} is cut off with "…"` });
-  const garbled = texts.find((text) => GARBLED.test(text));
-  if (garbled)
-    issues.push({
+      detail: (t) => `${key} holds "${t.slice(0, 40)}"`,
+    },
+    {
+      test: (t) => GARBLED.test(t),
       check: "garbled_text",
-      field: key,
-      detail: `${key} contains garbled text "${garbled.slice(0, 40)}"`,
-    });
-  const invisible = texts.find((text) => INVISIBLE.test(text));
-  if (invisible)
-    issues.push({
+      detail: (t) => `${key} contains garbled text "${t.slice(0, 40)}"`,
+    },
+    {
+      test: (t) => INVISIBLE.test(t),
       check: "invisible_chars",
-      field: key,
-      detail: `${key} contains invisible/zero-width characters`,
-    });
-  const collapsed = texts.find((text) => COLLAPSED.test(text));
-  if (collapsed)
-    issues.push({
+      detail: () => `${key} contains invisible/zero-width characters`,
+    },
+    {
+      test: (t) => COLLAPSED.test(t),
       check: "collapsed_text",
-      field: key,
-      detail: `${key} ends with collapsed marker "${collapsed.slice(-30)}"`,
-    });
+      detail: (t) => `${key} ends with collapsed marker "${t.slice(-30)}"`,
+    },
+  ];
+  for (const matcher of matchers) {
+    const hit = texts.find(matcher.test);
+    if (hit) issues.push({ check: matcher.check, field: key, detail: matcher.detail(hit) });
+  }
+  const badge = texts.find((text) => BADGE.test(text) && text.length <= 40);
+  if (badge && texts.every((text) => BADGE.test(text) || isBlank(text))) {
+    issues.push({ check: "card_text", field: key, detail: `${key} holds badge text "${badge}"` });
+  }
+  if (texts.some((text) => /(?:…|\.\.\.)\s*$/.test(text))) {
+    issues.push({ check: "truncated", field: key, detail: `${key} is cut off with "…"` });
+  }
   const formatIssue = formatMismatchIssue(key, texts, propSchema);
   if (formatIssue) issues.push(formatIssue);
   const caseIssue = caseVariantIssue(key, texts);
   if (caseIssue) issues.push(caseIssue);
   if (
-    rows.length >= 3 &&
-    texts.length === rows.length &&
+    rowCount >= 3 &&
+    texts.length === rowCount &&
     new Set(texts).size === 1 &&
     !isBlank(texts[0])
-  )
+  ) {
     issues.push({
       check: "constant_field",
       field: key,
       detail: `${key} is "${texts[0]}" in every row`,
     });
+  }
   return issues;
 }
 
