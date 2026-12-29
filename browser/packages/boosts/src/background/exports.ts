@@ -13,6 +13,7 @@
 
 export const DEMO_INBOX_X_PATCH_ID = "demo-inbox-x";
 export const PENDING_ENTRIES_EXPORT = "pending-entries";
+export const PATCH_EXPORT_CURSOR_KIND = "patch-export-ack" as const;
 
 const GRANTS_KEY = "export:grants";
 const ACKS_KEY = "export:acks";
@@ -44,6 +45,17 @@ export interface ExportAckResult extends ExportScope {
   ackedAt: string;
 }
 
+/** Read-only snapshot of a patch export's ack watermark cursor (independent of watcher baselines). */
+export interface ExportCursorSnapshot extends ExportScope {
+  cursorKind: typeof PATCH_EXPORT_CURSOR_KIND;
+  readOnly: true;
+  watermarks: Record<string, string>;
+  watermarkCount: number;
+  latestWatermark: string | null;
+  pendingCount: number;
+  readAt: string;
+}
+
 export interface ExportStorageAdapter {
   getItem(key: string): Promise<unknown>;
   setItem(key: string, value: unknown): Promise<void>;
@@ -58,6 +70,7 @@ export interface PatchExportStore {
   }>;
   list(profile?: string): Promise<ExportGrant[]>;
   read(scope: ExportScope): Promise<ExportReadResult>;
+  cursor(scope: ExportScope): Promise<ExportCursorSnapshot>;
   ack(scope: ExportScope & { entries: readonly ExportEntry[] }): Promise<ExportAckResult>;
   removePatch(patchId: string): Promise<void>;
 }
@@ -212,6 +225,51 @@ async function requireGrant(
   return grant;
 }
 
+function filterUnackedPending(
+  allPending: ExportEntry[],
+  acked: Record<string, string>,
+): ExportEntry[] {
+  return allPending.filter((entry) => {
+    const prior = acked[entry.postId];
+    if (!prior) return true;
+    const priorMs = Date.parse(prior);
+    return !Number.isFinite(priorMs) || Date.parse(entry.savedAt) > priorMs;
+  });
+}
+
+function buildCursorSnapshot(
+  scope: ExportScope,
+  allPending: ExportEntry[],
+  acked: Record<string, string>,
+  nowMs: number,
+): ExportCursorSnapshot {
+  const watermarks: Record<string, string> = {};
+  let latestMs = -Infinity;
+  let latestWatermark: string | null = null;
+  for (const postId of Object.keys(acked).sort((a, b) => a.localeCompare(b))) {
+    const raw = acked[postId];
+    const ts = normalizeTimestamp(raw);
+    if (!ts) continue;
+    watermarks[postId] = ts.iso;
+    if (ts.ms > latestMs) {
+      latestMs = ts.ms;
+      latestWatermark = ts.iso;
+    }
+  }
+  const watermarkCount = Object.keys(watermarks).length;
+  const pendingCount = filterUnackedPending(allPending, watermarks).length;
+  return {
+    ...scope,
+    cursorKind: PATCH_EXPORT_CURSOR_KIND,
+    readOnly: true,
+    watermarks,
+    watermarkCount,
+    latestWatermark,
+    pendingCount,
+    readAt: new Date(nowMs).toISOString(),
+  };
+}
+
 function applyAckWatermarks(
   acked: Record<string, string>,
   entries: readonly ExportEntry[],
@@ -351,13 +409,16 @@ export function createPatchExportStore(
       const allPending = extractPendingEntries(await storage.getValues(scope.patchId));
       const allAcks = asRecord<Record<string, string>>(await storage.getItem(ACKS_KEY));
       const acked = asRecord<string>(allAcks[scopeKey(scope)]);
-      const entries = allPending.filter((entry) => {
-        const prior = acked[entry.postId];
-        if (!prior) return true;
-        const priorMs = Date.parse(prior);
-        return !Number.isFinite(priorMs) || Date.parse(entry.savedAt) > priorMs;
-      });
+      const entries = filterUnackedPending(allPending, acked);
       return { ...scope, entries, count: entries.length, readAt: new Date(now()).toISOString() };
+    },
+    async cursor(input) {
+      const scope = normalizeScope(input);
+      await requireGrant(storage, scope);
+      const allPending = extractPendingEntries(await storage.getValues(scope.patchId));
+      const allAcks = asRecord<Record<string, string>>(await storage.getItem(ACKS_KEY));
+      const acked = asRecord<string>(allAcks[scopeKey(scope)]);
+      return buildCursorSnapshot(scope, allPending, acked, now());
     },
     ack: (input) => ackEntries(ctx, input),
     removePatch: (patchId) => removePatchData(ctx, patchId),

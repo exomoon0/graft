@@ -144,6 +144,15 @@ export class BrowserCdpLink {
       );
   }
 
+  /** True when a human hand-off pause is active on `clientInstanceId` (or any browser when omitted). */
+  isHandoffPaused(clientInstanceId?: string): boolean {
+    const keys = this.handoffs.gate.pausedKeys();
+    if (!keys.length) return false;
+    if (!clientInstanceId) return true;
+    const prefix = `${clientInstanceId}/`;
+    return keys.some((key) => key.startsWith(prefix));
+  }
+
   /**
    * Holds one agent step while its tab is handed off, within the step's own time budget.
    * Resolves true when the tab is still held (the caller refuses the step as paused).

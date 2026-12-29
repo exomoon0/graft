@@ -8,6 +8,8 @@ export * from "./shared/review.js";
 export * from "./shared/bundle.js";
 export * from "./shared/ai.js";
 export * from "./shared/health.js";
+export * from "./shared/grants.js";
+export { exposeGm } from "./runtime/gm.js";
 export { mayConnect } from "./background/xhr.js";
 export { Widgets, WIDGET_ATTRIBUTE } from "./content/widgets.js";
 export { Applier } from "./content/apply.js";
@@ -23,6 +25,7 @@ export { webSocket } from "./runtime/ws.js";
 export {
   DEMO_INBOX_X_PATCH_ID,
   PENDING_ENTRIES_EXPORT,
+  PATCH_EXPORT_CURSOR_KIND,
   createPatchExportStore,
   extractPendingEntries,
 } from "./background/exports.js";

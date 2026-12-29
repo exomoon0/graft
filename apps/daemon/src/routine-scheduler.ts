@@ -118,6 +118,14 @@ export class RoutineScheduler {
     private readonly clock: () => number = Date.now,
   ) {}
 
+  private handoffPauseReason(routine: RoutineRecord): string | undefined {
+    if (routine.checkShell || isNotificationRoutine(routine)) return undefined;
+    const browserId =
+      routine.requiredBrowserInstanceId ?? this.browser.browserForChat(routine.chatId);
+    if (!this.browser.isHandoffPaused?.(browserId)) return undefined;
+    return "HANDOFF_PAUSED: active human hand-off pause on this browser";
+  }
+
   private blockedWatcher(routine: RoutineRecord): string | undefined {
     const until =
       !routine.checkShell && !isNotificationRoutine(routine)
@@ -130,7 +138,7 @@ export class RoutineScheduler {
       !this.browser.isInstanceAvailable(routine.requiredBrowserInstanceId)
     )
       return "MISSED_SLOT: required browser offline";
-    return undefined;
+    return this.handoffPauseReason(routine);
   }
 
   private missedSlot(routine: RoutineRecord, slot: string, now: number): string | undefined {
@@ -396,7 +404,7 @@ export class RoutineScheduler {
     routine: RoutineRecord,
     id: string,
     timeoutMs = CHECK_TIMEOUT_MS,
-  ): Promise<{ met: boolean; value?: unknown; error?: string }> {
+  ): Promise<{ met: boolean; value?: unknown; error?: string; reason?: string }> {
     if (routine.checkShell) return runShellCheck(routine.checkShell, timeoutMs);
     return this.executeCheck(routine, id, routine.check ?? "", timeoutMs);
   }
@@ -411,7 +419,7 @@ export class RoutineScheduler {
     routine: RoutineRecord,
     id: string,
     timeoutMs = LISTEN_TIMEOUT_MS,
-  ): Promise<{ met: boolean; value?: unknown; error?: string; idle?: boolean }> {
+  ): Promise<{ met: boolean; value?: unknown; error?: string; reason?: string; idle?: boolean }> {
     if (!routine.listen) return { met: false, idle: true };
     const code = liveCheckCode(routine.check ?? "", routine.listen, routine.sites ?? []);
     const result = await this.executeCheck(routine, id, code, timeoutMs);
@@ -427,7 +435,7 @@ export class RoutineScheduler {
     id: string,
     code: string,
     timeoutMs: number,
-  ): Promise<{ met: boolean; value?: unknown; error?: string }> {
+  ): Promise<{ met: boolean; value?: unknown; error?: string; reason?: string }> {
     const host = createGraftHostHandler({
       source: "routine",
       ...(routine.ownerPrincipal
@@ -445,9 +453,13 @@ export class RoutineScheduler {
     });
     const browser =
       routine.requiredBrowserInstanceId ?? this.browser.browserForChat(routine.chatId);
+    const pausedBeforeRun = this.handoffPauseReason(routine);
+    if (pausedBeforeRun) return { met: false, reason: pausedBeforeRun };
     if (browser) this.browser.pinChat(checkRealm(routine.routineId), browser);
     const realm = checkRealm(routine.routineId);
     const rateUrls = await this.acquireRateLimit(routine);
+    const pausedAfterRate = this.handoffPauseReason(routine);
+    if (pausedAfterRate) return { met: false, reason: pausedAfterRate };
     let raw: string;
     try {
       raw = await this.runCheckCell(
@@ -465,6 +477,12 @@ export class RoutineScheduler {
       this.browser.closeChatTabs(realm);
     }
     const result = readCheckResult(raw);
+    if (result.error?.includes("HANDOFF_PAUSED")) {
+      return {
+        met: false,
+        reason: "HANDOFF_PAUSED: active human hand-off pause on this browser",
+      };
+    }
     this.recordCheckRateLimit(rateUrls, result.error);
     return result;
   }
@@ -505,6 +523,12 @@ export class RoutineScheduler {
         // answers are the machine's and never reach the check's code. Site API calls work;
         // workspace files stay with the chat. A check never lifts a block.
         onCall: async (request: unknown) => {
+          // Refuse baseline saves for a routine deleted while this check was in flight so no
+          // orphaned routine:<id> row is written back into graft-change-sets.sqlite.
+          if ((request as { changeSets?: unknown } | null)?.changeSets === "save") {
+            const current = this.store.getRoutine(routine.routineId);
+            if (!current || current.deletedAt) return { saved: false };
+          }
           // browser.changes() sets belong to the routine, so they outlive its realm and restarts.
           const answer =
             changeSetsRequest(request, `routine:${routine.routineId}`) ??

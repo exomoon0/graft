@@ -20,6 +20,7 @@ import {
 } from "./routine-fields.js";
 import { optionalListen } from "./routine-listen.js";
 import { nextRoutineOccurrence, parseRoutineSchedule } from "./routine-schedule.js";
+import { deleteChangeSetsOwner } from "./host-requests.js";
 import { watcherHistoryCall, type WatcherHistorySource } from "./watcher-history.js";
 
 // Routines (watchers) for outside agents (the CLI and MCP). A routine created this way lives in a
@@ -176,6 +177,8 @@ export interface ExternalRoutineOptions {
   resolveBrowser?: (name: string, chatId: ChatId) => Promise<string>;
   /** The daemon's watcher time-series store, for action history. */
   watcherHistory?: WatcherHistorySource["watcherHistory"];
+  /** Drops browser.changes() baselines kept for a deleted routine. */
+  deleteChangeSetsOwner?: (owner: string) => void;
 }
 
 export function watcherOwner(
@@ -410,6 +413,13 @@ function resume(options: ExternalRoutineOptions, routine: RoutineRecord): unknow
 
 function remove(options: ExternalRoutineOptions, routine: RoutineRecord): unknown {
   options.store.deleteRoutine(routine.routineId, routine.revision, new Date().toISOString());
+  try {
+    (options.deleteChangeSetsOwner ?? deleteChangeSetsOwner)(`routine:${routine.routineId}`);
+  } catch (error) {
+    process.stderr.write(
+      `Graft change sets cleanup (${routine.routineId}): ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
   return { routineId: routine.routineId, deleted: true };
 }
 

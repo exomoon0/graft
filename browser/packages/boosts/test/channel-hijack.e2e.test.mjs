@@ -114,9 +114,9 @@ test(
           `for (const x of await browser.boosts.list()) await browser.boosts.remove(x.id); console.log("R 1")`,
         );
       }
-      // The trusted isolated world keeps its cross-site GM.xmlHttpRequest.
+      // The trusted isolated world keeps its cross-site GM.xmlHttpRequest when explicitly granted.
       await rig.cell(
-        `await browser.boosts.save(${J({ name: "feed", sites: ["localhost"], js: `GM.xmlHttpRequest({ url: ${J(A + "/data")}, onload: (r) => (document.body.dataset.got = r.responseText) })` })}); console.log("R 1")`,
+        `await browser.boosts.save(${J({ name: "feed", sites: ["localhost"], grants: ["GM.xmlHttpRequest"], connect: ["127.0.0.1"], js: `GM.xmlHttpRequest({ url: ${J(A + "/data")}, onload: (r) => (document.body.dataset.got = r.responseText) })` })}); console.log("R 1")`,
       );
       const feed = await rig.cell(
         probe(`${B}/plain`, "() => document.body.dataset.got ?? null", 3000),

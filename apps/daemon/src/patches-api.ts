@@ -14,12 +14,11 @@
 // any runner is touched. An op the site does not have at all is 404.
 //
 // Fetch Metadata rule: a Patch page is served from this same loopback origin, so its fetch
-// sends `Sec-Fetch-Site: same-origin`. site-call (a POST) REQUIRES exactly that value; a
-// missing header (non-browser caller) or any other value is 403. watchers is a read-only
-// GET behind the loopback Host guard and 127.0.0.1 bind, so a missing header is allowed for
-// local non-browser clients, but a present header that is not same-origin/none (cross-site,
-// same-site from another local origin) is 403. No CORS headers are ever sent: same-origin
-// pages need none, and other origins must not be able to read these answers.
+// sends `Sec-Fetch-Site: same-origin`. Both site-call and watchers REQUIRE exactly that value;
+// a missing header (unbound non-browser caller) or any other value is 403. No CORS headers are
+// ever sent: same-origin pages need none, and other origins must not be able to read these
+// answers. Watchers also require a server-bound RoutineOwnerScope (principal, and optional
+// browserId); unbound defaultPatchApiDeps fails closed with 403.
 //
 // Params are never logged (they can carry filters meant for the user's own sites), and no
 // credentials ride in responses: site-call returns the operation's data plus provenance.
@@ -27,7 +26,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { operationEffect, readSiteOps, type SiteOp } from "@browserkit/site-mapper";
 import { siteMapperRequest } from "./site-browser.js";
 import { openChatStore } from "@graft/store";
-import type { RoutineRecord } from "@graft/domain";
+import type { RoutineOwnerScope, RoutineRecord } from "@graft/domain";
+import { scopedWatcherSource } from "./routine-tool.js";
 
 export const PATCH_API_SEGMENT = "api";
 // The route segment literal matches PATCH_ROUTE_SEGMENT in patches-server.ts (kept apart so
@@ -90,10 +90,9 @@ export function siteCallOriginOk(req: IncomingMessage): boolean {
   return req.headers["sec-fetch-site"] === "same-origin";
 }
 
-/** The Fetch Metadata gate for watchers: absent is fine on loopback; present must be local. */
+/** The Fetch Metadata gate for watchers: only a same-origin page fetch may read. */
 export function watchersOriginOk(req: IncomingMessage): boolean {
-  const value = req.headers["sec-fetch-site"];
-  return value === undefined || value === "same-origin" || value === "none";
+  return req.headers["sec-fetch-site"] === "same-origin";
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -197,7 +196,17 @@ export async function handlePatchWatchers(
   const rawLastN = Number(url.searchParams.get("lastN"));
   const lastN =
     Number.isInteger(rawLastN) && rawLastN > 0 ? Math.min(rawLastN, MAX_LAST_N) : DEFAULT_LAST_N;
-  const watchers = await deps.watchers(routineId ? { routineId, lastN } : { lastN });
+  let watchers: PatchWatcherView[];
+  try {
+    watchers = await deps.watchers(routineId ? { routineId, lastN } : { lastN });
+  } catch (error) {
+    if ((error as { status?: number }).status === 403) {
+      return sendJson(res, 403, {
+        error: error instanceof Error ? error.message : "watchers access refused",
+      });
+    }
+    throw error;
+  }
   return sendJson(res, 200, { watchers });
 }
 
@@ -226,8 +235,39 @@ function watcherView(
   };
 }
 
+function normalizeWatcherOwner(
+  owner: RoutineOwnerScope | undefined,
+): RoutineOwnerScope | undefined {
+  if (!owner) return undefined;
+  const principal = typeof owner.principal === "string" ? owner.principal.trim() : "";
+  if (!principal) return undefined;
+  const browserId =
+    typeof owner.browserId === "string" && owner.browserId.trim()
+      ? owner.browserId.trim()
+      : undefined;
+  const legacyOrigin =
+    (principal === "mcp:local" && owner.legacyOrigin === "mcp") ||
+    (principal === "cli:local" && owner.legacyOrigin === "cli")
+      ? owner.legacyOrigin
+      : undefined;
+  return {
+    principal,
+    ...(legacyOrigin ? { legacyOrigin } : {}),
+    ...(browserId ? { browserId } : {}),
+  };
+}
+
+export interface DefaultPatchApiOptions {
+  /** Trusted server-side owner/profile scope for watcher reads. Unbound requests fail closed. */
+  watcherOwner?: RoutineOwnerScope;
+}
+
 /** The production deps: compiled site ops, the boosts site-to-API bridge, the routine store. */
-export function defaultPatchApiDeps(dataDirectory: string): PatchApiDeps {
+export function defaultPatchApiDeps(
+  dataDirectory: string,
+  options?: DefaultPatchApiOptions,
+): PatchApiDeps {
+  const owner = normalizeWatcherOwner(options?.watcherOwner);
   let store: ReturnType<typeof openChatStore> | undefined;
   const routineStore = () => (store ??= openChatStore(dataDirectory));
   return {
@@ -245,19 +285,28 @@ export function defaultPatchApiDeps(dataDirectory: string): PatchApiDeps {
       return pending;
     },
     watchers: ({ routineId, lastN }) => {
+      if (!owner) {
+        throw Object.assign(new Error("watchers require a bound owner scope"), { status: 403 });
+      }
       const opened = routineStore();
-      return opened
-        .listRoutines()
-        .filter((routine) => !routine.deletedAt && (!routineId || routine.routineId === routineId))
-        .slice(0, 100)
-        .map((routine) => {
-          const result = opened.watcherHistory.history({ watcherId: routine.routineId, lastN });
-          const points =
-            result.kind === "points"
-              ? (result.points as unknown as Array<Record<string, unknown>>)
-              : [];
-          return watcherView(routine, points);
-        });
+      const lookup = scopedWatcherSource(opened, owner);
+      const routines = routineId
+        ? (() => {
+            const routine = lookup.getRoutine(routineId);
+            return routine && !routine.deletedAt ? [routine] : [];
+          })()
+        : lookup
+            .listRoutines()
+            .filter((routine) => !routine.deletedAt)
+            .slice(0, 100);
+      return routines.map((routine) => {
+        const result = opened.watcherHistory.history({ watcherId: routine.routineId, lastN });
+        const points =
+          result.kind === "points"
+            ? (result.points as unknown as Array<Record<string, unknown>>)
+            : [];
+        return watcherView(routine, points);
+      });
     },
   };
 }

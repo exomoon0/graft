@@ -119,6 +119,7 @@ export function watcherHistoryRequest(
 export interface ChangeSetsStore {
   get(owner: string, name: string): Array<[string, unknown]> | undefined;
   put(owner: string, name: string, entries: Array<[string, unknown]>): boolean;
+  deleteOwner?(owner: string): void;
 }
 let changeSets: ChangeSetsStore | undefined;
 
@@ -127,16 +128,71 @@ export function useChangeSets(store: ChangeSetsStore | undefined): void {
   changeSets = store;
 }
 
+/** Drops every browser.changes() baseline stored for `owner` (no-op when no store is wired). */
+export function deleteChangeSetsOwner(owner: string): void {
+  if (!owner) return;
+  changeSets?.deleteOwner?.(owner);
+}
+
+/** Cursor kind for watcher/chat browser.changes() baselines (independent of patch-export-ack). */
+export const WATCHER_BASELINE_CURSOR_KIND = "watcher-baseline" as const;
+
+/** Read-only snapshot of a browser.changes() baseline cursor, scoped to one owner. */
+export interface ChangeSetCursorSnapshot {
+  cursorKind: typeof WATCHER_BASELINE_CURSOR_KIND;
+  readOnly: true;
+  owner: string;
+  name: string;
+  exists: boolean;
+  count: number;
+  keys: string[];
+}
+
+function readChangeSetCursor(
+  owner: string,
+  name: string,
+  requestedOwner: unknown,
+): Promise<ChangeSetCursorSnapshot | null> {
+  if (requestedOwner !== undefined && requestedOwner !== owner)
+    return Promise.reject(
+      new Error("CURSOR_SCOPE_DENIED: cannot inspect a cursor for another owner"),
+    );
+  if (!changeSets || !name) return Promise.resolve(null);
+  const entries = changeSets.get(owner, name);
+  const keys = entries
+    ? [...new Set(entries.map(([key]) => key))].sort((a, b) => a.localeCompare(b))
+    : [];
+  return Promise.resolve({
+    cursorKind: WATCHER_BASELINE_CURSOR_KIND,
+    readOnly: true,
+    owner,
+    name,
+    exists: entries !== undefined,
+    count: keys.length,
+    keys,
+  });
+}
+
 /**
- * `{changeSets: 'load'|'save', name, entries?}` from browser.changes(), kept for `owner`: a
- * watcher's routine (`routine:<id>`) or a chat (`chat:<id>`). Undefined for any other request.
+ * `{changeSets: 'load'|'save'|'cursor', name, entries?}` from browser.changes(), kept for
+ * `owner`: a watcher's routine (`routine:<id>`) or a chat (`chat:<id>`). `'cursor'` is a
+ * strictly read-only metadata view scoped to `owner` and rejects cross-owner overrides.
+ * Undefined for any other request (never handles patch export ack watermarks).
  */
 export function changeSetsRequest(request: unknown, owner: string): Promise<unknown> | undefined {
-  const value = request as { changeSets?: unknown; name?: unknown; entries?: unknown } | null;
-  if (value?.changeSets !== "load" && value?.changeSets !== "save") return undefined;
+  const value = request as {
+    changeSets?: unknown;
+    name?: unknown;
+    entries?: unknown;
+    owner?: unknown;
+  } | null;
+  if (!value) return undefined;
+  const action = value.changeSets;
+  if (action !== "load" && action !== "save" && action !== "cursor") return undefined;
   const name = String(value.name ?? "").slice(0, 200);
+  if (action === "cursor") return readChangeSetCursor(owner, name, value.owner);
   if (!changeSets || !name) return Promise.resolve(null);
-  if (value.changeSets === "load") {
+  if (action === "load") {
     const entries = changeSets.get(owner, name);
     return Promise.resolve(entries ? { entries } : null);
   }

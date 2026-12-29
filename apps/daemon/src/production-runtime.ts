@@ -15,6 +15,7 @@ import { installNotificationEvents } from "./web-notifications.js";
 import { SiteScriptService } from "./site-script-service.js";
 import { browserControlFor } from "./password-saving-sync.js";
 import { BrowserControlService } from "./browser-control-service.js";
+import { HANDOFF_PAUSED_DETAIL } from "./browser-cdp-link.js";
 import { CapabilityRegistry } from "./capability-registry.js";
 import { RoutineScheduler } from "./routine-scheduler.js";
 import { rateLimitOriginPath, useOriginRateLimiter } from "./origin-rate-limit.js";
@@ -84,6 +85,9 @@ export function createProductionRuntime(dataDirectory: string): ProductionRuntim
   useOriginRateLimiter(rateLimiter);
   const registry = new CapabilityRegistry(join(dataRoot, "capabilities.json"), store);
   const browserControl = browserControlFor(dataRoot);
+  // Load persisted handoff leases before starting routines/triggers so a restart never dispatches
+  // background actions onto a tab that remained paused for a human hand-off.
+  browserControl.tabHandoffs().setDataDirectory(dataRoot);
   const siteScripts = attachSiteScripts(dataRoot, browserControl);
   // site-to-api and browser-crawl browser calls run through Graft's executor, in the named
   // browser a crawl worker was asked for (or its parent session's), as before.
@@ -270,7 +274,13 @@ function installTriggerBridge(
     broadcast: (message) => {
       for (const socket of browserControl.executorSockets()) sendGated(socket, message);
     },
-    runCell: (trigger, code) => triggerRunCell(browserControl, trigger, code),
+    runCell: (trigger, code, event) => triggerRunCell(browserControl, trigger, code, event),
+    isHandoffPaused: (trigger, event) => {
+      const owner =
+        event.tabId !== undefined ? browserControl.browserForTabId(event.tabId) : undefined;
+      const picked = owner ?? browserControl.codeBrowserOf(`trigger:${trigger.id}`);
+      return browserControl.isHandoffPaused(picked);
+    },
   });
   setTriggerSink((data) => bridge.receive(data));
   browserControl.onBrowserConnected((_browserId, socket) => {
@@ -292,6 +302,7 @@ async function triggerRunCell(
   // swallowed, so the callback simply never fired while --webhook, needing no cell, did).
   const owner = event?.tabId !== undefined ? browser.browserForTabId(event.tabId) : undefined;
   const picked = owner ?? browser.codeBrowserOf(chatId);
+  if (browser.isHandoffPaused(picked)) throw new Error(`HANDOFF_PAUSED: ${HANDOFF_PAUSED_DETAIL}`);
   if (picked) browser.pinChat(chatId, picked);
   const host = createGraftHostHandler({
     source: "routine",
