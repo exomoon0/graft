@@ -93,6 +93,7 @@ test("tabMode: each of the three modes maps onto its space", async () => {
   await writeTabMode("shared-group");
   assert.equal(await tabMode(), "shared-group");
   assert.equal(await placementSpace({}, () => "window"), "tabs");
+  assert.equal(await placementSpace({ space: "window" }, () => "tabs"), "window");
   assert.equal(store[TAB_PLACEMENT_KEY], "current-window-group");
   assert.equal(store[TAB_GROUP_MODE_KEY], "shared");
 
