@@ -7,10 +7,7 @@ import {
   isOutcomeCode,
   classifyRefusalMessage,
 } from "@browserkit/protocol";
-import {
-  classifyOutcomeError,
-  REPLAY_OUTCOME_CODES,
-} from "@browserkit/site-mapper/runtime";
+import { classifyOutcomeError, REPLAY_OUTCOME_CODES } from "@browserkit/site-mapper/runtime";
 import { browserControlsApi } from "../dist/code-api-controls.js";
 import {
   detectRefDrift,
@@ -19,15 +16,8 @@ import {
   recordSnapshotDelta,
   resetSnapshotRegistry,
 } from "../dist/native-browser-snapshot-registry.js";
-import {
-  pageChangedError,
-  refDriftError,
-} from "../dist/observe/actionability-errors.js";
-import {
-  TabLockError,
-  assertTabLocks,
-  setTabLocks,
-} from "../dist/native-browser-tab-locks.js";
+import { pageChangedError, refDriftError } from "../dist/observe/actionability-errors.js";
+import { TabLockError, assertTabLocks, setTabLocks } from "../dist/native-browser-tab-locks.js";
 import {
   classifyBotChallenge,
   detectDoorFromCookies,
@@ -91,7 +81,10 @@ test("G01: rejects multilingual cookie banners safely", () => {
   for (const [lang, body, buttonText] of cases) {
     const html = `<html><body><div role="dialog"><p>${body}</p><button type="button">${buttonText}</button></div></body></html>`;
     const hit = runPageOverlay(html, { token: "t1", accept: false });
-    assert.ok(hit && !hit.blocked, `${lang}: expected safe reject click, got ${JSON.stringify(hit)}`);
+    assert.ok(
+      hit && !hit.blocked,
+      `${lang}: expected safe reject click, got ${JSON.stringify(hit)}`,
+    );
     assert.equal(hit.kind, "cookie");
   }
 });
@@ -119,7 +112,11 @@ test("G01: skips dialogs holding controls under wait or protected selectors", ()
 
   const protectedHtml = `<html><body><div role="dialog" id="checkout-modal"><p>Cookie consent</p><button type="button">Reject all</button></div></body></html>`;
   assert.equal(
-    runPageOverlay(protectedHtml, { token: "t7", accept: false, protectedSelectors: ["#checkout-modal"] }),
+    runPageOverlay(protectedHtml, {
+      token: "t7",
+      accept: false,
+      protectedSelectors: ["#checkout-modal"],
+    }),
     null,
   );
 });
@@ -257,7 +254,12 @@ test("G03: assertTabLocks throws typed TabLockError with code and next_call", as
         Boolean(err.detail?.next_call),
     );
     await assert.rejects(
-      () => assertTabLocks(901, { op: "navigate", target: { tabId: 901 }, url: "https://other.example/" }),
+      () =>
+        assertTabLocks(901, {
+          op: "navigate",
+          target: { tabId: 901 },
+          url: "https://other.example/",
+        }),
       (err) =>
         err instanceof TabLockError &&
         err.code === "origin_outside_scope" &&
@@ -304,9 +306,15 @@ test("G03: classifyBotChallenge attaches unified refusal code and DoorGate preve
 
   // New gate instance reading from persisted storage still respects live clearance TTL.
   const gate2 = new DoorGate(storage, "doors", () => now);
-  assert.equal(await shouldRelaunchForDoor("https://example.test/other", gate2, now + 30_000), false);
+  assert.equal(
+    await shouldRelaunchForDoor("https://example.test/other", gate2, now + 30_000),
+    false,
+  );
   assert.equal(await gate2.isClearanceLive("https://example.test", now + 30_000), true);
   // Once expired past maxAge, relaunch is permitted again.
-  assert.equal(await shouldRelaunchForDoor("https://example.test/other", gate2, now + 61_000), true);
+  assert.equal(
+    await shouldRelaunchForDoor("https://example.test/other", gate2, now + 61_000),
+    true,
+  );
   assert.equal(await gate2.isClearanceLive("https://example.test", now + 61_000), false);
 });
