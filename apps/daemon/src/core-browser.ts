@@ -71,7 +71,6 @@ export function handleBrowserRun(
               timeoutMs,
               ...(request.data.adBlock !== undefined ? { adBlock: request.data.adBlock } : {}),
               ownerTitle: "Session · " + session,
-              space: "window",
               onCall: cliCall(
                 chatId,
                 join(directory, "workspaces", chatId),

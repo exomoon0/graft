@@ -96,3 +96,36 @@ test("a completed browser run cancels an MCP host call still in flight", async (
   assert.equal(ws.sent[0].requestId, requestId);
   assert.equal(hostSignal.aborted, true);
 });
+
+test("handleBrowserRun omits space so Chrome's tabMode decides tab placement", async () => {
+  const ws = new EventEmitter();
+  ws.readyState = WebSocket.OPEN;
+  ws.sent = [];
+  ws.send = (text) => ws.sent.push(JSON.parse(text));
+  let seenCodeCell;
+  const browser = {
+    execute(_chatId, _id, raw) {
+      seenCodeCell = raw.codeCell;
+      return Promise.resolve(JSON.stringify({ value: "ok", steps: [], opened: [] }));
+    },
+  };
+  const requestId = randomUUID();
+  assert.equal(
+    handleBrowserRun(
+      ws,
+      { kind: "core.browser.run", requestId, session: "cli", code: "return 'ok'" },
+      browser,
+      "/tmp",
+    ),
+    true,
+  );
+  for (let i = 0; i < 100 && !ws.sent.length; i++) await new Promise((done) => setTimeout(done, 5));
+  assert.equal(ws.sent[0].requestId, requestId);
+  assert.equal(ws.sent[0].value, "ok");
+  assert.equal(seenCodeCell.ownerTitle, "Session · cli");
+  assert.equal(
+    "space" in seenCodeCell,
+    false,
+    "CLI/remote browser runs must not force space: 'window' over Chrome's tabMode",
+  );
+});
