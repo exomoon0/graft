@@ -2,8 +2,35 @@
 // Callers can branch deterministically on `replayCode` without parsing prose, and blind write
 // retries are explicitly refused on `outcome_unknown` and `write_applied`.
 
+import {
+  DoorGate,
+  OUTCOME_CODES,
+  attachOutcomeCode,
+  classifyRefusalMessage,
+  isOutcomeCode,
+  type Door,
+  type DoorClearance,
+  type DoorStorage,
+  type OutcomeCode,
+  type RefusalDetail,
+  type RefusalOutcome,
+} from "@browserkit/protocol";
 import type { WriteVerdict } from "../write-outcome.js";
 import { HttpError, SignedOut, SoftError } from "./errors.js";
+
+export {
+  DoorGate,
+  OUTCOME_CODES,
+  attachOutcomeCode,
+  classifyRefusalMessage,
+  isOutcomeCode,
+  type Door,
+  type DoorClearance,
+  type DoorStorage,
+  type OutcomeCode,
+  type RefusalDetail,
+  type RefusalOutcome,
+};
 
 export const REPLAY_OUTCOME_CODES = [
   "session_required",
@@ -145,6 +172,22 @@ export function assertWriteRetryAllowed(
   err.replayCode = code as ReplayOutcomeCode;
   err.code = code as ReplayOutcomeCode;
   throw err;
+}
+
+/** Classify any replay or browser/policy refusal error into the unified closed OutcomeCode enum. */
+export function classifyOutcomeError(
+  error: unknown,
+  context: ReplayOutcomeContext = {},
+): OutcomeCode | undefined {
+  const replay = classifyReplayError(error, context);
+  if (replay) return replay;
+  if (error && typeof error === "object") {
+    const record = error as { code?: unknown; replayCode?: unknown };
+    if (isOutcomeCode(record.code)) return record.code;
+    if (isOutcomeCode(record.replayCode)) return record.replayCode;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return classifyRefusalMessage(message);
 }
 
 /** Attach `replayCode` to an error instance without altering its class or original message. */

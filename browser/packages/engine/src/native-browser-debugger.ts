@@ -29,8 +29,12 @@ import { humanMouse } from "./native-browser-human-input.js";
 import { send } from "./cdp/send.js";
 import { pressConfirmed } from "./native-browser-press-probe.js";
 import { withFocusEmulation } from "./native-browser-session.js";
-import { snapshotRefMap } from "./native-browser-snapshot-registry.js";
-import { pageChangedError } from "./observe/actionability-errors.js";
+import {
+  detectRefDrift,
+  latestSnapshotDelta,
+  snapshotRefMap,
+} from "./native-browser-snapshot-registry.js";
+import { pageChangedError, refDriftError } from "./observe/actionability-errors.js";
 import {
   describeBackend,
   describeRef,
@@ -67,14 +71,16 @@ export async function resolveElement(
   const nodes = await getAxTree(debuggee);
   if (element.kind === "backend") return resolveBackend(nodes, element, documentEpoch);
   if (element.kind === "ref") {
+    const key = snapshotKey(chatId, target);
+    const delta = latestSnapshotDelta(key);
     if (!isCurrentRef(element, target, latestSnapshots, chatId))
-      throw pageChangedError(element.ref);
+      throw pageChangedError(element.ref, { delta });
     const prior = (refs.get(element.snapshotId) ?? snapshotRefMap(element.snapshotId))?.get(
       element.ref,
     );
-    if (!prior) throw pageChangedError(element.ref);
+    if (!prior) throw pageChangedError(element.ref, { delta });
     if (documentEpoch !== undefined && prior.documentEpoch !== documentEpoch)
-      throw pageChangedError(element.ref);
+      throw pageChangedError(element.ref, { delta });
     // A frame's node lives in that frame's session; its backend id means nothing on the tab's
     // own target, so revalidate it where it was read.
     if (prior.sessionId) {
@@ -84,14 +90,34 @@ export async function resolveElement(
         undefined,
         { label: "resolveElement" },
       ).catch(() => {
-        throw new Error("STALE_REF");
+        throw pageChangedError(element.ref, { delta });
       })) as { nodes?: AxNode[] };
       const live = tree.nodes?.find((node) => node.backendDOMNodeId === prior.backendNodeId);
-      if (!sameSemanticNode(live, prior)) throw pageChangedError(element.ref);
+      if (!sameSemanticNode(live, prior)) {
+        const drift = live
+          ? detectRefDrift(prior, {
+              role: textValue(live.role?.value),
+              name: textValue(live.name?.value),
+            })
+          : undefined;
+        throw drift?.drifted
+          ? refDriftError(element.ref, drift, delta)
+          : pageChangedError(element.ref, { delta });
+      }
       return prior;
     }
     const live = nodes.find((node) => node.backendDOMNodeId === prior.backendNodeId);
-    if (!sameSemanticNode(live, prior)) throw pageChangedError(element.ref);
+    if (!sameSemanticNode(live, prior)) {
+      const drift = live
+        ? detectRefDrift(prior, {
+            role: textValue(live.role?.value),
+            name: textValue(live.name?.value),
+          })
+        : undefined;
+      throw drift?.drifted
+        ? refDriftError(element.ref, drift, delta)
+        : pageChangedError(element.ref, { delta });
+    }
     return prior;
   }
   if (element.kind === "point") throw new Error("STALE_REF");

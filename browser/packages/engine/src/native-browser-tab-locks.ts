@@ -4,9 +4,22 @@
 // navigate step elsewhere fails with TAB_ORIGIN_BLOCKED, and session network rules block the
 // tab's own top-level loads (links, redirects, scripts that set location) to any other origin.
 // The locks last as long as the tab and survive the service worker sleeping.
-import type { BrowserStep } from "@browserkit/protocol";
+import { type BrowserStep, type OutcomeCode, type RefusalDetail } from "@browserkit/protocol";
 import { engineConfig } from "./engine-config.js";
 import { onEngineInstall } from "./native-engine-install.js";
+
+/** Typed refusal error raised by tab or permission locks with a closed OutcomeCode + next_call. */
+export class TabLockError extends Error {
+  readonly code: OutcomeCode;
+  readonly detail: RefusalDetail;
+
+  constructor(code: OutcomeCode, message: string, detail: RefusalDetail = {}) {
+    super(message);
+    this.name = "TabLockError";
+    this.code = code;
+    this.detail = detail;
+  }
+}
 
 export interface TabLocks {
   readOnly?: boolean;
@@ -126,14 +139,30 @@ export async function tabLocks(tabId: number): Promise<TabLocks | undefined> {
   return locks.get(tabId);
 }
 
-/** Throws the step's lock error, if the tab has a lock that forbids it. */
+/** Throws the step's typed lock error (with closed OutcomeCode + next_call) if forbidden. */
 export async function assertTabLocks(tabId: number, step: BrowserStep): Promise<void> {
   const reason = lockedStep(step, await tabLocks(tabId));
-  if (reason) throw new Error(reason);
+  if (reason) {
+    if (reason.startsWith("TAB_READ_ONLY:")) {
+      throw new TabLockError("tab_read_only", reason, {
+        reason: "tab is read-only",
+        next_call: "openTab({ readOnly: false })",
+      });
+    }
+    throw new TabLockError("origin_outside_scope", reason, {
+      reason: "url origin outside allowedOrigins",
+      next_call: "openTab({ allowedOrigins })",
+    });
+  }
   // The whole browser, not one tab: the user chose read-only permissions for this run.
   if (writesPage(step) && (await engineConfig.pageWritesLocked?.().catch(() => false)))
-    throw new Error(
+    throw new TabLockError(
+      "permission_read_only",
       `PERMISSION_READ_ONLY: permissions are read-only, so ${step.op} is blocked; change permissions in Settings to act`,
+      {
+        reason: "browser permissions are read-only",
+        next_call: "settings.permissions",
+      },
     );
 }
 
