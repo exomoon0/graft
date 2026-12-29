@@ -12,15 +12,25 @@ import { planScriptIds } from "../shared/match.js";
 import { cspWarning, selectorWarnings, siteRuleWarnings, type Warning } from "../shared/checks.js";
 import { planFor } from "../background/sites.js";
 import {
+  createPatchExportStore,
+  type ExportAckResult,
+  type ExportEntry,
+  type ExportGrant,
+  type ExportReadResult,
+  type ExportScope,
+} from "../background/exports.js";
+import {
   allBoosts,
   deleteBoost,
   getBoost,
   getCsp,
   getHealth,
+  getValues,
   noteCsp,
   patchBoost,
   putBoost,
   setStorePrefix,
+  storeKey,
 } from "../background/store.js";
 
 // The boost engine inside another extension's service worker: saved boosts (styles, hidden
@@ -81,6 +91,14 @@ export interface BoostEngine {
   forgetView(id: string): Promise<void>;
   remove(id: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
+  exportGrant(scope: ExportScope): Promise<ExportGrant>;
+  exportRevoke(input: { profile: string; patchId: string; exportName?: string }): Promise<{
+    revoked: boolean;
+    count: number;
+  }>;
+  exportList(profile?: string): Promise<ExportGrant[]>;
+  exportRead(scope: ExportScope): Promise<ExportReadResult>;
+  exportAck(scope: ExportScope & { entries: readonly ExportEntry[] }): Promise<ExportAckResult>;
   /** The wire rules of the boosts active on this URL, as saved. */
   wireFor(url: string): Promise<unknown[]>;
   /**
@@ -231,9 +249,25 @@ async function sameBoost(input: Record<string, unknown>): Promise<Boost | undefi
   return (await allBoosts()).find((boost) => boostFingerprint(boost) === wanted);
 }
 
+function createBoostPatchExports() {
+  return createPatchExportStore({
+    async getItem(name) {
+      const storageKey = storeKey(name);
+      const stored = await chrome.storage.local.get(storageKey);
+      return stored[storageKey];
+    },
+    async setItem(name, value) {
+      await chrome.storage.local.set({ [storeKey(name)]: value });
+    },
+    getValues,
+  });
+}
+
 export function startBoostEngine(options: BoostEngineOptions): BoostEngine {
   setStorePrefix("boosts:");
   setRuleRange(500_000, 599_999);
+
+  const patchExports = createBoostPatchExports();
 
   let chain: Promise<void> = Promise.resolve();
   const changed = (): Promise<void> => {
@@ -300,10 +334,16 @@ export function startBoostEngine(options: BoostEngineOptions): BoostEngine {
     },
     async remove(id) {
       await deleteBoost(id);
+      await patchExports.removePatch(id);
       // Running copies take back what they added: widgets, listeners, timers, sockets.
       stopScripts(id);
       await changed();
     },
+    exportGrant: (scope) => patchExports.grant(scope),
+    exportRevoke: (input) => patchExports.revoke(input),
+    exportList: (profile) => patchExports.list(profile),
+    exportRead: (scope) => patchExports.read(scope),
+    exportAck: (scope) => patchExports.ack(scope),
     async wireFor(url) {
       const plan = await planFor(url);
       if (plan.siteDisabled || plan.paused) return [];

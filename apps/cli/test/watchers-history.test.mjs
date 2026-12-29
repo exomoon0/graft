@@ -42,7 +42,7 @@ test("watchers history is documented under watchers and automation", async () =>
     });
     assert.equal(result.code, 0, name);
     assert.match(result.stdout, /graft watchers history <name\|watcherId>/);
-    assert.match(result.stdout, /status, ok, url, headers, via, text, mapped/);
+    assert.match(result.stdout, /status, ok, url, headers, via, json \| text, mapped/);
     assert.match(result.stdout, /--wait/);
     assert.match(result.stdout, /--limit/);
     assert.match(result.stdout, /--since/);

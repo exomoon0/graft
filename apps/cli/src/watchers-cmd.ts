@@ -38,8 +38,8 @@ export const WATCHERS_HELP = `${USAGE}
 list     every watcher you created: id, state, title, next run and last result
 create   save a watcher whose --check runs on schedule with no model; it needs an executable
          --check (truthy fires unless fired or met is explicitly false)
-         browser.fetch returns { status, ok, url, headers, via, text, mapped }.
-         Read the response from .text instead of .body.
+         browser.fetch returns { status, ok, url, headers, via, json | text, mapped }.
+         JSON responses come back in .json (use as: "text" or non-JSON for .text), not .body.
 run      start one run now (resume paused watchers first). --wait prints the outcome and value
 pause    stop scheduled runs until resumed
 resume   re-enable a paused watcher and schedule its next run

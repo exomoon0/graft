@@ -98,14 +98,35 @@ function broadcastValue(boostId: string, data: unknown, except?: chrome.runtime.
     if (port !== except) port.postMessage({ t: "push", event: "value", data });
 }
 
+const valueLocks = new Map<string, Promise<void>>();
+
+async function withValueLock(boostId: string, task: () => Promise<void>): Promise<void> {
+  const previous = valueLocks.get(boostId) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.catch(() => undefined).then(() => current);
+  valueLocks.set(boostId, tail);
+  await previous.catch(() => undefined);
+  try {
+    await task();
+  } finally {
+    release();
+    if (valueLocks.get(boostId) === tail) valueLocks.delete(boostId);
+  }
+}
+
 async function changeValues(
   ctx: Ctx,
   change: (values: Record<string, unknown>) => void,
   push: unknown,
 ): Promise<void> {
-  const values = await getValues(ctx.boost.id);
-  change(values);
-  await setValues(ctx.boost.id, values);
+  await withValueLock(ctx.boost.id, async () => {
+    const values = await getValues(ctx.boost.id);
+    change(values);
+    await setValues(ctx.boost.id, values);
+  });
   broadcastValue(ctx.boost.id, push, ctx.port);
   syncSoon(ctx.boost.id);
 }
