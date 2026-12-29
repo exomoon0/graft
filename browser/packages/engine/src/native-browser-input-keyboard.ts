@@ -22,11 +22,49 @@ const keys: Record<string, [string, number, string?]> = {
   End: ["End", 35],
   Space: ["Space", 32, " "],
 };
-export async function pressKey(debuggee: chrome.debugger.Debuggee, key: string): Promise<void> {
-  const entry = keys[key];
-  if (!entry) throw new Error("INVALID_TARGET");
-  const [code, windowsVirtualKeyCode, text] = entry;
-  const event = { key: key === "Space" ? " " : key, code, windowsVirtualKeyCode };
+import { resolveKeyLayoutEntry, type KeyLayoutName } from "./native-browser-key-layouts.js";
+
+export {
+  KEY_LAYOUTS,
+  resolveKeyLayoutEntry,
+  type KeyLayoutName,
+} from "./native-browser-key-layouts.js";
+
+const MAX_HOLD_MS = 15_000;
+
+export interface PressKeyOptions {
+  /** Send Shift+Enter instead of bare Enter (newline without submitting forms/chats). */
+  shiftEnter?: boolean;
+  /** Hold the key down for this many milliseconds (long-press), clamped to [0, 15000]. */
+  holdMs?: number;
+  /** Optional non-Latin physical key layout hint (cyrillic | greek). */
+  keyLayout?: KeyLayoutName;
+}
+
+function clampHoldMs(ms: number | undefined): number | undefined {
+  if (ms === undefined || !Number.isFinite(ms)) return undefined;
+  return Math.max(0, Math.min(MAX_HOLD_MS, Math.round(ms)));
+}
+
+export async function pressKey(
+  debuggee: chrome.debugger.Debuggee,
+  key: string,
+  options: PressKeyOptions = {},
+): Promise<void> {
+  const effectiveKey = options.shiftEnter ? "Enter" : key;
+  const entry = keys[effectiveKey];
+  const layoutEntry = entry ? undefined : resolveKeyLayoutEntry(effectiveKey, options.keyLayout);
+  if (!entry && !layoutEntry) throw new Error("INVALID_TARGET");
+  const code = entry ? entry[0] : layoutEntry!.code;
+  const windowsVirtualKeyCode = entry ? entry[1] : layoutEntry!.windowsVirtualKeyCode;
+  const text = entry ? entry[2] : layoutEntry!.key;
+  const modifiers = options.shiftEnter || layoutEntry?.shift ? KEY_MASKS.Shift : 0;
+  const event = {
+    key: effectiveKey === "Space" ? " " : effectiveKey,
+    code,
+    windowsVirtualKeyCode,
+    ...(modifiers ? { modifiers } : {}),
+  };
   await paceKey(debuggee);
   await send(
     debuggee,
@@ -38,7 +76,12 @@ export async function pressKey(debuggee: chrome.debugger.Debuggee, key: string):
     },
     { label: "pressKey" },
   );
-  await dwellKeyDown(debuggee.tabId);
+  const hold = clampHoldMs(options.holdMs);
+  if (hold !== undefined) {
+    await new Promise((resolve) => setTimeout(resolve, hold));
+  } else {
+    await dwellKeyDown(debuggee.tabId);
+  }
   await send(
     debuggee,
     "Input.dispatchKeyEvent",

@@ -41,15 +41,69 @@ export function retrySafetyFields(steps: Record<string, unknown>[], hasError: bo
     : {};
 }
 
-/** A timed-out cell returns what the page last showed, not only its logs. */
+/** Maximum UTF-8 bytes of tail output returned on a timed-out browser_code cell. */
+export const MAX_TIMEOUT_OUTPUT_BYTES = 8192;
+
+export interface CapturedScreenshot {
+  kind: "screenshot";
+  screenshotId: string;
+  dataBase64: string;
+  mimeType: string;
+}
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+
+/** Slice the tail of a string to at most `maxBytes` UTF-8 bytes without splitting code points. */
+export function utf8TailSlice(text: string, maxBytes: number = MAX_TIMEOUT_OUTPUT_BYTES): string {
+  const budget = Math.max(0, Math.floor(maxBytes));
+  if (budget === 0) return "";
+  const bytes = utf8Encoder.encode(text);
+  if (bytes.length <= budget) return text;
+  let start = bytes.length - budget;
+  // Advance past any UTF-8 continuation bytes (10xxxxxx = 0x80..0xBF).
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  return utf8Decoder.decode(bytes.subarray(start));
+}
+
+/** Collect any screenshots captured during a cell's execution steps. */
+export function collectCapturedScreenshots(
+  steps: readonly Record<string, unknown>[],
+): CapturedScreenshot[] {
+  const out: CapturedScreenshot[] = [];
+  for (const step of steps) {
+    const value = step.result as Partial<CapturedScreenshot> | undefined;
+    if (
+      value?.kind === "screenshot" &&
+      typeof value.screenshotId === "string" &&
+      typeof value.dataBase64 === "string" &&
+      typeof value.mimeType === "string"
+    ) {
+      out.push({
+        kind: "screenshot",
+        screenshotId: value.screenshotId,
+        dataBase64: value.dataBase64,
+        mimeType: value.mimeType,
+      });
+    }
+  }
+  return out;
+}
+
+/** A timed-out cell returns tail-capped UTF-8 output, last page excerpt, and captured screenshots. */
 export async function enrichTimeoutResult(
   cell: Cell,
-  result: { error?: string; output?: string },
+  result: { error?: string; output?: string; capturedScreenshots?: CapturedScreenshot[] },
 ): Promise<void> {
   if (!result.error || !/^TIMEOUT\b/.test(result.error)) return;
   const excerpt =
     lastStateExcerptOf(cell.steps) ?? (await liveStateExcerpt(cell).catch(() => undefined));
-  if (excerpt) result.output = `${result.output ?? ""}\n${excerpt}`;
+  const combined = excerpt ? `${result.output ?? ""}\n${excerpt}` : (result.output ?? "");
+  result.output = utf8TailSlice(combined, MAX_TIMEOUT_OUTPUT_BYTES);
+  const screenshots = collectCapturedScreenshots(cell.steps);
+  if (screenshots.length > 0) {
+    result.capturedScreenshots = screenshots;
+  }
 }
 
 async function liveStateExcerpt(cell: Cell): Promise<string | undefined> {

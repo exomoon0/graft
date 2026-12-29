@@ -61,11 +61,10 @@ const NON_EDITABLE_INPUT_TYPES = new Set([
 
 const CHECKABLE_ROLES = new Set(["checkbox", "radio", "switch"]);
 
+import { isValidCalendarDate, isValidCalendarDateTime } from "./form-resilience.js";
+
 const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-const DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?$/;
-const DATETIME_LOCAL_RE =
-  /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function normalize(value: string): string {
@@ -76,9 +75,9 @@ function isMalformedValueForType(type: string, value: unknown): boolean {
   const text = String(value ?? "").trim();
   if (text === "") return false;
   if (type === "number" || type === "range") return !NUMBER_RE.test(text);
-  if (type === "date") return !DATE_RE.test(text);
+  if (type === "date") return !isValidCalendarDate(text);
   if (type === "time") return !TIME_RE.test(text);
-  if (type === "datetime-local") return !DATETIME_LOCAL_RE.test(text);
+  if (type === "datetime-local") return !isValidCalendarDateTime(text);
   if (type === "email") return !EMAIL_RE.test(text);
   if (type === "url") {
     try {
