@@ -5,6 +5,7 @@
 // extension message; the pieces that do (windows, zoom) call the extension directly.
 
 import { fullPageShotApi } from "./full-page-shot.js";
+import { profilingApi } from "./code-api-profiling.js";
 
 export const browserSurfaceApi =
   `
@@ -525,15 +526,7 @@ function __extendPageSurface(target, base) {
     abort: async (patterns) => page.cdp('Network.setBlockedURLs', { urls: [].concat(patterns).map(String) }),
     abortClear: async () => page.cdp('Network.setBlockedURLs', { urls: [] }),
     animations: async () => (await __step({op:'evaluate', target, expression: '(' + __animationsOf.toString() + ')()'})).data.value,
-    performance: async () => {
-      await page.cdp('Performance.enable', {});
-      var metrics = await page.cdp('Performance.getMetrics', {});
-      var values = Object.fromEntries((metrics.metrics || []).map((metric) => [metric.name, metric.value]));
-      return { metrics: values, navigation: await page.evaluate(() => {
-        var entry = performance.getEntriesByType('navigation')[0];
-        return entry ? { domContentLoaded: Math.round(entry.domContentLoadedEventEnd), load: Math.round(entry.loadEventEnd), ttfb: Math.round(entry.responseStart), transferSize: entry.transferSize } : null;
-      }) };
-    },
+    performance: async (options = {}) => __profilePerformance(page, options),
     // Writes the rendered HTML (scripts stripped by default) to a workspace file.
     saveHtml: async (name = 'page.html', options = {}) => {
       var html = await page.html(options);
@@ -542,27 +535,11 @@ function __extendPageSurface(target, base) {
     },
     // What automatic screenshots are set to, and the last few they took.
     autoState: () => ({ ...__options(), shots: __auto.shots.slice(-10) }),
-    // A Chrome performance trace saved as a workspace artifact.
-    trace: async (options = {}) => {
-      var events = [];
-      var complete;
-      var done = new Promise((resolve) => { complete = resolve; });
-      // One subscription is set up at a time: two concurrent subscribe steps for the same tab
-      // reach Chrome out of order and the second is rejected as a claim conflict.
-      var data = page.onCdp('Tracing.dataCollected', (params) => { for (var item of (params.value || [])) events.push(item); });
-      await data.ready;
-      var finished = page.onCdp('Tracing.tracingComplete', () => { complete(); });
-      await finished.ready;
-      await page.cdp('Tracing.start', { categories: options.categories || 'devtools.timeline,v8,blink.user_timing,loading', transferMode: 'ReportEvents' });
-      await __sleep(Math.min(Math.max(Number(options.seconds) || 2, 0.5), 30) * 1000);
-      await page.cdp('Tracing.end', {});
-      await Promise.race([done, __sleep(10000)]);
-      try { await data.stop(); } catch {}
-      try { await finished.stop(); } catch {}
-      var name = String(options.out || ('traces/trace-' + Date.now() + '.json'));
-      await artifact(name, JSON.stringify({ traceEvents: events }));
-      return { saved: name, events: events.length };
-    },
+    // A bounded Chrome performance trace with long-task summary and optional JSON export.
+    trace: async (options = {}) => __profileTrace(page, artifact, __sleep, options),
+    // JS heap and DOM counter summary, with optional size-capped, redacted heap snapshot export.
+    memory: async (options = {}) => __profileMemory(page, artifact, options),
+    heapSnapshot: async (options = {}) => __profileMemory(page, artifact, Object.assign({}, options, { snapshot: true })),
     // Sources panel: the page's script files, or where a string or regex appears in them (a
     // signing function, an API path, a key name) with its file, line and the code around it.
     sources: async (options = {}) => {
@@ -718,7 +695,9 @@ function __removeAnnotateShim() {
   if (layer) layer.remove();
   globalThis[key] = null;
 }
-` + fullPageShotApi();
+` +
+  fullPageShotApi() +
+  profilingApi();
 
 // The browser-level additions (windows, zoom) use requests the extension answers directly.
 export const browserWindowApi = `

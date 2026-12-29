@@ -110,6 +110,7 @@ function eventLimits(method: string): { bytes: number; queue: number } {
   // Chrome batches trace records into large Tracing.dataCollected payloads; the generic 16 KB
   // event cap silently dropped whole batches, leaving page.trace() with zero events.
   if (method === "Tracing.dataCollected") return { bytes: 16 * 1024 * 1024, queue: 256 };
+  if (method === "HeapProfiler.addHeapSnapshotChunk") return { bytes: 4 * 1024 * 1024, queue: 128 };
   return { bytes: 16000, queue: 16 };
 }
 function acknowledgeFrame(source: chrome.debugger.Debuggee, params: unknown): void {
@@ -279,7 +280,9 @@ function drainEvents(entry: Subscription): EventItem[] {
       ? 700_000
       : entry.event === "Tracing.dataCollected"
         ? 8 * 1024 * 1024
-        : 100000;
+        : entry.event === "HeapProfiler.addHeapSnapshotChunk"
+          ? 4 * 1024 * 1024
+          : 100000;
   while (entry.queue.length && size < cap) {
     const item = entry.queue.shift();
     if (!item) break;
