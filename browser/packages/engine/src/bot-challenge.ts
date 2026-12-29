@@ -314,10 +314,7 @@ const KNOWN_DOOR_COOKIES: readonly { kind: string; credential: string; defaultMa
 ];
 
 /** Extracts a known Door credential descriptor from a `document.cookie` string, if present. */
-export function detectDoorFromCookies(
-  cookies: string,
-  maxAgeOverride?: number,
-): Door | undefined {
+export function detectDoorFromCookies(cookies: string, maxAgeOverride?: number): Door | undefined {
   if (!cookies) return undefined;
   for (const entry of KNOWN_DOOR_COOKIES) {
     const pattern = new RegExp(`(?:^|;\\s*)${entry.credential}=([^;\\s]+)`);
@@ -337,8 +334,7 @@ const chromeDoorStorage: DoorStorage | undefined =
     ? {
         get: async (key) => {
           const out = (await chrome.storage.session.get(key).catch(() => ({}))) as
-            | Record<string, unknown>
-            | undefined;
+            Record<string, unknown> | undefined;
           return out?.[key];
         },
         set: async (key, value) => {

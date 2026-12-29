@@ -4,11 +4,7 @@
 // navigate step elsewhere fails with TAB_ORIGIN_BLOCKED, and session network rules block the
 // tab's own top-level loads (links, redirects, scripts that set location) to any other origin.
 // The locks last as long as the tab and survive the service worker sleeping.
-import {
-  type BrowserStep,
-  type OutcomeCode,
-  type RefusalDetail,
-} from "@browserkit/protocol";
+import { type BrowserStep, type OutcomeCode, type RefusalDetail } from "@browserkit/protocol";
 import { engineConfig } from "./engine-config.js";
 import { onEngineInstall } from "./native-engine-install.js";
 

@@ -100,8 +100,7 @@ export interface RefDriftCandidate {
 }
 
 export type RefDrift =
-  | { drifted: false }
-  | { drifted: true; reason: RefDriftReason; detail?: string | undefined };
+  { drifted: false } | { drifted: true; reason: RefDriftReason; detail?: string | undefined };
 
 const cleanLabel = (value: string | undefined): string =>
   String(value ?? "")
