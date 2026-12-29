@@ -71,3 +71,24 @@ export {
   sameScope,
   type BrowserIdentity,
 } from "./native-worker-identity.js";
+export {
+  DEFAULT_MAX_OUTPUT_CHARS,
+  clampOutputText,
+  createBoundaryNonce,
+  wrapDialogText,
+  wrapPageText,
+  wrapUntrustedContent,
+  wrapUntrustedError,
+  type BoundedOutput,
+  type ClampedText,
+  type ContentBoundary,
+  type UntrustedDialogInput,
+  type WrapOptions,
+} from "./content-boundary.js";
+export {
+  activeCdpDenyProfile,
+  clearTabCdpDenyProfile,
+  enableStickyCdpDenyProfile,
+  refusedByCdpDenyProfile,
+  type CdpDenyProfile,
+} from "./cdp/deny-profile.js";

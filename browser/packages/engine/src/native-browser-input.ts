@@ -569,6 +569,22 @@ export async function performAction(
   }
 }
 
+/** Returns true when `href` uses the `javascript:` scheme (ignoring leading whitespace/case). */
+export function isJavascriptHref(href: string | null | undefined): boolean {
+  return typeof href === "string" && /^javascript:/i.test(href.trim());
+}
+
+/**
+ * Pre-activation guard: refuses `javascript:` links by default unless explicitly opted in.
+ */
+export function shouldRefuseJavascriptHref(
+  href: string | null | undefined,
+  options: { allowJavascriptLinks?: boolean } = {},
+): boolean {
+  if (!isJavascriptHref(href)) return false;
+  return options.allowJavascriptLinks !== true;
+}
+
 /**
  * Runs a `javascript:` link's own code in the page's world, with the user gesture a click carries.
  * DevTools evaluation is not page script, so a strict `script-src` does not block it; a refusal or
@@ -650,13 +666,17 @@ async function dispatchAction(
   const { node, point: box, frame, top } = await prepare();
   if (request.step.op === "click" || request.step.op === "fill" || request.step.op === "paste")
     await refuseForeignLoginForm(frame, node.backendNodeId);
-  // A `<a href="javascript:…">` submit link runs its code in the page's world. On a page with a
-  // strict CSP the synthetic click is refused before the code runs, so the link is triggered the
-  // way the page would: its own expression, evaluated once, with the click's user gesture.
+  // Refuse `javascript:` link activation by default so page-injected script URLs cannot pivot
+  // into the main world when an agent clicks a link.
   if (request.step.op === "click") {
     const href = await onNode<string | null>(frame, node.backendNodeId, javascriptHref).catch(
       () => null,
     );
+    if (shouldRefuseJavascriptHref(href)) {
+      throw new Error(
+        "UNSUPPORTED: Refused javascript: link activation; inspect the link or navigate explicitly instead",
+      );
+    }
     if (href && (await runJavascriptHref(frame, href))) {
       return { nodeId: node.backendNodeId, frame };
     }

@@ -1,5 +1,6 @@
 import type { BrowserStep } from "@browserkit/protocol";
 import { assertOpenable } from "./native-browser-common.js";
+import { refusedByCdpDenyProfile, type CdpDenyProfile } from "./cdp/deny-profile.js";
 
 // A per-tab read-only claim used to refuse writes. It is gone: `readOnly` is now guidance for
 // the agent, never a deterministic gate. The browser-wide clears below stay refused because
@@ -9,7 +10,10 @@ import { assertOpenable } from "./native-browser-common.js";
 export function refusedCdp(
   method: string,
   params: Record<string, unknown> = {},
+  profile?: CdpDenyProfile,
 ): string | undefined {
+  const deniedByProfile = refusedByCdpDenyProfile(method, params, profile);
+  if (deniedByProfile) return deniedByProfile;
   if (method === "DOM.setFileInputFiles")
     return "DOM.setFileInputFiles skips the workspace upload check; use page.setFileInputFiles instead";
   if (method === "Page.navigate") {

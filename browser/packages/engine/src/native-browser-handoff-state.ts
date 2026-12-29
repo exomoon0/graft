@@ -4,6 +4,12 @@ import type { CheckoutOrder, HandoffStatus } from "@browserkit/protocol";
 // all say "Waiting on you: <msg>". No Chrome calls here: readers import it without side effects.
 
 const pending = new Map<number, HandoffStatus>();
+const reclaimedOffline = new Set<number>();
+
+export interface ReconnectHandoffSnapshot {
+  tabId: number;
+  status: HandoffStatus;
+}
 
 export function beginHandoff(
   tabId: number,
@@ -52,4 +58,43 @@ export function handoffFor(tabId: number): HandoffStatus | undefined {
 /** Every pending hand-off, for status lines. */
 export function pendingHandoffs(): Array<{ tabId: number } & HandoffStatus> {
   return [...pending].map(([tabId, status]) => ({ tabId, ...status }));
+}
+
+/** Snapshot pending hand-offs so they survive an extension reconnect (#977). */
+export function exportHandoffs(): ReconnectHandoffSnapshot[] {
+  return [...pending].map(([tabId, status]) => ({ tabId, status: { ...status } }));
+}
+
+/** Restore pending hand-offs after an extension reconnect, skipping stale entries when capped. */
+export function restoreHandoffs(
+  entries: readonly ReconnectHandoffSnapshot[],
+  now = Date.now(),
+  maxAgeMs?: number,
+): number {
+  let restored = 0;
+  for (const entry of entries) {
+    if (typeof maxAgeMs === "number" && maxAgeMs > 0 && now - entry.status.startedAt >= maxAgeMs) {
+      continue;
+    }
+    if (!pending.has(entry.tabId)) {
+      pending.set(entry.tabId, { ...entry.status });
+      restored += 1;
+    }
+  }
+  return restored;
+}
+
+/** Marks a tab reclaimed while the extension was offline so it is never re-lent (#970). */
+export function markTabReclaimedOffline(tabId: number): void {
+  reclaimedOffline.add(tabId);
+}
+
+/** True when the tab was reclaimed offline and must not be re-lent automatically (#970). */
+export function isTabReclaimedOffline(tabId: number): boolean {
+  return reclaimedOffline.has(tabId);
+}
+
+/** Clears the reclaimed-offline mark (e.g., when a tab is closed or explicitly re-claimed). */
+export function clearReclaimedOffline(tabId: number): void {
+  reclaimedOffline.delete(tabId);
 }

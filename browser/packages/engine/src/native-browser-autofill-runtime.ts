@@ -9,6 +9,7 @@ import { withBrowserDebugger } from "./native-browser-session.js";
 import {
   AUTOFILL_BLOCKED_REASON,
   AUTOFILL_SCAN,
+  AutofillReopenGuard,
   CHROME_AUTOFILL_SUPPRESSION_SCRIPT,
   autofillPickPlan,
   matchAutofillChoice,
@@ -17,6 +18,8 @@ import {
   type AutofillBox,
   type AutofillPick,
 } from "./native-browser-autofill.js";
+
+const reopenGuard = new AutofillReopenGuard();
 import { engineConfig } from "./engine-config.js";
 import { attachBlockHint, attachBlockedByFrame } from "./native-browser-attach-block.js";
 import {
@@ -157,6 +160,15 @@ export async function pickAutofillSuggestion(
 ): Promise<AutofillPickOutcome> {
   const allowed = await passwordManagerAutofillOn();
   if (!allowed) return { clicked: false, click: "click_not_sent" };
+  const attempt = reopenGuard.recordAttempt(tabId);
+  if (!attempt.allowed) {
+    return {
+      clicked: false,
+      click: "click_not_sent",
+      reason: "AUTOFILL_REOPEN_LOOP_STOPPED",
+      detail: `stopped password-manager autofill reopen loop after ${attempt.attempts} attempts on tab ${tabId}`,
+    };
+  }
   let attachBlocked = false;
   let menu: AutofillPick | undefined;
   try {

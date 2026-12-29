@@ -19,6 +19,23 @@ import {
   returnsToParent,
   type ChildKind,
 } from "./native-browser-child-follow.js";
+import { originAllowed } from "./native-browser-tab-locks.js";
+
+/**
+ * Pure CDP `Document`-stage popup auto-attach decision: checks whether a newly created popup
+ * target is within the opener's `allowedOrigins` before document scripts execute.
+ */
+export function shouldAutoAttachPopupAtDocumentStage(
+  popupUrl: string,
+  openerAllowedOrigins?: readonly string[],
+): { attach: boolean; reason?: string } {
+  if (!openerAllowedOrigins?.length) return { attach: true };
+  if (originAllowed(popupUrl, openerAllowedOrigins)) return { attach: true };
+  return {
+    attach: false,
+    reason: `TAB_ORIGIN_BLOCKED: popup target ${popupUrl || "(empty)"} is outside opener allowedOrigins`,
+  };
+}
 const children = new Map<number, Set<number>>();
 const active = new Map<number, number>(),
   previous = new Map<number, number>();
