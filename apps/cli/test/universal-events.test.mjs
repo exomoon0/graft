@@ -386,7 +386,7 @@ test("unsubscribe stops delivery and graft/tap deduplicates by eventId with dire
   tapSource.emit({ tab: 5, kind: "ws", dir: "in", data: "one-dup", eventId: "f1" });
   tapSource.emit({ tab: 5, kind: "ws", dir: "in", data: "two", eventId: "f2" });
   tapSource.emit({ tab: 5, kind: "ws", dir: "in", data: "three", eventId: "f3" });
-  await wait(250);
+  for (let i = 0; i < 20 && sent.length < 2; i += 1) await wait(50);
 
   // One duplicate dropped silently by dedup; "three" dropped by drop_newest and reported as overflowed.
   assert.equal(sent.length, 2);

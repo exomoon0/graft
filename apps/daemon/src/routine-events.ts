@@ -1,7 +1,6 @@
 import type { RoutineRecord } from "@graft/domain";
 import {
   appendEventLog,
-  appendEventLogResult,
   readEventLog,
   recordUnknownGap,
   type AppendEventLogResult,
@@ -40,23 +39,37 @@ export function recordRoutineEvent(
   now: () => Date = () => new Date(),
   meta?: { eventId?: string; idempotencyKey?: string; source?: GraftEventSource },
 ): Promise<GraftEventRecord> {
-  const firedAt = now().toISOString();
-  const kind = routineEventKind(routine);
-  const source = meta?.source ?? routineEventSource(routine);
   const eventId = meta?.eventId ?? meta?.idempotencyKey;
   return appendEventLog(dataDirectory, {
-    kind,
-    source,
-    ...(eventId ? { eventId } : {}),
-    ...(meta?.idempotencyKey ? { idempotencyKey: meta.idempotencyKey } : {}),
-    ...(routine.ownerPrincipal ? { ownerPrincipal: routine.ownerPrincipal } : {}),
-    ...(routine.requiredBrowserInstanceId ? { browserId: routine.requiredBrowserInstanceId } : {}),
+    kind: routineEventKind(routine),
+    source: meta?.source ?? routineEventSource(routine),
+    ...optionalMetaFields(eventId, meta?.idempotencyKey),
+    ...routineScopeFields(routine),
     routineId: routine.routineId,
     site: routine.sites?.[0] ?? "",
     title: scrubSecrets(routine.title),
     value: scrubSecrets(value),
-    firedAt,
+    firedAt: now().toISOString(),
   });
+}
+
+function optionalMetaFields(
+  eventId?: string,
+  idempotencyKey?: string,
+): Partial<Pick<GraftEventRecord, "eventId" | "idempotencyKey">> {
+  return {
+    ...(eventId ? { eventId } : {}),
+    ...(idempotencyKey ? { idempotencyKey } : {}),
+  };
+}
+
+function routineScopeFields(
+  routine: Partial<Pick<RoutineRecord, "ownerPrincipal" | "requiredBrowserInstanceId">>,
+): Partial<Pick<GraftEventRecord, "ownerPrincipal" | "browserId">> {
+  return {
+    ...(routine.ownerPrincipal ? { ownerPrincipal: routine.ownerPrincipal } : {}),
+    ...(routine.requiredBrowserInstanceId ? { browserId: routine.requiredBrowserInstanceId } : {}),
+  };
 }
 
 /** Record an explicit unobserved interval (restart, pause, outage, pruned window). */

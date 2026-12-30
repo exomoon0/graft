@@ -197,33 +197,43 @@ export function recordUnknownGap(
   options: AppendEventLogOptions = {},
 ): Promise<AppendEventLogResult> {
   const firedAt = input.firedAt ?? new Date(options.nowMs ?? Date.now()).toISOString();
-  return appendEventLogResult(
-    dataDirectory,
-    {
-      kind: "unknown_gap",
-      source: "direct_event",
-      routineId: input.routineId ?? "",
-      site: input.site ?? "",
-      title: input.title ?? `Unknown gap (${input.reason})`,
-      gapReason: input.reason,
-      ...(input.fromMs !== undefined ? { gapFromMs: input.fromMs } : {}),
-      ...(input.toMs !== undefined ? { gapToMs: input.toMs } : {}),
-      ...(input.truncatedBeforeCursor !== undefined
-        ? { truncatedBeforeCursor: input.truncatedBeforeCursor }
-        : {}),
-      ...(input.ownerPrincipal ? { ownerPrincipal: input.ownerPrincipal } : {}),
-      ...(input.browserId ? { browserId: input.browserId } : {}),
-      ...(input.eventId ? { eventId: input.eventId } : {}),
-      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-      value: input.value ?? {
-        reason: input.reason,
-        ...(input.fromMs !== undefined ? { fromMs: input.fromMs } : {}),
-        ...(input.toMs !== undefined ? { toMs: input.toMs } : {}),
-      },
-      firedAt,
-    },
-    options,
-  );
+  return appendEventLogResult(dataDirectory, buildGapRecord(input, firedAt), options);
+}
+
+function buildGapRecord(input: UnknownGapInput, firedAt: string): Omit<GraftEventRecord, "cursor"> {
+  const bounds: Partial<GraftEventRecord> = {
+    ...(input.fromMs !== undefined ? { gapFromMs: input.fromMs } : {}),
+    ...(input.toMs !== undefined ? { gapToMs: input.toMs } : {}),
+    ...(input.truncatedBeforeCursor !== undefined
+      ? { truncatedBeforeCursor: input.truncatedBeforeCursor }
+      : {}),
+  };
+  const routing: Partial<GraftEventRecord> = {
+    ...(input.ownerPrincipal ? { ownerPrincipal: input.ownerPrincipal } : {}),
+    ...(input.browserId ? { browserId: input.browserId } : {}),
+    ...(input.eventId ? { eventId: input.eventId } : {}),
+    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+  };
+  return {
+    kind: "unknown_gap",
+    source: "direct_event",
+    routineId: input.routineId ?? "",
+    site: input.site ?? "",
+    title: input.title ?? `Unknown gap (${input.reason})`,
+    gapReason: input.reason,
+    ...bounds,
+    ...routing,
+    value: input.value ?? defaultGapValue(input),
+    firedAt,
+  };
+}
+
+function defaultGapValue(input: UnknownGapInput): Record<string, unknown> {
+  return {
+    reason: input.reason,
+    ...(input.fromMs !== undefined ? { fromMs: input.fromMs } : {}),
+    ...(input.toMs !== undefined ? { toMs: input.toMs } : {}),
+  };
 }
 
 /** Prune retained records by count and/or age, updating metadata and emitting an unknown_gap marker. */
@@ -259,36 +269,57 @@ async function rewriteRecords(dataDirectory: string, records: GraftEventRecord[]
   await rename(`${path}.tmp`, path);
 }
 
+function filterByAge(
+  records: GraftEventRecord[],
+  maxAgeMs: number | undefined,
+  nowMs: number,
+): { remaining: GraftEventRecord[]; dropped: GraftEventRecord[] } {
+  if (maxAgeMs === undefined || !Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    return { remaining: records, dropped: [] };
+  }
+  const cutoff = nowMs - maxAgeMs;
+  const remaining: GraftEventRecord[] = [];
+  const dropped: GraftEventRecord[] = [];
+  for (const item of records) {
+    const ts = Date.parse(item.firedAt);
+    if (Number.isFinite(ts) && ts < cutoff) dropped.push(item);
+    else remaining.push(item);
+  }
+  return { remaining, dropped };
+}
+
 function applyRetention(
   records: GraftEventRecord[],
   options: { maxRecords?: number; maxAgeMs?: number; nowMs?: number },
 ): { kept: GraftEventRecord[]; dropped: GraftEventRecord[] } {
-  const nowMs = options.nowMs ?? Date.now();
-  let remaining = records;
-  const dropped: GraftEventRecord[] = [];
-  if (
-    options.maxAgeMs !== undefined &&
-    Number.isFinite(options.maxAgeMs) &&
-    options.maxAgeMs >= 0
-  ) {
-    const cutoff = nowMs - options.maxAgeMs;
-    const next: GraftEventRecord[] = [];
-    for (const item of remaining) {
-      const ts = Date.parse(item.firedAt);
-      if (Number.isFinite(ts) && ts < cutoff) dropped.push(item);
-      else next.push(item);
-    }
-    remaining = next;
-  }
-  const hasExplicitMax = options.maxRecords !== undefined;
-  const limit = hasExplicitMax ? Math.max(1, Math.floor(options.maxRecords!)) : KEEP;
-  const threshold = hasExplicitMax ? limit : KEEP * 2;
-  if (remaining.length > threshold || (!hasExplicitMax && remaining.length >= threshold)) {
-    const cut = Math.max(0, remaining.length - limit);
-    dropped.push(...remaining.slice(0, cut));
-    remaining = remaining.slice(cut);
-  }
-  return { kept: remaining, dropped };
+  const age = filterByAge(records, options.maxAgeMs, options.nowMs ?? Date.now());
+  const maxRecords = options.maxRecords;
+  const limit = maxRecords !== undefined ? Math.max(1, Math.floor(maxRecords)) : KEEP;
+  const threshold = maxRecords !== undefined ? limit : KEEP * 2;
+  const needsTrim =
+    maxRecords !== undefined ? age.remaining.length > threshold : age.remaining.length >= threshold;
+  if (!needsTrim) return { kept: age.remaining, dropped: age.dropped };
+  const cut = Math.max(0, age.remaining.length - limit);
+  return {
+    kept: age.remaining.slice(cut),
+    dropped: [...age.dropped, ...age.remaining.slice(0, cut)],
+  };
+}
+
+function nextTruncatedMeta(
+  meta: EventLogMeta,
+  dropped: GraftEventRecord[],
+  fallbackCursor: number,
+  keptFirstCursor: number | undefined,
+  nowIso: string,
+): EventLogMeta {
+  const truncatedBeforeCursor = Math.max(meta.truncatedBeforeCursor, dropped.at(-1)?.cursor ?? 0);
+  return {
+    earliestRetainedCursor: keptFirstCursor ?? fallbackCursor,
+    truncatedBeforeCursor,
+    droppedCount: meta.droppedCount + dropped.length,
+    lastPrunedAt: nowIso,
+  };
 }
 
 async function appendNow(
@@ -302,8 +333,7 @@ async function appendNow(
   if (match) return { record: match, deduplicated: true, prunedCount: 0 };
 
   const meta = await readMeta(dataDirectory);
-  const lastCursor = Math.max(existing.at(-1)?.cursor ?? 0, meta.truncatedBeforeCursor);
-  const cursor = lastCursor + 1;
+  const cursor = Math.max(existing.at(-1)?.cursor ?? 0, meta.truncatedBeforeCursor) + 1;
   const record: GraftEventRecord = {
     cursor,
     ...event,
@@ -311,23 +341,41 @@ async function appendNow(
     source: event.source ?? defaultEventSource(event.kind),
   };
 
-  const combined = [...existing, record];
-  const { kept, dropped } = applyRetention(combined, options);
+  const { kept, dropped } = applyRetention([...existing, record], options);
   if (dropped.length > 0) {
-    const truncatedBeforeCursor = Math.max(meta.truncatedBeforeCursor, dropped.at(-1)?.cursor ?? 0);
-    const nextMeta: EventLogMeta = {
-      earliestRetainedCursor: kept[0]?.cursor ?? cursor,
-      truncatedBeforeCursor,
-      droppedCount: meta.droppedCount + dropped.length,
-      lastPrunedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
-    };
+    const nowIso = new Date(options.nowMs ?? Date.now()).toISOString();
     await rewriteRecords(dataDirectory, kept);
-    await writeMeta(dataDirectory, nextMeta);
+    await writeMeta(
+      dataDirectory,
+      nextTruncatedMeta(meta, dropped, cursor, kept[0]?.cursor, nowIso),
+    );
     return { record, deduplicated: false, prunedCount: dropped.length };
   }
 
   await appendFile(eventLogPath(dataDirectory), `${JSON.stringify(record)}\n`);
   return { record, deduplicated: false, prunedCount: 0 };
+}
+
+function buildPruneGapRecord(
+  existing: GraftEventRecord[],
+  truncatedBeforeCursor: number,
+  droppedCount: number,
+  nowIso: string,
+): GraftEventRecord {
+  const cursor = Math.max(existing.at(-1)?.cursor ?? 0, truncatedBeforeCursor) + 1;
+  return {
+    cursor,
+    kind: "unknown_gap",
+    source: "direct_event",
+    eventId: `gap:pruned:${truncatedBeforeCursor}`,
+    routineId: "",
+    site: "",
+    title: `Event log truncated before cursor ${truncatedBeforeCursor}`,
+    gapReason: "pruned",
+    truncatedBeforeCursor,
+    value: { reason: "pruned", droppedCount, truncatedBeforeCursor },
+    firedAt: nowIso,
+  };
 }
 
 async function pruneNow(
@@ -341,40 +389,23 @@ async function pruneNow(
     return { prunedCount: 0, truncatedBeforeCursor: meta.truncatedBeforeCursor };
   }
   const { kept, dropped } = applyRetention(existing, {
+    ...options,
     maxRecords: options.maxRecords ?? KEEP,
-    ...(options.maxAgeMs !== undefined ? { maxAgeMs: options.maxAgeMs } : {}),
-    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
   });
   if (!dropped.length) {
     return { prunedCount: 0, truncatedBeforeCursor: meta.truncatedBeforeCursor };
   }
-  const truncatedBeforeCursor = Math.max(meta.truncatedBeforeCursor, dropped.at(-1)?.cursor ?? 0);
   const nowIso = new Date(options.nowMs ?? Date.now()).toISOString();
-  const gapRecord: GraftEventRecord = {
-    cursor: Math.max(existing.at(-1)?.cursor ?? 0, truncatedBeforeCursor) + 1,
-    kind: "unknown_gap",
-    source: "direct_event",
-    eventId: `gap:pruned:${truncatedBeforeCursor}`,
-    routineId: "",
-    site: "",
-    title: `Event log truncated before cursor ${truncatedBeforeCursor}`,
-    gapReason: "pruned",
-    truncatedBeforeCursor,
-    value: {
-      reason: "pruned",
-      droppedCount: dropped.length,
-      truncatedBeforeCursor,
-    },
-    firedAt: nowIso,
-  };
+  const nextMeta = nextTruncatedMeta(meta, dropped, 0, kept[0]?.cursor, nowIso);
+  const gapRecord = buildPruneGapRecord(
+    existing,
+    nextMeta.truncatedBeforeCursor,
+    dropped.length,
+    nowIso,
+  );
   const finalRecords = [...kept, gapRecord];
-  const nextMeta: EventLogMeta = {
-    earliestRetainedCursor: finalRecords[0]?.cursor ?? gapRecord.cursor,
-    truncatedBeforeCursor,
-    droppedCount: meta.droppedCount + dropped.length,
-    lastPrunedAt: nowIso,
-  };
+  nextMeta.earliestRetainedCursor = finalRecords[0]?.cursor ?? gapRecord.cursor;
   await rewriteRecords(dataDirectory, finalRecords);
   await writeMeta(dataDirectory, nextMeta);
-  return { prunedCount: dropped.length, truncatedBeforeCursor };
+  return { prunedCount: dropped.length, truncatedBeforeCursor: nextMeta.truncatedBeforeCursor };
 }
