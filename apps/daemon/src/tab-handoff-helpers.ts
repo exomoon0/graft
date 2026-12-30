@@ -423,13 +423,15 @@ export async function startSessionCast(
 export function sessionStatePayload(
   session: Session,
   state: HandoffGateState,
+  includeExpiry = true,
 ): Record<string, unknown> {
   return {
     type: "state",
     state,
     sessionId: session.id,
     revision: session.revision,
-    expiresAt: session.ticket.expiresAt,
+    lastClientSeq: session.lastClientSeq,
+    ...(includeExpiry ? { expiresAt: session.ticket.expiresAt } : {}),
   };
 }
 

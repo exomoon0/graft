@@ -100,8 +100,8 @@ export class HandoffPauseGate {
     return [...this.states.keys()];
   }
   private ownerAllowed(entry: PauseEntry, owner: string | undefined): boolean {
-    if (owner === undefined || entry.owner === undefined) return true;
-    return entry.owner === owner;
+    if (entry.owner === undefined) return true;
+    return owner === entry.owner;
   }
   /** running -> awaiting-viewer. False when the tab is already handed off. */
   begin(key: string, owner?: string): boolean {
@@ -158,11 +158,11 @@ export class HandoffPauseGate {
     }
     return false;
   }
-  /** Any paused state -> running; held dispatch resumes now. Wrong owner fails closed. */
+  /** Any paused state -> running; held dispatch resumes now. Wrong or missing owner fails closed. */
   resume(key: string, owner?: string): boolean {
     const entry = this.states.get(key);
     if (!entry) return false;
-    if (owner !== undefined && entry.owner !== undefined && entry.owner !== owner) return false;
+    if (!this.ownerAllowed(entry, owner)) return false;
     this.states.delete(key);
     const waiters = this.waiters.get(key);
     if (!waiters) return true;

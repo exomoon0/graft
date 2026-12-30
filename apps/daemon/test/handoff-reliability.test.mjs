@@ -346,7 +346,7 @@ test("Done wakes exactly once, rejects duplicate/late seq events, and never dupl
     const { ws, messages } = await connectWs(handle.url, page.cookie);
     await waitFor(() => messages.find((m) => m.type === "state"));
 
-    const outcomePromise = hub.waitOutcome(handle.id, 3000);
+    const outcomePromise = hub.waitOutcome(handle.id, 3000, undefined, "agent-X");
     // Send valid seq=2, then duplicate/late seq=2 and seq=1 before sending done seq=3.
     ws.send(JSON.stringify({ type: "mouse", action: "move", fx: 0.5, fy: 0.5, seq: 2 }));
     ws.send(JSON.stringify({ type: "mouse", action: "move", fx: 0.5, fy: 0.5, seq: 2 }));
@@ -378,7 +378,7 @@ test("Done wakes exactly once, rejects duplicate/late seq events, and never dupl
     assert.equal(hub.revoke(handle.id, "agent-X").revoked, false);
     assert.equal(hub.cancel(handle.id, "agent-X").cancelled, false);
     assert.deepEqual(hub.sweep(), []);
-    assert.deepEqual(hub.getOutcome(handle.id), outcome);
+    assert.deepEqual(hub.getOutcome(handle.id, "agent-X"), outcome);
 
     const terminalHooks = hook.events.filter((e) => e.event !== "handoff.started");
     assert.equal(terminalHooks.length, 1);
@@ -442,4 +442,112 @@ test("viewer HTML confirms state before ending and guards stale revisions", () =
   assert.match(html, /msg\.type === "cancel-ack"/);
   assert.match(html, /function isFreshRevision\(msg\)/);
   assert.match(html, /function flushPendingAction\(\)/);
+  assert.match(html, /Math\.max\(clientSeq,\s*msg\.lastClientSeq\)/);
+});
+
+test("owner-scoped session fails closed when ownerId is omitted on stop, cancel, revoke, resume, and outcome", async () => {
+  const gate = new HandoffPauseGate();
+  assert.equal(gate.begin("tab:scoped", "alice"), true);
+  assert.equal(gate.viewerConnected("tab:scoped"), false);
+  assert.equal(gate.viewerDisconnected("tab:scoped"), false);
+  assert.equal(gate.browserDisconnected("tab:scoped"), false);
+  assert.equal(gate.browserReconnected("tab:scoped", true), false);
+  assert.equal(gate.resume("tab:scoped"), false);
+  assert.equal(gate.isPaused("tab:scoped"), true);
+  assert.equal(gate.resume("tab:scoped", "alice"), true);
+  assert.equal(gate.isPaused("tab:scoped"), false);
+
+  const hub = new TabHandoffHub({
+    cdp: fakeChannel(),
+    resolveTarget: makeResolver(),
+    reconnectGraceMs: 0,
+    hook: fakeHook(),
+  });
+  try {
+    const receipt = await tabHandoffCall({ tabHandoff: "start", tabId: 77, ownerId: "alice" }, hub);
+    // Omitted ownerId fails closed on every lifecycle/control method.
+    assert.equal(hub.stop(receipt.id), false);
+    assert.equal(hub.stop(receipt.id, undefined), false);
+    const omittedCancel = await tabHandoffCall({ tabHandoff: "cancel", id: receipt.id }, hub);
+    assert.equal(omittedCancel.cancelled, false);
+    assert.equal(omittedCancel.reason, "owner-mismatch");
+    const omittedRevoke = await tabHandoffCall({ tabHandoff: "revoke", id: receipt.id }, hub);
+    assert.equal(omittedRevoke.revoked, false);
+    assert.equal(omittedRevoke.reason, "owner-mismatch");
+    assert.equal(hub.list().length, 1);
+
+    // Real owner can cancel.
+    const okCancel = await tabHandoffCall(
+      { tabHandoff: "cancel", id: receipt.id, ownerId: "alice" },
+      hub,
+    );
+    assert.equal(okCancel.cancelled, true);
+
+    // Post-termination outcome lookup also fails closed when ownerId is omitted or wrong.
+    assert.equal(hub.getOutcome(receipt.id), undefined);
+    assert.equal(hub.getOutcome(receipt.id, "bob"), undefined);
+    assert.equal(await tabHandoffCall({ tabHandoff: "outcome", id: receipt.id }, hub), null);
+    assert.equal(
+      await tabHandoffCall({ tabHandoff: "outcome", id: receipt.id, ownerId: "bob" }, hub),
+      null,
+    );
+    const aliceOutcome = await tabHandoffCall(
+      { tabHandoff: "outcome", id: receipt.id, ownerId: "alice" },
+      hub,
+    );
+    assert.equal(aliceOutcome.reason, "cancelled");
+    assert.equal(hub.cancel(receipt.id).cancelled, false);
+    assert.equal(hub.cancel(receipt.id).reason, "owner-mismatch");
+    assert.equal(hub.cancel(receipt.id).outcome, undefined);
+  } finally {
+    await hub.closeAll();
+  }
+});
+
+test("viewer reload resyncs lastClientSeq from state payload and preserves outcome.revision", async () => {
+  const hub = new TabHandoffHub({
+    cdp: fakeChannel(),
+    resolveTarget: makeResolver(),
+    reconnectGraceMs: 5_000,
+    hook: fakeHook(),
+  });
+  try {
+    const handle = await hub.start({ tabId: 88, ownerId: "alice" });
+    const page = await openViewerPage(handle.url);
+    const conn1 = await connectWs(handle.url, page.cookie);
+    const state1 = await waitFor(() => conn1.messages.find((m) => m.type === "state"));
+    assert.equal(state1.lastClientSeq, 0);
+
+    // Advance server-side lastClientSeq to 5 before viewer reloads.
+    conn1.ws.send(JSON.stringify({ type: "mouse", action: "move", fx: 0.4, fy: 0.4, seq: 5 }));
+    await new Promise((r) => setTimeout(r, 30));
+    conn1.ws.close();
+    await waitFor(() => hub.list()[0]?.state === "reconnecting");
+
+    // Reconnect (simulating viewer reload) -> state payload carries lastClientSeq: 5.
+    const conn2 = await connectWs(handle.url, page.cookie);
+    const state2 = await waitFor(() => conn2.messages.find((m) => m.type === "state"));
+    assert.equal(state2.lastClientSeq, 5);
+    assert.ok(state2.revision > 1);
+
+    // Next action using Math.max(0, state2.lastClientSeq) + 1 succeeds without stale-seq.
+    let clientSeq = 0;
+    clientSeq = Math.max(clientSeq, state2.lastClientSeq);
+    conn2.ws.send(JSON.stringify({ type: "done", seq: ++clientSeq }));
+    const ack = await waitFor(() => conn2.messages.find((m) => m.type === "done-ack"));
+    assert.equal(
+      conn2.messages.filter((m) => m.type === "state-rejected").length,
+      0,
+      "no spurious stale-seq after reload resync",
+    );
+
+    // outcome.revision stays consistent with HandoffOutcomeBook (not overwritten by session.revision).
+    const outcome = hub.getOutcome(handle.id, "alice");
+    assert.equal(ack.revision, outcome.revision);
+    assert.equal(outcome.revision, 1);
+    assert.ok(ack.sessionRevision > outcome.revision);
+    conn2.ws.close();
+  } finally {
+    await hub.closeAll();
+  }
 });

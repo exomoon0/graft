@@ -16,11 +16,22 @@ export interface HandoffOutcomeTransition {
 
 export class HandoffOutcomeBook {
   private readonly outcomes = new Map<string, HandoffOutcome>();
+  private readonly owners = new Map<string, string>();
   private readonly woken = new Set<string>();
   private readonly waiters = new Map<string, Set<(outcome: HandoffOutcome) => void>>();
   private nextRevision = 1;
 
   constructor(private readonly now: () => number = () => Date.now()) {}
+
+  setOwner(id: string, ownerId: string | undefined): void {
+    if (ownerId !== undefined) this.owners.set(id, ownerId);
+  }
+
+  ownerAllowed(id: string, ownerId: string | undefined): boolean {
+    const expected = this.owners.get(id);
+    if (expected === undefined) return true;
+    return ownerId === expected;
+  }
 
   recordTransition(id: string, reason: HandoffOutcomeReason): HandoffOutcomeTransition {
     const existing = this.outcomes.get(id);

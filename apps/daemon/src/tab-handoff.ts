@@ -212,6 +212,7 @@ export class TabHandoffHub {
       publicUrl: publicUrl?.url,
     });
     this.sessions.set(id, session);
+    this.outcomes.setOwner(id, options.ownerId);
     this.deps.cdp.bind(resolved.target);
     this.ensureSweeper();
     const loopbackUrl = `${serverBase(server, bind.display)}/handoff/${ticket.token}`;
@@ -225,8 +226,8 @@ export class TabHandoffHub {
     return handleOf({ ...session, tabId: session.target.tabId }, loopbackUrl);
   }
   private ownerAllowed(session: Session, ownerId: string | undefined): boolean {
-    if (ownerId === undefined || session.ownerId === undefined) return true;
-    return session.ownerId === ownerId;
+    if (session.ownerId === undefined) return true;
+    return ownerId === session.ownerId;
   }
   private checkStart(target: BrowserTargetKey, key: string, ownerId?: string): void {
     this.sweep();
@@ -299,7 +300,10 @@ export class TabHandoffHub {
       return { ok: true, outcome: this.teardown(session, reason) };
     }
     const existing = this.outcomes.get(id);
-    if (existing) return { ok: false, outcome: existing, reason: "already-ended" };
+    if (existing) {
+      if (!this.outcomes.ownerAllowed(id, ownerId)) return { ok: false, reason: "owner-mismatch" };
+      return { ok: false, outcome: existing, reason: "already-ended" };
+    }
     const stopped = this.unified?.stop(id) ?? false;
     return { ok: stopped, ...(stopped ? { outcome: this.outcomes.record(id, reason) } : {}) };
   }
@@ -330,29 +334,24 @@ export class TabHandoffHub {
     };
   }
 
-  getOutcome(id: string): HandoffOutcome | undefined {
-    return this.outcomes.get(id);
+  getOutcome(id: string, ownerId?: string): HandoffOutcome | undefined {
+    return this.outcomes.ownerAllowed(id, ownerId) ? this.outcomes.get(id) : undefined;
   }
-
   waitOutcome(
     id: string,
     timeoutMs: number,
     signal?: AbortSignal,
+    ownerId?: string,
   ): Promise<HandoffOutcome | undefined> {
+    if (!this.outcomes.ownerAllowed(id, ownerId)) return Promise.resolve(undefined);
     return this.outcomes.wait(id, timeoutMs, signal);
   }
-
   browserDisconnected(clientInstanceId: string): void {
     notifyBrowserDisconnected(this.sessions.values(), clientInstanceId, (session) => {
       if (session.ended) return;
       session.revision += 1;
       this.gate.browserDisconnected(targetIdentity(session.target), session.id);
-      this.send(session, {
-        type: "state",
-        state: "browser-disconnected",
-        sessionId: session.id,
-        revision: session.revision,
-      });
+      this.send(session, sessionStatePayload(session, "browser-disconnected", false));
     });
   }
   browserReconnected(clientInstanceId: string): void {
@@ -369,24 +368,13 @@ export class TabHandoffHub {
           if (session.ended || session.viewer !== viewer) return;
           session.revision += 1;
           this.gate.viewerConnected(key, session.id);
-          this.send(session, {
-            type: "state",
-            state: "live",
-            sessionId: session.id,
-            revision: session.revision,
-            expiresAt: session.ticket.expiresAt,
-          });
+          this.send(session, sessionStatePayload(session, "live", true));
           this.sendFocusState(session);
         },
         () => {
           if (session.ended || session.viewer !== viewer) return;
           session.revision += 1;
-          this.send(session, {
-            type: "state",
-            state: "browser-disconnected",
-            sessionId: session.id,
-            revision: session.revision,
-          });
+          this.send(session, sessionStatePayload(session, "browser-disconnected", false));
         },
       );
     });
@@ -681,8 +669,13 @@ export class TabHandoffHub {
     if (terminal) {
       if (session[terminal.flag]) return true;
       session[terminal.flag] = true;
-      this.teardown(session, terminal.reason, (outcome, revision) => {
-        sendWsJson(ws, { type: terminal.ackType, ...outcome, ...terminal.extra, revision });
+      this.teardown(session, terminal.reason, (outcome, sessionRevision) => {
+        sendWsJson(ws, {
+          type: terminal.ackType,
+          ...outcome,
+          ...terminal.extra,
+          sessionRevision,
+        });
       });
       return true;
     }
