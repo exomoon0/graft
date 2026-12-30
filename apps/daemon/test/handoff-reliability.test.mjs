@@ -252,7 +252,10 @@ test("disconnect/reconnect recovers active handoff and deterministically resyncs
     const state2 = await waitFor(() => conn2.messages.find((m) => m.type === "state"));
     assert.equal(state2.state, "live");
     assert.equal(state2.sessionId, handle.id);
-    assert.ok(state2.revision > state1.revision, "revision advances monotonically across reconnect");
+    assert.ok(
+      state2.revision > state1.revision,
+      "revision advances monotonically across reconnect",
+    );
     const focus2 = await waitFor(() => conn2.messages.find((m) => m.type === "focus"));
     assert.equal(focus2.inputScope, "crop");
     const frame2 = await waitFor(() => conn2.messages.find((m) => m.type === "frame"));

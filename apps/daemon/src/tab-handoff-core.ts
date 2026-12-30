@@ -296,26 +296,27 @@ async function startHandoffCall(request: RequestBody, hub: TabHandoffHub): Promi
   return hub.start({ tabId, ...coreHandoffStartOptions(request) });
 }
 
+const CORE_UNVERIFIED = { verificationRequired: true, approved: false } as const;
+
+function runTerminalCoreAction(
+  action: "stop" | "cancel" | "revoke",
+  id: string,
+  ownerId: string | undefined,
+  hub: TabHandoffHub,
+): Record<string, unknown> {
+  if (action === "stop") return { id, stopped: hub.stop(id, ownerId) };
+  if (action === "cancel") return { ...hub.cancel(id, ownerId), ...CORE_UNVERIFIED };
+  return { ...hub.revoke(id, ownerId), ...CORE_UNVERIFIED };
+}
+
 async function runHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
   const action = request.handoff as string;
-  const ownerId = nonEmptyString(request.ownerId);
   if (action === "start") return startHandoffCall(request, hub);
-  if (action === "stop")
-    return { id: String(request.id ?? ""), stopped: hub.stop(String(request.id ?? ""), ownerId) };
-  if (action === "cancel")
-    return {
-      ...hub.cancel(String(request.id ?? ""), ownerId),
-      verificationRequired: true,
-      approved: false,
-    };
-  if (action === "revoke")
-    return {
-      ...hub.revoke(String(request.id ?? ""), ownerId),
-      verificationRequired: true,
-      approved: false,
-    };
-  if (action === "outcome") return hub.getOutcome(String(request.id ?? "")) ?? null;
   if (action === "list") return hub.list();
+  const id = String(request.id ?? "");
+  if (action === "outcome") return hub.getOutcome(id) ?? null;
+  if (action === "stop" || action === "cancel" || action === "revoke")
+    return runTerminalCoreAction(action, id, nonEmptyString(request.ownerId), hub);
   throw new Error(
     `UNSUPPORTED: handoff.${action}; use start, stop, cancel, revoke, outcome or list`,
   );

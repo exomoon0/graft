@@ -46,12 +46,7 @@ export interface HandoffViewState {
 }
 
 export type HandoffOutcomeReason =
-  | "done"
-  | "handback"
-  | "timeout"
-  | "closed"
-  | "revoked"
-  | "cancelled";
+  "done" | "handback" | "timeout" | "closed" | "revoked" | "cancelled";
 
 export interface HandoffOutcome {
   id: string;
