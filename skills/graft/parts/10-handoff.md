@@ -37,7 +37,7 @@ Watcher vs listener vs one-shot check (not interchangeable):
 
 For “watch me do this,” distinguish **Teach by Doing** demonstration capture from a scheduled Watcher and from video recording. Check the installed capture surface before offering Teach by Doing:
 
-- Capture is bounded to the chosen tab and origin for up to **5 minutes** (`TEACH_CAPTURE_MAX_DURATION_MS = 300_000` ms), visible and cancellable.
+- Capture is bounded to the chosen tab and origin for up to **5 minutes** (`maxDurationMs: 300_000` ms), visible and cancellable.
 - Sensitive inputs, passwords, and secrets are masked/redacted and never stored as literals; capture pauses on sensitive inputs.
 - **Changed-input verification** is required before saving or reusing a demonstrated flow.
 - **Implicit write replay is refused** (`write_replay_refused`): never replay a demonstrated write merely because it was observed.

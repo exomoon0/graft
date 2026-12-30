@@ -44,7 +44,7 @@ Say what you did and read. Never invent a number, name or date. Do not narrate t
 
 Packs, one line each: `help('when')` which tool; `help('commerce')` location and variants; `help('export')` a whole list to a file; `help('offers')` routines and images; `help('ai-sites')` images and video on Gemini, X research; `help('x')` a post and its replies; `help('forms')` filling a form in one call; `help('act')` a step from plain words; `help('tables')` rows filled over time; `help('snipe')` an action at exact moment; `help('parallel')` a few pages at once; `help('jobs')` dozens of pages; `help('recording')` a video of the tab; `help('video')` a demo video; `help('devtools')` atlas, network, console; `help('boosts')` lasting site restyles; `help('sites')` what a mapped site does;
 
-await help() lists topics (signin, ask, captcha, gated, tabs, spaces, reading, forms, act, profile, overlays, history, tables, snipe, identity, api, sites, readonly, abilities, network, state, parallel, workflow, jobs, sweep, progress, playwright, screenshot, recording, video, repl, demonstrations, boosts, patches, rules, media, live, visual, devtools, atlas, debugging, workspace, effects, errors, commerce, export, offers, ai-sites, x, when, pdf, webmcp, ops, watchers); help(topic) returns the text.
+await help() lists topics (signin, ask, captcha, gated, tabs, spaces, reading, forms, act, profile, overlays, history, tables, snipe, identity, api, sites, readonly, abilities, network, state, parallel, workflow, jobs, join, sweep, progress, playwright, screenshot, recording, video, repl, demonstrations, boosts, patches, rules, media, live, visual, devtools, atlas, debugging, workspace, effects, errors, commerce, export, offers, ai-sites, x, when, pdf, webmcp, ops, watchers); help(topic) returns the text.
 
 ## Executions, watchers and status
 
@@ -85,7 +85,7 @@ Watcher vs listener vs one-shot check (not interchangeable):
 
 For “watch me do this,” distinguish **Teach by Doing** demonstration capture from a scheduled Watcher and from video recording. Check the installed capture surface before offering Teach by Doing:
 
-- Capture is bounded to the chosen tab and origin for up to **5 minutes** (`TEACH_CAPTURE_MAX_DURATION_MS = 300_000` ms), visible and cancellable.
+- Capture is bounded to the chosen tab and origin for up to **5 minutes** (`maxDurationMs: 300_000` ms), visible and cancellable.
 - Sensitive inputs, passwords, and secrets are masked/redacted and never stored as literals; capture pauses on sensitive inputs.
 - **Changed-input verification** is required before saving or reusing a demonstrated flow.
 - **Implicit write replay is refused** (`write_replay_refused`): never replay a demonstrated write merely because it was observed.
