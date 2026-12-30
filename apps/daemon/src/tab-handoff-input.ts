@@ -15,6 +15,7 @@
 
 import {
   extractViewState,
+  isCancelMessage,
   isDoneMessage,
   isPointInScope,
   isRevokeMessage,
@@ -132,7 +133,13 @@ export function mapViewerInput(
 ): HandoffCdpCommand[] {
   const input = record(candidate);
   const type = input.type;
-  if (type === "handback" || isDoneMessage(input) || isRevokeMessage(input)) return [];
+  if (
+    type === "handback" ||
+    isDoneMessage(input) ||
+    isRevokeMessage(input) ||
+    isCancelMessage(input)
+  )
+    return [];
   const view = extractViewState(input);
   if (type === "mouse") return mouse(input, viewport, focus, view);
   if (type === "key") return [key(input)];

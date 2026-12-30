@@ -11,7 +11,12 @@ import {
 } from "./webhook-guard.js";
 
 export type HandoffHookEventName =
-  "handoff.started" | "handoff.done" | "handoff.revoked" | "handoff.expired" | "handoff.closed";
+  | "handoff.started"
+  | "handoff.done"
+  | "handoff.revoked"
+  | "handoff.cancelled"
+  | "handoff.expired"
+  | "handoff.closed";
 
 export interface HandoffHookPayload {
   event: HandoffHookEventName;
@@ -19,6 +24,7 @@ export interface HandoffHookPayload {
   at: string;
   expiresAt?: string;
   reason?: string;
+  revision?: number;
   /** Always true: lifecycle events never imply approval. */
   verificationRequired: true;
   /** Always false: the waiting agent must re-verify actual page state. */
@@ -109,6 +115,7 @@ export interface HandoffHookDispatcher {
     sessionId: string;
     expiresAt?: number;
     reason?: string;
+    revision?: number;
   }): void;
 }
 
@@ -137,6 +144,7 @@ export function createHandoffHookDispatcher(
           ? { expiresAt: new Date(input.expiresAt).toISOString() }
           : {}),
         ...(input.reason ? { reason: input.reason } : {}),
+        ...(input.revision !== undefined ? { revision: input.revision } : {}),
         verificationRequired: true,
         approved: false,
       };

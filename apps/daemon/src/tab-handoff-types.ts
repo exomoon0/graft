@@ -62,6 +62,8 @@ export interface TabHandoffDeps {
   env?: NodeJS.ProcessEnv;
   /** Overrides the tailnet-derived default bind (tests). */
   defaultBind?: string;
+  /** Optional lifecycle hook dispatcher override (tests). */
+  hook?: import("./handoff-hook.js").HandoffHookDispatcher;
 }
 
 export interface HandoffSummary {
@@ -79,12 +81,15 @@ export interface HandoffSummary {
   account?: string;
   focused?: boolean;
   inputScope?: HandoffInputScope;
+  ownerId?: string;
+  revision?: number;
   verificationRequired?: true;
   approved?: false;
 }
 
 export interface Session {
   id: string;
+  ownerId?: string;
   target: BrowserTargetKey;
   chatId: string;
   title: string;
@@ -92,6 +97,13 @@ export interface Session {
   /** Auth request this relay view belongs to; its lease verifies the request on handback. */
   request?: HandoffRequestBinding;
   handbackPending?: boolean;
+  doneRequested?: boolean;
+  cancelRequested?: boolean;
+  revokeRequested?: boolean;
+  /** Monotonic state revision for deterministic reconnect resync and stale event rejection. */
+  revision: number;
+  /** Highest client-supplied event sequence processed for this session (duplicate/late guard). */
+  lastClientSeq: number;
   ticket: HandoffTicket;
   startedAt: number;
   bind: string;
