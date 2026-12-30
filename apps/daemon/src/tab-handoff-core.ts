@@ -23,6 +23,7 @@ const TAB_HANDOFF_START_KEYS = new Set([
   "ttlSeconds",
   "reconnectGraceSeconds",
   "focus",
+  "ownerId",
 ]);
 
 const TAB_HANDOFF_AUTH_KEYS = new Set([
@@ -171,6 +172,7 @@ function tabStartOptions(request: RequestBody, tabId: number) {
   const ttlSeconds = strictTtl(request.ttlSeconds);
   const reconnectGraceSeconds = strictGrace(request.reconnectGraceSeconds);
   const focus = validateFocusSpec(request.focus);
+  const ownerId = optionalString(request.ownerId, "ownerId");
   return {
     tabId,
     ...(browser ? { browser } : {}),
@@ -179,6 +181,7 @@ function tabStartOptions(request: RequestBody, tabId: number) {
     ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
     ...(reconnectGraceSeconds !== undefined ? { reconnectGraceSeconds } : {}),
     ...(focus ? { focus } : {}),
+    ...(ownerId ? { ownerId } : {}),
   };
 }
 
@@ -195,19 +198,27 @@ async function startTabHandoffCall(request: RequestBody, hub: TabHandoffHub): Pr
   return handoffReceipt(await hub.start(tabStartOptions(request, tabId)));
 }
 
-/** `{tabHandoff: 'start'|'stop'|'revoke'|'outcome'|'list', ...}` from browser.handoff() in any host handler. */
+/** `{tabHandoff: 'start'|'stop'|'cancel'|'revoke'|'outcome'|'list', ...}` from browser.handoff() in any host handler. */
 export async function tabHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
   const action = request.tabHandoff;
   if (action === "start") return startTabHandoffCall(request, hub);
   if (action === "stop") {
     const id = optionalString(request.id, "id");
     if (!id) throw new Error("INVALID_INPUT: browser.handoff.stop needs an id");
-    return { id, stopped: hub.stop(id) };
+    const ownerId = optionalString(request.ownerId, "ownerId");
+    return { id, stopped: hub.stop(id, ownerId) };
+  }
+  if (action === "cancel") {
+    const id = optionalString(request.id, "id");
+    if (!id) throw new Error("INVALID_INPUT: browser.handoff.cancel needs an id");
+    const ownerId = optionalString(request.ownerId, "ownerId");
+    return { ...hub.cancel(id, ownerId), verificationRequired: true, approved: false };
   }
   if (action === "revoke") {
     const id = optionalString(request.id, "id");
     if (!id) throw new Error("INVALID_INPUT: browser.handoff.revoke needs an id");
-    return { ...hub.revoke(id), verificationRequired: true, approved: false };
+    const ownerId = optionalString(request.ownerId, "ownerId");
+    return { ...hub.revoke(id, ownerId), verificationRequired: true, approved: false };
   }
   if (action === "outcome") {
     const id = optionalString(request.id, "id");
@@ -216,7 +227,7 @@ export async function tabHandoffCall(request: RequestBody, hub: TabHandoffHub): 
   }
   if (action === "list") return hub.list();
   throw new Error(
-    `UNSUPPORTED: tabHandoff.${String(action)}; use start, stop, revoke, outcome or list`,
+    `UNSUPPORTED: tabHandoff.${String(action)}; use start, stop, cancel, revoke, outcome or list`,
   );
 }
 
@@ -262,6 +273,7 @@ function coreHandoffStartOptions(request: RequestBody) {
   const browser = nonEmptyString(request.browser);
   const bind = nonEmptyString(request.bind);
   const publicUrl = nonEmptyString(request.publicUrl);
+  const ownerId = nonEmptyString(request.ownerId);
   const focus = validateFocusSpec(request.focus);
   return {
     ...(browser ? { browser } : {}),
@@ -272,6 +284,7 @@ function coreHandoffStartOptions(request: RequestBody) {
       ? { reconnectGraceSeconds: request.reconnectGraceSeconds }
       : {}),
     ...(request.tunnel === true ? { tunnel: true } : {}),
+    ...(ownerId ? { ownerId } : {}),
     ...(focus ? { focus } : {}),
   };
 }
@@ -285,12 +298,25 @@ async function startHandoffCall(request: RequestBody, hub: TabHandoffHub): Promi
 
 async function runHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise<unknown> {
   const action = request.handoff as string;
+  const ownerId = nonEmptyString(request.ownerId);
   if (action === "start") return startHandoffCall(request, hub);
   if (action === "stop")
-    return { id: String(request.id ?? ""), stopped: hub.stop(String(request.id ?? "")) };
+    return { id: String(request.id ?? ""), stopped: hub.stop(String(request.id ?? ""), ownerId) };
+  if (action === "cancel")
+    return {
+      ...hub.cancel(String(request.id ?? ""), ownerId),
+      verificationRequired: true,
+      approved: false,
+    };
   if (action === "revoke")
-    return { ...hub.revoke(String(request.id ?? "")), verificationRequired: true, approved: false };
+    return {
+      ...hub.revoke(String(request.id ?? ""), ownerId),
+      verificationRequired: true,
+      approved: false,
+    };
   if (action === "outcome") return hub.getOutcome(String(request.id ?? "")) ?? null;
   if (action === "list") return hub.list();
-  throw new Error(`UNSUPPORTED: handoff.${action}; use start, stop, revoke, outcome or list`);
+  throw new Error(
+    `UNSUPPORTED: handoff.${action}; use start, stop, cancel, revoke, outcome or list`,
+  );
 }

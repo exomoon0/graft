@@ -64,6 +64,9 @@ const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 let socket = null;
 let retryTimer = null;
 let ended = false;
+let pendingAction = null;
+let clientSeq = 0;
+let lastRevision = 0;
 let focusCrop = null;
 let expanded = false;
 let zoom = 1;
@@ -73,7 +76,29 @@ let frameCssW = 0;
 let frameCssH = 0;
 let inputScope = "page";
 let autoCloseMs = 0;
-const send = (body) => { if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body)); };
+const send = (body) => {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(body));
+    return true;
+  }
+  return false;
+};
+function setActionsDisabled(disabled) {
+  doneBtn.disabled = disabled;
+  handbackBtn.disabled = disabled;
+  revokeBtn.disabled = disabled;
+}
+function isFreshRevision(msg) {
+  if (typeof msg.revision !== "number") return true;
+  if (msg.revision < lastRevision) return false;
+  lastRevision = msg.revision;
+  return true;
+}
+function flushPendingAction() {
+  if (!pendingAction || ended) return;
+  clientSeq += 1;
+  send({ type: pendingAction, seq: clientSeq });
+}
 function showStatus(text, tone) {
   status.textContent = text;
   status.className = tone === "needs" ? "needs" : "";
@@ -162,10 +187,18 @@ function connect() {
   if (ended) return;
   const current = new WebSocket(scheme + "//" + location.host + location.pathname);
   socket = current;
-  current.addEventListener("open", () => showStatus("Live", "live"));
+  current.addEventListener("open", () => {
+    showStatus(pendingAction ? "Confirming..." : "Live", pendingAction ? "needs" : "live");
+    if (pendingAction) flushPendingAction();
+  });
   current.addEventListener("close", (event) => {
     if (socket === current) socket = null;
-    if (ended || (event && event.reason === "handed-back")) { if (!status.textContent.startsWith("Done") && !status.textContent.startsWith("Revoked")) showStatus("Ended", ""); return; }
+    if (ended || (event && event.reason === "handed-back")) {
+      ended = true;
+      setActionsDisabled(true);
+      if (!status.textContent.startsWith("Done") && !status.textContent.startsWith("Revoked") && !status.textContent.startsWith("Cancelled")) showStatus("Ended", "");
+      return;
+    }
     showStatus("Reconnecting", "needs");
     if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; connect(); }, 500);
   });
@@ -178,17 +211,33 @@ function connect() {
         frameCssH = msg.metadata.deviceHeight / dsf;
       }
       img.src = "data:image/" + (msg.format || "jpeg") + ";base64," + msg.data;
-      showStatus("Live", "live");
+      if (!pendingAction) showStatus("Live", "live");
       applyCropTransform();
     } else if (msg.type === "focus") {
+      if (!isFreshRevision(msg)) return;
       applyFocus(msg);
     } else if (msg.type === "done-ack") {
       ended = true;
+      pendingAction = null;
+      setActionsDisabled(true);
       showDoneCountdown(msg.autoCloseMs || autoCloseMs);
+    } else if (msg.type === "revoke-ack") {
+      ended = true;
+      pendingAction = null;
+      setActionsDisabled(true);
+      showStatus("Revoked - re-verify required", "needs");
+    } else if (msg.type === "cancel-ack") {
+      ended = true;
+      pendingAction = null;
+      setActionsDisabled(true);
+      showStatus("Cancelled - re-verify required", "needs");
     } else if (msg.type === "state") {
+      if (!isFreshRevision(msg)) return;
       if (msg.state === "browser-disconnected") showStatus("Reconnecting", "needs");
-      else showStatus("Live", "live");
+      else if (!pendingAction) showStatus("Live", "live");
     } else if (msg.type === "error") {
+      pendingAction = null;
+      if (!ended) setActionsDisabled(false);
       showStatus("Refused: " + msg.message, "needs");
     }
   });
@@ -216,16 +265,36 @@ otpBridge.addEventListener("input", () => {
   if (val) send({ type: "paste", text: val });
 });
 doneBtn.addEventListener("click", () => {
-  ended = true;
-  send({ type: "done" });
-  showDoneCountdown(autoCloseMs);
+  if (ended || pendingAction) return;
+  pendingAction = "done";
+  setActionsDisabled(true);
+  showStatus("Confirming Done...", "needs");
+  if (!send({ type: "done", seq: ++clientSeq })) showStatus("Reconnecting to confirm Done...", "needs");
 });
-handbackBtn.addEventListener("click", () => { ended = true; send({ type: "handback" }); });
+handbackBtn.addEventListener("click", () => {
+  if (ended || pendingAction) return;
+  pendingAction = "handback";
+  setActionsDisabled(true);
+  showStatus("Verifying handback...", "needs");
+  if (!send({ type: "handback", seq: ++clientSeq })) showStatus("Reconnecting to verify handback...", "needs");
+});
 revokeBtn.addEventListener("click", () => {
-  ended = true;
-  send({ type: "revoke" });
-  try { fetch(location.pathname.replace(/\\/+$/, "") + "/revoke", { method: "POST", credentials: "same-origin" }); } catch { /* best effort */ }
-  showStatus("Revoked - re-verify required", "needs");
+  if (ended || pendingAction === "revoke") return;
+  pendingAction = "revoke";
+  setActionsDisabled(true);
+  showStatus("Revoking...", "needs");
+  send({ type: "revoke", seq: ++clientSeq });
+  try {
+    fetch(location.pathname.replace(/\\/+$/, "") + "/revoke", { method: "POST", credentials: "same-origin" })
+      .then((res) => {
+        if (res.ok || res.status === 404) {
+          ended = true;
+          pendingAction = null;
+          showStatus("Revoked - re-verify required", "needs");
+        }
+      })
+      .catch(() => { /* retry on reconnect */ });
+  } catch { /* best effort */ }
 });
 const pill = document.getElementById("pill");
 const pillToggle = document.getElementById("pill-toggle");

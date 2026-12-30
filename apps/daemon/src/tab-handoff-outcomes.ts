@@ -1,29 +1,50 @@
 // Per-session hand-off outcome tracker and waiter book.
-// Timeout, closing the viewer, revoking, or tapping Done ALWAYS records
+// Timeout, closing the viewer, cancelling, revoking, or tapping Done ALWAYS records
 // verificationRequired: true and approved: false so the waiting agent re-verifies page state.
+// Terminal transitions lock atomically and wake waiters EXACTLY ONCE.
 import {
   makeHandoffOutcome,
   type HandoffOutcome,
   type HandoffOutcomeReason,
 } from "./handoff-focus.js";
 
+export interface HandoffOutcomeTransition {
+  outcome: HandoffOutcome;
+  /** True only for the single caller that won the terminal transition. */
+  transitioned: boolean;
+}
+
 export class HandoffOutcomeBook {
   private readonly outcomes = new Map<string, HandoffOutcome>();
+  private readonly woken = new Set<string>();
   private readonly waiters = new Map<string, Set<(outcome: HandoffOutcome) => void>>();
+  private nextRevision = 1;
 
   constructor(private readonly now: () => number = () => Date.now()) {}
 
-  record(id: string, reason: HandoffOutcomeReason): HandoffOutcome {
+  recordTransition(id: string, reason: HandoffOutcomeReason): HandoffOutcomeTransition {
     const existing = this.outcomes.get(id);
-    if (existing) return existing;
-    const outcome = makeHandoffOutcome(id, reason, this.now());
+    if (existing) return { outcome: existing, transitioned: false };
+    const revision = this.nextRevision++;
+    const outcome = makeHandoffOutcome(id, reason, this.now(), revision);
     this.outcomes.set(id, outcome);
-    const pending = this.waiters.get(id);
-    if (pending) {
-      this.waiters.delete(id);
-      for (const wake of pending) wake(outcome);
+    if (!this.woken.has(id)) {
+      this.woken.add(id);
+      const pending = this.waiters.get(id);
+      if (pending) {
+        this.waiters.delete(id);
+        for (const wake of pending) wake(outcome);
+      }
     }
-    return outcome;
+    return { outcome, transitioned: true };
+  }
+
+  record(id: string, reason: HandoffOutcomeReason): HandoffOutcome {
+    return this.recordTransition(id, reason).outcome;
+  }
+
+  has(id: string): boolean {
+    return this.outcomes.has(id);
   }
 
   get(id: string): HandoffOutcome | undefined {

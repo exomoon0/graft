@@ -23,6 +23,7 @@ import type { HandoffSummary, RelayServer, Session, TunnelSpawner } from "./tab-
 export function hookEventForReason(reason: HandoffOutcomeReason): HandoffHookEventName {
   if (reason === "done") return "handoff.done";
   if (reason === "revoked") return "handoff.revoked";
+  if (reason === "cancelled") return "handoff.cancelled";
   if (reason === "timeout") return "handoff.expired";
   return "handoff.closed";
 }
@@ -36,6 +37,7 @@ export function focusMessageOf(session: Session): Record<string, unknown> | unde
     inputMode: source.inputMode ?? "text",
     autoCloseMs: source.autoCloseMs ?? 0,
     expiresAt: session.ticket.expiresAt,
+    revision: session.revision,
     verificationRequired: true,
     approved: false,
   };
@@ -66,6 +68,8 @@ export function summaryOfSession(
     expiresAt: session.ticket.expiresAt,
     ...(session.focus ? { focused: true } : {}),
     ...(inputScope ? { inputScope } : {}),
+    ...(session.ownerId ? { ownerId: session.ownerId } : {}),
+    revision: session.revision,
     verificationRequired: true,
     approved: false,
   };

@@ -45,16 +45,24 @@ export interface HandoffViewState {
   panY?: number;
 }
 
-export type HandoffOutcomeReason = "done" | "handback" | "timeout" | "closed" | "revoked";
+export type HandoffOutcomeReason =
+  | "done"
+  | "handback"
+  | "timeout"
+  | "closed"
+  | "revoked"
+  | "cancelled";
 
 export interface HandoffOutcome {
   id: string;
   reason: HandoffOutcomeReason;
-  /** Always true: timeout, closing the viewer, revoking, or tapping Done NEVER implies approval. */
+  /** Always true: timeout, closing the viewer, revoking, cancelling, or tapping Done NEVER implies approval. */
   verificationRequired: true;
   /** Always false: the waiting agent must re-verify actual page state. */
   approved: false;
   at: number;
+  /** Monotonic outcome sequence assigned when this terminal transition locks. */
+  revision?: number;
 }
 
 export const DEFAULT_FOCUS_PADDING = 24;
@@ -270,6 +278,7 @@ export function makeHandoffOutcome(
   id: string,
   reason: HandoffOutcomeReason,
   at: number,
+  revision?: number,
 ): HandoffOutcome {
   return {
     id,
@@ -277,6 +286,7 @@ export function makeHandoffOutcome(
     verificationRequired: true,
     approved: false,
     at,
+    ...(revision !== undefined ? { revision } : {}),
   };
 }
 
@@ -286,6 +296,10 @@ export function isDoneMessage(candidate: unknown): boolean {
 
 export function isRevokeMessage(candidate: unknown): boolean {
   return recordOf(candidate)?.type === "revoke";
+}
+
+export function isCancelMessage(candidate: unknown): boolean {
+  return recordOf(candidate)?.type === "cancel";
 }
 
 function clamp01(value: number): number {

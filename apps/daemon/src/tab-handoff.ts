@@ -18,6 +18,7 @@ import {
   type HandoffPublicBase,
 } from "./handoff-public-url.js";
 import {
+  isCancelMessage,
   isDoneMessage,
   isRevokeMessage,
   probeFocusTargetCdp,
@@ -121,7 +122,7 @@ export class TabHandoffHub {
     );
     if (deps.dataDirectory) this.leases.persistAt(deps.dataDirectory);
     const env = deps.env ?? process.env;
-    this.hook = createHandoffHookDispatcher(env);
+    this.hook = deps.hook ?? createHandoffHookDispatcher(env);
     const configured = deps.publicUrl ?? env.GRAFT_HANDOFF_PUBLIC_URL ?? env.GRAFT_PUBLIC_URL;
     this.setPublicUrl(configured);
     this.reconnectGraceMs = resolveReconnectGraceMs(deps.reconnectGraceMs, env);
@@ -177,10 +178,11 @@ export class TabHandoffHub {
     /** The waiting auth request this fallback view belongs to (binds the lease). */
     request?: import("./tab-handoff-types.js").HandoffRequestBinding;
     focus?: HandoffFocusSpec;
+    ownerId?: string;
   }): Promise<HandoffHandle> {
     const resolved = await this.deps.resolveTarget(options.tabId, options.browser);
     const key = targetIdentity(resolved.target);
-    this.checkStart(resolved.target, key);
+    this.checkStart(resolved.target, key, options.ownerId);
     const bind = requestedBind(options.bind ?? this.defaultBind);
     const server = await this.ensureServer(bind.listen);
     const ttlMs = clampTtl(options.ttlSeconds);
@@ -194,12 +196,15 @@ export class TabHandoffHub {
     const ticket = this.tokens.issue(id, key, ttlMs);
     const session: Session = {
       id,
+      ...(options.ownerId ? { ownerId: options.ownerId } : {}),
       target: resolved.target,
       chatId: resolved.chatId,
       title: resolved.title ?? "",
       ...(resolved.url ? { sourceUrl: resolved.url } : {}),
       ...(options.request ? { request: options.request } : {}),
       ...(options.focus ? { focus: options.focus } : {}),
+      revision: 1,
+      lastClientSeq: 0,
       ticket,
       startedAt: this.now(),
       bind: bind.display,
@@ -218,16 +223,30 @@ export class TabHandoffHub {
     this.ensureSweeper();
     const loopbackUrl = `${serverBase(server, bind.display)}/handoff/${ticket.token}`;
     if (options.tunnel) await this.openTunnel(session, loopbackUrl);
-    this.hook.emit({ event: "handoff.started", sessionId: id, expiresAt: ticket.expiresAt });
+    this.hook.emit({
+      event: "handoff.started",
+      sessionId: id,
+      expiresAt: ticket.expiresAt,
+      revision: session.revision,
+    });
     return handleOf({ ...session, tabId: session.target.tabId }, loopbackUrl);
   }
-  private checkStart(target: BrowserTargetKey, key: string): void {
+  private ownerAllowed(session: Session, ownerId: string | undefined): boolean {
+    if (ownerId === undefined || session.ownerId === undefined) return true;
+    return session.ownerId === ownerId;
+  }
+  private checkStart(target: BrowserTargetKey, key: string, ownerId?: string): void {
     this.sweep();
     const prior = [...this.sessions.values()].find(
       (session) => targetIdentity(session.target) === key,
     );
-    if (prior && !prior.viewer && this.leases.requestFor(prior.target) === prior.id)
-      this.teardown(prior);
+    if (
+      prior &&
+      !prior.viewer &&
+      this.leases.requestFor(prior.target) === prior.id &&
+      this.ownerAllowed(prior, ownerId)
+    )
+      this.teardown(prior, this.now() >= prior.ticket.expiresAt ? "timeout" : "closed");
     if (this.sessions.size >= HANDOFF_MAX_SESSIONS)
       throw new Error(`HANDOFF_LIMIT: ${HANDOFF_MAX_SESSIONS} hand-offs are open; stop one first`);
     if (!this.deps.cdp.connected(target))
@@ -241,8 +260,14 @@ export class TabHandoffHub {
     )
       throw new Error("HANDOFF_ACTIVE: the tab already has a viewer or takeover");
     const id = held ?? randomUUID().slice(0, 8);
+    if (!held) {
+      // Re-scope the freshly opened pause gate to this session id so wrong-session resumes fail closed.
+      this.gate.resume(key);
+      if (!this.gate.begin(key, id))
+        throw new Error("HANDOFF_ACTIVE: the tab already has a viewer or takeover");
+    }
     if (!this.leases.reserve(id, target)) {
-      if (!held) this.gate.resume(key);
+      if (!held) this.gate.resume(key, id);
       throw new Error("HANDOFF_ACTIVE: the tab already has an active remote viewer");
     }
     return id;
@@ -260,21 +285,50 @@ export class TabHandoffHub {
     ];
   }
 
-  stop(id: string): boolean {
+  stop(id: string, ownerId?: string): boolean {
     const session = this.sessions.get(id);
     if (session) {
+      if (!this.ownerAllowed(session, ownerId)) return false;
       this.teardown(session, "revoked");
       return true;
     }
     return this.unified?.stop(id) ?? false;
   }
 
-  revoke(id: string): { id: string; revoked: boolean; outcome?: HandoffOutcome } {
+  cancel(
+    id: string,
+    ownerId?: string,
+  ): { id: string; cancelled: boolean; outcome?: HandoffOutcome; reason?: string } {
     const session = this.sessions.get(id);
     if (session) {
-      this.teardown(session, "revoked");
-      return { id, revoked: true, ...(session.outcome ? { outcome: session.outcome } : {}) };
+      if (!this.ownerAllowed(session, ownerId))
+        return { id, cancelled: false, reason: "owner-mismatch" };
+      const outcome = this.teardown(session, "cancelled");
+      return { id, cancelled: true, outcome };
     }
+    const existing = this.outcomes.get(id);
+    if (existing) return { id, cancelled: false, outcome: existing, reason: "already-ended" };
+    const stopped = this.unified?.stop(id) ?? false;
+    return {
+      id,
+      cancelled: stopped,
+      ...(stopped ? { outcome: this.outcomes.record(id, "cancelled") } : {}),
+    };
+  }
+
+  revoke(
+    id: string,
+    ownerId?: string,
+  ): { id: string; revoked: boolean; outcome?: HandoffOutcome; reason?: string } {
+    const session = this.sessions.get(id);
+    if (session) {
+      if (!this.ownerAllowed(session, ownerId))
+        return { id, revoked: false, reason: "owner-mismatch" };
+      const outcome = this.teardown(session, "revoked");
+      return { id, revoked: true, outcome };
+    }
+    const existing = this.outcomes.get(id);
+    if (existing) return { id, revoked: false, outcome: existing, reason: "already-ended" };
     const stopped = this.unified?.stop(id) ?? false;
     return {
       id,
@@ -297,22 +351,50 @@ export class TabHandoffHub {
 
   browserDisconnected(clientInstanceId: string): void {
     notifyBrowserDisconnected(this.sessions.values(), clientInstanceId, (session) => {
-      this.gate.browserDisconnected(targetIdentity(session.target));
-      this.send(session, { type: "state", state: "browser-disconnected" });
+      if (session.ended) return;
+      session.revision += 1;
+      this.gate.browserDisconnected(targetIdentity(session.target), session.id);
+      this.send(session, {
+        type: "state",
+        state: "browser-disconnected",
+        sessionId: session.id,
+        revision: session.revision,
+      });
     });
   }
   browserReconnected(clientInstanceId: string): void {
     notifyBrowserReconnected(this.sessions.values(), clientInstanceId, (session) => {
+      if (session.ended) return;
       const key = targetIdentity(session.target);
-      this.gate.browserReconnected(key, false);
-      if (!session.viewer) return;
+      session.revision += 1;
+      this.gate.browserReconnected(key, false, session.id);
+      const viewer = session.viewer;
+      if (!viewer) return;
       this.deps.cdp.bind(session.target);
       void this.startCast(session).then(
         () => {
-          this.gate.viewerConnected(key);
-          this.send(session, { type: "state", state: "live" });
+          if (session.ended || session.viewer !== viewer) return;
+          session.revision += 1;
+          this.gate.viewerConnected(key, session.id);
+          this.send(session, {
+            type: "state",
+            state: "live",
+            sessionId: session.id,
+            revision: session.revision,
+            expiresAt: session.ticket.expiresAt,
+          });
+          this.sendFocusState(session);
         },
-        () => this.send(session, { type: "state", state: "browser-disconnected" }),
+        () => {
+          if (session.ended || session.viewer !== viewer) return;
+          session.revision += 1;
+          this.send(session, {
+            type: "state",
+            state: "browser-disconnected",
+            sessionId: session.id,
+            revision: session.revision,
+          });
+        },
       );
     });
   }
@@ -439,7 +521,7 @@ export class TabHandoffHub {
     for (const session of this.sessions.values()) {
       if (session.ended || session.ticket.token !== token) continue;
       if (this.now() >= session.ticket.expiresAt) {
-        this.teardown(session);
+        this.teardown(session, "timeout");
         return undefined;
       }
       return session;
@@ -578,15 +660,24 @@ export class TabHandoffHub {
     session.viewer = ws;
     if (previous && previous !== ws && previous.readyState === WebSocket.OPEN)
       previous.close(1000, "replaced");
-    this.gate.viewerConnected(key);
+    session.revision += 1;
+    this.gate.viewerConnected(key, session.id);
     ws.on("message", (data) => this.viewerMessage(session, ws, data.toString()));
     ws.on("close", () => this.viewerClosed(session, ws));
     ws.on("error", () => undefined);
     try {
       await this.ensureCasting(session);
-      this.send(session, { type: "state", state: this.gate.state(key) });
+      if (session.ended || session.viewer !== ws) return;
+      this.send(session, {
+        type: "state",
+        state: this.gate.state(key),
+        sessionId: session.id,
+        revision: session.revision,
+        expiresAt: session.ticket.expiresAt,
+      });
       this.sendFocusState(session);
     } catch (error) {
+      if (session.ended || session.viewer !== ws) return;
       this.send(session, {
         type: "error",
         message: error instanceof Error ? error.message : String(error),
@@ -598,15 +689,17 @@ export class TabHandoffHub {
     if (session.viewer !== ws) return;
     session.viewer = null;
     if (session.ended) return;
-    this.gate.viewerDisconnected(targetIdentity(session.target));
+    session.revision += 1;
+    this.gate.viewerDisconnected(targetIdentity(session.target), session.id);
     if (session.reconnectGraceMs <= 0) {
-      this.teardown(session);
+      this.teardown(session, this.now() >= session.ticket.expiresAt ? "timeout" : "closed");
       return;
     }
     session.graceUntil = this.now() + session.reconnectGraceMs;
     session.graceTimer = setTimeout(() => {
       session.graceTimer = undefined;
-      if (!session.ended && session.viewer === null) this.teardown(session);
+      if (!session.ended && session.viewer === null)
+        this.teardown(session, this.now() >= session.ticket.expiresAt ? "timeout" : "closed");
     }, session.reconnectGraceMs);
     session.graceTimer.unref?.();
   }
@@ -637,16 +730,53 @@ export class TabHandoffHub {
     session.casting = true;
   }
   private handleLifecycleMessage(session: Session, ws: WebSocket, candidate: unknown): boolean {
+    if (session.ended) return true;
+    const seq =
+      typeof candidate === "object" &&
+      candidate !== null &&
+      typeof (candidate as { seq?: unknown }).seq === "number" &&
+      Number.isInteger((candidate as { seq: number }).seq) &&
+      (candidate as { seq: number }).seq >= 0
+        ? (candidate as { seq: number }).seq
+        : undefined;
+    if (seq !== undefined) {
+      if (seq <= session.lastClientSeq) {
+        this.send(session, {
+          type: "state-rejected",
+          reason: "stale-seq",
+          sessionId: session.id,
+          revision: session.revision,
+        });
+        return true;
+      }
+      session.lastClientSeq = seq;
+    }
     if (isRevokeMessage(candidate)) {
-      this.teardown(session, "revoked");
+      if (session.revokeRequested) return true;
+      session.revokeRequested = true;
+      this.teardown(session, "revoked", (outcome, revision) => {
+        if (ws.readyState === WebSocket.OPEN)
+          ws.send(JSON.stringify({ type: "revoke-ack", ...outcome, revision }));
+      });
+      return true;
+    }
+    if (isCancelMessage(candidate)) {
+      if (session.cancelRequested) return true;
+      session.cancelRequested = true;
+      this.teardown(session, "cancelled", (outcome, revision) => {
+        if (ws.readyState === WebSocket.OPEN)
+          ws.send(JSON.stringify({ type: "cancel-ack", ...outcome, revision }));
+      });
       return true;
     }
     if (isDoneMessage(candidate)) {
+      if (session.doneRequested) return true;
+      session.doneRequested = true;
       const autoCloseMs = session.resolvedFocus?.autoCloseMs ?? session.focus?.autoCloseMs ?? 0;
-      const outcome = this.outcomes.record(session.id, "done");
-      session.outcome = outcome;
-      this.send(session, { type: "done-ack", ...outcome, autoCloseMs });
-      this.teardown(session, "done");
+      this.teardown(session, "done", (outcome, revision) => {
+        if (ws.readyState === WebSocket.OPEN)
+          ws.send(JSON.stringify({ type: "done-ack", ...outcome, autoCloseMs, revision }));
+      });
       return true;
     }
     if (!isHandbackMessage(candidate)) return false;
@@ -655,13 +785,17 @@ export class TabHandoffHub {
       .handback(session.id, session.target, () => !session.ended && session.viewer === ws)
       .then((released) => {
         session.handbackPending = false;
-        if (released) this.teardown(session, "handback");
-        else if (!session.ended)
+        if (released) {
+          this.teardown(session, "handback");
+        } else if (!session.ended && session.viewer === ws) {
           this.send(session, {
             type: "error",
+            state: this.gate.state(targetIdentity(session.target)),
+            revision: session.revision,
             message:
               "Handback was not verified. Return to the original site and try again; the tab is still held.",
           });
+        }
       });
     return true;
   }
@@ -731,10 +865,15 @@ export class TabHandoffHub {
   }
 
   /** Ends one session: revoke the ticket, close the viewer, stop the cast, resume the agent. */
-  private teardown(session: Session, reason: HandoffOutcomeReason = "closed"): HandoffOutcome {
+  private teardown(
+    session: Session,
+    reason: HandoffOutcomeReason = "closed",
+    beforeClose?: (outcome: HandoffOutcome, revision: number) => void,
+  ): HandoffOutcome {
     if (session.ended) return session.outcome ?? this.outcomes.record(session.id, reason);
     session.ended = true;
-    const outcome = this.outcomes.record(session.id, reason);
+    session.revision += 1;
+    const { outcome, transitioned } = this.outcomes.recordTransition(session.id, reason);
     session.outcome = outcome;
     if (session.graceTimer) {
       clearTimeout(session.graceTimer);
@@ -746,8 +885,11 @@ export class TabHandoffHub {
     this.sessions.delete(session.id);
     this.leases.detach(session.id, session.target);
     const viewer = session.viewer;
+    if (transitioned && beforeClose) beforeClose(outcome, session.revision);
     session.viewer = null;
-    if (viewer && viewer.readyState === WebSocket.OPEN) viewer.close(1000, "handed-back");
+    if (viewer && viewer.readyState === WebSocket.OPEN) {
+      viewer.close(1000, "handed-back");
+    }
     if (session.casting) {
       session.casting = false;
       this.deps.cdp.fire(session.target, "Page.stopScreencast", {});
@@ -756,13 +898,19 @@ export class TabHandoffHub {
     this.deps.cdp.release(session.target);
     session.tunnel?.stop();
     if (this.leases.requestFor(session.target) !== session.id)
-      this.gate.resume(targetIdentity(session.target));
-    else this.gate.viewerDisconnected(targetIdentity(session.target));
+      this.gate.resume(targetIdentity(session.target), session.id);
+    else this.gate.viewerDisconnected(targetIdentity(session.target), session.id);
     if (!this.sessions.size && this.sweeper) {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
     }
-    this.hook.emit({ event: hookEventForReason(reason), sessionId: session.id, reason });
+    if (transitioned)
+      this.hook.emit({
+        event: hookEventForReason(outcome.reason),
+        sessionId: session.id,
+        reason: outcome.reason,
+        ...(outcome.revision !== undefined ? { revision: outcome.revision } : {}),
+      });
     return outcome;
   }
   private send(session: Session, body: Record<string, unknown>): void {
