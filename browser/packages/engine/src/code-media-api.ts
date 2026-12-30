@@ -49,6 +49,24 @@ function __isMediaUrl(value) {
   var text = String(value);
   return text.startsWith('http://') || text.startsWith('https://') || text.startsWith('data:') || text.startsWith('blob:');
 }
+function __redactMediaUrl(value) {
+  var text = String(value || '');
+  if (!text || text.startsWith('data:')) return text.startsWith('data:') ? 'data:' : '';
+  try {
+    var u = new URL(text);
+    for (var key of [...u.searchParams.keys()]) {
+      if (/^(x-amz-(signature|credential|security-token|algorithm|signedheaders|token)|x-goog-(signature|credential|security-token|token)|signature|policy|key-pair-id|expires|sig|sv|se|sp|sr|st|hdnts|hdnea|wmsauthsign|token|access_token|refresh_token|id_token|auth|jwt|cookie|session|api_?key|secret|password|key|code|state)$/i.test(key)) {
+        u.searchParams.set(key, '[redacted]');
+      }
+    }
+    u.username = '';
+    u.password = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return text;
+  }
+}
 // What an element shows: its source, link, canvas pixels or background image (blob: and data: as data).
 async function __mediaSources(args) {
   var roots = [document], found = [];
@@ -56,6 +74,9 @@ async function __mediaSources(args) {
   var picked = args.all ? found : found.slice(0, 1), out = [];
   var asData = async (url) => { var blob = await (await fetch(url)).blob(); return await new Promise((done) => { var reader = new FileReader(); reader.onload = () => done(reader.result); reader.readAsDataURL(blob); }); };
   for (var item of picked) {
+    if (item && (item.mediaKeys || (item.dataset && item.dataset.drm))) {
+      throw Error('DRM_PROTECTED: refusing to save protected media');
+    }
     var url = '';
     if (item instanceof HTMLCanvasElement) url = item.toDataURL('image/png');
     else url = item.currentSrc || item.src || item.poster || item.href || '';
@@ -70,7 +91,7 @@ async function __mediaSources(args) {
   return out;
   // A revoked blob: the image still on screen, redrawn (same-origin pixels are readable).
   function __pixels(img) {
-    if (!(img instanceof HTMLImageElement) || !img.naturalWidth) throw Error('DOWNLOAD_FAILED: the page no longer serves ' + img.src);
+    if (!(img instanceof HTMLImageElement) || !img.naturalWidth) throw Error('BLOB_UNAVAILABLE: the page no longer serves ' + (img.src ? img.src.split('?')[0] : 'blob'));
     var canvas = document.createElement('canvas');
     canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
     canvas.getContext('2d').drawImage(img, 0, 0);
@@ -105,15 +126,19 @@ async function __saveMedia(target, what, options = {}) {
       bytes = Math.floor(base64.length * 3 / 4);
     } else {
       var response = await browser.fetch(source.url, {as: 'base64'});
-      if (!response.ok) throw Error('DOWNLOAD_FAILED: ' + response.status + ' ' + source.url);
-      if (response.truncated) throw Error('TOO_LARGE: ' + response.bytes + ' bytes at ' + source.url);
+      if (!response.ok) {
+        var safeErrUrl = __redactMediaUrl(source.url);
+        if (response.status === 403 || response.status === 410) throw Error('SIGNED_URL_EXPIRED: ' + response.status + ' ' + safeErrUrl);
+        throw Error('DOWNLOAD_FAILED: ' + response.status + ' ' + safeErrUrl);
+      }
+      if (response.truncated) throw Error('TOO_LARGE: ' + response.bytes + ' bytes at ' + __redactMediaUrl(source.url));
       mime = response.headers['content-type'];
       base64 = response.base64;
       bytes = response.bytes;
     }
     var name = __mediaName(source.url, mime, index, options);
     await __call({workspace:'artifact', name, value: base64, base64: true});
-    saved.push({saved: name, url: source.url.startsWith('data:') ? 'data:' : source.url, mime, bytes});
+    saved.push({saved: name, url: source.url.startsWith('data:') ? 'data:' : __redactMediaUrl(source.url), mime, bytes});
   }
   return saved;
 }

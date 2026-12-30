@@ -11,6 +11,7 @@ import {
   sha256Hex,
   type ClawPort,
 } from "./native-browser-claw-port.js";
+import { redactMediaUrl } from "./unified-media.js";
 
 interface Owner {
   chatId: string;
@@ -242,7 +243,7 @@ export class DownloadBus {
       if (this.items.has(guid)) return;
       this.items.set(guid, {
         guid,
-        url: scrubUrl(String(raw.url ?? "")),
+        url: redactMediaUrl(String(raw.url ?? "")),
         suggestedFilename: filename,
         state: "willBegin",
         totalBytes: 0,
