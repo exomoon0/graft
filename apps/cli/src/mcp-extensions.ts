@@ -89,6 +89,7 @@ export function handleExtension(
     "events/subscribe": () => events.subscribe(params),
     "events/unsubscribe": () => events.unsubscribe(params),
     "events/poll": () => events.poll(params),
+    "events/ack": () => events.ack(params),
     "tasks/create": () => tasks.create(params),
     "tasks/get": () => tasks.get(params),
     "tasks/list": () => tasks.list(),

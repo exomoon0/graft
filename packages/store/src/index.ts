@@ -37,3 +37,10 @@ export {
   type WatcherHistoryResult,
   type WatcherHistoryStoreOptions,
 } from "./sqlite-watcher-history-store.js";
+export {
+  recordWatcherGap,
+  isUnknownGapEntry,
+  type WatcherEventSource,
+  type WatcherGapInput,
+  type WatcherGapReason,
+} from "./sqlite-watcher-events.js";

@@ -36,6 +36,8 @@ export interface TapFrame {
   data: unknown;
   headers?: Record<string, string>;
   at?: number;
+  /** Optional stable ID for deduplication across retries. */
+  eventId?: string;
 }
 
 /** Where frames come from: installs and removes the in-page/debugger tap for one tab and kind.
@@ -47,18 +49,26 @@ export interface TapSource {
   onFrame(listener: (frame: TapFrame) => void): () => void;
 }
 
+export type TapDropPolicy = "drop_oldest" | "drop_newest";
+const TAP_SEEN_MAX = 1024;
+const TAP_RING_MAX = 4096;
+
 interface TapFilter {
   tab: number;
   kinds: TapKind[];
   dir: TapDir | "both";
   match?: string;
   where?: JsonWhere;
+  maxRing: number;
+  dropPolicy: TapDropPolicy;
 }
 interface TapSubscription {
   filter: TapFilter;
   ring: Json[];
   dropped: number;
   last: number;
+  seq: number;
+  seenIds: Set<string>;
   timer?: NodeJS.Timeout | undefined;
 }
 
@@ -112,7 +122,14 @@ export class TapStreams {
     const source = this.source;
     if (!source) throw new Error("graft/tap needs a connected browser: none is attached.");
     const filter = await readTapFilter(raw, source);
-    const subscription: TapSubscription = { filter, ring: [], dropped: 0, last: 0 };
+    const subscription: TapSubscription = {
+      filter,
+      ring: [],
+      dropped: 0,
+      last: 0,
+      seq: 0,
+      seenIds: new Set(),
+    };
     this.subscriptions.set(subscriptionId, subscription);
     this.off ??= source.onFrame((frame) => this.hear(frame));
     try {
@@ -128,6 +145,8 @@ export class TapStreams {
     const subscription = this.subscriptions.get(subscriptionId);
     if (!subscription) return false;
     this.subscriptions.delete(subscriptionId);
+    subscription.ring.length = 0;
+    subscription.seenIds.clear();
     clearTimeout(subscription.timer);
     const failures: unknown[] = [];
     for (const kind of subscription.filter.kinds)
@@ -169,10 +188,24 @@ export class TapStreams {
   private hear(frame: TapFrame): void {
     for (const [id, subscription] of this.subscriptions) {
       if (!frameMatches(subscription.filter, frame)) continue;
-      subscription.ring.push(this.payload(frame));
-      if (subscription.ring.length > TAP_RING) {
-        subscription.ring.shift();
+      if (frame.eventId) {
+        if (subscription.seenIds.has(frame.eventId)) continue;
+        subscription.seenIds.add(frame.eventId);
+        if (subscription.seenIds.size > TAP_SEEN_MAX) {
+          const oldest = subscription.seenIds.values().next().value;
+          if (oldest !== undefined) subscription.seenIds.delete(oldest);
+        }
+      }
+      const eventId = frame.eventId ?? `tap:${frame.tab}:${frame.kind}:${++subscription.seq}`;
+      const item = { ...this.payload(frame), eventId, source: "direct_event" };
+      if (subscription.ring.length >= subscription.filter.maxRing) {
         subscription.dropped++;
+        if (subscription.filter.dropPolicy === "drop_oldest") {
+          subscription.ring.shift();
+          subscription.ring.push(item);
+        }
+      } else {
+        subscription.ring.push(item);
       }
       this.schedule(id, subscription);
     }
@@ -191,7 +224,8 @@ export class TapStreams {
     const next = subscription.ring.shift();
     if (!next) return;
     subscription.last = Date.now();
-    const payload = { ...next, dropped: subscription.dropped };
+    const overflowed = subscription.dropped > 0;
+    const payload = { ...next, dropped: subscription.dropped, overflowed };
     subscription.dropped = 0;
     this.notify("notifications/events/emitted", {
       subscriptionId: id,
@@ -234,11 +268,20 @@ async function readTapFilter(raw: unknown, source: TapSource): Promise<TapFilter
   const dir = readDir(value.dir);
   const ref = tabRef(value.tab);
   const where = readWhere(value.where);
+  const maxRingRaw = Number(value.maxRing);
+  const maxRing =
+    Number.isSafeInteger(maxRingRaw) && maxRingRaw >= 1
+      ? Math.min(maxRingRaw, TAP_RING_MAX)
+      : TAP_RING;
+  const dropPolicy: TapDropPolicy =
+    value.dropPolicy === "drop_newest" ? "drop_newest" : "drop_oldest";
   const tab = await source.resolveTab(ref);
   return {
     tab,
     kinds: kind === "all" ? [...KINDS] : [kind],
     dir,
+    maxRing,
+    dropPolicy,
     ...(typeof value.match === "string" && value.match ? { match: value.match } : {}),
     ...(where ?? {}),
   };

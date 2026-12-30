@@ -1,5 +1,5 @@
 import type { RoutineRecord } from "@graft/domain";
-import { appendEventLog, type GraftEventRecord } from "@graft/location";
+import { appendEventLogResult, type GraftEventRecord } from "@graft/location";
 import { scrubSecrets } from "@graft/protocol";
 
 // Web notifications as events: the extension hooks a page's `new Notification()` and
@@ -74,19 +74,36 @@ export interface NotificationSinkOptions {
 export async function receiveWebNotification(
   options: NotificationSinkOptions,
   data: Record<string, unknown>,
-): Promise<{ recorded: boolean; woke: number; cursor?: number }> {
+): Promise<{ recorded: boolean; woke: number; cursor?: number; deduplicated?: boolean }> {
   const notification = readWebNotification(data);
   if (!notification) return { recorded: false, woke: 0 };
-  const woke = options.wake(notification);
-  const record: GraftEventRecord = await appendEventLog(options.dataDirectory, {
+  const explicitId =
+    typeof data.eventId === "string" && data.eventId.trim()
+      ? data.eventId.trim()
+      : typeof data.id === "string" && data.id.trim()
+        ? data.id.trim()
+        : undefined;
+  const eventId =
+    explicitId ??
+    `notification:${notification.origin}:${notification.tag || notification.title}:${notification.shownAt}`;
+  const { record, deduplicated } = await appendEventLogResult(options.dataDirectory, {
     kind: "notification",
+    source: "direct_event",
+    eventId,
     routineId: "",
     site: new URL(notification.origin).hostname,
     title: scrubSecrets(notification.title),
     value: scrubSecrets(notification),
     firedAt: notification.shownAt,
   });
-  return { recorded: true, woke, cursor: record.cursor };
+  const woke = deduplicated ? 0 : options.wake(notification);
+  const typed: GraftEventRecord = record;
+  return {
+    recorded: !deduplicated,
+    woke,
+    cursor: typed.cursor,
+    ...(deduplicated ? { deduplicated: true } : {}),
+  };
 }
 
 let sink: ((data: Record<string, unknown>) => Promise<unknown>) | undefined;
