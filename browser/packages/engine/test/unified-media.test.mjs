@@ -271,7 +271,12 @@ test("explicit unavailable reasons and strict protected-media refusal", async ()
     fetchBytes: async (url) => {
       fetchCalled = true;
       if (url.includes("huge.bin")) {
-        return { ok: true, status: 200, bytes: new Uint8Array(100), contentType: "application/octet-stream" };
+        return {
+          ok: true,
+          status: 200,
+          bytes: new Uint8Array(100),
+          contentType: "application/octet-stream",
+        };
       }
       if (url.includes("server500.mp4")) {
         return { ok: false, status: 500, bytes: new Uint8Array(0) };

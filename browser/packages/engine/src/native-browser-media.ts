@@ -49,7 +49,10 @@ async function fetchText(
     });
     if (!response.ok) {
       return {
-        reason: response.status === 403 || response.status === 410 ? "signed_url_expired" : "fetch_failed",
+        reason:
+          response.status === 403 || response.status === 410
+            ? "signed_url_expired"
+            : "fetch_failed",
       };
     }
     const text = await response.text();
