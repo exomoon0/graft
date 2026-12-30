@@ -31,7 +31,7 @@ const OTP_PHRASE =
   /\b(code|otp|passcode|pin|verification|one[- ]time)\b([^\d\n]{0,24})(\d{4,8})\b/gi;
 const ASSIGNED = /\b(password|passwd|pwd|secret|token|api[-_]?key)\s*[:=]\s*\S+/gi;
 
-export type WatcherHistoryOutcome = "fired" | "unmet" | "failed" | "missed";
+export type WatcherHistoryOutcome = "fired" | "unmet" | "failed" | "missed" | "unknown_gap";
 
 export interface WatcherHistoryStoreOptions {
   /** Points older than this (relative to the newest point) are pruned on write. */
@@ -299,7 +299,7 @@ export class SqliteWatcherHistoryStore {
       if (!rows.length) continue;
       const entry = entryFromRows(rows, previous, this.maxText);
       entries.push(entry);
-      if (entry.outcome !== "missed") previous = entry.values;
+      if (entry.outcome !== "missed" && entry.outcome !== "unknown_gap") previous = entry.values;
     }
     return { kind: "entries", entries };
   }
@@ -551,7 +551,10 @@ function entryFromRows(
   };
   if (values.summary !== undefined && values.summary !== null)
     entry.summary = clip(String(values.summary), maxText);
-  const changes = previous && outcome !== "missed" ? diffValues(previous, values) : undefined;
+  const changes =
+    previous && outcome !== "missed" && outcome !== "unknown_gap"
+      ? diffValues(previous, values)
+      : undefined;
   if (changes) entry.changes = changes;
   if ("diff" in values) entry.diff = parseMaybeJson(values.diff);
   else if (changes) entry.diff = changes;
@@ -613,7 +616,14 @@ function normalizeOutcome(
   met: boolean,
   error: string | null,
 ): WatcherHistoryOutcome {
-  if (raw === "fired" || raw === "unmet" || raw === "failed" || raw === "missed") return raw;
+  if (
+    raw === "fired" ||
+    raw === "unmet" ||
+    raw === "failed" ||
+    raw === "missed" ||
+    raw === "unknown_gap"
+  )
+    return raw;
   return outcomeOf(met, error);
 }
 

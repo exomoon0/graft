@@ -2,21 +2,40 @@ import { watch, type FSWatcher } from "node:fs";
 import { basename } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  defaultEventSource,
   eventLogPath,
-  readEventLog,
+  readEventLogWindow,
+  type EventLogWindow,
   type GraftEventKind,
   type GraftEventRecord,
+  type GraftEventSource,
 } from "@graft/location";
 import { scrubSecrets } from "@graft/protocol";
 import { TAP_EVENT, TAP_STREAM_INFO, TapStreams, type TapSource } from "./mcp-tap-stream.js";
 
-// MCP Events (io.modelcontextprotocol/events): routine firings as subscribable streams. A
-// subscriber polls with a cursor, or is pushed notifications/events/emitted while connected.
-// Cursors are the event log's own monotonic integers, so a client resumes after a restart.
+// MCP Events (io.modelcontextprotocol/events): routine firings, notifications, and universal
+// event markers as subscribable streams. A subscriber polls with a cursor, or is pushed
+// notifications/events/emitted while connected. Supports typed filters, scoped replay,
+// delivery receipts (ack), deduplication, retention truncation gaps, and bounded backpressure.
 
 type Json = Record<string, unknown>;
 export const EVENTS_EXTENSION = "io.modelcontextprotocol/events";
+export const GAP_EVENT = "graft/gap.recorded";
 const ALL = "graft/routine.fired";
+const DEFAULT_MAX_BUFFER = 256;
+const MAX_BUFFER_CAP = 4096;
+const SEEN_IDS_CAP = 4096;
+
+const VALID_KINDS = new Set<GraftEventKind>([
+  "watcher",
+  "listener",
+  "webhook",
+  "handoff",
+  "handoff-completed",
+  "notification",
+  "unknown_gap",
+]);
+
 const STREAMS: { name: string; kind?: GraftEventKind; description: string }[] = [
   { name: ALL, description: "Any routine whose check passed: watcher, listener or webhook." },
   {
@@ -52,7 +71,14 @@ const STREAMS: { name: string; kind?: GraftEventKind; description: string }[] = 
     description:
       "A web page showed a browser notification (mail, chat, alerts) while notification events are on.",
   },
+  {
+    name: GAP_EVENT,
+    kind: "unknown_gap",
+    description:
+      "An explicit unobserved interval (restart, pause, outage, or retention pruning) recorded instead of implying no change.",
+  },
 ];
+
 const PAYLOAD_SCHEMA = {
   type: "object",
   properties: {
@@ -66,10 +92,16 @@ const PAYLOAD_SCHEMA = {
   required: ["routineId", "site", "title", "value", "firedAt", "cursor"],
 };
 
+export type DropPolicy = "drop_oldest" | "drop_newest";
+
 interface Filter {
   routineId?: string;
   site?: string;
+  origin?: string;
+  source?: GraftEventSource;
+  eventTypes?: GraftEventKind[];
 }
+
 export interface EventCaller {
   principal: string;
   session: string;
@@ -83,6 +115,13 @@ interface Subscription {
   name: string;
   filter: Filter;
   cursor: number;
+  ackedCursor: number;
+  ackedCount: number;
+  seenIds: Set<string>;
+  maxBuffer: number;
+  dropPolicy: DropPolicy;
+  dropped: number;
+  reportedTruncatedTo: number;
 }
 
 export interface EventHubOptions {
@@ -92,6 +131,8 @@ export interface EventHubOptions {
   caller?: () => EventCaller;
   /** Live frames for the graft/tap family; without one, subscribing to it fails. */
   tap?: TapSource;
+  /** Optional default per-subscription buffer limit for backpressure. */
+  defaultMaxBuffer?: number;
 }
 
 export class EventHub {
@@ -101,9 +142,11 @@ export class EventHub {
   private timer: NodeJS.Timeout | undefined;
   private pushing = false;
   private readonly taps: TapStreams;
+  private readonly defaultMaxBuffer: number;
 
   constructor(private readonly options: EventHubOptions) {
     this.taps = new TapStreams(options.tap, options.notify);
+    this.defaultMaxBuffer = clampBuffer(options.defaultMaxBuffer, DEFAULT_MAX_BUFFER);
   }
 
   list(): Json {
@@ -125,12 +168,36 @@ export class EventHub {
     }
     const name = streamName(params.name);
     const filter = readFilter(params.filter);
-    const cursor = params.cursor === undefined ? await this.latest() : parseCursor(params.cursor);
+    const window = await this.readWindow();
+    const cursor = params.cursor === undefined ? window.latestCursor : parseCursor(params.cursor);
+    const maxBuffer = clampBuffer(params.maxBuffer, this.defaultMaxBuffer);
+    const dropPolicy: DropPolicy =
+      params.dropPolicy === "drop_newest" ? "drop_newest" : "drop_oldest";
     const subscriptionId = randomUUID();
     if (this.subscriptions.size >= 1024) throw new Error("Too many event subscriptions");
-    this.subscriptions.set(subscriptionId, { name, filter, cursor, ...(caller ? { caller } : {}) });
+    this.subscriptions.set(subscriptionId, {
+      name,
+      filter,
+      cursor,
+      ackedCursor: cursor,
+      ackedCount: 0,
+      seenIds: new Set(),
+      maxBuffer,
+      dropPolicy,
+      dropped: 0,
+      reportedTruncatedTo: 0,
+      ...(caller ? { caller } : {}),
+    });
     this.startPushing();
-    return { subscriptionId, name, cursor: String(cursor) };
+    const truncated = window.truncatedBeforeCursor > cursor;
+    return {
+      subscriptionId,
+      name,
+      cursor: String(cursor),
+      maxBuffer,
+      dropPolicy,
+      ...(truncated ? { truncated: true, gap: truncationGap(cursor, window) } : {}),
+    };
   }
 
   async unsubscribe(params: Json): Promise<Json> {
@@ -138,39 +205,77 @@ export class EventHub {
     if (this.taps.has(id)) return { unsubscribed: await this.taps.end(id) };
     const subscription = this.subscriptions.get(id);
     const caller = this.options.caller?.();
-    if (
-      !subscription ||
-      subscription.caller?.principal !== caller?.principal ||
-      subscription.caller?.session !== caller?.session
-    )
+    if (!subscription || !sameEventCaller(subscription.caller, caller))
       return { unsubscribed: false };
+    subscription.seenIds.clear();
     const removed = this.subscriptions.delete(id);
     if (!this.subscriptions.size) this.stop();
     return { unsubscribed: removed };
   }
 
+  /** Records an explicit delivery receipt for one subscriber without affecting others. */
+  async ack(params: Json): Promise<Json> {
+    const subscription = this.subscriptionFor(params);
+    if (!subscription) throw new Error("subscriptionId is required for events/ack");
+    const ackCursor = parseCursor(params.cursor ?? subscription.cursor);
+    if (ackCursor > subscription.cursor) {
+      throw new Error(
+        `Cannot ack cursor ${ackCursor} ahead of delivered cursor ${subscription.cursor}`,
+      );
+    }
+    if (ackCursor > subscription.ackedCursor) {
+      subscription.ackedCursor = ackCursor;
+      subscription.ackedCount += 1;
+    }
+    return {
+      acknowledged: true,
+      subscriptionId: String(params.subscriptionId),
+      ackedCursor: String(subscription.ackedCursor),
+      ackedCount: subscription.ackedCount,
+    };
+  }
+
   /** By subscription (its cursor advances) or statelessly by stream name and cursor. */
   async poll(params: Json): Promise<Json> {
-    const limit = Math.min(Math.max(Number(params.limit ?? 100) || 100, 1), 1000);
+    const requestedLimit = Math.min(Math.max(Number(params.limit ?? 100) || 100, 1), 1000);
     const subscription = this.subscriptionFor(params);
+    const query = subscription ?? this.statelessQuery(params);
+    const after = params.cursor === undefined ? query.cursor : parseCursor(params.cursor);
+    const window = await this.readWindow();
+    const matched = collectMatches(window.records, query, after, Boolean(subscription));
+    const bounded = applyBackpressure(matched, query.maxBuffer, query.dropPolicy);
+    if (subscription) subscription.dropped += bounded.dropped;
+    const page = bounded.items.slice(0, requestedLimit);
+    const nextCursor = nextPollCursor(page, after, window.truncatedBeforeCursor, subscription);
+    const truncated = window.truncatedBeforeCursor > after;
+    if (subscription) advanceSubscription(subscription, page, nextCursor, window, truncated);
+    return buildPollResponse({
+      query,
+      page,
+      nextCursor,
+      hasMore: bounded.items.length > page.length,
+      window,
+      after,
+      truncated,
+      droppedNow: bounded.dropped,
+      subscription,
+    });
+  }
+
+  private statelessQuery(params: Json): Subscription {
     const caller = this.options.caller?.();
-    const query = subscription ?? {
+    return {
       ...(caller ? { caller } : {}),
       name: streamName(params.name),
       filter: readFilter(params.filter),
       cursor: parseCursor(params.cursor ?? "0"),
-    };
-    const after = params.cursor === undefined ? query.cursor : parseCursor(params.cursor);
-    const matched = (await this.read()).filter(
-      (record) => record.cursor > after && matches(query, record),
-    );
-    const page = matched.slice(0, limit);
-    const cursor = page.at(-1)?.cursor ?? Math.max(after, subscription ? query.cursor : after);
-    if (subscription) subscription.cursor = cursor;
-    return {
-      events: page.map((record) => toEvent(query.name, record)),
-      cursor: String(cursor),
-      hasMore: matched.length > page.length,
+      ackedCursor: 0,
+      ackedCount: 0,
+      seenIds: new Set(),
+      maxBuffer: clampBuffer(params.maxBuffer, this.defaultMaxBuffer),
+      dropPolicy: readDropPolicy(params.dropPolicy),
+      dropped: 0,
+      reportedTruncatedTo: 0,
     };
   }
 
@@ -228,17 +333,10 @@ export class EventHub {
     }
     this.pushing = true;
     try {
-      const records = await this.read();
-      for (const [subscriptionId, subscription] of this.subscriptions)
-        for (const record of records) {
-          if (record.cursor <= subscription.cursor) continue;
-          subscription.cursor = record.cursor;
-          if (matches(subscription, record))
-            this.options.notify("notifications/events/emitted", {
-              subscriptionId,
-              ...toEvent(subscription.name, record),
-            });
-        }
+      const window = await this.readWindow();
+      for (const [subscriptionId, subscription] of this.subscriptions) {
+        this.pushToSubscription(subscriptionId, subscription, window);
+      }
     } finally {
       this.pushing = false;
       if (this.dirty) {
@@ -248,12 +346,58 @@ export class EventHub {
     }
   }
 
-  private async latest(): Promise<number> {
-    return (await this.read()).at(-1)?.cursor ?? 0;
+  private pushToSubscription(
+    subscriptionId: string,
+    subscription: Subscription,
+    window: EventLogWindow,
+  ): void {
+    this.maybeNotifyTruncation(subscriptionId, subscription, window);
+    const { pending, maxCursor } = collectPushPending(window.records, subscription);
+    subscription.cursor = maxCursor;
+    if (!pending.length) return;
+    const bounded = applyBackpressure(pending, subscription.maxBuffer, subscription.dropPolicy);
+    subscription.dropped += bounded.dropped;
+    bounded.items.forEach((record, index) => {
+      rememberEventId(subscription.seenIds, eventIdOf(record));
+      const overflowMeta =
+        index === 0 && bounded.dropped > 0
+          ? { overflowed: true, dropped: bounded.dropped, dropPolicy: subscription.dropPolicy }
+          : {};
+      this.options.notify("notifications/events/emitted", {
+        subscriptionId,
+        ...toEvent(subscription.name, record),
+        ...overflowMeta,
+      });
+    });
   }
 
-  private read(): Promise<GraftEventRecord[]> {
-    return readEventLog(this.options.dataDirectory);
+  private maybeNotifyTruncation(
+    subscriptionId: string,
+    subscription: Subscription,
+    window: EventLogWindow,
+  ): void {
+    if (
+      window.truncatedBeforeCursor <= subscription.cursor ||
+      window.truncatedBeforeCursor <= subscription.reportedTruncatedTo
+    )
+      return;
+    const gap = truncationGap(subscription.cursor, window);
+    subscription.reportedTruncatedTo = window.truncatedBeforeCursor;
+    this.options.notify("notifications/events/emitted", {
+      subscriptionId,
+      name: GAP_EVENT,
+      cursor: String(window.truncatedBeforeCursor),
+      kind: "unknown_gap",
+      source: "direct_event",
+      gapReason: "pruned",
+      truncatedBeforeCursor: window.truncatedBeforeCursor,
+      truncated: true,
+      gap,
+    });
+  }
+
+  private readWindow(): Promise<EventLogWindow> {
+    return readEventLogWindow(this.options.dataDirectory);
   }
 }
 
@@ -275,11 +419,60 @@ export async function nextEvent(
   return undefined;
 }
 
+function eventIdOf(record: GraftEventRecord): string {
+  return record.eventId || record.idempotencyKey || `evt:${record.cursor}`;
+}
+
+function rememberEventId(seen: Set<string>, id: string): void {
+  seen.add(id);
+  if (seen.size > SEEN_IDS_CAP) {
+    const oldest = seen.values().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+}
+
+function truncationGap(fromCursor: number, window: EventLogWindow): Json {
+  return {
+    kind: "unknown_gap",
+    reason: "pruned",
+    fromCursor: String(fromCursor),
+    toCursor: String(window.truncatedBeforeCursor),
+    droppedCount: window.droppedCount,
+  };
+}
+
+function applyBackpressure<T>(
+  items: T[],
+  maxBuffer: number,
+  policy: DropPolicy,
+): { items: T[]; dropped: number } {
+  if (items.length <= maxBuffer) return { items, dropped: 0 };
+  const dropped = items.length - maxBuffer;
+  return policy === "drop_oldest"
+    ? { items: items.slice(dropped), dropped }
+    : { items: items.slice(0, maxBuffer), dropped };
+}
+
+function clampBuffer(value: unknown, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isSafeInteger(num) || num < 1) return fallback;
+  return Math.min(num, MAX_BUFFER_CAP);
+}
+
 function toEvent(name: string, record: GraftEventRecord): Json {
   const cursor = String(record.cursor);
   return {
     name,
     cursor,
+    eventId: eventIdOf(record),
+    kind: record.kind,
+    source: record.source ?? defaultEventSource(record.kind),
+    ...(record.gapReason ? { gapReason: record.gapReason } : {}),
+    ...(record.gapFromMs !== undefined ? { gapFromMs: record.gapFromMs } : {}),
+    ...(record.gapToMs !== undefined ? { gapToMs: record.gapToMs } : {}),
+    ...(record.truncatedBeforeCursor !== undefined
+      ? { truncatedBeforeCursor: record.truncatedBeforeCursor }
+      : {}),
     data: scrubSecrets({
       routineId: record.routineId,
       site: record.site,
@@ -306,20 +499,126 @@ function eventOwned(caller: EventCaller | undefined, record: GraftEventRecord): 
   return !caller.browserId || record.browserId === caller.browserId;
 }
 
-function matches(query: Subscription, record: GraftEventRecord): boolean {
-  if (!eventOwned(query.caller, record)) return false;
-  const kind = STREAMS.find((stream) => stream.name === query.name)?.kind;
-  if (kind && record.kind !== kind) return false;
-  // Routine firings only: hand-offs and notifications have their own streams.
-  if (
-    !kind &&
-    (record.kind === "handoff" ||
-      record.kind === "handoff-completed" ||
-      record.kind === "notification")
-  )
+function readDropPolicy(value: unknown): DropPolicy {
+  return value === "drop_newest" ? "drop_newest" : "drop_oldest";
+}
+
+function collectMatches(
+  records: GraftEventRecord[],
+  query: Subscription,
+  after: number,
+  dedup: boolean,
+): GraftEventRecord[] {
+  return records.filter((record) => {
+    if (record.cursor <= after || !matches(query, record)) return false;
+    return !dedup || !query.seenIds.has(eventIdOf(record));
+  });
+}
+
+function collectPushPending(
+  records: GraftEventRecord[],
+  subscription: Subscription,
+): { pending: GraftEventRecord[]; maxCursor: number } {
+  const pending: GraftEventRecord[] = [];
+  let maxCursor = subscription.cursor;
+  for (const record of records) {
+    if (record.cursor <= subscription.cursor) continue;
+    maxCursor = Math.max(maxCursor, record.cursor);
+    if (matches(subscription, record) && !subscription.seenIds.has(eventIdOf(record))) {
+      pending.push(record);
+    }
+  }
+  return { pending, maxCursor };
+}
+
+function nextPollCursor(
+  page: GraftEventRecord[],
+  after: number,
+  truncatedBeforeCursor: number,
+  subscription: Subscription | undefined,
+): number {
+  const last = page.at(-1)?.cursor;
+  if (last !== undefined) return last;
+  return Math.max(after, truncatedBeforeCursor, subscription ? subscription.cursor : after);
+}
+
+function advanceSubscription(
+  subscription: Subscription,
+  page: GraftEventRecord[],
+  nextCursor: number,
+  window: EventLogWindow,
+  truncated: boolean,
+): void {
+  for (const record of page) rememberEventId(subscription.seenIds, eventIdOf(record));
+  subscription.cursor = nextCursor;
+  if (truncated) subscription.reportedTruncatedTo = window.truncatedBeforeCursor;
+}
+
+function buildPollResponse(args: {
+  query: Subscription;
+  page: GraftEventRecord[];
+  nextCursor: number;
+  hasMore: boolean;
+  window: EventLogWindow;
+  after: number;
+  truncated: boolean;
+  droppedNow: number;
+  subscription: Subscription | undefined;
+}): Json {
+  const totalDropped = args.subscription ? args.subscription.dropped : args.droppedNow;
+  const overflowMeta =
+    args.droppedNow > 0 || totalDropped > 0
+      ? {
+          overflowed: true,
+          dropped: args.droppedNow,
+          totalDropped,
+          dropPolicy: args.query.dropPolicy,
+        }
+      : {};
+  return {
+    events: args.page.map((record) => toEvent(args.query.name, record)),
+    cursor: String(args.nextCursor),
+    hasMore: args.hasMore,
+    ...(args.subscription ? { ackedCursor: String(args.subscription.ackedCursor) } : {}),
+    ...(args.truncated ? { truncated: true, gap: truncationGap(args.after, args.window) } : {}),
+    ...overflowMeta,
+  };
+}
+
+const NON_ROUTINE_KINDS = new Set<GraftEventKind>([
+  "handoff",
+  "handoff-completed",
+  "notification",
+  "unknown_gap",
+]);
+
+function matchesStreamKind(name: string, kind: GraftEventKind): boolean {
+  const expected = STREAMS.find((stream) => stream.name === name)?.kind;
+  if (expected) return kind === expected;
+  return !NON_ROUTINE_KINDS.has(kind);
+}
+
+function matchesFilter(filter: Filter, record: GraftEventRecord): boolean {
+  if (filter.eventTypes?.length && !filter.eventTypes.includes(record.kind)) return false;
+  if (filter.source && (record.source ?? defaultEventSource(record.kind)) !== filter.source)
     return false;
-  if (query.filter.routineId && record.routineId !== query.filter.routineId) return false;
-  return !query.filter.site || record.site === query.filter.site;
+  if (filter.routineId && record.routineId !== filter.routineId) return false;
+  if (filter.site && record.site !== filter.site) return false;
+  return !filter.origin || matchesOrigin(filter.origin, record.site);
+}
+
+function matchesOrigin(origin: string, site: string): boolean {
+  const wanted = origin.toLowerCase();
+  const actual = site.toLowerCase();
+  return actual === wanted || actual.endsWith(`.${wanted}`);
+}
+
+function matches(query: Subscription, record: GraftEventRecord): boolean {
+  return (
+    eventOwned(query.caller, record) &&
+    matchesStreamKind(query.name, record.kind) &&
+    matchesFilter(query.filter, record)
+  );
 }
 
 function streamName(value: unknown): string {
@@ -328,12 +627,40 @@ function streamName(value: unknown): string {
   return name;
 }
 
+function readSourceFilter(source: unknown): GraftEventSource | undefined {
+  if (source === undefined) return undefined;
+  if (source === "direct_event" || source === "polled_diff") return source;
+  throw new Error(`Invalid event source ${String(source)}`);
+}
+
+function readEventTypesFilter(value: unknown): GraftEventKind[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const valid = value.map((item) => {
+    if (typeof item === "string" && VALID_KINDS.has(item as GraftEventKind))
+      return item as GraftEventKind;
+    throw new Error(`Unknown event type ${String(item)}`);
+  });
+  return valid.length ? valid : undefined;
+}
+
+function optionalNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
 function readFilter(value: unknown): Filter {
   if (!value || typeof value !== "object") return {};
-  const { routineId, site } = value as Json;
+  const raw = value as Json;
+  const routineId = optionalNonEmptyString(raw.routineId);
+  const site = optionalNonEmptyString(raw.site);
+  const origin = optionalNonEmptyString(raw.origin);
+  const source = readSourceFilter(raw.source);
+  const eventTypes = readEventTypesFilter(raw.eventTypes);
   return {
-    ...(typeof routineId === "string" ? { routineId } : {}),
-    ...(typeof site === "string" ? { site } : {}),
+    ...(routineId ? { routineId } : {}),
+    ...(site ? { site } : {}),
+    ...(origin ? { origin } : {}),
+    ...(source ? { source } : {}),
+    ...(eventTypes ? { eventTypes } : {}),
   };
 }
 
