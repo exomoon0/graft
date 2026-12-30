@@ -1,6 +1,6 @@
 ## Browser code in one minute
 
-`browserkit repl "<code>"` (or `browser_code`) runs JavaScript in a persistent REPL inside Chrome.
+`graft repl "<code>"` (or `browser_code`) runs JavaScript in a persistent REPL inside Chrome.
 Globals: `browser`, `page`, `bu`, `siteMapper`, `google`, `skills`, `artifact`, `checkpoint`,
 `help`. Variables, tabs and files persist per `--session`.
 

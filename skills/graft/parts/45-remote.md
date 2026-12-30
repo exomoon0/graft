@@ -6,7 +6,7 @@ A login, check or go-ahead is ONE request/id across `graft attention`, `graft ap
 
 Pairing: `graft remote pair` prints a 15-min single-use `graft-pair:` ticket; `graft remote join <ticket> --name <remote>` adds encrypted direct/relay `pair://` remote, so `browser.handoff({kind:"auth", site, account})` offers the paired active session; no continuous sync.
 
-Carryover vs handoff: signed-in local paired Chrome -> scoped `carryover`; fresh login/2FA/DBSC/CAPTCHA -> `handoff`; datacenter anti-bot loop in `handoff` -> sign in locally + `carryover`.
+Carryover vs handoff: signed-in local paired Chrome -> scoped `carryover`; fresh login/2FA/DBSC/CAPTCHA -> `handoff`; datacenter anti-bot loop in `handoff` -> sign in locally + `carryover`. Never copy cookies directly or run carryover without human approval on the card.
 
 Readiness: `graft remote readiness <name> --site <site> --account <account>`. Carryover: `graft remote carryover <name> --request <id> --site <site> --account <account>` (MCP `graft_remote_carryover`; ephemeral AES-256-GCM, verified, live-handoff fallback on DBSC/2FA; no printed values).
 

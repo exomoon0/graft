@@ -1,15 +1,15 @@
 ## Which way to do it
 
-- **Act on a page** (click, fill, submit, read what is on screen): browser control. `browserkit repl`
+- **Act on a page** (click, fill, submit, read what is on screen): browser control. `graft repl`
   or the `browser_code` MCP tool.
 - **Read a lot of pages** (a page, a section, a whole site, a sitemap, search results): `crawl`,
   `scrape`, `map-urls`, `search`. Plain HTTP first, the browser only when a page needs it. Much
   cheaper than driving each page. A whole site as one Markdown file for any AI (docs, a wiki, a
-  blog): `browserkit crawl <url> --out site.md`.
-- **Which of many sites load** (dead links, parked domains, which answer an API path): `browserkit
+  blog): `graft crawl <url> --out site.md`.
+- **Which of many sites load** (dead links, parked domains, which answer an API path): `graft
 check <urls|--file f>`, with evidence per site. Far cheaper than opening each one.
 - **Call a site's API**: the first turn names one (`[api]`); a mapped site also lists them
-  (`browserkit sites`). One call replaces many page actions and returns JSON with the user's
+  (`graft sites`). One call replaces many page actions and returns JSON with the user's
   session. A `[saved]` line is a saved ability, not an operation: `site.run` or `site_mapper
 ability`, never `call`. If it is not mapped, map it (`map`, `describe`, `learn`) or just use the
   page. `map <url> --until-idle` (or `--for 60`) records without waiting for Enter, for scripts and
@@ -25,7 +25,7 @@ ability`, never `call`. If it is not mapped, map it (`map`, `describe`, `learn`)
   site in the browser. Web search only finds which page to open (`search` uses keyless
   providers, and Google in the user's browser for local, live and personal queries).
 - **A lasting tool for one task on a site** ("make me something that checks X"): build an ability
-  — `site_mapper` with `action: 'build'`, `site` and `goal` in a chat, or `browserkit abilities
+  — `site_mapper` with `action: 'build'`, `site` and `goal` in a chat, or `graft abilities
 build <site> "<task>"` in a shell. It is tested before it is saved, or says why the site cannot
   do it.
 - **What a page sends** (the API behind it, a download link, a stream): network capture,

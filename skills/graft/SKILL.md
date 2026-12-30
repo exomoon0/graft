@@ -7,7 +7,7 @@ description: Use Graft for the user's signed-in Chrome, tab control, crawling, r
 
 # Graft
 
-The user sets the goal. You are the personal agent. You choose the plan, interpret tradeoffs and explain decisions. Graft provides browser actions, reusable operations, Patches and Watchers. Use only the parts needed.
+The user sets the goal. You are the personal agent: you own planning, models, memory, and orchestration. Graft owns browser execution only (no embedded agent or model) — do not put an LLM planner or long-term memory inside Graft. Graft provides browser actions, reusable operations, Patches and Watchers. Use only the parts needed.
 
 - **Control** signed-in Chrome to navigate, inspect or act. A one-off task can end here.
 - **Program** repeated reads with Site-to-API. Check the catalog first. If mapping a stock lookup, capture from the first search and verify a second SKU against the UI.
@@ -44,7 +44,7 @@ Say what you did and read. Never invent a number, name or date. Do not narrate t
 
 Packs, one line each: `help('when')` which tool; `help('commerce')` location and variants; `help('export')` a whole list to a file; `help('offers')` routines and images; `help('ai-sites')` images and video on Gemini, X research; `help('x')` a post and its replies; `help('forms')` filling a form in one call; `help('act')` a step from plain words; `help('tables')` rows filled over time; `help('snipe')` an action at exact moment; `help('parallel')` a few pages at once; `help('jobs')` dozens of pages; `help('recording')` a video of the tab; `help('video')` a demo video; `help('devtools')` atlas, network, console; `help('boosts')` lasting site restyles; `help('sites')` what a mapped site does;
 
-await help() lists topics (signin, ask, captcha, gated, tabs, spaces, reading, forms, act, profile, overlays, history, tables, snipe, identity, api, sites, readonly, abilities, network, state, parallel, workflow, jobs, sweep, progress, playwright, screenshot, recording, video, repl, demonstrations, boosts, patches, rules, media, live, visual, devtools, atlas, debugging, workspace, effects, errors, commerce, export, offers, ai-sites, x, when, pdf, webmcp, ops, watchers); help(topic) returns the text.
+await help() lists topics (signin, ask, captcha, gated, tabs, spaces, reading, forms, act, profile, overlays, history, tables, snipe, identity, api, sites, readonly, abilities, network, state, parallel, workflow, jobs, join, sweep, progress, playwright, screenshot, recording, video, repl, demonstrations, boosts, patches, rules, media, live, visual, devtools, atlas, debugging, workspace, effects, errors, commerce, export, offers, ai-sites, x, when, pdf, webmcp, ops, watchers); help(topic) returns the text.
 
 ## Executions, watchers and status
 
@@ -68,18 +68,39 @@ Use the shortest route that satisfies the request. Skip any step the user doesn'
 
 ### Reuse and boundaries
 
-| Need | Choose |
-| --- | --- |
-| Call from a script or another tool | Use the actual operation schema with `graft call <site> <operation> @inputs.json`, `siteMapper.call(site, operation, inputs)` or site-scoped MCP. |
-| Reconcile two sources | Read each authorized source independently. Use `browser.join` on stable IDs. For scoped multi-source results inspect `browser.join.live` or `site.pipe` with a live join. Never invent grants. Keep partial, mismatched and stale rows visible. |
-| Show a change over time | Compare two snapshots with `browser.join` and `{delta: true}`. For ongoing observations use Watcher history. A local Patch page can display it. Avoid shared history views across accounts until owner isolation is verified. |
-| React to traffic already flowing | Use a response listener for observed traffic. For periodic checks use a Watcher. Deliver events to a subscribed MCP client or an authorized webhook. A gap in observation is unknown. |
-| Continue after an alert | Your agent can use the event's record ID to open the matching page and verify its current state. A notification grants no permission to take action. |
-| Let a person finish | Use a handoff for the authorized tab. A live view is read-only. For a tab handoff, `ttlSeconds` defaults to 300 (5–3600 allowed). Prefer a focused view when sharing a single control. Closing the viewer or reaching a timeout does not approve a write. Verify any uncertain result before another attempt. |
+| Need                               | Choose                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Call from a script or another tool | Use the actual operation schema with `graft call <site> <operation> @inputs.json`, `siteMapper.call(site, operation, inputs)` or site-scoped MCP.                                                                                                                                                                                                                                                                                          |
+| Reconcile two sources              | Read each authorized source independently. Use `browser.join` on stable IDs. For scoped multi-source results use `browser.join.live` (or `site.pipe` with a live join). Stable ID keys are required — customer-name-only joins are refused. Never invent grants. Preserve `freshness` / `maxAgeMs`, `sourceFields`, `missing`, `ambiguous`, `unavailable`, and mismatched rows (never silently drop unmatched, stale, or mismatched rows). |
+| Show a change over time            | Compare two snapshots with `browser.join` and `{delta: true}`. For ongoing observations use Watcher history. A local Patch page can display it. Avoid shared history views across accounts until owner isolation is verified.                                                                                                                                                                                                              |
+| React to traffic already flowing   | Use a foreground listener (`"use listen"` with `page.waitForChange` or `page.waitForResponse`) for observed traffic in a kept-open tab. For periodic checks use a scheduled model-free Watcher (`graft watchers create --check` or `graft_routine`, never a sleep/while loop). Deliver events to a subscribed MCP client or an authorized webhook. A gap in observation is unknown.                                                        |
+| Continue after an alert            | Your agent can use the event's record ID to open the matching page and verify its current state. A notification grants no permission to take action.                                                                                                                                                                                                                                                                                       |
+| Let a person finish                | Use a focused handoff (`browser.handoff(tab, opts)` / `graft handoff <tabId>`) for the authorized single tab. `browser.liveView` / `graft live` is read-only. For a tab handoff, `ttlSeconds` is bounded: **5 s min, 300 s (5 min) default, 3600 s (60 min) max**. Closing the viewer or reaching a timeout does not approve a write. Verify any uncertain result before another attempt.                                                  |
 
-A single `siteMapper.watch` call compares observations once. It schedules nothing by itself. Use `graft watchers create` from the shell or `graft_routine` when the full MCP surface is enabled. The default MCP surface only exposes `browser_code` and `catalog_search`. Check the installed tools before promising a background alert.
+Watcher vs listener vs one-shot check (not interchangeable):
 
-For “watch me do this,” distinguish demonstration capture from a scheduled Watcher and from video recording. Check the installed capture surface before offering Teach by Doing. Limit demonstration capture to the chosen tab and origin for up to five minutes. Keep it visible and cancellable, stop at sensitive inputs, and review parameters and outcomes before reuse. Never replay a demonstrated write merely because it was observed.
+- **One-shot delta check:** `siteMapper.watch` compares observations once and is **not** a monitor; it schedules nothing by itself.
+- **Scheduled model-free Watcher:** `graft watchers create "<instruction>" --check "<browser code>"` from the shell or `graft_routine` when the full MCP surface is enabled (`--check` is required; schedule is the polling, never a `while`/`sleep` loop). The default MCP surface only exposes `browser_code` and `catalog_search`. Check the installed tools before promising a background alert.
+- **Foreground listener:** `"use listen"` with `page.waitForChange` or `page.waitForResponse` while the current session keeps the page open.
+
+For “watch me do this,” distinguish **Teach by Doing** demonstration capture from a scheduled Watcher and from video recording. Check the installed capture surface before offering Teach by Doing:
+
+- Capture is bounded to the chosen tab and origin for up to **5 minutes** (`maxDurationMs: 300_000` ms), visible and cancellable.
+- Sensitive inputs, passwords, and secrets are masked/redacted and never stored as literals; capture pauses on sensitive inputs.
+- **Changed-input verification** is required before saving or reusing a demonstrated flow.
+- **Implicit write replay is refused** (`write_replay_refused`): never replay a demonstrated write merely because it was observed.
+
+Explicit limits (zero unsupported guarantees):
+
+- **No guaranteed checkout dry-run:** `page.network.start({dryRun})` and `page.dryRun.start()` only block mutations during capture; checkout stops at `page.checkout.detect()` for `bu.handoff`.
+- **CAPTCHA solving is local-only:** `captcha.solve({timeoutMs = 45000, maxStages = 3})` has no external/third-party solver API and clamps `maxStages` to 1..3; on failure it returns `handoffRequired: true` for human handoff.
+- **`readOnly: true` is intent-only:** it records intent for the agent and does **not** refuse or block writes in the engine.
+
+### Merged reliability & lifecycle contracts
+
+- **Handoff Reliability:** sessions carry `ownerId` scoping, a `cancel` action (`cancelled` outcome), monotonic `revision` / `lastClientSeq` for reconnect recovery and stale/duplicate rejection, atomic terminal locks with exact-once `Done` wake-ups, and confirmed server acks. Timeout, close, cancel, revoke, or `Done` **always** record `verificationRequired: true` and `approved: false`.
+- **Unified Media Lifecycle:** `UnifiedMediaLifecycle` runs `discover` → `select` → `inspect` → `save` → `download` with `MediaHandleRegistry` handles scoped to `{owner, sessionId, tabId, origin}` plus `epoch`. Failures return explicit `MediaUnavailableReason` codes (`drm_protected`, `protected_media`, `blob_unavailable`, `cross_origin_restricted`, `signed_url_expired`, `stale_handle`, `scope_mismatch`, etc.). DRM/protected media is refused (no bypass) and secrets/signed URLs are redacted. Existing `page.media()`, `media.inspect()`, `saveMedia()`, and `page.downloads` remain backward-compatible.
+- **Universal Events in Watchers:** same daemon (no second daemon) adds typed subscriptions, scoped replay/cursors, independent delivery receipts (`events/ack`), deduplication by `eventId`, retention pruning with explicit `unknown_gap` markers across unobserved intervals, `events/unsubscribe`, bounded backpressure (`drop_oldest` / `drop_newest`), and explicit `direct_event` vs `polled_diff` source tagging.
 
 Spaces, profiles and remote hosts select where work runs. Confirm the account before combining records across sites. A remote connection does not expand the user's permission. Keep secrets out of scripts, receipts, shared pages and webhook payloads.
 
@@ -116,7 +137,7 @@ A login, check or go-ahead is ONE request/id across `graft attention`, `graft ap
 
 Pairing: `graft remote pair` prints a 15-min single-use `graft-pair:` ticket; `graft remote join <ticket> --name <remote>` adds encrypted direct/relay `pair://` remote, so `browser.handoff({kind:"auth", site, account})` offers the paired active session; no continuous sync.
 
-Carryover vs handoff: signed-in local paired Chrome -> scoped `carryover`; fresh login/2FA/DBSC/CAPTCHA -> `handoff`; datacenter anti-bot loop in `handoff` -> sign in locally + `carryover`.
+Carryover vs handoff: signed-in local paired Chrome -> scoped `carryover`; fresh login/2FA/DBSC/CAPTCHA -> `handoff`; datacenter anti-bot loop in `handoff` -> sign in locally + `carryover`. Never copy cookies directly or run carryover without human approval on the card.
 
 Readiness: `graft remote readiness <name> --site <site> --account <account>`. Carryover: `graft remote carryover <name> --request <id> --site <site> --account <account>` (MCP `graft_remote_carryover`; ephemeral AES-256-GCM, verified, live-handoff fallback on DBSC/2FA; no printed values).
 

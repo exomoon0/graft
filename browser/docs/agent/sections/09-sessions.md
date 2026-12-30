@@ -1,7 +1,7 @@
 ## Sessions, spaces and bulk work
 
 `--session <name>` keeps variables, tabs and files together (default `cli`, and `mcp` for the MCP
-server). Files land in the session's workspace ({{workspace}}); `browserkit journal <session>`
+server). Files land in the session's workspace ({{workspace}}); `graft journal <session>`
 shows what it ran. The user's tabs are any agent's to borrow and a finished session's kept tabs can
 be attached, but another active session's tab is not yours to take ambiently: your openTab opens
 your own tab on that site, while `browser.attachTab(tab)` shares that same tab explicitly (no
@@ -32,5 +32,5 @@ queue, reads run in parallel.
   call returned (`{decode: "auto"}` for protobuf, RSC or framed JSON), `page.media()` parses video
   manifests. `help('network')`.
 - **Clearing state:** cookies, storage, service workers, permissions. `help('state')`.
-- **Other tools:** `browserkit cdp` starts a local DevTools endpoint for Playwright or Puppeteer
+- **Other tools:** `graft cdp` starts a local DevTools endpoint for Playwright or Puppeteer
   (`connectOverCDP(url)`); its tabs close when the client disconnects.
