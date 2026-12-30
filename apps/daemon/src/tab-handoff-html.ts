@@ -233,6 +233,7 @@ function connect() {
       showStatus("Cancelled - re-verify required", "needs");
     } else if (msg.type === "state") {
       if (!isFreshRevision(msg)) return;
+      if (typeof msg.lastClientSeq === "number" && Number.isFinite(msg.lastClientSeq)) clientSeq = Math.max(clientSeq, msg.lastClientSeq);
       if (msg.state === "browser-disconnected") showStatus("Reconnecting", "needs");
       else if (!pendingAction) showStatus("Live", "live");
     } else if (msg.type === "error") {

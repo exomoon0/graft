@@ -223,7 +223,8 @@ export async function tabHandoffCall(request: RequestBody, hub: TabHandoffHub): 
   if (action === "outcome") {
     const id = optionalString(request.id, "id");
     if (!id) throw new Error("INVALID_INPUT: browser.handoff.outcome needs an id");
-    return hub.getOutcome(id) ?? null;
+    const ownerId = optionalString(request.ownerId, "ownerId");
+    return hub.getOutcome(id, ownerId) ?? null;
   }
   if (action === "list") return hub.list();
   throw new Error(
@@ -314,7 +315,7 @@ async function runHandoffCall(request: RequestBody, hub: TabHandoffHub): Promise
   if (action === "start") return startHandoffCall(request, hub);
   if (action === "list") return hub.list();
   const id = String(request.id ?? "");
-  if (action === "outcome") return hub.getOutcome(id) ?? null;
+  if (action === "outcome") return hub.getOutcome(id, nonEmptyString(request.ownerId)) ?? null;
   if (action === "stop" || action === "cancel" || action === "revoke")
     return runTerminalCoreAction(action, id, nonEmptyString(request.ownerId), hub);
   throw new Error(
