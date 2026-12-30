@@ -2,6 +2,8 @@
 
 `graft mcp` is a stdio MCP server over the user's own Chrome. The default surface is strictly two tools: `browser_code` and `catalog_search`. `graft mcp --help` prints the surface and tool list generated from the registry. A watcher can POST a webhook when its check passes.
 
+Your personal agent owns planning, models, memory, and orchestration; Graft owns browser execution only (no embedded agent or model — do not put an LLM planner or long-term memory inside Graft).
+
 ## One lookup, several uses
 
 Start with the user's outcome. Keep a one-time lookup simple. If a verified read already exists, use it directly. An operation is a reusable call, a Patch changes a surface and a Watcher runs a check over time. None requires buying, submitting or sending anything.
@@ -12,6 +14,17 @@ Start with the user's outcome. Keep a one-time lookup simple. If a verified read
 4. **Observe.** For an alert, schedule a read for the same account, SKU and warehouse. Compare available units against the requested threshold. Test an unrelated warehouse, a crossing and an unchanged repeat. Treat expired sessions and missing rows as unknown. A response listener sees matching traffic while browsing. A scheduled check can look again later while the browser and daemon are available.
 
 A local Patch page can display Watcher data. A Watcher can also report to an MCP client or webhook without any Patch. An alert can prompt the personal agent to open a tab for review. It grants no new authority. Use a handoff when the human must take control. Keep machine and account selection explicit across remote hosts and Spaces.
+
+## Live Joins, Teach by Doing, Watcher vs listener, and explicit limits
+
+- **Live Joins (`browser.join.live` / `site.pipe` liveJoin):** Join rows across separate authenticated contexts using **stable ID keys** — customer-name-only joins are refused. Always preserve `freshness` / `maxAgeMs`, `sourceFields`, `missing`, `ambiguous`, `unavailable`, and mismatched rows (never silently drop unmatched, stale, or mismatched rows).
+- **Teach by Doing (demonstration capture):** Bounded to the chosen tab and origin for up to **5 minutes** (`TEACH_CAPTURE_MAX_DURATION_MS = 300_000` ms), visible and cancellable. Passwords and secrets are masked/redacted and never stored as literals. Perform **changed-input verification** before saving or reusing. **Implicit write replay is refused** (`write_replay_refused`).
+- **One-shot check vs Watcher vs listener:** `siteMapper.watch` is a **one-shot single delta check** (not a monitor). Ongoing background checks use a **scheduled model-free Watcher** (`graft watchers create "<instruction>" --check "<browser code>"` or `graft_routine` on full MCP; never a `while`/`sleep` loop). Reacting in the current session while a page stays open uses a **foreground listener** (`"use listen"` + `page.waitForChange` / `page.waitForResponse`).
+- **Scoped handoff TTL & carryover policy:** `browser.handoff(tab, opts)` / `graft handoff <tabId>` opens an interactive single-tab viewer (`ttlSeconds`: **5 s min, 300 s / 5 min default, 3600 s / 60 min max**). `browser.liveView` / `graft live` is read-only. Signed-in local paired Chrome uses scoped `carryover` (only with human approval on the card; never copy cookies directly); fresh login/2FA/DBSC/CAPTCHA uses `handoff`; a datacenter anti-bot loop during remote `handoff` falls back to local sign-in + scoped `carryover`.
+- **Explicit non-guarantees:**
+  - **No guaranteed checkout dry-run:** `page.network.start({dryRun})` and `page.dryRun.start()` only block mutations during capture; checkout stops at `page.checkout.detect()` for `bu.handoff`.
+  - **CAPTCHA solving is local-only:** `captcha.solve({timeoutMs = 45000, maxStages = 3})` uses no external/third-party solver API and clamps `maxStages` to 1..3; on failure it returns `handoffRequired: true`.
+  - **`readOnly: true` is intent-only:** it records intent for the agent and does **not** refuse or block writes in the engine.
 
 ## Catalog
 

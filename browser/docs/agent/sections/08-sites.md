@@ -1,15 +1,15 @@
 ## Mapped sites
 
 ```sh
-browserkit sites                          # which sites are mapped
-browserkit ops shop.example               # what it can do, with inputs and capabilities
-browserkit call shop.example search '{"query":"lamp"}' --param page=2
-browserkit watch shop.example listings '{}' --key id     # only new/changed items since the last watch
-browserkit federate shop.example:search other.example:search --params '{"query":"lamp"}'
-browserkit heal shop.example              # drift, breakage, sign-out, bot walls
-browserkit abilities build shop.example "find a product's price and stock"   # a tested ability
-browserkit abilities run shop.example order --inputs '{"item":"tea"}' --key order-tea-1
-browserkit abilities test shop.example search  # its stored cases; fails on constant output
+graft sites                          # which sites are mapped
+graft ops shop.example               # what it can do, with inputs and capabilities
+graft call shop.example search '{"query":"lamp"}' --param page=2
+graft watch shop.example listings '{}' --key id     # only new/changed items since the last watch
+graft federate shop.example:search other.example:search --params '{"query":"lamp"}'
+graft heal shop.example              # drift, breakage, sign-out, bot walls
+graft abilities build shop.example "find a product's price and stock"   # a tested ability
+graft abilities run shop.example order --inputs '{"item":"tea"}' --key order-tea-1
+graft abilities test shop.example search  # its stored cases; fails on constant output
 ```
 
 - **Calls go out from the site's own tab.** While a browser is connected, every mapped call is
@@ -21,7 +21,7 @@ browserkit abilities test shop.example search  # its stored cases; fails on cons
   volume cap, pace or 429 slowdown), each with `plainEnglish`, `overridable` and
   `howToOverride`. Say what is happening, why, and that it can be lifted. Lift on request at once:
   `site_mapper({action:"restrictions", site, restrictions:{unpauseApi:true, volumeCap:"off",
-pace:{perSecond:5}, clear429:true}})`, or `browserkit restrictions <site> ...`.
+pace:{perSecond:5}, clear429:true}})`, or `graft restrictions <site> ...`.
   Writes run in the visible page, not a hidden API: say why, without a second confirmation. A
   refusal's `Plain:` line is written for the user; relay it. The MCP irreversible gate is unchanged.
 - **A mapped site says what it can do.** Turn one's `[saved]` names abilities and `[api]` mapped
@@ -36,7 +36,7 @@ pace:{perSecond:5}, clear429:true}})`, or `browserkit restrictions <site> ...`.
   then a page way (`page` collect for lists, a `page` script when data only exists rendered), so a
   changed API still works; `steps` for click flows with no clean API (forms, wizards, anything
   that pays or posts); a `node` script to combine several calls.
-- **The full list** is `site.capabilities()` in browser code (or `browserkit capabilities <site>`):
+- **The full list** is `site.capabilities()` in browser code (or `graft capabilities <site>`):
   abilities, mapped operations, notes and WebMCP tools in one answer. Ask when the turn's lines
   miss the task. Run an ability with `site.run(name, inputs, {via, key, limit, cursor})` or
   `site.<name>(inputs)`. An ability is not an operation: `call` and `siteMapper.call` never run
@@ -57,7 +57,7 @@ pace:{perSecond:5}, clear429:true}})`, or `browserkit restrictions <site> ...`.
   signature. A bare mention authorizes nothing.
 - **Visited pages stay reads:** opening a visited-marked page without submitting is a read.
 - **Site APIs** (or `siteMapper` in browser code) only work on sites that are mapped: a mapped
-  site shows `[api]` on the first turn, and a `[site]` line when you open it. `browserkit sites`
+  site shows `[api]` on the first turn, and a `[site]` line when you open it. `graft sites`
   lists them when nothing on the turn matches. On an unmapped site queried more than once,
   map from the start (`map <url> --until-idle 3`, `--until-idle 0` once driven; in
   `browser_code`, record from step one): first pass normally, build at first useful
