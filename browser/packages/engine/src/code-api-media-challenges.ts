@@ -20,17 +20,48 @@ function __pageMedia() {
   };
   var media = els.map((el) => {
     var r = el.getBoundingClientRect();
+    var rawSrc = String(el.currentSrc || el.src || '');
+    var safeSrc = rawSrc;
+    try {
+      var parsed = new URL(rawSrc);
+      for (var k of [...parsed.searchParams.keys()]) {
+        if (/^(x-amz-(signature|credential|security-token|algorithm|signedheaders|token)|x-goog-(signature|credential|security-token|token)|signature|policy|key-pair-id|expires|sig|sv|se|sp|sr|st|hdnts|hdnea|wmsauthsign|token|access_token|refresh_token|id_token|auth|jwt|cookie|session|api_?key|secret|password|key|code|state)$/i.test(k)) {
+          parsed.searchParams.set(k, '[redacted]');
+        }
+      }
+      parsed.username = ''; parsed.password = ''; parsed.hash = '';
+      safeSrc = parsed.href;
+    } catch {}
+    var isProtected = Boolean(el.mediaKeys || (el.dataset && el.dataset.drm));
     return {kind: el.tagName.toLowerCase(), playing: !el.paused && !el.ended && el.readyState > 2, paused: el.paused, ended: el.ended,
       at: clock(el.currentTime) + ' / ' + clock(el.duration), currentTime: Math.round(el.currentTime * 10) / 10,
       duration: isFinite(el.duration) ? Math.round(el.duration * 10) / 10 : null, muted: el.muted, volume: Math.round(el.volume * 100) / 100,
       rate: el.playbackRate, visible: r.width > 0 && r.height > 0, size: Math.round(r.width) + 'x' + Math.round(r.height),
-      src: String(el.currentSrc || el.src || '').slice(0, 200), ...(el.getAttribute('aria-label') || el.title ? {label: el.getAttribute('aria-label') || el.title} : {})};
+      src: safeSrc.slice(0, 200), protected: isProtected, ...(isProtected ? {unavailableReason: 'drm_protected'} : {}), ...(el.getAttribute('aria-label') || el.title ? {label: el.getAttribute('aria-label') || el.title} : {})};
   });
   media.sort((a, b) => Number(b.playing) - Number(a.playing) || Number(b.visible) - Number(a.visible));
   var meta = navigator.mediaSession && navigator.mediaSession.metadata;
   return {title: document.title, ...(meta ? {session: {title: meta.title, artist: meta.artist, album: meta.album, state: navigator.mediaSession.playbackState}} : {}), media: media.slice(0, 20)};
 }
 async function __mediaManifest(target) {
+  var scrubHeaders = (headers) => {
+    var out = {};
+    for (var [k, v] of Object.entries(headers || {})) {
+      if (/^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-amz-security-token|x-goog-security-token|x-csrf-token|x-xsrf-token)$/i.test(k)) out[k] = '[redacted]';
+      else out[k] = String(v || '');
+    }
+    return out;
+  };
+  var scrubUrl = (raw) => {
+    try {
+      var u = new URL(String(raw || ''));
+      for (var k of [...u.searchParams.keys()]) {
+        if (/^(x-amz-(signature|credential|security-token|algorithm|signedheaders|token)|x-goog-(signature|credential|security-token|token)|signature|policy|key-pair-id|expires|sig|sv|se|sp|sr|st|hdnts|hdnea|wmsauthsign|token|access_token|refresh_token|id_token|auth|jwt|cookie|session|api_?key|secret|password|key|code|state)$/i.test(k)) u.searchParams.set(k, '[redacted]');
+      }
+      u.username = ''; u.password = ''; u.hash = '';
+      return u.href;
+    } catch { return String(raw || ''); }
+  };
   for (var [extension, kind] of [['.m3u8', 'hls'], ['.mpd', 'dash']]) {
     var entries = await __call({network:'list', target, match: extension}).catch(() => []);
     var hit = entries.find((entry) => String(entry.url || '').toLowerCase().includes(extension));
@@ -38,10 +69,10 @@ async function __mediaManifest(target) {
     var full = await __call({network:'get', target, id:hit.id}).catch(() => undefined);
     return {
       kind,
-      url: (full && full.url) || hit.url,
+      url: scrubUrl((full && full.url) || hit.url),
       mimeType: (full && full.mimeType) || hit.mimeType || null,
-      requestHeaders: (full && full.requestHeaders) || {},
-      responseHeaders: (full && full.responseHeaders) || {},
+      requestHeaders: scrubHeaders((full && full.requestHeaders) || {}),
+      responseHeaders: scrubHeaders((full && full.responseHeaders) || {}),
     };
   }
   return null;
