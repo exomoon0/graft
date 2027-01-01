@@ -90,9 +90,7 @@ test("connections server enforces loopback token & origin guards and leaks zero 
   }
 });
 
-test("connections server enforces profile, origin, principal isolation and immediate revoke", async () => {
-  const dir = await makeTempDir();
-  const now = Date.parse("2027-01-02T12:00:00.000Z");
+async function seedIsolationFixtures(dir, now) {
   await grantMappedRead(
     {
       user: "agent-alice",
@@ -147,6 +145,21 @@ test("connections server enforces profile, origin, principal isolation and immed
     signedIn: true,
     verifiedAt: new Date(now - 20_000).toISOString(),
   });
+}
+
+async function postJson(url, headers, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
+test("connections server enforces profile, origin, principal isolation and immediate revoke", async () => {
+  const dir = await makeTempDir();
+  const now = Date.parse("2027-01-02T12:00:00.000Z");
+  await seedIsolationFixtures(dir, now);
 
   const server = await startConnectionsServer({ dataDirectory: dir, now: () => now });
   const headers = {
@@ -168,87 +181,54 @@ test("connections server enforces profile, origin, principal isolation and immed
     }
 
     // Cross-profile isolation: work is confirmed, personal is signed_out.
-    const workCheck = await (
-      await fetch(`${server.origin}/connections/check`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          site: "https://a.example.com",
-          profile: "work",
-          principal: "agent-alice",
-        }),
-      })
-    ).json();
+    const workCheck = await postJson(`${server.origin}/connections/check`, headers, {
+      site: "https://a.example.com",
+      profile: "work",
+      principal: "agent-alice",
+    });
     assert.equal(workCheck.ok, true);
     assert.equal(workCheck.state, "confirmed");
     assert.equal(workCheck.account, "alice@example.com");
 
-    const personalCheck = await (
-      await fetch(`${server.origin}/connections/check`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          site: "https://a.example.com",
-          profile: "personal",
-          principal: "agent-alice",
-        }),
-      })
-    ).json();
+    const personalCheck = await postJson(`${server.origin}/connections/check`, headers, {
+      site: "https://a.example.com",
+      profile: "personal",
+      principal: "agent-alice",
+    });
     assert.equal(personalCheck.ok, false);
     assert.equal(personalCheck.state, "signed_out");
 
     // Cross-origin isolation: http vs https and evil suffix are never matched.
-    const httpCheck = await (
-      await fetch(`${server.origin}/connections/check`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          site: "http://a.example.com",
-          profile: "work",
-          principal: "agent-alice",
-        }),
-      })
-    ).json();
+    const httpCheck = await postJson(`${server.origin}/connections/check`, headers, {
+      site: "http://a.example.com",
+      profile: "work",
+      principal: "agent-alice",
+    });
     assert.equal(httpCheck.ok, false);
     assert.equal(httpCheck.state, "unknown");
 
     // Revoke removes alice's effective access immediately while leaving bob intact.
-    const revokeRes = await (
-      await fetch(`${server.origin}/connections/revoke`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ principal: "agent-alice", site: "a.example.com" }),
-      })
-    ).json();
+    const revokeRes = await postJson(`${server.origin}/connections/revoke`, headers, {
+      principal: "agent-alice",
+      site: "a.example.com",
+    });
     assert.equal(revokeRes.ok, true);
     assert.equal(revokeRes.revoked, 1);
 
-    const afterAlice = await (
-      await fetch(`${server.origin}/connections/check`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          site: "https://a.example.com",
-          profile: "work",
-          principal: "agent-alice",
-        }),
-      })
-    ).json();
+    const afterAlice = await postJson(`${server.origin}/connections/check`, headers, {
+      site: "https://a.example.com",
+      profile: "work",
+      principal: "agent-alice",
+    });
     assert.equal(afterAlice.ok, false);
     assert.equal(afterAlice.hasGrant, false);
     assert.match(afterAlice.reason, /PERMISSION_NEEDED/);
 
-    const afterBob = await (
-      await fetch(`${server.origin}/connections/check`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          site: "https://a.example.com",
-          profile: "work",
-          principal: "agent-bob",
-        }),
-      })
-    ).json();
+    const afterBob = await postJson(`${server.origin}/connections/check`, headers, {
+      site: "https://a.example.com",
+      profile: "work",
+      principal: "agent-bob",
+    });
     assert.equal(afterBob.ok, true);
     assert.equal(afterBob.state, "confirmed");
   } finally {

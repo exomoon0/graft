@@ -27,6 +27,7 @@ test("the MCP server lists its tools without a running Graft", async () => {
       "graft_remote_readiness",
       "graft_remote_carryover",
       "graft_patch_export",
+      "graft_connections",
     ],
   );
 });

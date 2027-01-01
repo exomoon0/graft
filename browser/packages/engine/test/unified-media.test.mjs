@@ -21,6 +21,7 @@ import {
 
 const NOW = Date.UTC(2026, 11, 31, 0, 0, 0);
 const FUTURE_EPOCH = Math.floor((NOW + 3600_000) / 1000);
+const LIVE_FUTURE_EPOCH = Math.floor((Date.now() + 3600_000) / 1000);
 const PAST_EPOCH = Math.floor((NOW - 3600_000) / 1000);
 
 const SCOPE_A = {
@@ -489,7 +490,7 @@ test("backward compatibility: page.media(), page.media.inspect(), saveMedia(), a
       return new Response("forbidden", { status: 403 });
     };
     const clear = await mediaCall(1, {
-      url: `https://cdn.example/clear.m3u8?Signature=sec&Expires=${FUTURE_EPOCH}`,
+      url: `https://cdn.example/clear.m3u8?Signature=sec&Expires=${LIVE_FUTURE_EPOCH}`,
       headers: { Authorization: "Bearer mytok", Accept: "application/vnd.apple.mpegurl" },
     });
     assert.equal(clear.masters.length, 1);

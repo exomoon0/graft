@@ -391,6 +391,7 @@ test("Streamable HTTP: intent and send_feedback behave as on stdio", async (t) =
       "graft_remote_readiness",
       "graft_remote_carryover",
       "graft_patch_export",
+      "graft_connections",
     ],
   );
   assertIntentListed(listed.body.result.tools);
