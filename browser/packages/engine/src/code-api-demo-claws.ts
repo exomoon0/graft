@@ -4,6 +4,7 @@
 // the same code. Nothing here touches a page until one of them is called.
 import {
   assertSafeJoinKey,
+  diagnoseLinkDrift,
   isNameOnlyJoinKey,
   isSourcePermitted,
   joinDelta,
@@ -47,6 +48,7 @@ const embedded = [
   joinSelect,
   joinDelta,
   liveJoinRows,
+  diagnoseLinkDrift,
   pipeTransform,
   pipeViewTarget,
   confineFilePath,
@@ -67,8 +69,8 @@ const embedded = [
 const HELP = {
   graft:
     "page.graft.apply({id?, match?: 'example.com' | '*.example.com', css?, js?, data?, widgets?, persist?: true}) puts a live overlay on a site (badges, extra table columns, bulk buttons, data from another site as the frozen `data` constant inside js) and keeps it on every reload with no model call; it is a boost underneath. persist: false applies css to this visit only. page.graft.list({host?}) lists grafts; page.graft.remove(id) takes one off every page.",
-  join: "browser.join(left, right, {on: 'id' | ['id', 'userId'] | (row, side) => key, type?: 'inner'|'left'|'right'|'full', select?: [names] | (l, r) => row}) joins rows from any two sources (site.call results, page tables, files); clashing right fields come back as right_<name>. Customer-name-only join keys are refused. {delta: true} compares an old snapshot (left) with a new one (right): {added, removed, changed: [{key, fields, before, after}], unchanged, summary}. browser.join.live(anchor, sourceResults, {anchorKey, sources, grantedScopes?, allowedContexts?, compare?, maxAgeMs?}) joins across separate authenticated contexts with freshness, sourceFields, missing, ambiguous, unavailable, and preserved mismatches.",
-  pipe: "site.pipe([{call: ['github.com', 'listIssues', {repo}]}, {filter: {state: 'open'}}, {join: {with: {call: [...]}, on: ['user', 'login'], type: 'left'}}, {liveJoin: {anchorKey: 'orderId', sources: [{id: 'payments', call: [...], key: 'id', fromKey: 'paymentId', scopes: ['payments:read']}], grantedScopes: ['payments:read']}}, {dedupe: 'id'}, {sort: {by: 'updated', desc: true}}, {limit: 20}, {to: 'issues.json'}]) runs compiled site ops and transforms (map, filter, pick, flat, join, liveJoin, dedupe, sort, limit) with zero model calls; {from: rows} starts from data, {to: name | fn} saves or hands the rows on; {to: {view: {url, token, title?}}} pushes them to a live viewer on 127.0.0.1 or localhost (never another host). Returns {rows, steps: [{step, rows}], models: 0, liveJoin?}.",
+  join: "browser.join(left, right, {on: 'id' | ['id', 'userId'] | (row, side) => key, type?: 'inner'|'left'|'right'|'full', select?: [names] | (l, r) => row}) joins rows from any two sources (site.call results, page tables, files); clashing right fields come back as right_<name>. Customer-name-only join keys are refused. {delta: true} compares an old snapshot (left) with a new one (right): {added, removed, changed: [{key, fields, before, after}], unchanged, summary}. browser.join.live(anchor, sourceResults, {anchorKey, anchorEntity?, sources, grantedScopes?, allowedContexts?, compare?, maxAgeMs?}) joins across separate authenticated contexts with freshness, sourceFields, missing, ambiguous, unavailable, preserved mismatches, shapes, and per-record output->input links (optional entity/probes; basis is 'verified' only when >=2 distinct changed-input probes echo back, else 'inferred'). browser.join.diagnoseDrift(result, priorShapes) invalidates drifted links (basis: 'stale') and lists affected consumers.",
+  pipe: "site.pipe([{call: ['github.com', 'listIssues', {repo}]}, {filter: {state: 'open'}}, {join: {with: {call: [...]}, on: ['user', 'login'], type: 'left'}}, {liveJoin: {anchorKey: 'orderId', anchorEntity?: 'order', sources: [{id: 'payments', entity?: 'payment', probes?: [{input, rowKey}], call: [...], key: 'id', fromKey: 'paymentId', scopes: ['payments:read']}], grantedScopes: ['payments:read']}}, {dedupe: 'id'}, {sort: {by: 'updated', desc: true}}, {limit: 20}, {to: 'issues.json'}]) runs compiled site ops and transforms (map, filter, pick, flat, join, liveJoin, dedupe, sort, limit) with zero model calls; {from: rows} starts from data, {to: name | fn} saves or hands the rows on; {to: {view: {url, token, title?}}} pushes them to a live viewer on 127.0.0.1 or localhost (never another host). Returns {rows, steps: [{step, rows}], models: 0, liveJoin?}.",
   cache:
     "page.cache.read({cacheName?, url?: string | RegExp, contentType?, limit = 50, maxBytes = 200000, body?}) reads the site's Cache Storage (service-worker caches) from disk with no network request: {caches, entries: [{cacheName, url, status, contentType, json | text, truncated}]}. Secrets in bodies are redacted.",
   parse:
@@ -279,6 +281,7 @@ site = Object.freeze(new Proxy(Object.assign({}, __siteBase, __siteL2, {pipe: __
 }));
 var __d8Join = Object.assign((left, right, options) => joinRows(left, right, options), {
   live: (anchor, sourceResults, options) => liveJoinRows(anchor, sourceResults, options),
+  diagnoseDrift: (result, priorShapes) => diagnoseLinkDrift(result, priorShapes),
 });
 browser = Object.freeze(Object.assign({}, browser, {join: Object.freeze(__d8Join)}));
 `;

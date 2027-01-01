@@ -27,6 +27,14 @@ export interface LiveJoinSourceSpec {
   fields?: string[];
   /** Explicit fetch timestamp (epoch ms or ISO string). */
   fetchedAt?: number | string;
+  /** Optional entity label for the rows this source returns (e.g. "order"). */
+  entity?: string;
+  /**
+   * Optional changed-input probes for authorized reads: when the lookup input was changed to
+   * `input`, the source returned a row whose key was `rowKey`. A link with at least two probes
+   * on distinct inputs, each echoed back by the source, is "verified"; otherwise "inferred".
+   */
+  probes?: Array<{ input: unknown; rowKey: unknown }>;
 }
 
 export interface LiveJoinSourceResult {
@@ -62,6 +70,8 @@ export interface LiveJoinCompareRule {
 export interface LiveJoinOptions {
   anchorKey: string;
   anchorSource?: string;
+  /** Optional entity label for anchor rows (e.g. "order"). */
+  anchorEntity?: string;
   anchorFetchedAt?: number | string;
   grantedScopes?: string[];
   allowedContexts?: string[];
@@ -81,6 +91,29 @@ export interface LiveJoinRecord {
   unavailable: string[];
   mismatches: LiveJoinMismatch[];
   freshness: Record<string, LiveJoinFreshnessEntry>;
+  /** Additive: output→input links that resolved for this record, with basis and evidence. */
+  links: LiveJoinLink[];
+}
+
+export interface LiveJoinLink {
+  /** Producer source id (or the anchor source id) and the output field read. */
+  from: string;
+  fromField: string;
+  /** Consumer source id and its input key field. */
+  to: string;
+  toField: string;
+  key: unknown;
+  entity?: string | undefined;
+  fromEntity?: string | undefined;
+  basis: "inferred" | "verified";
+  evidence: {
+    fetchedAt?: string | undefined;
+    ageMs?: number | undefined;
+    stale?: boolean | undefined;
+    recordStatus: LiveJoinRecord["status"];
+    mismatchFields: string[];
+    probes: number;
+  };
 }
 
 export interface LiveJoinSummary {
@@ -104,7 +137,71 @@ export interface LiveJoinResult {
     sources: Record<string, LiveJoinFreshnessEntry>;
   };
   unavailableSources: Array<{ id: string; status: "unavailable" | "forbidden"; error?: string }>;
+  /** Additive: sorted field names seen per readable source, for drift checks. */
+  shapes: Record<string, string[]>;
   models: 0;
+}
+
+// Compares a fresh live join against a prior run's shapes. A source whose field set changed
+// invalidates every link touching it (basis becomes "stale"), and the consumers fed by it
+// (later sources keyed from it, and records) are diagnosed. Read-only and pure.
+export function diagnoseLinkDrift(
+  result: LiveJoinResult,
+  priorShapes: Record<string, string[]>,
+): {
+  drifted: Array<{ source: string; added: string[]; removed: string[] }>;
+  invalidatedLinks: Array<Omit<LiveJoinLink, "basis"> & { basis: "stale"; reason: string }>;
+  affectedConsumers: string[];
+} {
+  const drifted: Array<{ source: string; added: string[]; removed: string[] }> = [];
+  for (const [source, prior] of Object.entries(priorShapes)) {
+    const now = result.shapes[source];
+    if (!now) continue;
+    const added = now.filter((f) => !prior.includes(f));
+    const removed = prior.filter((f) => !now.includes(f));
+    if (added.length || removed.length) drifted.push({ source, added, removed });
+  }
+  const bad = new Set(drifted.map((d) => d.source));
+  // Propagate drift downstream along producer -> consumer links so transitive consumers are diagnosed.
+  const affected = new Set(bad);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const record of result.records) {
+      for (const link of record.links) {
+        if (affected.has(link.from) && !affected.has(link.to)) {
+          affected.add(link.to);
+          grew = true;
+        }
+      }
+    }
+  }
+  const seen = new Set<string>();
+  const invalidatedLinks: Array<Omit<LiveJoinLink, "basis"> & { basis: "stale"; reason: string }> =
+    [];
+  const consumers = new Set<string>();
+  for (const record of result.records) {
+    for (const link of record.links) {
+      if (!affected.has(link.from) && !affected.has(link.to)) continue;
+      const id = link.from + "." + link.fromField + ">" + link.to + "." + link.toField;
+      consumers.add(link.to);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const cause = bad.has(link.from)
+        ? link.from
+        : bad.has(link.to)
+          ? link.to
+          : link.from;
+      invalidatedLinks.push({
+        ...link,
+        basis: "stale",
+        reason: bad.has(cause)
+          ? "shape of '" + cause + "' drifted"
+          : "upstream shape of '" + cause + "' drifted",
+      });
+    }
+  }
+  return { drifted, invalidatedLinks, affectedConsumers: [...consumers] };
 }
 
 export function isNameOnlyJoinKey(key: string): boolean {
@@ -507,6 +604,17 @@ export function liveJoinRows(
     indexedSources.set(source.id, { status: "ok", index });
   }
 
+  const shapes: Record<string, string[]> = {};
+  for (const source of options.sources) {
+    const provided = sourceResults[source.id];
+    if (!provided || provided.status !== "ok" || !Array.isArray(provided.rows)) continue;
+    const fields = new Set<string>();
+    for (const row of provided.rows) {
+      if (row && typeof row === "object") for (const f of Object.keys(row)) fields.add(f);
+    }
+    shapes[source.id] = [...fields].sort();
+  }
+
   const records: LiveJoinRecord[] = [];
   const summary: LiveJoinSummary = {
     total: 0,
@@ -530,6 +638,7 @@ export function liveJoinRows(
     const unavailable: string[] = [];
     const mismatches: LiveJoinMismatch[] = [];
     const data: Row = { ...anchorRow };
+    const pendingLinks: Array<Omit<LiveJoinLink, "evidence"> & { sourceId: string }> = [];
     const seenFieldValues = new Map<string, Record<string, unknown>>();
     for (const [field, value] of Object.entries(anchorRow)) {
       if (field === anchorKey) continue;
@@ -549,16 +658,21 @@ export function liveJoinRows(
 
       const fromKey = source.fromKey ?? anchorKey;
       let lookupValue: unknown;
+      let linkFrom = anchorSourceId;
+      let linkFromField = fromKey;
       if (fromKey.includes(".")) {
         const dot = fromKey.indexOf(".");
         const refSource = fromKey.slice(0, dot);
         const refField = fromKey.slice(dot + 1);
+        linkFrom = refSource;
+        linkFromField = refField;
         const refRow = refSource === anchorSourceId ? anchorRow : matchedSingle.get(refSource);
         lookupValue = refRow ? pickPath(refRow, refField) : undefined;
       } else if (fromKey in anchorRow) {
         lookupValue = pickPath(anchorRow, fromKey);
       } else if (prevSourceId && matchedSingle.has(prevSourceId)) {
         lookupValue = pickPath(matchedSingle.get(prevSourceId)!, fromKey);
+        linkFrom = prevSourceId;
       }
 
       const lookupKey = joinKeyText(lookupValue);
@@ -575,6 +689,21 @@ export function liveJoinRows(
       }
 
       const matched = matches[0]!;
+      const fromEntity =
+        linkFrom === anchorSourceId
+          ? options.anchorEntity
+          : options.sources.find((x) => x.id === linkFrom)?.entity;
+      pendingLinks.push({
+        sourceId: source.id,
+        from: linkFrom,
+        fromField: linkFromField,
+        to: source.id,
+        toField: source.key,
+        key: lookupValue,
+        entity: source.entity,
+        fromEntity,
+        basis: "inferred",
+      });
       const projected = projectFields(matched, source.fields);
       sourceFields[source.id] = projected;
       matchedSingle.set(source.id, matched);
@@ -643,6 +772,29 @@ export function liveJoinRows(
     summary[status] += 1;
     summary.mismatches += mismatches.length;
 
+    const links: LiveJoinLink[] = pendingLinks.map(({ sourceId, ...link }) => {
+      const spec = options.sources.find((x) => x.id === sourceId)!;
+      const probes = Array.isArray(spec.probes) ? spec.probes : [];
+      const echoed = probes.filter((p) => {
+        const inputKey = joinKeyText(p?.input);
+        return inputKey !== undefined && inputKey === joinKeyText(p?.rowKey);
+      });
+      const distinct = new Set(echoed.map((p) => joinKeyText(p.input)));
+      const fresh = sourceFreshness[sourceId];
+      return {
+        ...link,
+        basis: echoed.length === probes.length && distinct.size >= 2 ? "verified" : "inferred",
+        evidence: {
+          fetchedAt: fresh?.fetchedAt,
+          ageMs: fresh?.ageMs,
+          stale: fresh?.stale,
+          recordStatus: status,
+          mismatchFields: mismatches.map((m) => m.field),
+          probes: probes.length,
+        },
+      };
+    });
+
     records.push({
       key: keyVal,
       status,
@@ -653,6 +805,7 @@ export function liveJoinRows(
       unavailable,
       mismatches,
       freshness: sourceFreshness,
+      links,
     });
   }
 
@@ -666,6 +819,7 @@ export function liveJoinRows(
       sources: sourceFreshness,
     },
     unavailableSources,
+    shapes,
     models: 0,
   };
 }
