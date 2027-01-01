@@ -147,21 +147,10 @@ when they ask which sites they use most.
 Optional. Requested only when the user clicks Grant on the extension's setup page. Allows or blocks a site's camera, location or notification
 prompts during a task the user started.
 
-### `privacy`
-
-Optional. Requested only when the user clicks Grant on the extension's setup page. Turns Chrome's password-saving prompt on or off when the user
-chooses Graft's own password vault.
-
 ### `clipboardRead`
 
 Optional. Requested only when the user clicks Grant on the extension's setup page. Saves the user's clipboard before a paste step and puts it back
 afterwards, so the user's own clipboard is not lost.
-
-### `webAuthenticationProxy`
-
-Optional, off unless the user turns it on. Lets the user's own local Graft client answer a remote
-site's passkey or security-key sign-in request through Chrome's WebAuthn proxy protocol. Graft
-never reads or stores credentials from this API.
 
 ### `http://*/*`
 

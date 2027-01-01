@@ -98,8 +98,8 @@ Chrome's `chrome.webAuthenticationProxy` API lets a Chrome extension receive Web
 create/get/`isUvpaa` requests and relay them instead of showing a local browser dialog. Graft
 wires this as an explicit opt-in:
 
-- **Permission:** `webAuthenticationProxy` is an optional permission in both extension manifests
-  (never a required install-time permission), with a store justification. The user opts in with
+- **Permission:** `webAuthenticationProxy` is an optional permission in the browserkit manifest only. The
+  Chrome Web Store build of Graft does not declare it (see `docs/cws-least-authority-audit.md`). The user opts in with
   `graft settings set webAuthenticationProxy=true` (or `false` to turn it off). Opening the
   extension popup is the user gesture that asks Chrome to grant the optional permission when the
   setting is already on; until granted, the capability reports `extension-unsupported`.

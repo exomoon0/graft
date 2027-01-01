@@ -22,10 +22,8 @@
     "history",
     "bookmarks",
     "contentSettings",
-    "privacy",
     "clipboardRead",
-    "topSites",
-    "webAuthenticationProxy"
+    "topSites"
   ],
   "host_permissions": ["http://*/*", "https://*/*"],
   "web_accessible_resources": [
