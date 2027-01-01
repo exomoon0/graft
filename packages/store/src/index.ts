@@ -44,3 +44,17 @@ export {
   type WatcherGapInput,
   type WatcherGapReason,
 } from "./sqlite-watcher-events.js";
+export {
+  SqlitePatchAppStore,
+  PatchAppError,
+  type InstallPatchAppInput,
+  type UpsertPatchAppItemInput,
+  type RecordRefreshInput,
+} from "./sqlite-patch-app-store.js";
+export {
+  extractNumericValue,
+  computeChangeDelta,
+  planSchemaMigrations,
+  applyMigrationStepToValue,
+  applyMigrationsToRowValue,
+} from "./patch-app-migrations.js";

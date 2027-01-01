@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Durable Watchlist</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <h1 id="app-title">Durable Watchlist</h1>
+          <p class="meta" id="app-meta">Loading instance&hellip;</p>
+        </div>
+        <div class="toolbar">
+          <span class="badge" id="app-status" role="status">&mdash;</span>
+          <button type="button" id="btn-refresh-all">Refresh all</button>
+          <button type="button" id="btn-toggle-pause">Pause all</button>
+          <button type="button" id="btn-add-toggle">+ Add item</button>
+        </div>
+      </header>
+
+      <p class="notice" id="notice" role="status" aria-live="polite" hidden></p>
+
+      <form id="item-form" class="item-form" hidden>
+        <input type="hidden" id="f-key" />
+        <label>
+          Title
+          <input type="text" id="f-title" required placeholder="e.g. Sensor price" />
+        </label>
+        <label>
+          Source URL
+          <input type="url" id="f-source" placeholder="https://example.com/item" />
+        </label>
+        <label>
+          Condition
+          <input type="text" id="f-condition" placeholder="e.g. price &lt; 100" />
+        </label>
+        <label>
+          Account
+          <input type="text" id="f-account" required value="primary" />
+        </label>
+        <label>
+          Site
+          <input type="text" id="f-site" required value="example.com" />
+        </label>
+        <label>
+          Read operation
+          <input type="text" id="f-operation" required value="get-quote" />
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="primary">Save item</button>
+          <button type="button" id="btn-cancel-form">Cancel</button>
+        </div>
+      </form>
+
+      <section class="table-wrap" aria-label="Watched items">
+        <table class="watchlist">
+          <thead>
+            <tr>
+              <th>Title</th>
+              <th>Source / Condition</th>
+              <th class="num">Current Value</th>
+              <th class="num">Change</th>
+              <th>Last Good Refresh</th>
+              <th>Offline / Error</th>
+              <th>Controls</th>
+            </tr>
+          </thead>
+          <tbody id="watchlist-body"></tbody>
+        </table>
+        <p class="empty" id="empty-state" hidden>
+          No watched items yet. Add one above to begin local tracking.
+        </p>
+      </section>
+
+      <footer class="footer">
+        <span>Local loopback storage only. Read-only sources.</span>
+        <span id="revision-label">rev &mdash;</span>
+      </footer>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

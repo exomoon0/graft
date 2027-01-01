@@ -7,3 +7,4 @@ export * from "./wait-records.js";
 export type { ProjectFile, ProjectRecord } from "./project.js";
 
 export type { SiteScriptRecord, SiteScriptRevision } from "./site-script.js";
+export * from "./patch-app.js";
