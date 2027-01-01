@@ -22,6 +22,7 @@ const localOnly = new Set([
   "rollback",
   "black",
   "permissions",
+  "connections",
   "cache",
   "queue",
   "poll",

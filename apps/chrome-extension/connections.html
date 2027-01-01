@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Connections · Graft</title>
+    <link rel="stylesheet" href="connections.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Connections</h1>
+      <span class="meta" id="count">…</span>
+    </header>
+    <div class="toolbar" aria-label="Filter connections">
+      <input
+        id="filter-q"
+        type="search"
+        placeholder="Search profile, site, account, or principal"
+        autocomplete="off"
+      />
+      <select id="filter-state" aria-label="Filter by status">
+        <option value="">All statuses</option>
+        <option value="confirmed">confirmed</option>
+        <option value="stale">stale</option>
+        <option value="unknown">unknown</option>
+        <option value="signed_out">signed out</option>
+      </select>
+    </div>
+    <main class="workspace" id="workspace">
+      <section class="list-pane" id="list" aria-label="Connections grouped by profile"></section>
+      <section class="detail-pane" id="detail" aria-label="Connection details"></section>
+    </main>
+    <footer class="note">
+      Read-only verification metadata and explicit principal grants only. Passwords, raw cookies,
+      and bearer tokens are never shown; cookie presence never counts as verified.
+    </footer>
+    <script src="connections.js"></script>
+  </body>
+</html>

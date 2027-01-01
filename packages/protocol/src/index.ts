@@ -138,4 +138,5 @@ export * from "./write-outcome.js";
 export * from "./execution-status.js";
 export * from "./execution-receipt.js";
 export * from "./account-observation.js";
+export * from "./connections.js";
 export * from "./extension-build.js";

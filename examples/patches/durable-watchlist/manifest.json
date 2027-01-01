@@ -1,0 +1,26 @@
+{
+  "manifestVersion": 1,
+  "appId": "durable-watchlist",
+  "slug": "durable-watchlist",
+  "name": "Durable Watchlist",
+  "description": "Compact local watchlist tracking saved inputs, last good values, change history, and offline/error states.",
+  "version": "1.0.0",
+  "schemaVersion": 1,
+  "entry": "index.html",
+  "permissions": {
+    "operations": [
+      { "site": "example.com", "operation": "get-quote", "effect": "read" }
+    ],
+    "accounts": ["primary"],
+    "entities": ["watched_item"],
+    "schedules": [
+      {
+        "scheduleId": "watchlist-poll",
+        "intervalMs": 300000,
+        "targetEntity": "watched_item",
+        "site": "example.com",
+        "operation": "get-quote"
+      }
+    ]
+  }
+}

@@ -96,6 +96,12 @@ async function refresh(): Promise<void> {
   const header = el("header");
   header.append(el("h1", undefined, rows.length ? "Graft needs you" : "Graft"));
   if (rows.length) header.append(el("span", "count", `${rows.length} waiting`));
+  const connectionsBtn = el("button", undefined, "Connections");
+  connectionsBtn.type = "button";
+  connectionsBtn.addEventListener("click", () => {
+    chrome.tabs?.create?.({ url: chrome.runtime.getURL("connections.html") });
+  });
+  header.append(connectionsBtn);
   root.append(header);
   if (!rows.length) {
     root.append(el("p", "empty", "Nothing is waiting on you."));

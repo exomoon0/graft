@@ -39,6 +39,7 @@ import { sandboxCommand } from "./sandbox-cmd.js";
 import { patchesCommand } from "./patches-cmd.js";
 import { sitesCliCommand } from "./sites-cmd.js";
 import { permissionsCommand } from "./permissions-cmd.js";
+import { connectionsCommand } from "./connections-cmd.js";
 import { remoteCommands } from "./remote-cmd.js";
 import { cacheCommand } from "./cache-cmd.js";
 import { cookiesCliCommand } from "./cookies-cmd.js";
@@ -172,6 +173,7 @@ function buildOwnCommands(host: DaemonHost, catalog: Command): Command[] {
     patchesCommand(host),
     sandboxCommand(),
     permissionsCommand(),
+    connectionsCommand(),
     ...remoteCommands(),
     cacheCommand(),
     queueCommand(),

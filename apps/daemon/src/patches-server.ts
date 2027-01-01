@@ -32,6 +32,7 @@ import {
   handlePatchWatchers,
   type PatchApiDeps,
 } from "./patches-api.js";
+import { handlePatchAppsApi, isPatchAppsApiPath, type PatchAppsApiDeps } from "./patch-apps-api.js";
 
 /** The one URL prefix segment every patches route starts with. Rename here only. */
 export const PATCH_ROUTE_SEGMENT = "patches";
@@ -78,6 +79,8 @@ export interface PatchesServerOptions {
   watcherOwner?: RoutineOwnerScope;
   /** The dynamic api deps (tests inject fakes); defaults to the daemon's own stores/bridge. */
   api?: PatchApiDeps;
+  /** Optional persistent personal software runtime + owner resolver for /patches/api/apps/. */
+  appsApi?: PatchAppsApiDeps;
 }
 
 export interface PatchesServer {
@@ -214,17 +217,26 @@ export async function startPatchesServer(options: PatchesServerOptions): Promise
       options.dataDirectory,
       options.watcherOwner ? { watcherOwner: options.watcherOwner } : undefined,
     );
+  const isApiPath = (pathname: string): boolean =>
+    pathname === PATCH_SITE_CALL_PATH ||
+    pathname === PATCH_WATCHERS_PATH ||
+    isPatchAppsApiPath(pathname);
+
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    // The dynamic api rides the same origin/port as the static mount. `api` is a reserved
-    // first segment: a patch slug named "api" is not served statically.
-    const isApi = url.pathname === PATCH_SITE_CALL_PATH || url.pathname === PATCH_WATCHERS_PATH;
+    const isAppsApi = isPatchAppsApiPath(url.pathname);
     // Static pages may be opened by a programmatic top-level navigation (cross-site navigate);
     // the api routes keep the full guard with no navigation allowance.
-    const refused = loopbackRefusal(req, hosts, { allowCrossSiteNavigation: !isApi });
+    const refused = loopbackRefusal(req, hosts, {
+      allowCrossSiteNavigation: !isApiPath(url.pathname),
+    });
     if (refused) return sendJson(res, refused.status === 421 ? 403 : refused.status, refused.error);
     if (url.pathname === PATCH_SITE_CALL_PATH) return handlePatchSiteCall(api, req, res);
     if (url.pathname === PATCH_WATCHERS_PATH) return handlePatchWatchers(api, req, res, url);
+    if (isAppsApi) {
+      if (!options.appsApi) return sendJson(res, 404, "patch apps api not enabled");
+      return handlePatchAppsApi(options.appsApi, req, res, url);
+    }
     if (req.method !== "GET" && req.method !== "HEAD")
       return sendJson(res, 405, "patches are read-only: GET only");
     const resolved = await resolvePatchFile(patchesRoot, url.pathname);

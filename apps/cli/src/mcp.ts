@@ -64,13 +64,13 @@ import { reply, runToolSafely, text } from "./mcp-reply.js";
 import { assessRemoteReadiness } from "./remote-readiness.js";
 import { GRAFT_REMOTE_CARRYOVER_TOOL, remoteCarryoverCall } from "./mcp-carryover.js";
 import { GRAFT_PATCH_EXPORT_TOOL, patchExportCall } from "./mcp-patch-export.js";
+import { GRAFT_CONNECTIONS_TOOL, runScopedConnectionsQuery } from "./mcp-connections.js";
 import { projectTimeline } from "./execution-timeline.js";
 import { GRAFT_REQUESTS_TOOL, graftRequestsCall } from "./mcp-requests.js";
 import { receiptPartsOf, receiptStatusOf } from "./receipt-util.js";
 import { loadSiteScope } from "./mcp-site.js";
 
-// The Graft MCP server (stdio and HTTP). Agents drive Chrome directly via Graft's tools,
-// watchers, mapped catalog, and browser data/history; calls run in the daemon with no embedded agent.
+// The Graft MCP server (stdio and HTTP): daemon-backed tools, watchers, catalog, and data.
 type Json = Record<string, unknown>;
 const tools = [
   {
@@ -171,6 +171,7 @@ const tools = [
   },
   GRAFT_REMOTE_CARRYOVER_TOOL,
   GRAFT_PATCH_EXPORT_TOOL,
+  GRAFT_CONNECTIONS_TOOL,
 ];
 
 const CHAT_TOOLS = new Set([
@@ -759,6 +760,7 @@ async function callTool(
   if (name === "graft_remote_readiness") return remoteReadinessCall(args);
   if (name === "graft_remote_carryover") return remoteCarryoverCall(args);
   if (name === "graft_patch_export") return patchExportCall(args, graft, defaultSession, signal);
+  if (name === "graft_connections") return runScopedConnectionsQuery(args);
   if (name === "graft_requests") return graftRequestsCall(args, graft);
   if (name === "graft_routine")
     return toolValue(await graft(), "routine", args, "routine", defaultSession, signal);
