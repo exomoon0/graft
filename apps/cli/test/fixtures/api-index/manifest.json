@@ -1,0 +1,142 @@
+{
+  "contractStandard": "openapi-3.1.1+skill-md-v1",
+  "etag": "\"sha256:0bc9ae37cb50e70e6674bcdadfe858a3264e852b8edfc463b08e814cd068aec9\"",
+  "generatedAtUtc": "2027-01-02T00:00:00Z",
+  "repository": "graft-site-apis",
+  "schemaVersion": "1.0.0",
+  "sites": {
+    "fixture-catalog": {
+      "domain": "127.0.0.1:0",
+      "latestCompatibleVersion": "1.0.0",
+      "latestVerifiedVersion": null,
+      "siteId": "fixture-catalog",
+      "title": "Fixture Catalog Search",
+      "versions": {
+        "1.0.0": {
+          "accountRequirements": ["none"],
+          "apiPath": "sites/fixture-catalog/1.0.0/api.json",
+          "apiSha256": "6c18fe9ead889c7ba9e43be99e12138b20f783ba1ee816fa2323d524daafd5e9",
+          "compatibility": {
+            "breaking": false,
+            "minRuntime": "generic-http/1.0"
+          },
+          "effects": ["read"],
+          "operations": [
+            {
+              "accountRequirement": "none",
+              "effect": "read",
+              "id": "fixture-catalog.search_products",
+              "method": "GET",
+              "operationId": "search_products",
+              "path": "/v1/search",
+              "providerScopes": [],
+              "status": "fixture",
+              "withdrawnReason": null
+            }
+          ],
+          "origins": ["http://127.0.0.1"],
+          "pairDigest": "sha256:3deb8ead76ad6fe9180b638ca677bb318fb9bae82a83f90d5d4e92534485c1e8",
+          "provenance": {
+            "evidenceRef": "fixtures/truth.json#fixture-catalog",
+            "recordedAtUtc": "2027-01-02T00:00:00Z",
+            "reviewStatus": "fixture_only",
+            "sourceKind": "controlled_fixture"
+          },
+          "skillPath": "sites/fixture-catalog/1.0.0/SKILL.md",
+          "skillSha256": "1472318063388f621f08128299ab3f7cf4f4ab3586b4b96ded8763ecdf71c17a",
+          "status": "fixture",
+          "version": "1.0.0"
+        }
+      }
+    },
+    "fixture-feed": {
+      "domain": "127.0.0.1:0",
+      "latestCompatibleVersion": "1.0.0",
+      "latestVerifiedVersion": null,
+      "siteId": "fixture-feed",
+      "title": "Fixture Paginated Feed",
+      "versions": {
+        "1.0.0": {
+          "accountRequirements": ["none"],
+          "apiPath": "sites/fixture-feed/1.0.0/api.json",
+          "apiSha256": "925a4f4b92caedb6c9f5dc6eb86b086521fb5d0587db104d3cc2ff98169518c9",
+          "compatibility": {
+            "breaking": false,
+            "minRuntime": "generic-http/1.0"
+          },
+          "effects": ["read"],
+          "operations": [
+            {
+              "accountRequirement": "none",
+              "effect": "read",
+              "id": "fixture-feed.list_feed_entries",
+              "method": "GET",
+              "operationId": "list_feed_entries",
+              "path": "/v1/feed",
+              "providerScopes": [],
+              "status": "fixture",
+              "withdrawnReason": null
+            }
+          ],
+          "origins": ["http://127.0.0.1"],
+          "pairDigest": "sha256:7bb070ec5f3248e94757e8e631a731d5de52009fbd83d8b700e4e38f75ba06e9",
+          "provenance": {
+            "evidenceRef": "fixtures/truth.json#fixture-feed",
+            "recordedAtUtc": "2027-01-02T00:00:00Z",
+            "reviewStatus": "fixture_only",
+            "sourceKind": "controlled_fixture"
+          },
+          "skillPath": "sites/fixture-feed/1.0.0/SKILL.md",
+          "skillSha256": "8fa6bbf5472e7fb525c99997f1a3d5cbe7692b5c4d2b46eb4df387292c777a2c",
+          "status": "fixture",
+          "version": "1.0.0"
+        }
+      }
+    },
+    "fixture-inventory": {
+      "domain": "127.0.0.1:0",
+      "latestCompatibleVersion": "1.0.0",
+      "latestVerifiedVersion": null,
+      "siteId": "fixture-inventory",
+      "title": "Fixture Role-Scoped Inventory",
+      "versions": {
+        "1.0.0": {
+          "accountRequirements": ["role_scoped"],
+          "apiPath": "sites/fixture-inventory/1.0.0/api.json",
+          "apiSha256": "91410944a39d79d8347a1755219a4babcc312ffc7469a1f18fe32b99071432d6",
+          "compatibility": {
+            "breaking": false,
+            "minRuntime": "generic-http/1.0"
+          },
+          "effects": ["read"],
+          "operations": [
+            {
+              "accountRequirement": "role_scoped",
+              "effect": "read",
+              "id": "fixture-inventory.list_warehouse_inventory",
+              "method": "GET",
+              "operationId": "list_warehouse_inventory",
+              "path": "/v1/inventory",
+              "providerScopes": ["inventory:read"],
+              "status": "fixture",
+              "withdrawnReason": null
+            }
+          ],
+          "origins": ["http://127.0.0.1"],
+          "pairDigest": "sha256:74d24f9b9cfd3e8a45d6b95faac20f5d513d5805e28a7c734cd7e12c6eb10baf",
+          "provenance": {
+            "evidenceRef": "fixtures/truth.json#fixture-inventory",
+            "recordedAtUtc": "2027-01-02T00:00:00Z",
+            "reviewStatus": "fixture_only",
+            "sourceKind": "controlled_fixture"
+          },
+          "skillPath": "sites/fixture-inventory/1.0.0/SKILL.md",
+          "skillSha256": "af9fbd4eb715c5a0da0ea83a4c33cb773af7900224bad91f4c3bcd9f8c27e16f",
+          "status": "fixture",
+          "version": "1.0.0"
+        }
+      }
+    }
+  },
+  "withdrawals": []
+}

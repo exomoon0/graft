@@ -1,0 +1,197 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Fixture Paginated Feed",
+    "version": "1.0.0",
+    "description": "Controlled local fixture demonstrating cursor pagination, duplicate deduplication across page boundaries, and explicit partial-result signaling."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:0",
+      "description": "Controlled local loopback fixture server (override base URL per run)"
+    }
+  ],
+  "x-api-index-site": {
+    "sourceKind": "controlled_fixture",
+    "evidenceRef": "fixtures/truth.json#fixture-feed",
+    "breaking": false
+  },
+  "paths": {
+    "/v1/feed": {
+      "get": {
+        "operationId": "list_feed_entries",
+        "summary": "Read a cursor-paginated topic feed with stable entry IDs",
+        "description": "Public read returning ordered feed entries, nextCursor continuation, and a partial boolean indicating incomplete upstream retrieval.",
+        "parameters": [
+          {
+            "name": "topic",
+            "in": "query",
+            "required": true,
+            "description": "Feed topic identifier.",
+            "schema": { "type": "string", "minLength": 1, "example": "releases" },
+            "example": "releases"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque cursor returned by the previous page.",
+            "schema": { "type": "string", "example": "p2" },
+            "example": "p2"
+          },
+          {
+            "name": "simulate_partial",
+            "in": "query",
+            "required": false,
+            "description": "Fixture-only query flag to exercise partial-result handling.",
+            "schema": { "type": "string", "enum": ["0", "1"], "example": "0" },
+            "example": "0"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of feed entries.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FeedResponse" },
+                "example": {
+                  "topic": "releases",
+                  "partial": false,
+                  "nextCursor": "p2",
+                  "items": [
+                    {
+                      "entryId": "ent-001",
+                      "title": "Release 1.0",
+                      "publishedAtUtc": "2027-01-01T10:00:00Z"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-api-index": {
+          "identity": {
+            "id": "fixture-feed.list_feed_entries",
+            "version": "1.0.0",
+            "task": "List paginated entries for a topic with deduplication and partial detection",
+            "synonyms": ["topic feed", "paginated stream"],
+            "entityType": "feed_entry",
+            "minCompatibleRuntime": "generic-http/1.0",
+            "aliases": []
+          },
+          "authority": {
+            "origins": ["http://127.0.0.1"],
+            "accountRequirement": "none",
+            "workspaceRequirement": null,
+            "providerScopes": [],
+            "visibility": "public",
+            "sensitivity": "low",
+            "effect": "read",
+            "confirmationRequired": false,
+            "humanOnly": false
+          },
+          "realization": [
+            {
+              "context": "public_http",
+              "prerequisites": ["Reachable local fixture server"],
+              "geography": "local",
+              "semantics": "Ordered cursor pagination with duplicate overlap across boundaries",
+              "verification": "controlled_fixture_replay",
+              "limits": "Max 5 pages per traversal; fixture data only"
+            }
+          ],
+          "data": {
+            "stableKeys": ["entryId"],
+            "units": "ISO-8601 UTC timestamps",
+            "timezone": "UTC",
+            "locale": "en-US",
+            "nullability": "nextCursor=null indicates end of feed",
+            "provenance": "controlled_fixture",
+            "ordering": "publishedAtUtc descending",
+            "paginationStrategy": "cursor",
+            "deduplication": "entryId",
+            "maxPages": 5,
+            "maxRows": 100,
+            "partialIndicator": "partial boolean field",
+            "continuation": "nextCursor opaque string",
+            "expiry": "fixture static"
+          },
+          "reliability": {
+            "timeoutMs": 5000,
+            "requestBudget": 5,
+            "retryPolicy": "stop on cursor loop or 4xx",
+            "cooldownMs": 0,
+            "rateLimitHandling": "stop on 429",
+            "challengeHandling": "stop on non-JSON challenge response",
+            "errors": ["400 invalid topic", "429 rate limited", "partial_result"],
+            "recovery": "Keep collected unique entries marked partial and resume from last cursor"
+          },
+          "incremental": {
+            "cursorField": "nextCursor",
+            "ordering": "publishedAtUtc descending",
+            "stableKeys": ["entryId"],
+            "conditionalRequests": "none",
+            "tombstones": "never infer deletion from a missing page",
+            "nativeEvents": "none",
+            "limits": "Fixture cursor only"
+          },
+          "assurance": {
+            "mode": "fixture",
+            "context": "public_http",
+            "versionDigest": "pending-manifest-pin",
+            "timestampUtc": "2027-01-02T00:00:00Z",
+            "method": "controlled_fixture_a_to_b",
+            "changedInputCheck": "Discovery topic=releases vs replay topic=alerts",
+            "uiAgreement": "not_applicable_fixture",
+            "negativeControls": ["pagination_dedupe", "partial_flag", "no_writes"],
+            "knownGaps": ["fixture_only_not_live_site"],
+            "nextReview": "2027-01-16",
+            "evidenceProvenance": "fixtures/truth.json#fixture-feed"
+          },
+          "guidance": {
+            "whenToUse": "Use to traverse a topic feed across multiple pages while deduplicating repeated IDs.",
+            "prerequisites": ["A reachable fixture server URL matching the declared local origin."],
+            "accountCheck": "No account or session required.",
+            "caveats": [
+              "Page boundaries may repeat an entryId; deduplicate before counting.",
+              "Never treat partial=true or a missing page as the complete feed or as deletions."
+            ],
+            "noResultSemantics": "An empty items array with nextCursor=null and partial=false means the topic has no entries.",
+            "unsupportedCases": ["Posting, replying, or deleting entries."],
+            "safeFallback": "Mark output as partial whenever partial=true or pagination stops early.",
+            "stopInstructions": "Stop on cursor loops, non-JSON responses, or reaching maxPages."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "FeedEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entryId", "title", "publishedAtUtc"],
+        "properties": {
+          "entryId": { "type": "string" },
+          "title": { "type": "string" },
+          "publishedAtUtc": { "type": "string" }
+        }
+      },
+      "FeedResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["topic", "partial", "nextCursor", "items"],
+        "properties": {
+          "topic": { "type": "string" },
+          "partial": { "type": "boolean" },
+          "nextCursor": { "type": ["string", "null"] },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FeedEntry" }
+          }
+        }
+      }
+    }
+  }
+}

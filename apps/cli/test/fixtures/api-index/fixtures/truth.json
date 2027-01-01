@@ -1,0 +1,143 @@
+{
+  "fixture-catalog": {
+    "products": [
+      {
+        "productId": "prod-101",
+        "title": "Desk Lamp",
+        "category": "lighting",
+        "currency": "USD",
+        "priceMinor": 2900,
+        "availability": "available"
+      },
+      {
+        "productId": "prod-102",
+        "title": "Floor Lamp",
+        "category": "lighting",
+        "currency": "USD",
+        "priceMinor": 7900,
+        "availability": "unavailable"
+      },
+      {
+        "productId": "prod-201",
+        "title": "Ceramic Mug",
+        "category": "kitchen",
+        "currency": "USD",
+        "priceMinor": 1400,
+        "availability": "available"
+      },
+      {
+        "productId": "prod-202",
+        "title": "Travel Mug",
+        "category": "kitchen",
+        "currency": "USD",
+        "priceMinor": 2200,
+        "availability": "unknown"
+      }
+    ],
+    "discoveryA": { "q": "lamp", "category": "lighting", "expectedIds": ["prod-101", "prod-102"] },
+    "replayB": { "q": "mug", "category": "kitchen", "expectedIds": ["prod-201", "prod-202"] }
+  },
+  "fixture-inventory": {
+    "principals": {
+      "token-alpha-viewer": {
+        "accountId": "acct-alpha-viewer",
+        "role": "viewer",
+        "warehouses": ["wh-alpha"]
+      },
+      "token-beta-viewer": {
+        "accountId": "acct-beta-viewer",
+        "role": "viewer",
+        "warehouses": ["wh-beta"]
+      },
+      "token-wrong-account": { "accountId": "acct-wrong", "role": "guest", "warehouses": [] }
+    },
+    "warehouses": {
+      "wh-alpha": [
+        { "sku": "SKU-001", "quantity": 12, "status": "in_stock" },
+        { "sku": "SKU-002", "quantity": 0, "status": "out_of_stock" }
+      ],
+      "wh-beta": [
+        { "sku": "SKU-101", "quantity": 5, "status": "in_stock" },
+        { "sku": "SKU-102", "quantity": null, "status": "unknown" }
+      ]
+    },
+    "discoveryA": {
+      "token": "token-alpha-viewer",
+      "warehouse": "wh-alpha",
+      "expectedAccountId": "acct-alpha-viewer",
+      "expectedSkus": ["SKU-001", "SKU-002"]
+    },
+    "replayB": {
+      "token": "token-beta-viewer",
+      "warehouse": "wh-beta",
+      "expectedAccountId": "acct-beta-viewer",
+      "expectedSkus": ["SKU-101", "SKU-102"]
+    }
+  },
+  "fixture-feed": {
+    "topics": {
+      "releases": {
+        "pages": {
+          "start": {
+            "items": [
+              {
+                "entryId": "ent-001",
+                "title": "Release 1.0",
+                "publishedAtUtc": "2027-01-01T10:00:00Z"
+              },
+              {
+                "entryId": "ent-002",
+                "title": "Release 1.1",
+                "publishedAtUtc": "2027-01-01T12:00:00Z"
+              }
+            ],
+            "nextCursor": "p2"
+          },
+          "p2": {
+            "items": [
+              {
+                "entryId": "ent-002",
+                "title": "Release 1.1",
+                "publishedAtUtc": "2027-01-01T12:00:00Z"
+              },
+              {
+                "entryId": "ent-003",
+                "title": "Release 1.2",
+                "publishedAtUtc": "2027-01-01T14:00:00Z"
+              }
+            ],
+            "nextCursor": null
+          }
+        },
+        "expectedUniqueIds": ["ent-001", "ent-002", "ent-003"],
+        "expectedDuplicatesSkipped": 1
+      },
+      "alerts": {
+        "pages": {
+          "start": {
+            "items": [
+              {
+                "entryId": "alt-010",
+                "title": "Maintenance window",
+                "publishedAtUtc": "2027-01-02T01:00:00Z"
+              }
+            ],
+            "nextCursor": "p2"
+          },
+          "p2": {
+            "items": [
+              {
+                "entryId": "alt-011",
+                "title": "Window closed",
+                "publishedAtUtc": "2027-01-02T02:00:00Z"
+              }
+            ],
+            "nextCursor": null
+          }
+        },
+        "expectedUniqueIds": ["alt-010", "alt-011"],
+        "expectedDuplicatesSkipped": 0
+      }
+    }
+  }
+}
