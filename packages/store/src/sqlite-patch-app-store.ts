@@ -6,18 +6,13 @@ import {
   isSafeSourceUrl,
   validatePatchAppManifest,
   type PatchAppEntityRecord,
-  type PatchAppHistoryOutcome,
   type PatchAppInstance,
   type PatchAppJobState,
   type PatchAppOwnerContext,
   type PatchAppSnapshot,
   type PatchAppUninstallMode,
 } from "@graft/domain";
-import {
-  applyMigrationsToRowValue,
-  computeChangeDelta,
-  planSchemaMigrations,
-} from "./patch-app-migrations.js";
+import { planSchemaMigrations } from "./patch-app-migrations.js";
 import {
   INSTANCE_SCHEMA,
   REGISTRY_SCHEMA,
@@ -29,6 +24,14 @@ import {
   mapRevision,
   parseJson,
 } from "./patch-app-schema.js";
+import {
+  applyEntityMigrations,
+  commitErrorRefresh,
+  commitOkRefresh,
+  type RecordRefreshInput,
+} from "./sqlite-patch-app-store-helpers.js";
+
+export type { RecordRefreshInput };
 
 export class PatchAppError extends Error {
   constructor(
@@ -59,19 +62,6 @@ export interface UpsertPatchAppItemInput {
   paused?: boolean | undefined;
   intervalMs?: number | undefined;
   expectedRevision?: number | undefined;
-}
-
-export interface RecordRefreshInput {
-  entity: string;
-  key: string;
-  runId: string;
-  outcome: PatchAppHistoryOutcome;
-  value?: unknown;
-  error?: string | null | undefined;
-  sourceUrl?: string | null | undefined;
-  scheduleId?: string | undefined;
-  intervalMs?: number | undefined;
-  maxBackoffMs?: number | undefined;
 }
 
 export class SqlitePatchAppStore {
@@ -446,108 +436,6 @@ export class SqlitePatchAppStore {
     );
   }
 
-  private commitOkRefresh(
-    db: Database.Database,
-    input: RecordRefreshInput,
-    lastGood: unknown,
-    safeSource: string | null,
-    now: string,
-    nextRev: number,
-  ): void {
-    const delta = computeChangeDelta(lastGood, input.value);
-    db.prepare(
-      `UPDATE app_entities SET previous_value_json=last_good_value_json, value_json=?, last_good_value_json=?,
-       last_good_at=?, change_delta=?, error_state=NULL, error_kind=NULL, error_at=NULL, source_url=?, updated_at=?, revision=?
-       WHERE entity=? AND item_key=?`,
-    ).run(
-      JSON.stringify(input.value ?? null),
-      JSON.stringify(input.value ?? null),
-      now,
-      delta,
-      safeSource,
-      now,
-      nextRev,
-      input.entity,
-      input.key,
-    );
-    db.prepare(
-      `INSERT INTO app_history (entity, item_key, outcome, value_json, previous_value_json, change_delta, error, source_url, recorded_at)
-       VALUES (?, ?, 'ok', ?, ?, ?, NULL, ?, ?)`,
-    ).run(
-      input.entity,
-      input.key,
-      JSON.stringify(input.value ?? null),
-      JSON.stringify(lastGood),
-      delta,
-      safeSource,
-      now,
-    );
-    if (input.scheduleId) {
-      db.prepare(
-        `UPDATE app_jobs SET in_flight_run_id=NULL, backoff_ms=0, consecutive_failures=0, next_due_at=?, last_success_at=?, last_error=NULL, updated_at=?
-         WHERE schedule_id=? AND target_key=?`,
-      ).run(
-        new Date(this.clock() + (input.intervalMs ?? 60_000)).toISOString(),
-        now,
-        now,
-        input.scheduleId,
-        input.key,
-      );
-    }
-  }
-
-  private commitErrorRefresh(
-    db: Database.Database,
-    input: RecordRefreshInput,
-    lastGood: unknown,
-    safeSource: string | null,
-    now: string,
-    nextRev: number,
-    maxBackoffMs: number,
-  ): void {
-    const errorText = (input.error ?? input.outcome).slice(0, 500);
-    db.prepare(
-      "UPDATE app_entities SET error_state=?, error_kind=?, error_at=?, updated_at=?, revision=? WHERE entity=? AND item_key=?",
-    ).run(errorText, input.outcome, now, now, nextRev, input.entity, input.key);
-    db.prepare(
-      `INSERT INTO app_history (entity, item_key, outcome, value_json, previous_value_json, change_delta, error, source_url, recorded_at)
-       VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?)`,
-    ).run(
-      input.entity,
-      input.key,
-      input.outcome,
-      JSON.stringify(lastGood),
-      errorText,
-      safeSource,
-      now,
-    );
-    if (input.scheduleId) {
-      const job = db
-        .prepare(
-          "SELECT consecutive_failures, interval_ms FROM app_jobs WHERE schedule_id=? AND target_key=?",
-        )
-        .get(input.scheduleId, input.key) as
-        { consecutive_failures: number; interval_ms: number } | undefined;
-      const failures = (job?.consecutive_failures ?? 0) + 1;
-      const backoffMs = Math.min(
-        (job?.interval_ms ?? input.intervalMs ?? 60_000) * Math.pow(2, failures - 1),
-        maxBackoffMs,
-      );
-      db.prepare(
-        `UPDATE app_jobs SET in_flight_run_id=NULL, backoff_ms=?, consecutive_failures=?, next_due_at=?, last_error=?, updated_at=?
-         WHERE schedule_id=? AND target_key=?`,
-      ).run(
-        backoffMs,
-        failures,
-        new Date(this.clock() + backoffMs).toISOString(),
-        errorText,
-        now,
-        input.scheduleId,
-        input.key,
-      );
-    }
-  }
-
   recordRefreshResult(
     instanceId: string,
     input: RecordRefreshInput,
@@ -573,8 +461,9 @@ export class SqlitePatchAppStore {
             : null;
       const lastGood = parseJson<unknown>(entityRow.last_good_value_json as string | null, null);
       if (input.outcome === "ok")
-        this.commitOkRefresh(db, input, lastGood, safeSource, now, nextRev);
-      else this.commitErrorRefresh(db, input, lastGood, safeSource, now, nextRev, maxBackoffMs);
+        commitOkRefresh(db, input, lastGood, safeSource, now, nextRev, this.clock);
+      else
+        commitErrorRefresh(db, input, lastGood, safeSource, now, nextRev, maxBackoffMs, this.clock);
       committed = true;
     })();
     return {
@@ -674,46 +563,7 @@ export class SqlitePatchAppStore {
           )
           .get(instanceId) as { maxRev: number }
       ).maxRev + 1;
-    db.transaction(() => {
-      if (planResult.plan.length > 0) {
-        const rows = db
-          .prepare("SELECT entity, item_key, value_json, last_good_value_json FROM app_entities")
-          .all() as Array<{
-          entity: string;
-          item_key: string;
-          value_json: string | null;
-          last_good_value_json: string | null;
-        }>;
-        const upd = db.prepare(
-          "UPDATE app_entities SET value_json=?, last_good_value_json=?, updated_at=? WHERE entity=? AND item_key=?",
-        );
-        for (const row of rows) {
-          upd.run(
-            JSON.stringify(
-              applyMigrationsToRowValue(
-                row.entity,
-                parseJson<unknown>(row.value_json, null),
-                planResult.plan,
-              ),
-            ),
-            JSON.stringify(
-              applyMigrationsToRowValue(
-                row.entity,
-                parseJson<unknown>(row.last_good_value_json, null),
-                planResult.plan,
-              ),
-            ),
-            now,
-            row.entity,
-            row.item_key,
-          );
-        }
-      }
-      db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)").run(
-        "schemaVersion",
-        String(manifest.schemaVersion),
-      );
-    })();
+    applyEntityMigrations(db, planResult.plan, manifest.schemaVersion, now);
     const grants = buildGrants(manifest, now);
     this.registry.transaction(() => {
       this.registry
