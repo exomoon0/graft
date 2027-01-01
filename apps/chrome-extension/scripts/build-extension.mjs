@@ -18,6 +18,8 @@ const STATIC_FILES = [
   "code-offscreen.html",
   "popup.html",
   "popup.css",
+  "connections.html",
+  "connections.css",
 ];
 
 export async function buildExtension() {
@@ -39,6 +41,7 @@ export async function buildExtension() {
   const entries = [
     [join(appRoot, "src/native-worker.ts"), "service-worker.js"],
     [join(appRoot, "src/popup.ts"), "popup.js"],
+    [join(appRoot, "src/connections.ts"), "connections.js"],
     [engine("code-offscreen"), "code-offscreen.js"],
   ];
   await buildEntries(shared, output, entries);

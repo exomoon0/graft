@@ -14,6 +14,7 @@ import { watchSocketHealth } from "./socket-health.js";
 import { watchClientSocket } from "./client-liveness.js";
 import { registerApprovalsUrl } from "./approvals-url.js";
 import { PATCH_DIRECTORY_NAME, startPatchesServer, type PatchesServer } from "./patches-server.js";
+import { startConnectionsServer, type ConnectionsServer } from "./connections-server.js";
 import { handleCoreFilm } from "./film-relay.js";
 import { handleCoreLive, liveViews } from "./live-view-route.js";
 import { handleCoreHandoff } from "./tab-handoff.js";
@@ -109,6 +110,7 @@ export interface CoreTransport {
   resetConnections(): number;
   approvalsUrl?: string;
   patchesUrl?: string;
+  connectionsUrl?: string;
   /** Loopback remote-view URL (interactive view + one-tap request links). */
   remoteViewUrl?: string;
   /** Present only when the operator opted into a remote listener. */
@@ -192,27 +194,16 @@ export async function startCoreTransport(
     hostName,
     sharedBind,
   });
-  const patches = await startPatchesMount(directory, options.watcherOwner ?? watcherOwner("cli"));
+  const [patches, connections] = await startDaemonMounts(
+    directory,
+    options.watcherOwner ?? watcherOwner("cli"),
+  );
+  const cleanupBase = { directory, path, server, browser, hygiene, changeSets, events };
+  const surfaceBase = { remote, approvals, patches, connections, remoteView, offRemotePresence };
   return {
-    ...coreTransportLinks(approvals, patches, remote, remoteView),
+    ...coreTransportLinks(approvals, patches, remote, remoteView, connections),
     resetConnections: () => resetCoreConnections(server.clients, remote, remoteView),
-    close: () =>
-      closeCoreTransport({
-        directory,
-        path,
-        server,
-        browser,
-        hygiene,
-        changeSets,
-        events,
-        remote,
-        approvals,
-        patches,
-        remoteView,
-        offRemotePresence,
-        pairingService,
-        pairLink,
-      }),
+    close: () => closeCoreTransport({ ...cleanupBase, ...surfaceBase, pairingService, pairLink }),
   };
 }
 async function startRemoteSurfaces(input: {
@@ -281,6 +272,7 @@ interface CoreCleanup {
   remote: Awaited<ReturnType<typeof startRemoteListener>> | undefined;
   approvals: ApprovalsServer | undefined;
   patches: PatchesServer | undefined;
+  connections: ConnectionsServer | undefined;
   remoteView: RemoteViewServer | undefined;
   offRemotePresence: (() => void) | undefined;
   pairingService: PairingService;
@@ -296,11 +288,13 @@ async function closeCoreTransport(cleanup: CoreCleanup): Promise<void> {
   await unlink(path).catch(() => undefined);
   await unlink(join(directory, "approvals-connection.json")).catch(() => undefined);
   await unlink(join(directory, `${PATCH_DIRECTORY_NAME}-connection.json`)).catch(() => undefined);
+  await unlink(join(directory, "connections-connection.json")).catch(() => undefined);
   await unlink(join(directory, "remote-view-connection.json")).catch(() => undefined);
   offRemotePresence?.();
   await remoteView?.close().catch(() => undefined);
   await cleanup.approvals?.close().catch(() => undefined);
   await cleanup.patches?.close().catch(() => undefined);
+  await cleanup.connections?.close().catch(() => undefined);
   // Viewers belong to this daemon: they close with it.
   await liveViews.closeAll();
   webAuthnRelay.close();
@@ -343,6 +337,39 @@ async function startPatchesMount(
     .then(() => rename(patchesPath + ".tmp", patchesPath))
     .catch(() => undefined);
   return patches;
+}
+
+async function startDaemonMounts(
+  directory: string,
+  owner: RoutineOwnerScope,
+): Promise<[PatchesServer | undefined, ConnectionsServer | undefined]> {
+  return Promise.all([startPatchesMount(directory, owner), startConnectionsMount(directory)]);
+}
+
+/**
+ * The connections mount rides this daemon beside approvals and patches: a loopback-only page
+ * and guarded API showing site/profile, permitted account, verification time, ops/patches/watchers,
+ * effective principals, and revoke controls. Never exposes passwords, cookies, or tokens.
+ */
+async function startConnectionsMount(directory: string): Promise<ConnectionsServer | undefined> {
+  const connections = await startConnectionsServer({
+    dataDirectory: directory,
+  }).catch(() => undefined);
+  if (!connections) return undefined;
+  const connectionsPath = join(directory, "connections-connection.json");
+  await writeFile(
+    connectionsPath + ".tmp",
+    JSON.stringify({
+      url: connections.url,
+      origin: connections.origin,
+      port: connections.port,
+      pid: process.pid,
+    }),
+    { mode: 0o600 },
+  )
+    .then(() => rename(connectionsPath + ".tmp", connectionsPath))
+    .catch(() => undefined);
+  return connections;
 }
 
 interface RemoteListener {

@@ -16,6 +16,7 @@ import type { ApprovalsServer, ApprovalsViewer } from "./approvals.js";
 import type { AttentionRuntime } from "./attention-runtime.js";
 import type { CoreApprovalDeps } from "./core-targets.js";
 import type { PatchesServer } from "./patches-server.js";
+import type { ConnectionsServer } from "./connections-server.js";
 import type { RemoteViewServer } from "./remote-view-server.js";
 import { REMOTE_REQUEST_ID } from "./remote-session-token.js";
 
@@ -63,13 +64,15 @@ export function coreTransportLinks(
   patches: PatchesServer | undefined,
   remote: { endpoint: string; host: string; port: number } | undefined,
   remoteView: RemoteViewServer | undefined,
+  connections?: ConnectionsServer | undefined,
 ): Pick<
   import("./core-transport.js").CoreTransport,
-  "approvalsUrl" | "patchesUrl" | "remote" | "remoteViewUrl"
+  "approvalsUrl" | "patchesUrl" | "connectionsUrl" | "remote" | "remoteViewUrl"
 > {
   return {
     ...(approvals ? { approvalsUrl: approvals.url } : {}),
     ...(patches ? { patchesUrl: patches.url } : {}),
+    ...(connections ? { connectionsUrl: connections.url } : {}),
     ...(remote
       ? { remote: { endpoint: remote.endpoint, host: remote.host, port: remote.port } }
       : {}),
