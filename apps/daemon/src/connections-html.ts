@@ -36,8 +36,6 @@ html,body{height:100%}
 body{margin:0;background:var(--graft-shell);color:var(--fg-1);font:var(--graft-font-body);-webkit-text-size-adjust:100%}
 header{position:sticky;top:0;z-index:2;background:var(--graft-shell);border-bottom:var(--hair) solid var(--graft-line);padding:var(--graft-s-3) var(--graft-s-4);display:flex;flex-wrap:wrap;align-items:center;gap:var(--graft-s-2) var(--graft-s-3)}
 header h1{font-size:var(--fs-lg);font-weight:var(--fw-med);margin:0}
-nav{display:flex;gap:var(--graft-s-3);font-size:var(--fs-xs);color:var(--fg-3)}
-nav .current{color:var(--fg-1);font-weight:var(--fw-med)}
 .meta{margin-left:auto;color:var(--fg-3);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
 .toolbar{display:flex;flex-wrap:wrap;gap:var(--graft-s-2);padding:var(--graft-s-2) var(--graft-s-4);border-bottom:var(--hair) solid var(--graft-line);align-items:center}
 .toolbar input{flex:1 1 200px;min-width:140px;height:28px;padding:0 var(--graft-s-2);background:var(--graft-surface);color:var(--fg-1);border:var(--hair) solid var(--ink-dry);border-radius:var(--r-row);font:inherit;font-size:var(--fs-xs)}
@@ -399,7 +397,6 @@ export function connectionsHtml(): string {
 <body>
 <header>
   <h1>Connections</h1>
-  <nav aria-label="Local surfaces"><span class="current">Connections</span></nav>
   <span class="meta" id="count">…</span>
 </header>
 <div class="toolbar" aria-label="Filter connections">
