@@ -116,7 +116,7 @@ function notify(args: Record<string, unknown>): Promise<boolean> {
       iconUrl:
         typeof args.image === "string" && args.image
           ? args.image
-          : chrome.runtime.getURL("icon-128.png"),
+          : chrome.runtime.getURL(chrome.runtime.getManifest().icons?.["128"] ?? "icon-128.png"),
       silent: args.silent === true,
     });
     const done = (clicked: boolean): void => {

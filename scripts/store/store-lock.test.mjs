@@ -9,6 +9,10 @@ import {
   diffLock,
   listingErrors,
   listingSummary,
+  disclosureErrors,
+  gestureErrors,
+  getUrlTargets,
+  packagedTargetErrors,
   packagingErrors,
   runStoreLock,
 } from "./store-lock.mjs";
@@ -88,4 +92,23 @@ test("the repo's manifest, lock and listing agree", () => {
   assert.deepEqual(runStoreLock(REPO_ROOT), []);
   const real = JSON.parse(readFileSync(join(REPO_ROOT, "store/permissions.json"), "utf8"));
   assert.ok(real.permissions.includes("debugger"));
+});
+
+test("every getURL target is packaged, and a missing one is reported", () => {
+  const targets = getUrlTargets();
+  assert.ok(targets.includes("setup.html"), "setup page is referenced");
+  assert.ok(!targets.includes("site-scripts.html"), "no dead site-scripts.html URL");
+  assert.deepEqual(packagedTargetErrors(targets, targets), []);
+  assert.equal(packagedTargetErrors(["x.html"], ["a.html"]).length, 1);
+});
+
+test("permission requests only come from click handlers on the setup page", () => {
+  assert.deepEqual(gestureErrors(), []);
+});
+
+test("privacy policy and listing disclose the real data flow", () => {
+  const policy = readFileSync(join(REPO_ROOT, "store/privacy-policy.md"), "utf8");
+  const real = readFileSync(join(REPO_ROOT, "store/listing.md"), "utf8");
+  assert.deepEqual(disclosureErrors(real, policy), []);
+  assert.ok(disclosureErrors(real, "Graft itself sends nothing anywhere.").length > 5);
 });

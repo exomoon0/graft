@@ -2,7 +2,7 @@ import { newId } from "../shared/bundle.js";
 import { boostMatches, ruleMatches, siteRuleFor } from "../shared/match.js";
 import { TRACKER_DOMAINS } from "../shared/network.js";
 import type { Boost, Look, PagePlan, Zap } from "../shared/types.js";
-import { userScriptsAvailable } from "./scripts.js";
+import { userScriptsStatus } from "./scripts.js";
 import {
   allBoosts,
   allHealth,
@@ -58,7 +58,7 @@ export async function planFor(url: string, top = true): Promise<PagePlan> {
     showChip: settings.showChip,
     siteDisabled: Boolean(site?.off) || blocked(url, settings.blocklist),
     paused: settings.paused,
-    setupNeeded: boosts.some((b) => b.enabled && Boolean(b.js)) && !(await userScriptsAvailable()),
+    ...(await setupState(boosts)),
     host,
   };
 }
@@ -172,4 +172,14 @@ export async function rollback(id: string, at: number): Promise<Boost> {
     "rollback",
     `Back to the version from ${new Date(at).toLocaleString()}`,
   );
+}
+
+async function setupState(
+  boosts: { enabled?: boolean; js?: string }[],
+): Promise<{ setupNeeded: boolean; setupRecovery?: string }> {
+  if (!boosts.some((b) => b.enabled && Boolean(b.js))) return { setupNeeded: false };
+  const status = await userScriptsStatus();
+  return status.available
+    ? { setupNeeded: false }
+    : { setupNeeded: true, setupRecovery: status.recovery };
 }

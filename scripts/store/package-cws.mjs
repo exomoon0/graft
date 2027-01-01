@@ -95,6 +95,12 @@ export function zipFiles(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
+/** Names of the files that go into the store zip (manifest included). */
+export function storePackageFiles(repoRoot = REPO_ROOT) {
+  const dist = join(repoRoot, "apps/chrome-extension/native-dist");
+  return listFiles(dist).map((path) => relative(dist, path).split("\\").join("/"));
+}
+
 export function packageCws(repoRoot = REPO_ROOT) {
   const dist = join(repoRoot, "apps/chrome-extension/native-dist");
   const manifest = storeManifest(JSON.parse(readFileSync(join(dist, "manifest.json"), "utf8")));

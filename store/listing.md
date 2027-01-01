@@ -29,13 +29,14 @@ What Graft can do:
   download files, and take screenshots.
 - Site APIs: learn how a site loads its data, then fetch that data directly next time, so
   repeat tasks are fast and reliable.
-- Boosts: small scripts you approve that add a feature or fix to a site you use. They come with
-  Graft or you write them yourself, and they run only after you turn them on.
+- Boosts and site scripts: small scripts that add a feature or fix to a site you use. They come
+  with Graft, or you or your own local coding agent write them; they are stored on your computer
+  and run only after you turn them on (and turn on Allow User Scripts in Chrome).
 - Cursor and hand-off only: watch the cursor do the work; the toolbar popup is just the compact list of hand-offs waiting on you, with no extra floating UI.
 - You stay in control: Graft has no account or model of its own — your agent brings both. Graft
   runs on your computer, has no server and no tracking, and asks before using extra permissions.
 
-Graft needs its free companion program on your computer. Setup steps:
+Graft needs Chrome 138+ and its free companion program on your computer. Setup steps:
 https://github.com/exomoon0/graft
 
 ## Single purpose
@@ -48,8 +49,8 @@ logins, with every step visible and under their control.
 ### `nativeMessaging`
 
 Graft's extension talks to the Graft program on the user's own computer, which drives the
-browser for the user's agent. Every task goes through this local link. Nothing goes to a Graft
-server; there is none.
+browser for the user's agent. Every task goes through this local link (plus a local
+loopback WebSocket to the same program). Nothing goes to a Graft server; there is none.
 
 ### `storage`
 
@@ -65,7 +66,8 @@ Opens, reads, moves and closes the tabs a task works in.
 This is how Graft acts on a page the way a person would: real mouse and keyboard input,
 screenshots, waiting for pages to finish loading, and seeing which network requests a click
 caused. It is attached only to tabs a task is using, and Chrome shows its standard banner while
-it is attached.
+it is attached. Page expressions the user's local agent asks for are evaluated by Chrome through
+this API; the code comes from the user's own agent, never from a remote server.
 
 ### `notifications`
 
@@ -73,9 +75,12 @@ Tells the user when a task needs their help, such as a sign-in.
 
 ### `userScripts`
 
-Runs Boosts: small scripts that change a site the way the user wants. A Boost runs only after the
-user turns it on. Boosts ship inside the extension or are written by the user on their own
-computer. Graft never downloads and runs code from a remote server.
+Runs Boosts and site scripts: small scripts that change a site the way the user wants. They run
+only after the user turns them on and enables Chrome's Allow User Scripts switch (Chrome 138+).
+They ship inside the extension or are written by the user or the user's own local coding agent
+and stored on the user's computer. Graft never downloads and runs code from a remote server. If
+the switch is off, Graft shows a clear message and a link to its setup page instead of failing
+silently.
 
 ### `scripting`
 
@@ -121,35 +126,35 @@ Puts text on the clipboard for a paste step, for editors that only accept pasted
 
 ### `tabCapture`
 
-Optional, asked for on first use. Records a tab when the user asks for a recording.
+Optional. Requested only when the user clicks Grant on the extension's setup page. Records a tab when the user asks for a recording.
 
 ### `history`
 
-Optional, asked for on first use. Searches the user's browsing history when they ask, for
+Optional. Requested only when the user clicks Grant on the extension's setup page. Searches the user's browsing history when they ask, for
 example "find the article I read yesterday".
 
 ### `bookmarks`
 
-Optional, asked for on first use. Finds, adds or tidies bookmarks when the user asks.
+Optional. Requested only when the user clicks Grant on the extension's setup page. Finds, adds or tidies bookmarks when the user asks.
 
 ### `topSites`
 
-Optional, asked for on first use. Lists the user's most visited sites (the new-tab page tiles)
+Optional. Requested only when the user clicks Grant on the extension's setup page. Lists the user's most visited sites (the new-tab page tiles)
 when they ask which sites they use most.
 
 ### `contentSettings`
 
-Optional, asked for on first use. Allows or blocks a site's camera, location or notification
+Optional. Requested only when the user clicks Grant on the extension's setup page. Allows or blocks a site's camera, location or notification
 prompts during a task the user started.
 
 ### `privacy`
 
-Optional, asked for on first use. Turns Chrome's password-saving prompt on or off when the user
+Optional. Requested only when the user clicks Grant on the extension's setup page. Turns Chrome's password-saving prompt on or off when the user
 chooses Graft's own password vault.
 
 ### `clipboardRead`
 
-Optional, asked for on first use. Saves the user's clipboard before a paste step and puts it back
+Optional. Requested only when the user clicks Grant on the extension's setup page. Saves the user's clipboard before a paste step and puts it back
 afterwards, so the user's own clipboard is not lost.
 
 ### `webAuthenticationProxy`
@@ -169,14 +174,27 @@ Same reason as above, for secure sites: the user decides which sites a task visi
 
 ## Content scripts
 
-There are none in the manifest. The notification relay scripts the worker injects into pages
-only observe web notifications the user opted into sharing, and report them locally.
+There are none declared in the manifest. The worker injects the notification relay and the
+Graft cursor into pages through `scripting`/`userScripts`; the relay only observes web
+notifications the user opted into sharing and reports them locally.
 
 ## Remote code
 
-Remote code: No. All code ships inside the extension package. Graft does not load or run
-JavaScript or WebAssembly from any server. Boosts are run only from files inside the package or
-written by the user on their computer, and only after the user turns them on.
+Remote code: No. Graft downloads and runs no remote JavaScript or WebAssembly. Code comes from
+three local sources only: the extension package; scripts (`browser_code`, site scripts, Boosts)
+written by the user or by the user's own coding agent on their computer and stored locally; and
+page expressions Chrome evaluates through `debugger` for a task. Stored scripts run through
+`chrome.userScripts` only after the user turns them on.
+
+## Reviewer test instructions
+
+1. Install the extension; open its setup page (`setup.html`, linked from the toolbar flow and
+   from any PERMISSION_NEEDED message). Click Grant on one optional permission and Remove to see
+   granted / denied / revoked states. Prompts appear only after these clicks.
+2. The extension needs the free local companion program to drive Chrome; without it the popup
+   shows it is not connected. Chrome shows its standard debugger banner while a task is attached.
+3. For Boosts/site scripts, turn on Allow User Scripts in chrome://extensions → Graft → Details.
+   Without it Graft explains this on the setup page.
 
 ## Data usage
 
@@ -184,14 +202,15 @@ What user data does Graft collect? Tick the following, because Graft handles the
 computer to carry out tasks:
 
 - [x] Personally identifiable information (pages may show the user's name or email)
-- [x] Authentication information (existing site sign-ins and cookies, used locally)
+- [x] Health information (pages the user points a task at may contain it)
+- [x] Financial and payment information (pages the user points a task at may contain it)
+- [x] Authentication information (existing site sign-ins and cookies, used locally and in
+      extension `fetch()` calls to the site the task names)
 - [x] Personal communications (when the user asks for work in email or chat sites)
+- [x] Location (pages the user points a task at may contain it)
 - [x] Web history (open tabs and, if allowed, history search)
 - [x] User activity (clicks and typing that Graft performs for the user)
 - [x] Website content (page text and screenshots read for the task)
-- [ ] Health information
-- [ ] Financial and payment information
-- [ ] Location
 
 Certify all three statements:
 
@@ -200,9 +219,14 @@ Certify all three statements:
       purpose.
 - [x] I do not use or transfer user data to determine creditworthiness or for lending purposes.
 
-Note for the "approved use cases" field: Graft itself sends nothing anywhere. Page content goes
-only to the user's own agent (and its model provider, as the user configured that agent), to
-carry out the task they asked for.
+Limited Use: the use of information received from Chrome APIs adheres to the Chrome Web Store
+User Data Policy, including the Limited Use requirements.
+
+Note for the "approved use cases" field: Graft has no server and sends nothing to its authors.
+Page content goes only to the user's own agent (and its model provider, as the user configured
+that agent) to carry out the task they asked for. The Graft program's optional webhooks,
+hand-off notifications and remote tunnels or pairing are off by default and send only to
+destinations the user configures.
 
 ## Privacy policy URL
 
