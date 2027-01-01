@@ -19,7 +19,7 @@ import {
   redactMediaValue,
 } from "../dist/unified-media.js";
 
-const NOW = Date.UTC(2026, 11, 31, 0, 0, 0);
+const NOW = Date.now();
 const FUTURE_EPOCH = Math.floor((NOW + 3600_000) / 1000);
 const PAST_EPOCH = Math.floor((NOW - 3600_000) / 1000);
 
