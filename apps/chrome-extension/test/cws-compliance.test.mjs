@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
 const reasons = read("apps/chrome-extension/permission-justifications.json");
-// Sensitive permissions stay optional and are asked for on use. browserkit omits "privacy":
-// its only chrome.privacy caller lives in the Graft extension (password-saving), not the engine.
+// Sensitive permissions stay optional and are asked for on use. neither extension declares "privacy" (its only caller, password-saving, has no
+// permission request path) and the Graft store manifest omits webAuthenticationProxy (no request path).
 const MANIFESTS = [
   {
     manifest: "apps/chrome-extension/manifest.native.json",
@@ -21,10 +21,8 @@ const MANIFESTS = [
       "bookmarks",
       "clipboardRead",
       "contentSettings",
-      "privacy",
       "tabCapture",
       "topSites",
-      "webAuthenticationProxy",
     ],
   },
   {
@@ -114,4 +112,16 @@ test("the justification table names no permission that no manifest declares", ()
     for (const host of manifest.host_permissions ?? []) all.add(`host_permissions:${host}`);
   }
   for (const permission of Object.keys(reasons)) assert.ok(all.has(permission), permission);
+});
+
+test("least authority: the Graft store manifest omits privacy and webAuthenticationProxy", () => {
+  for (const path of ["apps/chrome-extension/manifest.native.json", "store/permissions.json"]) {
+    const manifest = read(path);
+    const declared = [...(manifest.permissions ?? []), ...(manifest.optional_permissions ?? [])];
+    for (const removed of ["privacy", "webAuthenticationProxy"])
+      assert.ok(!declared.includes(removed), `${path} must not declare ${removed}`);
+  }
+  assert.equal(reasons.privacy, undefined, "no orphan justification for privacy");
+  const listing = readFileSync(join(root, "store/listing.md"), "utf8");
+  assert.doesNotMatch(listing, /### `(privacy|webAuthenticationProxy)`/);
 });
