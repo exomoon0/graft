@@ -8,11 +8,7 @@ import {
   type PatchAppSnapshot,
   type PatchAppUninstallMode,
 } from "@graft/domain";
-import {
-  PatchAppError,
-  SqlitePatchAppStore,
-  type UpsertPatchAppItemInput,
-} from "@graft/store";
+import { PatchAppError, SqlitePatchAppStore, type UpsertPatchAppItemInput } from "@graft/store";
 
 export interface PatchAppReadRequest {
   instanceId: string;
@@ -50,7 +46,10 @@ export interface RefreshSummary {
   revision: number;
 }
 
-function classifyError(error: unknown): { outcome: "offline" | "stale" | "error"; message: string } {
+function classifyError(error: unknown): {
+  outcome: "offline" | "stale" | "error";
+  message: string;
+} {
   const msg = error instanceof Error ? error.message : String(error ?? "refresh failed");
   if (/offline|network|econnrefused|enotfound|timeout|fetch failed|503/i.test(msg)) {
     return { outcome: "offline", message: msg };
@@ -182,7 +181,11 @@ export class PatchAppsRuntime {
     return this.store.upgrade(owner, instanceId, manifest);
   }
 
-  rollback(owner: PatchAppOwnerContext, instanceId: string, targetRevision?: number): PatchAppInstance {
+  rollback(
+    owner: PatchAppOwnerContext,
+    instanceId: string,
+    targetRevision?: number,
+  ): PatchAppInstance {
     this.abortInstance(instanceId);
     return this.store.rollback(owner, instanceId, targetRevision);
   }
@@ -210,7 +213,10 @@ export class PatchAppsRuntime {
       throw new PatchAppError(403, `patch app is ${instance.status}`);
     }
     if (accountOverride && accountOverride !== job.account) {
-      throw new PatchAppError(403, `wrong account "${accountOverride}" for item "${job.targetKey}"`);
+      throw new PatchAppError(
+        403,
+        `wrong account "${accountOverride}" for item "${job.targetKey}"`,
+      );
     }
     const grant = instance.grants.find(
       (g) =>

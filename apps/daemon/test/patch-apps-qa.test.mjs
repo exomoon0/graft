@@ -421,7 +421,10 @@ test("QA 4: restart recovery releases crashed in-flight jobs and prevents duplic
       site: "quotes.example",
       operation: "get-quote",
     });
-    assert.equal(rt1.store.tryClaimJob(inst.instanceId, "poll-quotes", "item-1", "crashed-run"), true);
+    assert.equal(
+      rt1.store.tryClaimJob(inst.instanceId, "poll-quotes", "item-1", "crashed-run"),
+      true,
+    );
     rt1.close();
 
     // Advance clock 30 minutes (downtime)
@@ -481,11 +484,7 @@ test("QA 5: atomic upgrade migrates schema, preserves instanceId, and rollback r
     // Failing upgrade (missing migration path) leaves v1 intact
     assert.throws(
       () =>
-        env.runtime.upgrade(
-          ALICE,
-          stableId,
-          baseManifest({ version: "2.0.0", schemaVersion: 2 }),
-        ),
+        env.runtime.upgrade(ALICE, stableId, baseManifest({ version: "2.0.0", schemaVersion: 2 })),
       /migration path/i,
     );
     assert.equal(env.runtime.readState(ALICE, stableId).instance.schemaVersion, 1);
@@ -575,7 +574,10 @@ test("QA 6: full lifecycle pause/resume, revoke drops in-flight writes, uninstal
     assert.equal(existsSync(env.runtime.store.instanceDbPath(instA.instanceId)), true);
 
     // Instance B: uninstall erase deletes isolated DB completely
-    const instB = env.runtime.install(ALICE, baseManifest({ appId: "watch-erase", slug: "watch-erase" }));
+    const instB = env.runtime.install(
+      ALICE,
+      baseManifest({ appId: "watch-erase", slug: "watch-erase" }),
+    );
     const dbPathB = env.runtime.store.instanceDbPath(instB.instanceId);
     assert.equal(existsSync(dbPathB), true);
     const erased = env.runtime.uninstall(ALICE, instB.instanceId, "erase");

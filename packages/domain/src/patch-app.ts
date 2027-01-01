@@ -243,7 +243,9 @@ function validateScheduleParams(params: unknown, idx: number, errors: string[]):
   }
   const secretKey = containsSecretKey(params);
   if (secretKey) {
-    errors.push(`permissions.schedules[${idx}].params contains forbidden secret key "${secretKey}"`);
+    errors.push(
+      `permissions.schedules[${idx}].params contains forbidden secret key "${secretKey}"`,
+    );
   }
 }
 
@@ -262,7 +264,11 @@ function validateSchedule(
   if (!IDENTIFIER_PATTERN.test(scheduleId))
     errors.push(`permissions.schedules[${idx}].scheduleId is invalid`);
   const intervalMs = sched.intervalMs;
-  if (typeof intervalMs !== "number" || !Number.isFinite(intervalMs) || intervalMs < PATCH_APP_MIN_INTERVAL_MS)
+  if (
+    typeof intervalMs !== "number" ||
+    !Number.isFinite(intervalMs) ||
+    intervalMs < PATCH_APP_MIN_INTERVAL_MS
+  )
     errors.push(`permissions.schedules[${idx}].intervalMs must be >= ${PATCH_APP_MIN_INTERVAL_MS}`);
   const targetEntity = typeof sched.targetEntity === "string" ? sched.targetEntity.trim() : "";
   if (!entities.has(targetEntity))
@@ -270,11 +276,17 @@ function validateSchedule(
   const site = typeof sched.site === "string" ? sched.site.trim() : "";
   const operation = typeof sched.operation === "string" ? sched.operation.trim() : "";
   if (!opKeys.has(`${site}:${operation}`))
-    errors.push(`permissions.schedules[${idx}] references unpermitted operation ${site}:${operation}`);
+    errors.push(
+      `permissions.schedules[${idx}] references unpermitted operation ${site}:${operation}`,
+    );
   validateScheduleParams(sched.params, idx, errors);
 }
 
-function validateDefaultFieldStep(step: Record<string, unknown>, prefix: string, errors: string[]): void {
+function validateDefaultFieldStep(
+  step: Record<string, unknown>,
+  prefix: string,
+  errors: string[],
+): void {
   if (typeof step.field !== "string" || !IDENTIFIER_PATTERN.test(step.field))
     errors.push(`${prefix}.field is invalid`);
   const secretKey = containsSecretKey({ [String(step.field)]: step.defaultValue });
@@ -284,7 +296,8 @@ function validateDefaultFieldStep(step: Record<string, unknown>, prefix: string,
 }
 
 function checkIdField(value: unknown, label: string, errors: string[]): void {
-  if (typeof value !== "string" || !IDENTIFIER_PATTERN.test(value)) errors.push(`${label} is invalid`);
+  if (typeof value !== "string" || !IDENTIFIER_PATTERN.test(value))
+    errors.push(`${label} is invalid`);
 }
 
 function validateMigrationStep(step: unknown, prefix: string, errors: string[]): void {
@@ -292,15 +305,22 @@ function validateMigrationStep(step: unknown, prefix: string, errors: string[]):
     errors.push(`${prefix} must be an object`);
     return;
   }
-  checkIdField(typeof step.entity === "string" ? step.entity.trim() : "", `${prefix}.entity`, errors);
-  if (step.kind === "addField" || step.kind === "setDefault") return validateDefaultFieldStep(step, prefix, errors);
+  checkIdField(
+    typeof step.entity === "string" ? step.entity.trim() : "",
+    `${prefix}.entity`,
+    errors,
+  );
+  if (step.kind === "addField" || step.kind === "setDefault")
+    return validateDefaultFieldStep(step, prefix, errors);
   if (step.kind === "renameField") {
     checkIdField(step.from, `${prefix}.from`, errors);
     checkIdField(step.to, `${prefix}.to`, errors);
     return;
   }
   if (step.kind === "removeField") return checkIdField(step.field, `${prefix}.field`, errors);
-  errors.push(`${prefix}.kind "${String(step.kind)}" is not a permitted declarative migration step`);
+  errors.push(
+    `${prefix}.kind "${String(step.kind)}" is not a permitted declarative migration step`,
+  );
 }
 
 function trimmedStr(value: unknown, fallback = ""): string {
@@ -308,7 +328,8 @@ function trimmedStr(value: unknown, fallback = ""): string {
 }
 
 function validateBoundedString(val: string, maxLen: number, label: string, errors: string[]): void {
-  if (!val || val.length > maxLen) errors.push(`${label} must be a non-empty string (<= ${maxLen} chars)`);
+  if (!val || val.length > maxLen)
+    errors.push(`${label} must be a non-empty string (<= ${maxLen} chars)`);
 }
 
 function validateEntryPath(entry: string, errors: string[]): void {
@@ -317,7 +338,10 @@ function validateEntryPath(entry: string, errors: string[]): void {
   }
 }
 
-function validateManifestHeader(raw: Record<string, unknown>, errors: string[]): {
+function validateManifestHeader(
+  raw: Record<string, unknown>,
+  errors: string[],
+): {
   appId: string;
   slug: string;
   name: string;
@@ -329,12 +353,17 @@ function validateManifestHeader(raw: Record<string, unknown>, errors: string[]):
   const name = trimmedStr(raw.name);
   const version = trimmedStr(raw.version);
   const entry = trimmedStr(raw.entry, "index.html");
-  if (raw.manifestVersion !== PATCH_APP_MANIFEST_VERSION) errors.push(`manifestVersion must be ${PATCH_APP_MANIFEST_VERSION}`);
+  if (raw.manifestVersion !== PATCH_APP_MANIFEST_VERSION)
+    errors.push(`manifestVersion must be ${PATCH_APP_MANIFEST_VERSION}`);
   if (!APP_ID_PATTERN.test(appId)) errors.push("appId must be 1-64 lowercase id chars");
   if (!SLUG_PATTERN.test(slug)) errors.push("slug must match patch slug rules");
   validateBoundedString(name, 120, "name", errors);
   validateBoundedString(version, 40, "version", errors);
-  if (typeof raw.schemaVersion !== "number" || !Number.isInteger(raw.schemaVersion) || raw.schemaVersion < 1) {
+  if (
+    typeof raw.schemaVersion !== "number" ||
+    !Number.isInteger(raw.schemaVersion) ||
+    raw.schemaVersion < 1
+  ) {
     errors.push("schemaVersion must be a positive integer");
   }
   validateEntryPath(entry, errors);
@@ -369,9 +398,12 @@ function validateMigrations(migrations: unknown, errors: string[]): void {
       Number.isInteger(mig.fromVersion) &&
       Number.isInteger(mig.toVersion) &&
       mig.toVersion > mig.fromVersion;
-    if (!validRange) errors.push(`migrations[${i}] must specify increasing integer fromVersion -> toVersion`);
+    if (!validRange)
+      errors.push(`migrations[${i}] must specify increasing integer fromVersion -> toVersion`);
     if (!Array.isArray(mig.steps)) errors.push(`migrations[${i}].steps must be an array`);
-    else for (const [j, step] of mig.steps.entries()) validateMigrationStep(step, `migrations[${i}].steps[${j}]`, errors);
+    else
+      for (const [j, step] of mig.steps.entries())
+        validateMigrationStep(step, `migrations[${i}].steps[${j}]`, errors);
   }
 }
 
@@ -380,8 +412,16 @@ function validatePermissionsBlock(
   errors: string[],
 ): PatchAppManifest["permissions"] {
   const operations = Array.isArray(perms.operations) ? perms.operations : [];
-  const accounts = validateIdentifierList(Array.isArray(perms.accounts) ? perms.accounts : [], "permissions.accounts", errors);
-  const entities = validateIdentifierList(Array.isArray(perms.entities) ? perms.entities : [], "permissions.entities", errors);
+  const accounts = validateIdentifierList(
+    Array.isArray(perms.accounts) ? perms.accounts : [],
+    "permissions.accounts",
+    errors,
+  );
+  const entities = validateIdentifierList(
+    Array.isArray(perms.entities) ? perms.entities : [],
+    "permissions.entities",
+    errors,
+  );
   const schedules = Array.isArray(perms.schedules) ? perms.schedules : [];
   const opKeys = new Set<string>();
   for (const [i, op] of operations.entries()) {
@@ -390,14 +430,26 @@ function validatePermissionsBlock(
       opKeys.add(`${op.site.trim()}:${op.operation.trim()}`);
   }
   const entitySet = new Set(entities);
-  for (const [i, sched] of schedules.entries()) validateSchedule(sched, i, entitySet, opKeys, errors);
+  for (const [i, sched] of schedules.entries())
+    validateSchedule(sched, i, entitySet, opKeys, errors);
   return {
-    operations: operations.map((op) => ({ site: (op as PatchAppOperationPermission).site.trim(), operation: (op as PatchAppOperationPermission).operation.trim(), effect: "read" as const })),
+    operations: operations.map((op) => ({
+      site: (op as PatchAppOperationPermission).site.trim(),
+      operation: (op as PatchAppOperationPermission).operation.trim(),
+      effect: "read" as const,
+    })),
     accounts,
     entities: [...entitySet],
     schedules: schedules.map((s) => {
       const sched = s as PatchAppSchedule;
-      return { scheduleId: sched.scheduleId.trim(), intervalMs: sched.intervalMs, targetEntity: sched.targetEntity.trim(), site: sched.site.trim(), operation: sched.operation.trim(), ...(sched.params ? { params: sched.params } : {}) };
+      return {
+        scheduleId: sched.scheduleId.trim(),
+        intervalMs: sched.intervalMs,
+        targetEntity: sched.targetEntity.trim(),
+        site: sched.site.trim(),
+        operation: sched.operation.trim(),
+        ...(sched.params ? { params: sched.params } : {}),
+      };
     }),
   };
 }
@@ -408,7 +460,8 @@ export function validatePatchAppManifest(
   const errors: string[] = [];
   if (!isPlainObject(raw)) return { ok: false, errors: ["manifest must be a JSON object"] };
   const header = validateManifestHeader(raw, errors);
-  if (!isPlainObject(raw.permissions)) return { ok: false, errors: [...errors, "permissions must be an object"] };
+  if (!isPlainObject(raw.permissions))
+    return { ok: false, errors: [...errors, "permissions must be an object"] };
   const permissions = validatePermissionsBlock(raw.permissions, errors);
   validateMigrations(raw.migrations, errors);
   const secretHit = containsSecretKey(raw);
@@ -423,7 +476,9 @@ export function validatePatchAppManifest(
       ...(desc ? { description: desc } : {}),
       schemaVersion: raw.schemaVersion as number,
       permissions,
-      ...(Array.isArray(raw.migrations) ? { migrations: raw.migrations as PatchAppSchemaMigration[] } : {}),
+      ...(Array.isArray(raw.migrations)
+        ? { migrations: raw.migrations as PatchAppSchemaMigration[] }
+        : {}),
     },
   };
 }

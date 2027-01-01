@@ -1,7 +1,4 @@
-import type {
-  PatchAppMigrationStep,
-  PatchAppSchemaMigration,
-} from "@graft/domain";
+import type { PatchAppMigrationStep, PatchAppSchemaMigration } from "@graft/domain";
 
 /**
  * Extracts a numeric scalar from a reading value for simple change-delta tracking.
@@ -50,10 +47,7 @@ export function planSchemaMigrations(
   return { ok: true, plan };
 }
 
-export function applyMigrationStepToValue(
-  value: unknown,
-  step: PatchAppMigrationStep,
-): unknown {
+export function applyMigrationStepToValue(value: unknown, step: PatchAppMigrationStep): unknown {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
   const clone: Record<string, unknown> = { ...(value as Record<string, unknown>) };
   switch (step.kind) {

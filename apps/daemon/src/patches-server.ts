@@ -32,11 +32,7 @@ import {
   handlePatchWatchers,
   type PatchApiDeps,
 } from "./patches-api.js";
-import {
-  handlePatchAppsApi,
-  isPatchAppsApiPath,
-  type PatchAppsApiDeps,
-} from "./patch-apps-api.js";
+import { handlePatchAppsApi, isPatchAppsApiPath, type PatchAppsApiDeps } from "./patch-apps-api.js";
 
 /** The one URL prefix segment every patches route starts with. Rename here only. */
 export const PATCH_ROUTE_SEGMENT = "patches";
@@ -231,7 +227,9 @@ export async function startPatchesServer(options: PatchesServerOptions): Promise
     const isAppsApi = isPatchAppsApiPath(url.pathname);
     // Static pages may be opened by a programmatic top-level navigation (cross-site navigate);
     // the api routes keep the full guard with no navigation allowance.
-    const refused = loopbackRefusal(req, hosts, { allowCrossSiteNavigation: !isApiPath(url.pathname) });
+    const refused = loopbackRefusal(req, hosts, {
+      allowCrossSiteNavigation: !isApiPath(url.pathname),
+    });
     if (refused) return sendJson(res, refused.status === 421 ? 403 : refused.status, refused.error);
     if (url.pathname === PATCH_SITE_CALL_PATH) return handlePatchSiteCall(api, req, res);
     if (url.pathname === PATCH_WATCHERS_PATH) return handlePatchWatchers(api, req, res, url);

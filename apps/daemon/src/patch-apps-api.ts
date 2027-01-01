@@ -117,18 +117,54 @@ const POST_HANDLERS = new Map<string, PostHandler>([
       return { status: 200, data: await runtime.refresh(effOwner, id, optionalString(body.key)) };
     },
   ],
-  ["pause", (runtime, owner, id, _req, body) => ({ status: 200, data: { instance: runtime.pause(owner, id, optionalString(body.key)) } })],
-  ["resume", (runtime, owner, id, _req, body) => ({ status: 200, data: { instance: runtime.resume(owner, id, optionalString(body.key)) } })],
-  ["upgrade", (runtime, owner, id, _req, body) => ({ status: 200, data: { instance: runtime.upgrade(owner, id, body.manifest ?? body) } })],
+  [
+    "pause",
+    (runtime, owner, id, _req, body) => ({
+      status: 200,
+      data: { instance: runtime.pause(owner, id, optionalString(body.key)) },
+    }),
+  ],
+  [
+    "resume",
+    (runtime, owner, id, _req, body) => ({
+      status: 200,
+      data: { instance: runtime.resume(owner, id, optionalString(body.key)) },
+    }),
+  ],
+  [
+    "upgrade",
+    (runtime, owner, id, _req, body) => ({
+      status: 200,
+      data: { instance: runtime.upgrade(owner, id, body.manifest ?? body) },
+    }),
+  ],
   [
     "rollback",
     (runtime, owner, id, _req, body) => {
       const rev = optionalNumber(body.targetRevision);
-      return { status: 200, data: { instance: runtime.rollback(owner, id, rev !== undefined && Number.isInteger(rev) ? rev : undefined) } };
+      return {
+        status: 200,
+        data: {
+          instance: runtime.rollback(
+            owner,
+            id,
+            rev !== undefined && Number.isInteger(rev) ? rev : undefined,
+          ),
+        },
+      };
     },
   ],
-  ["revoke", (runtime, owner, id) => ({ status: 200, data: { instance: runtime.revoke(owner, id) } })],
-  ["uninstall", (runtime, owner, id, _req, body) => ({ status: 200, data: runtime.uninstall(owner, id, body.mode as PatchAppUninstallMode) })],
+  [
+    "revoke",
+    (runtime, owner, id) => ({ status: 200, data: { instance: runtime.revoke(owner, id) } }),
+  ],
+  [
+    "uninstall",
+    (runtime, owner, id, _req, body) => ({
+      status: 200,
+      data: runtime.uninstall(owner, id, body.mode as PatchAppUninstallMode),
+    }),
+  ],
 ]);
 
 async function handlePostAction(
@@ -165,7 +201,16 @@ async function routeInstanceRequest(
     return sendJson(res, 200, runtime.readState(owner, instanceId, parseSinceRevision(url)));
   }
   if (action === "items" && itemKey && method === "DELETE") {
-    return sendJson(res, 200, runtime.deleteItem(owner, instanceId, url.searchParams.get("entity") ?? "watched_item", itemKey));
+    return sendJson(
+      res,
+      200,
+      runtime.deleteItem(
+        owner,
+        instanceId,
+        url.searchParams.get("entity") ?? "watched_item",
+        itemKey,
+      ),
+    );
   }
   if (method === "POST") return handlePostAction(runtime, owner, instanceId, action, req, res);
   sendJson(res, 404, { error: "unknown patch app route" });
@@ -184,7 +229,9 @@ async function routePatchApp(
   }
   if (segments.length === 1 && segments[0] === "install" && req.method === "POST") {
     const body = await readJsonBody(req);
-    return sendJson(res, 201, { instance: runtime.install(owner, body.manifest ?? body, optionalString(body.instanceId)) });
+    return sendJson(res, 201, {
+      instance: runtime.install(owner, body.manifest ?? body, optionalString(body.instanceId)),
+    });
   }
   return routeInstanceRequest(runtime, owner, segments, req, res, url);
 }
@@ -207,7 +254,8 @@ export async function handlePatchAppsApi(
   try {
     await routePatchApp(deps.runtime, owner, segments, req, res, url);
   } catch (error) {
-    if (error instanceof PatchAppError) return sendJson(res, error.status, { error: error.message });
+    if (error instanceof PatchAppError)
+      return sendJson(res, error.status, { error: error.message });
     sendJson(res, 500, { error: error instanceof Error ? error.message : "internal error" });
   }
 }
