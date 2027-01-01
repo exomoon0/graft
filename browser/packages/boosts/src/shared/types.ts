@@ -327,5 +327,7 @@ export interface PagePlan {
   paused: boolean;
   /** JavaScript boosts need "Allow User Scripts". */
   setupNeeded: boolean;
+  /** What to do about it, when setupNeeded. */
+  setupRecovery?: string;
   host: string;
 }

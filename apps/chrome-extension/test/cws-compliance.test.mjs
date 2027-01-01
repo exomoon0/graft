@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
 const reasons = read("apps/chrome-extension/permission-justifications.json");
-// Sensitive permissions stay optional and are asked for on use. browserkit omits "privacy":
-// its only chrome.privacy caller lives in the Graft extension (password-saving), not the engine.
+// Sensitive permissions stay optional and are asked for on use. neither extension declares "privacy" (its only caller, password-saving, has no
+// permission request path) and the Graft store manifest omits webAuthenticationProxy (no request path).
 const MANIFESTS = [
   {
     manifest: "apps/chrome-extension/manifest.native.json",
@@ -21,10 +21,8 @@ const MANIFESTS = [
       "bookmarks",
       "clipboardRead",
       "contentSettings",
-      "privacy",
       "tabCapture",
       "topSites",
-      "webAuthenticationProxy",
     ],
   },
   {
@@ -114,4 +112,44 @@ test("the justification table names no permission that no manifest declares", ()
     for (const host of manifest.host_permissions ?? []) all.add(`host_permissions:${host}`);
   }
   for (const permission of Object.keys(reasons)) assert.ok(all.has(permission), permission);
+});
+
+test("the Graft manifest needs Chrome 138+ for Allow User Scripts", () => {
+  const manifest = read("apps/chrome-extension/manifest.native.json");
+  assert.ok(Number(manifest.minimum_chrome_version) >= 138);
+});
+
+test("the built extension ships the setup page its code points to", () => {
+  const dist = join(root, "apps/chrome-extension/native-dist");
+  if (!existsSync(dist)) return;
+  assert.ok(existsSync(join(dist, "setup.html")), "setup.html is packaged");
+  assert.ok(existsSync(join(dist, "setup.js")), "setup.js is packaged");
+  const html = readFileSync(join(dist, "setup.html"), "utf8");
+  assert.match(html, /<script src="setup\.js">/);
+  assert.doesNotMatch(html, /<script>[^<]/, "no inline script");
+  const setup = readFileSync(join(dist, "setup.js"), "utf8");
+  assert.match(setup, /permissions\.request/);
+  assert.match(setup, /permissions\.remove/);
+});
+
+test("the background never asks for an optional permission", () => {
+  const source = readFileSync(
+    join(root, "browser/packages/engine/src/native-browser-optional.ts"),
+    "utf8",
+  );
+  assert.doesNotMatch(source.replace(/\/\/.*$/gm, ""), /\.request\(/);
+  assert.match(source, /PERMISSION_NEEDED/);
+  assert.match(source, /setupUrl/);
+});
+
+test("least authority: the Graft store manifest omits privacy and webAuthenticationProxy", () => {
+  for (const path of ["apps/chrome-extension/manifest.native.json", "store/permissions.json"]) {
+    const manifest = read(path);
+    const declared = [...(manifest.permissions ?? []), ...(manifest.optional_permissions ?? [])];
+    for (const removed of ["privacy", "webAuthenticationProxy"])
+      assert.ok(!declared.includes(removed), `${path} must not declare ${removed}`);
+  }
+  assert.equal(reasons.privacy, undefined, "no orphan justification for privacy");
+  const listing = readFileSync(join(root, "store/listing.md"), "utf8");
+  assert.doesNotMatch(listing, /### `(privacy|webAuthenticationProxy)`/);
 });

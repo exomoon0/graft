@@ -14,6 +14,7 @@ const entries = [
   [join(root, "src/service-worker.ts"), "service-worker.js"],
   [join(root, "src/welcome.ts"), "welcome.js"],
   [join(engine, "src/code-offscreen.ts"), "code-offscreen.js"],
+  [join(engine, "src/setup-page.ts"), "setup.js"],
 ];
 // The service worker carries the boost engine; its content script is built beside it.
 const boosts = await boostEngineDefine();
@@ -36,6 +37,7 @@ const copies = [
   [join(root, "manifest.json"), "manifest.json"],
   [join(root, "welcome.html"), "welcome.html"],
   [join(engine, "assets/code-offscreen.html"), "code-offscreen.html"],
+  [join(engine, "assets/setup.html"), "setup.html"],
   ...[16, 32, 48, 128].map((size) => [join(root, `assets/icon-${size}.png`), `icon-${size}.png`]),
 ];
 await Promise.all(copies.map(([from, to]) => copyFile(from, join(output, to))));

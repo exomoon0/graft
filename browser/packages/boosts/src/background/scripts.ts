@@ -13,13 +13,47 @@ declare const __GM_RUNTIME__: string;
 const HEADER = /==UserScript==[\s\S]*?==\/UserScript==/;
 const WORLD_CSP = "script-src 'self' 'unsafe-inline' 'unsafe-eval'; object-src 'none'";
 
-export async function userScriptsAvailable(): Promise<boolean> {
-  try {
-    await chrome.userScripts.getScripts();
-    return true;
-  } catch {
-    return false;
+export interface UserScriptsStatus {
+  available: boolean;
+  /** Plain recovery text when not available. */
+  recovery: string;
+}
+
+let lastLoggedRecovery = "";
+
+/** Probes chrome.userScripts; when it throws the reason is logged (once) instead of swallowed. */
+export async function userScriptsStatus(): Promise<UserScriptsStatus> {
+  const api = (globalThis as { chrome?: typeof chrome }).chrome?.userScripts;
+  const major = /Chrom(?:e|ium)\/(\d+)/.exec(globalThis.navigator?.userAgent ?? "")?.[1];
+  const version = major ? Number(major) : null;
+  const toggle = version === null || version >= 138;
+  let recovery: string;
+  if (!api) {
+    recovery =
+      "chrome.userScripts is unavailable: update Chrome, then turn on Allow User Scripts for Graft in chrome://extensions → Graft → Details.";
+  } else {
+    try {
+      await api.getScripts();
+      lastLoggedRecovery = "";
+      return { available: true, recovery: "" };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      recovery = `${
+        toggle
+          ? "Turn on Allow User Scripts for Graft in chrome://extensions → Graft → Details."
+          : "Turn on Developer mode in chrome://extensions."
+      } JavaScript Boosts are paused until then (${detail}).`;
+    }
   }
+  if (recovery !== lastLoggedRecovery) {
+    lastLoggedRecovery = recovery;
+    log({ level: "warn", message: `JavaScript Boosts cannot run. ${recovery}` });
+  }
+  return { available: false, recovery };
+}
+
+export async function userScriptsAvailable(): Promise<boolean> {
+  return (await userScriptsStatus()).available;
 }
 
 const runAt = (boost: Boost): chrome.userScripts.RegisteredUserScript["runAt"] => {
