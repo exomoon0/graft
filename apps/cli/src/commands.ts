@@ -49,6 +49,7 @@ import { xrayCommand } from "./xray-cmd.js";
 import { watchersCommands } from "./watchers-cmd.js";
 import { commandsCatalogCommand } from "./commands-cmd.js";
 import { executionDeclaration } from "./execution-location.js";
+import { indexCommand } from "./api-index-cmd.js";
 
 // Every command Graft has: its own chat commands, then browserkit's commands in the same groups.
 // Help and the README list only CORE: real Chrome control, the site-to-API compiler and
@@ -233,6 +234,7 @@ restart.`,
     pollCommand(),
     bundleDiffCommand(),
     xrayCommand(),
+    indexCommand(),
     catalog,
   ];
   // A command Graft defines itself replaces browserkit's; help lists each name once.

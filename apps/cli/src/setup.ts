@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { has, type Args } from "browserkit/dist/args.js";
+import { flag, has, type Args } from "browserkit/dist/args.js";
+import { printJson } from "browserkit/dist/output.js";
 import type { Command } from "browserkit/dist/usage.js";
 import { dataDirectory } from "./client.js";
 import type { DaemonHost } from "./host.js";
@@ -10,16 +11,74 @@ import { install } from "./install.js";
 import { applyChromeFlags, defaultFlagEnv, undoChromeFlags, type FlagEnv } from "./chrome-flags.js";
 import { setupPrompts, terminalAsk } from "./setup-prompts.js";
 import { firstRunSmoke, mcpRegistrationLines } from "./setup-smoke.js";
+import {
+  formatAllSetupModes,
+  parseSetupMode,
+  runHttpModeSetup,
+  runIsolatedModeSetup,
+  SETUP_MODE_ORDER,
+  SETUP_MODES,
+  type SetupModeCheckResult,
+} from "./setup-modes.js";
 
-// `graft setup` installs the shim and the skill, then guides the user through the only manual step:
-// loading the unpacked extension in Chrome. The script opens chrome://extensions, copies the folder
-// and polls `graft doctor` until the extension pairs. `graft doctor` says what is still missing.
+// `graft setup` supports three explicit modes ordered from least to most demanding:
+//   http      — Direct HTTP + API Index only (no browser, extension, or daemon required).
+//   isolated  — Dedicated local Chrome profile (never touches personal Chrome).
+//   extension — Existing Chrome via the Graft extension (explicit opt-in; default legacy flow).
+// Never silently escalates from http -> isolated -> extension.
+
+function printModeResult(result: SetupModeCheckResult, asJson: boolean): number {
+  if (asJson) {
+    printJson(result);
+    return result.ok ? 0 : 1;
+  }
+  process.stdout.write(`${result.detail}\n`);
+  if (result.nextSteps.length) {
+    process.stdout.write("Next steps:\n");
+    for (const step of result.nextSteps) process.stdout.write(`  - ${step}\n`);
+  }
+  return result.ok ? 0 : 1;
+}
+
+async function handleModeOrDescribe(
+  args: Args,
+  say: (line: string) => void,
+): Promise<number | undefined> {
+  if (has(args, "describe")) {
+    if (has(args, "json")) {
+      printJson({
+        ok: true,
+        silentEscalation: false,
+        modes: SETUP_MODE_ORDER.map((mode) => SETUP_MODES[mode]),
+      });
+    } else {
+      for (const line of formatAllSetupModes()) say(line);
+    }
+    return 0;
+  }
+  const rawMode = flag(args, "mode");
+  if (rawMode === undefined) return undefined;
+  const mode = parseSetupMode(rawMode);
+  if (!mode) {
+    say(`Unknown setup mode '${rawMode}'. Valid modes: http, isolated, extension.`);
+    return 2;
+  }
+  if (mode === "http")
+    return printModeResult(await runHttpModeSetup(dataDirectory()), has(args, "json"));
+  if (mode === "isolated")
+    return printModeResult(await runIsolatedModeSetup(dataDirectory()), has(args, "json"));
+  return undefined;
+}
 
 async function setup(host: DaemonHost, args: Args): Promise<number> {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
   const say = (line: string) => process.stdout.write(line + "\n");
   const flagEnv = defaultFlagEnv(dataDirectory());
   if (has(args, "undo-flags") || has(args, "quiet-bar")) return flagsOnly(args, flagEnv);
+
+  const modeCode = await handleModeOrDescribe(args, say);
+  if (modeCode !== undefined) return modeCode;
+
   const script = join(root, "scripts", "setup.mjs");
   if (!existsSync(script)) {
     say(`Graft setup script not found at ${script}.`);
@@ -95,20 +154,22 @@ export function setupCommands(host: DaemonHost): Command[] {
     {
       name: "setup",
       group: "Get started",
-      summary: "finish setup by loading the Graft extension in Chrome",
-      help: `Usage: graft setup [--connect-agents] [--again] [--yes] [--no-wait] [--no-smoke] [--quiet-bar] [--undo-flags]
+      summary: "configure HTTP, isolated Chrome, or existing Chrome extension mode",
+      help: `Usage: graft setup [--mode <http|isolated|extension>] [--describe] [--connect-agents] [--again] [--yes] [--no-wait] [--no-smoke] [--quiet-bar] [--undo-flags] [--json]
 
-Installs the graft command and the Graft skill, opens chrome://extensions, puts the extension
-folder on your clipboard, prints the three clicks and waits until Graft connects. No Chrome
-flags are needed. --again repeats any missing install step (native host, service, extension).
---no-wait prints the clicks without waiting; --yes is the short, non-interactive wait for CI.
-When a browser is connected it ends with a first-run check -- one real read in a hidden
-background tab, timed -- and copy-paste MCP lines for other agents. --no-smoke skips that read;
-a failed read warns but never fails setup.
-On a terminal it offers to connect other coding agents. Graft never edits another agent's
-config without a yes or --connect-agents. No API key or model setup is needed.
-If Chrome's debugging banner gets in your way, optionally relaunch Chrome or pin a shortcut with
---silent-debugger-extension-api (--quiet-bar sets up that shortcut; --undo-flags undoes it).`,
+Three explicit modes ordered from least to most demanding (zero silent escalation):
+  http       Direct HTTP + portable API Index (no Chrome, extension, or daemon required).
+  isolated   Dedicated local Chrome profile directory (never touches personal Chrome).
+  extension  Existing Chrome via the unpacked Graft extension (explicit opt-in).
+
+Use --describe (with optional --json) to inspect prerequisites for all three modes.
+Without --mode, runs the extension setup flow: installs the graft command and skill, opens
+chrome://extensions, copies the extension folder, prints the three clicks and waits until
+Graft connects. --again repeats any missing install step; --no-wait prints the clicks without
+waiting; --yes is the short, non-interactive wait for CI; --no-smoke skips the first-run read.
+On a terminal it offers to connect other coding agents (never without a yes or --connect-agents).
+If Chrome's debugging banner gets in your way, --quiet-bar sets up --silent-debugger-extension-api;
+--undo-flags undoes it.`,
       run: (args) => setup(host, args),
     },
   ];

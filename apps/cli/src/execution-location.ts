@@ -38,6 +38,7 @@ const localOnly = new Set([
   "commands",
   "space",
   "proxy",
+  "index",
 ]);
 
 const explicitTarget = new Set(["mcp", "remote"]);
