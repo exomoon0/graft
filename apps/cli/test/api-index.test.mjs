@@ -15,7 +15,7 @@ import { runHttpModeSetup, runIsolatedModeSetup } from "../dist/setup-modes.js";
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
-const FIXTURES_ROOT = "/home/dev/code/graft-site-apis";
+const FIXTURES_ROOT = fileURLToPath(new URL("./fixtures/api-index", import.meta.url));
 
 function sha256(buf) {
   return createHash("sha256").update(buf).digest("hex");

@@ -1,0 +1,193 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Fixture Catalog Search",
+    "version": "1.0.0",
+    "description": "Controlled local fixture demonstrating a public anonymous product search read."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:0",
+      "description": "Controlled local loopback fixture server (override base URL per run)"
+    }
+  ],
+  "x-api-index-site": {
+    "sourceKind": "controlled_fixture",
+    "evidenceRef": "fixtures/truth.json#fixture-catalog",
+    "breaking": false
+  },
+  "paths": {
+    "/v1/search": {
+      "get": {
+        "operationId": "search_products",
+        "summary": "Search synthetic catalog products by query and optional category",
+        "description": "Anonymous public read returning normalized catalog items with integer minor-unit pricing and explicit availability.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "description": "Search query string.",
+            "schema": { "type": "string", "minLength": 1, "example": "lamp" },
+            "example": "lamp"
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "Optional category filter.",
+            "schema": { "type": "string", "example": "lighting" },
+            "example": "lighting"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching catalog entries.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SearchResponse" },
+                "example": {
+                  "query": "lamp",
+                  "partial": false,
+                  "items": [
+                    {
+                      "productId": "prod-101",
+                      "title": "Desk Lamp",
+                      "category": "lighting",
+                      "currency": "USD",
+                      "priceMinor": 2900,
+                      "availability": "available"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-api-index": {
+          "identity": {
+            "id": "fixture-catalog.search_products",
+            "version": "1.0.0",
+            "task": "Search public catalog items by keyword and category",
+            "synonyms": ["find product", "catalog lookup"],
+            "entityType": "product",
+            "minCompatibleRuntime": "generic-http/1.0",
+            "aliases": []
+          },
+          "authority": {
+            "origins": ["http://127.0.0.1"],
+            "accountRequirement": "none",
+            "workspaceRequirement": null,
+            "providerScopes": [],
+            "visibility": "public",
+            "sensitivity": "low",
+            "effect": "read",
+            "confirmationRequired": false,
+            "humanOnly": false
+          },
+          "realization": [
+            {
+              "context": "public_http",
+              "prerequisites": ["Reachable local fixture server"],
+              "geography": "local",
+              "semantics": "Anonymous public catalog pricing and availability",
+              "verification": "controlled_fixture_replay",
+              "limits": "Fixture data only; zero live merchant claims"
+            }
+          ],
+          "data": {
+            "stableKeys": ["productId"],
+            "units": "integer minor currency units",
+            "timezone": "UTC",
+            "locale": "en-US",
+            "nullability": "availability uses unknown rather than zero or false",
+            "provenance": "controlled_fixture",
+            "ordering": "productId ascending",
+            "paginationStrategy": "none",
+            "deduplication": "productId",
+            "maxPages": 1,
+            "maxRows": 50,
+            "partialIndicator": "partial boolean field",
+            "continuation": "none",
+            "expiry": "fixture static"
+          },
+          "reliability": {
+            "timeoutMs": 5000,
+            "requestBudget": 5,
+            "retryPolicy": "no automatic retry on 4xx",
+            "cooldownMs": 0,
+            "rateLimitHandling": "stop on 429",
+            "challengeHandling": "stop on challenge or HTML login page",
+            "errors": ["400 invalid query", "429 rate limited", "500 upstream error"],
+            "recovery": "Verify query parameter and retry only transient 5xx"
+          },
+          "incremental": {
+            "cursorField": null,
+            "ordering": "productId ascending",
+            "stableKeys": ["productId"],
+            "conditionalRequests": "none",
+            "tombstones": "none",
+            "nativeEvents": "none",
+            "limits": "Single-page fixture"
+          },
+          "assurance": {
+            "mode": "fixture",
+            "context": "public_http",
+            "versionDigest": "pending-manifest-pin",
+            "timestampUtc": "2027-01-02T00:00:00Z",
+            "method": "controlled_fixture_a_to_b",
+            "changedInputCheck": "Discovery q=lamp vs replay q=mug",
+            "uiAgreement": "not_applicable_fixture",
+            "negativeControls": ["empty_result", "no_writes"],
+            "knownGaps": ["fixture_only_not_live_site"],
+            "nextReview": "2027-01-16",
+            "evidenceProvenance": "fixtures/truth.json#fixture-catalog"
+          },
+          "guidance": {
+            "whenToUse": "Use to look up public catalog items by keyword without signing in.",
+            "prerequisites": ["A reachable fixture server URL matching the declared local origin."],
+            "accountCheck": "No account or session required. Do not attach credentials unnecessarily.",
+            "caveats": [
+              "Prices are integer minor units (e.g. 2900 = 29.00 USD).",
+              "Controlled fixture only; represents no real merchant."
+            ],
+            "noResultSemantics": "An empty items array with partial=false means no catalog entry matched.",
+            "unsupportedCases": ["Checkout, cart mutation, or personalized member pricing."],
+            "safeFallback": "Stop and ask the user if the expected item is absent or partial=true.",
+            "stopInstructions": "Stop immediately on unexpected non-JSON responses, HTML login pages, or 4xx/5xx errors."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ProductItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["productId", "title", "category", "currency", "priceMinor", "availability"],
+        "properties": {
+          "productId": { "type": "string" },
+          "title": { "type": "string" },
+          "category": { "type": "string" },
+          "currency": { "type": "string" },
+          "priceMinor": { "type": "integer", "minimum": 0 },
+          "availability": { "enum": ["available", "unavailable", "unknown"] }
+        }
+      },
+      "SearchResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query", "partial", "items"],
+        "properties": {
+          "query": { "type": "string" },
+          "partial": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProductItem" }
+          }
+        }
+      }
+    }
+  }
+}

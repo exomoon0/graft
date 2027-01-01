@@ -1,0 +1,224 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Fixture Role-Scoped Inventory",
+    "version": "1.0.0",
+    "description": "Controlled local fixture demonstrating a private role-scoped inventory read with account isolation and login-page trap detection."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:0",
+      "description": "Controlled local loopback fixture server (override base URL per run)"
+    }
+  ],
+  "security": [{ "bearerAuth": [] }],
+  "x-api-index-site": {
+    "sourceKind": "controlled_fixture",
+    "evidenceRef": "fixtures/truth.json#fixture-inventory",
+    "breaking": false
+  },
+  "paths": {
+    "/v1/inventory": {
+      "get": {
+        "operationId": "list_warehouse_inventory",
+        "summary": "List role-scoped inventory records for an assigned warehouse",
+        "description": "Private read requiring a valid bearer session scoped to the requested warehouse. Rejects wrong-account access and exposes an explicit HTTP 200 HTML login-page trap negative control.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "warehouse",
+            "in": "query",
+            "required": true,
+            "description": "Warehouse code scoped to the authenticated principal.",
+            "schema": { "type": "string", "minLength": 1, "example": "wh-alpha" },
+            "example": "wh-alpha"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized warehouse inventory snapshot.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InventoryResponse" },
+                "example": {
+                  "accountId": "acct-alpha-viewer",
+                  "role": "viewer",
+                  "warehouse": "wh-alpha",
+                  "partial": false,
+                  "items": [
+                    {
+                      "sku": "SKU-001",
+                      "quantity": 12,
+                      "status": "in_stock"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated principal lacks role or warehouse scope.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" },
+                "example": {
+                  "error": "forbidden",
+                  "message": "Principal is not authorized for this warehouse."
+                }
+              }
+            }
+          }
+        },
+        "x-api-index": {
+          "identity": {
+            "id": "fixture-inventory.list_warehouse_inventory",
+            "version": "1.0.0",
+            "task": "Read role-scoped warehouse inventory for an authorized account",
+            "synonyms": ["stock lookup", "warehouse inventory"],
+            "entityType": "inventory_record",
+            "minCompatibleRuntime": "generic-http/1.0",
+            "aliases": []
+          },
+          "authority": {
+            "origins": ["http://127.0.0.1"],
+            "accountRequirement": "role_scoped",
+            "workspaceRequirement": "assigned_warehouse",
+            "providerScopes": ["inventory:read"],
+            "visibility": "role_scoped",
+            "sensitivity": "medium",
+            "effect": "read",
+            "confirmationRequired": false,
+            "humanOnly": false
+          },
+          "realization": [
+            {
+              "context": "authorized_http",
+              "prerequisites": ["Caller-supplied bearer token with inventory:read scope"],
+              "geography": "local",
+              "semantics": "Returns only rows permitted for the authenticated principal and warehouse",
+              "verification": "controlled_fixture_replay",
+              "limits": "Fixture data only; never shares or persists caller tokens"
+            }
+          ],
+          "data": {
+            "stableKeys": ["sku"],
+            "units": "integer item counts",
+            "timezone": "UTC",
+            "locale": "en-US",
+            "nullability": "quantity=null with status=unknown means unverified, never zero",
+            "provenance": "controlled_fixture",
+            "ordering": "sku ascending",
+            "paginationStrategy": "none",
+            "deduplication": "sku",
+            "maxPages": 1,
+            "maxRows": 100,
+            "partialIndicator": "partial boolean field",
+            "continuation": "none",
+            "expiry": "session-scoped"
+          },
+          "reliability": {
+            "timeoutMs": 5000,
+            "requestBudget": 5,
+            "retryPolicy": "never retry 401, 403, or HTML login traps",
+            "cooldownMs": 0,
+            "rateLimitHandling": "stop on 429",
+            "challengeHandling": "treat HTTP 200 HTML login pages as auth failure, never empty stock",
+            "errors": [
+              "401 unauthorized",
+              "403 forbidden / wrong account",
+              "http_200_login_page_trap"
+            ],
+            "recovery": "Verify caller account identity and warehouse role scope before retrying"
+          },
+          "incremental": {
+            "cursorField": null,
+            "ordering": "sku ascending",
+            "stableKeys": ["sku"],
+            "conditionalRequests": "none",
+            "tombstones": "none",
+            "nativeEvents": "none",
+            "limits": "Single-page fixture snapshot"
+          },
+          "assurance": {
+            "mode": "fixture",
+            "context": "authorized_http",
+            "versionDigest": "pending-manifest-pin",
+            "timestampUtc": "2027-01-02T00:00:00Z",
+            "method": "controlled_fixture_a_to_b",
+            "changedInputCheck": "Discovery wh-alpha vs replay wh-beta",
+            "uiAgreement": "not_applicable_fixture",
+            "negativeControls": [
+              "role_isolation",
+              "wrong_account",
+              "http_200_login_page_trap",
+              "no_writes"
+            ],
+            "knownGaps": ["fixture_only_not_live_site"],
+            "nextReview": "2027-01-16",
+            "evidenceProvenance": "fixtures/truth.json#fixture-inventory"
+          },
+          "guidance": {
+            "whenToUse": "Use to inspect inventory counts for a warehouse the caller is explicitly authorized to read.",
+            "prerequisites": [
+              "Caller-supplied bearer token holding inventory:read scope for the target warehouse."
+            ],
+            "accountCheck": "Verify returned accountId and role match the intended principal before using inventory values.",
+            "caveats": [
+              "Expired sessions may return HTTP 200 HTML login pages; treat them as auth failures, never zero stock.",
+              "Do not silently switch accounts when receiving 403."
+            ],
+            "noResultSemantics": "An empty items array with HTTP 200 JSON, verified accountId, and partial=false means no SKUs exist in that warehouse.",
+            "unsupportedCases": ["Stock adjustments, transfers, or cross-tenant reads."],
+            "safeFallback": "Report auth or scope failure clearly and stop without switching profiles.",
+            "stopInstructions": "Stop immediately on 401, 403, mismatched accountId, or any non-JSON HTML login response."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Caller-supplied session token with inventory:read scope."
+      }
+    },
+    "schemas": {
+      "InventoryItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sku", "quantity", "status"],
+        "properties": {
+          "sku": { "type": "string" },
+          "quantity": { "type": ["integer", "null"], "minimum": 0 },
+          "status": { "enum": ["in_stock", "out_of_stock", "unknown"] }
+        }
+      },
+      "InventoryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["accountId", "role", "warehouse", "partial", "items"],
+        "properties": {
+          "accountId": { "type": "string" },
+          "role": { "type": "string" },
+          "warehouse": { "type": "string" },
+          "partial": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/InventoryItem" }
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error", "message"],
+        "properties": {
+          "error": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

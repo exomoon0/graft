@@ -150,6 +150,39 @@ async function cdp(host: DaemonHost, args: Args): Promise<number> {
   return 0;
 }
 
+function buildOwnCommands(host: DaemonHost, catalog: Command): Command[] {
+  return [
+    ...graftOnlyCommands(host),
+    ...browsersCommands(host),
+    ...spaceCommands(host),
+    fetchCommand(host),
+    readCommand(host),
+    liveCommand(host),
+    tabHandoffCommand(host),
+    tabCommand(host),
+    eventsCommand(),
+    streamCommand(host),
+    sqlCommand(host),
+    authProxyCommand(host),
+    pdfCommand(),
+    otpCommand(host),
+    traceCommand(),
+    triggerCommand(host),
+    approvalsCommand(host),
+    patchesCommand(host),
+    sandboxCommand(),
+    permissionsCommand(),
+    ...remoteCommands(),
+    cacheCommand(),
+    queueCommand(),
+    pollCommand(),
+    bundleDiffCommand(),
+    xrayCommand(),
+    indexCommand(),
+    catalog,
+  ];
+}
+
 export function graftCommands(host: DaemonHost): Command[] {
   const overrides = new Map<string, Command>();
   for (const command of [
@@ -207,36 +240,7 @@ restart.`,
       overrides.set(command.name, { ...command, help: `${command.help}\n\n${BROWSER_NOTE}` });
   let catalogCommands: Command[] = [];
   const catalog = commandsCatalogCommand(() => catalogCommands);
-  const own = [
-    ...graftOnlyCommands(host),
-    ...browsersCommands(host),
-    ...spaceCommands(host),
-    fetchCommand(host),
-    readCommand(host),
-    liveCommand(host),
-    tabHandoffCommand(host),
-    tabCommand(host),
-    eventsCommand(),
-    streamCommand(host),
-    sqlCommand(host),
-    authProxyCommand(host),
-    pdfCommand(),
-    otpCommand(host),
-    traceCommand(),
-    triggerCommand(host),
-    approvalsCommand(host),
-    patchesCommand(host),
-    sandboxCommand(),
-    permissionsCommand(),
-    ...remoteCommands(),
-    cacheCommand(),
-    queueCommand(),
-    pollCommand(),
-    bundleDiffCommand(),
-    xrayCommand(),
-    indexCommand(),
-    catalog,
-  ];
+  const own = buildOwnCommands(host, catalog);
   // A command Graft defines itself replaces browserkit's; help lists each name once.
   const taken = new Set(own.map((command) => command.name));
   const commands = BROWSERKIT_COMMANDS.filter((command) => !taken.has(command.name)).map(
