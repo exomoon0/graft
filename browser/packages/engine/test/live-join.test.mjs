@@ -263,3 +263,103 @@ test("site.pipe {liveJoin} never invokes forbidden sources and returns zero-mode
     /cannot match by customer name alone/i,
   );
 });
+
+test("links are inferred by default and verified only by changed-input probes, with drift diagnosis", async () => {
+  const { diagnoseLinkDrift } = await import("../dist/native-browser-join.js");
+  const anchor = [{ order_id: "o1", total: 5 }];
+  const run = (probes, payRow) =>
+    liveJoinRows(
+      anchor,
+      {
+        pay: { id: "pay", status: "ok", rows: [payRow], fetchedAt: NOW },
+        refund: {
+          id: "refund",
+          status: "ok",
+          rows: [{ order_id: "o1", refunded: 0 }],
+          fetchedAt: NOW,
+        },
+        ledger: {
+          id: "ledger",
+          status: "ok",
+          rows: [{ order_id: "o1", settled: true }],
+          fetchedAt: NOW,
+        },
+      },
+      {
+        anchorKey: "order_id",
+        anchorSource: "orders",
+        anchorEntity: "order",
+        now: NOW,
+        sources: [
+          { id: "pay", key: "order_id", entity: "payment", ...(probes ? { probes } : {}) },
+          { id: "refund", key: "order_id", fromKey: "pay.order_id", entity: "refund" },
+          { id: "ledger", key: "order_id", fromKey: "refund.order_id", entity: "ledger_entry" },
+        ],
+      },
+    );
+  const base = run(undefined, { order_id: "o1", amount: 5 });
+  assert.equal(base.records[0].links[0].basis, "inferred");
+  assert.equal(base.records[0].links[0].fromEntity, "order");
+  assert.equal(base.records[0].links[0].entity, "payment");
+  assert.equal(base.records[0].links[0].evidence.probes, 0);
+  assert.equal(base.records[0].links[1].from, "pay");
+  assert.equal(base.records[0].links[1].fromEntity, "payment");
+  assert.equal(base.records[0].links[1].entity, "refund");
+
+  const good = run(
+    [
+      { input: "a", rowKey: "a" },
+      { input: "b", rowKey: "b" },
+    ],
+    { order_id: "o1", amount: 5 },
+  );
+  assert.equal(good.records[0].links[0].basis, "verified");
+
+  const bad = run(
+    [
+      { input: "a", rowKey: "a" },
+      { input: "b", rowKey: "zzz" },
+    ],
+    { order_id: "o1", amount: 5 },
+  );
+  assert.equal(bad.records[0].links[0].basis, "inferred");
+
+  const undefProbe = run(
+    [
+      { input: undefined, rowKey: undefined },
+      { input: "a", rowKey: "a" },
+    ],
+    { order_id: "o1", amount: 5 },
+  );
+  assert.equal(undefProbe.records[0].links[0].basis, "inferred");
+
+  const drifted = run(undefined, { order_id: "o1", amt: 5 });
+  const diag = diagnoseLinkDrift(drifted, base.shapes);
+  assert.deepEqual(diag.drifted, [{ source: "pay", added: ["amt"], removed: ["amount"] }]);
+  assert.equal(diag.invalidatedLinks[0].basis, "stale");
+  assert.equal(diag.invalidatedLinks[1].basis, "stale");
+  assert.equal(diag.invalidatedLinks[1].reason, "shape of 'pay' drifted");
+  assert.equal(diag.invalidatedLinks[2].basis, "stale");
+  assert.match(diag.invalidatedLinks[2].reason, /upstream shape/i);
+  assert.deepEqual(diag.affectedConsumers, ["pay", "refund", "ledger"]);
+  assert.deepEqual(diagnoseLinkDrift(base, base.shapes).drifted, []);
+
+  // Sandbox exposure + discovery help text
+  const context = vm.createContext({
+    setTimeout,
+    URL,
+    __helpTopics: {},
+    __siteBase: {},
+    __siteL2: {},
+    site: {},
+    browser: {},
+    artifact: async () => undefined,
+  });
+  vm.runInContext(browserDemoClawsApi, context);
+  assert.equal(typeof context.browser.join.diagnoseDrift, "function");
+  assert.match(context.__helpTopics.join, /diagnoseDrift/);
+  assert.match(context.__helpTopics.join, /verified/);
+  assert.match(context.__helpTopics.pipe, /probes/);
+  const sandboxDiag = plain(context.browser.join.diagnoseDrift(drifted, base.shapes));
+  assert.deepEqual(sandboxDiag.affectedConsumers, ["pay", "refund", "ledger"]);
+});
