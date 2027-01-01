@@ -1,3 +1,5 @@
+import { SETUP_PAGE } from "./native-browser-optional.js";
+import { userScriptsDiagnosis } from "./user-scripts-diagnostics.js";
 import {
   SiteScriptDefinitionSchema,
   type SiteScriptDefinition,
@@ -298,13 +300,8 @@ async function register(script: SiteScriptDefinition): Promise<void> {
 async function checkAccess(script: SiteScriptDefinition): Promise<unknown | undefined> {
   const origins = script.matches.map((match) => new URL(match).origin + "/*");
   const siteAccess = await chrome.permissions.contains({ origins });
-  let userScripts = false;
-  try {
-    await chrome.userScripts.getScripts();
-    userScripts = typeof chrome.userScripts.execute === "function";
-  } catch {
-    /* setup required */
-  }
+  const diagnosis = await userScriptsDiagnosis();
+  const userScripts = diagnosis.available && diagnosis.canExecute;
   if (siteAccess && userScripts) return;
   const stored = await chrome.storage.local.get(PENDING_KEY);
   const pending = Array.isArray(stored[PENDING_KEY]) ? (stored[PENDING_KEY] as string[]) : [];
@@ -315,10 +312,14 @@ async function checkAccess(script: SiteScriptDefinition): Promise<unknown | unde
     status: "setup_required",
     siteAccess,
     userScripts,
-    setupUrl: chrome.runtime.getURL("site-scripts.html"),
-    message: siteAccess
-      ? "Enable Allow User Scripts in extension details, then retry."
-      : "In extension details, set Site access to On all sites and enable Allow User Scripts, then retry.",
+    setupUrl: chrome.runtime.getURL(SETUP_PAGE),
+    userScriptsReason: diagnosis.reason,
+    chromeMajor: diagnosis.chromeMajor,
+    message: userScripts
+      ? "In extension details, set Site access to On all sites, then retry."
+      : siteAccess
+        ? diagnosis.recovery
+        : `In extension details, set Site access to On all sites. ${diagnosis.recovery}`.trim(),
   };
 }
 async function unregister(id: string): Promise<void> {

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Graft setup</title>
+    <style>
+      body {
+        max-width: 640px;
+        margin: 24px auto;
+        padding: 0 16px;
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+      }
+      h1 {
+        font-size: 20px;
+      }
+      h2 {
+        font-size: 15px;
+        margin-top: 24px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 0;
+        border-bottom: 1px solid #8884;
+      }
+      .row.focus {
+        background: #ffd54f33;
+      }
+      .row .name {
+        flex: 1;
+      }
+      .row .why {
+        display: block;
+        font-size: 12px;
+        opacity: 0.75;
+      }
+      .state {
+        min-width: 90px;
+        font-size: 12px;
+      }
+      .note {
+        font-size: 13px;
+        opacity: 0.85;
+      }
+      #message {
+        min-height: 1.5em;
+        margin-top: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Graft setup</h1>
+      <p class="note">
+        Graft asks for these only when you click. Nothing is requested in the background, and you
+        can remove any of them here at any time.
+      </p>
+      <div id="message" role="status" aria-live="polite"></div>
+      <h2>Optional permissions</h2>
+      <div id="permissions"></div>
+      <h2>Site access</h2>
+      <div id="site-access" class="note"></div>
+      <h2>User scripts (Boosts and site scripts)</h2>
+      <div id="user-scripts" class="note"></div>
+      <p><button id="recheck" type="button">Check again</button></p>
+    </main>
+    <script src="setup.js"></script>
+  </body>
+</html>

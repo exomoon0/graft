@@ -42,10 +42,12 @@ export async function buildExtension() {
     [join(appRoot, "src/native-worker.ts"), "service-worker.js"],
     [join(appRoot, "src/popup.ts"), "popup.js"],
     [join(appRoot, "src/connections.ts"), "connections.js"],
+    [engine("setup-page"), "setup.js"],
     [engine("code-offscreen"), "code-offscreen.js"],
   ];
   await buildEntries(shared, output, entries);
 
+  await copyFile(join(engine("setup-page"), "../../assets/setup.html"), join(output, "setup.html"));
   await Promise.all(
     STATIC_FILES.filter((file) => !file.startsWith("manifest.")).map((file) =>
       copyFile(join(appRoot, file), join(output, file)),

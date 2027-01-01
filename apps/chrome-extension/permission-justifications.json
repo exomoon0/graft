@@ -18,7 +18,6 @@
   "cookies": "page.session(), cookie claws and session freeze read and write the user's cookies for the agent.",
   "declarativeNetRequest": "Site blocking, page.abort, dry-run shields and request headers for browser.fetch.",
   "contentSettings": "page.permissions grants or blocks a site's camera, location and notification prompts during a run.",
-  "privacy": "Reads and toggles Chrome's password-saving setting so the password vault captures logins.",
   "clipboardRead": "The paste step saves the user's clipboard before it pastes and restores it after, in the background.",
   "clipboardWrite": "The paste step writes text and HTML to the clipboard for editors that only accept paste.",
   "webAuthenticationProxy": "Opt-in relay of remote WebAuthn/passkey create and get requests to a connected local Graft client; off unless the user turns it on.",
