@@ -768,3 +768,17 @@ export {
   type WriteHandleRefusalCode,
   type WriteHandleState,
 } from "./answer-join.js";
+export {
+  canonicalJson,
+  clearDatasetCheckpoint,
+  cursorFingerprint,
+  datasetScopeKey,
+  exportDataset,
+  rowsToCsv,
+  type DatasetExportOptions,
+  type DatasetExportResult,
+  type DatasetProvenance,
+  type DatasetScope,
+  type DatasetStatus,
+  type DatasetStopReason,
+} from "./dataset-export.js";
